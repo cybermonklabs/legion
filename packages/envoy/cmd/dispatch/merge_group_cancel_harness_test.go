@@ -238,7 +238,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	t.Helper()
 	var binary string
 	if enabled {
-		binary = cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit)
+		binary = cmdtest.BuildStamped(t, "envoy-dispatch-merge-group-cancel", groupCancelCommit, serverTag)
 	}
 	dispatchSlots.reserve(t, len(names))
 	database := storetest.Open(t)

@@ -625,14 +625,18 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	return faults
 }
 
-// RowWords is an allow row as a refusal names it: its method and path prefix, and " on " and its
-// host where it names one. It is the one wording of a row, the load's refusals' and `envoy-broker
-// profiles check`'s alike.
+// RowWords is an allow row as a refusal names it: its method and path prefix, " on " and its host
+// where it names one, and " of a GraphQL " and its operation where it names one. It is the one
+// wording of a row, the load's refusals' and `envoy-broker profiles check`'s alike.
 func RowWords(row proxyrules.Allow) string {
-	if row.Host == "" {
-		return row.Method + " " + row.PathPrefix
+	words := row.Method + " " + row.PathPrefix
+	if row.Host != "" {
+		words += " on " + row.Host
 	}
-	return row.Method + " " + row.PathPrefix + " on " + row.Host
+	if row.Operation != "" {
+		words += " of a GraphQL " + row.Operation
+	}
+	return words
 }
 
 // sourceMissing is the refusal of profile, whose source set does not serve, with the source's own
@@ -714,12 +718,6 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 }
 
 // blockTypeMismatch says why a service block does not fit the source's type, or returns "".
-// A github block needs a source that serves GitHub tokens, and its value app needs a github-app
-// source, since only an App's key signs the App's JSON Web Token, and a github-app-kms source's
-// key signs no token that leaves the broker; its RepositoriesProject form needs a source that mints
-// on request (ActsAsGitHubApp), since a github-installations source's tokens are minted ahead of any
-// request and cannot be cut to the repositories a request names; a google block needs a
-// google-service-account source. Both the load and profiles check can decide this from the type.
 func blockTypeMismatch(profile *Profile, sourceType string) string {
 	switch {
 	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
@@ -728,8 +726,6 @@ func blockTypeMismatch(profile *Profile, sourceType string) string {
 		return "github.value app on a " + sourceType + " source, whose key is in Cloud KMS: no App JSON Web Token leaves the broker"
 	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType != TypeGitHubApp:
 		return "github.value app on a " + sourceType + " source, which holds no App key to sign the App's JSON Web Token with"
-	case profile.GitHub != nil && profile.GitHub.project && !ActsAsGitHubApp(sourceType):
-		return "github.repositories " + RepositoriesProject + " on a " + sourceType + " source, whose tokens were minted ahead of any request and cannot be cut to the repositories one names"
 	case profile.Google != nil && sourceType != TypeGoogleServiceAccount:
 		return "a google block on a " + kindOf(sourceType) + " source"
 	}

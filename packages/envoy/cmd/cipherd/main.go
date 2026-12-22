@@ -8,8 +8,7 @@
 // Dispatch in three places, each with its own projected ServiceAccount token: its model judge,
 // whether an issue is open (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may
 // see the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
-// issues resolve to, which it relays to an edge listener and holds a project-form GitHub profile
-// to (BROKER_PROJECT_REPOSITORIES_URL).
+// issues resolve to, which it relays to an edge listener (BROKER_PROJECT_REPOSITORIES_URL).
 package main
 
 import (
@@ -422,10 +421,8 @@ func main() {
 	// names the broker's build in its User-Agent (buildRelease). The reader of which repositories a
 	// project's issues resolve to is built from BROKER_PROJECT_REPOSITORIES_URL and its token file
 	// alone (projectRepositoriesClient), since Dispatch admits that route to the broker's own machine
-	// identity alone: GET /v1/project-repositories relays its answer to an edge listener, and the
-	// request machine holds each project-form GitHub profile to it; a broker with none answers every
-	// edge listener 503 REPOSITORIES_UNKNOWN and refuses every project-form request 503
-	// PROJECT_ACCESS_UNAVAILABLE. projectAccess is projectClient, for the hold
+	// identity alone: GET /v1/project-repositories relays its answer to an edge listener; a broker
+	// with none answers that route 503 REPOSITORIES_UNKNOWN. projectAccess is projectClient, for the hold
 	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
 	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
 	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
@@ -593,7 +590,7 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, kms, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
-	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
+	reqMachine.Issuers = identities.Issuers
 	reqMachine.Persons = enr
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
 	reqMachine.ScopeTokenChecks = requests.NewScopeTokenChecks(registry)
@@ -637,8 +634,8 @@ func main() {
 	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one. The
-	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens the listed callers it names alone
-	// read back.
+	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens that the readers it names alone read
+	// back: listed callers, and the NATS auth service where an entry names nats.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
 	logIntrospectors(cfg)
@@ -980,12 +977,14 @@ func main() {
 	// and introspect against a broker that answers; it answers in the replicas' queue group until
 	// the drain begins. BROKER_NATS_SERVICES alone starts none (config.Load), and the record says
 	// which, with the edge listeners GET /v1/project-repositories answers either way, and the hub
-	// account it places each client in (BROKER_NATS_ACCOUNT).
+	// account it places each client in (BROKER_NATS_ACCOUNT). It reads a session's token back as
+	// the reader nats (natsIntrospect), so a token BROKER_EXCHANGE_INTROSPECTORS binds is admitted
+	// at the hub only when its entry names nats.
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
 		deps := natscallout.Deps{
-			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify,
+			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
@@ -2045,16 +2044,29 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 
 // logIntrospectors logs, once at boot, what BROKER_EXCHANGE_INTROSPECTORS binds: how many exchange
 // entries, none being a broker whose every token every listed caller reads back, and a line for
-// each bound entry naming its account and the listed accounts that alone read its tokens back, in
-// the order of the accounts' addresses.
+// each bound entry naming its account and the listed accounts that alone read its tokens back, the
+// NATS auth service as nats, in the order of the accounts' addresses.
 func logIntrospectors(cfg config.Config) {
 	slog.Info("introspection bindings", "entries", len(cfg.Introspectors))
 	for _, account := range slices.SortedFunc(maps.Keys(cfg.Introspectors), func(a, b identity.Account) int { return strings.Compare(a.Address, b.Address) }) {
 		readers := make([]string, len(cfg.Introspectors[account]))
 		for i, reader := range cfg.Introspectors[account] {
 			readers[i] = reader.Address
+			if reader == config.NATSAuthReader() {
+				readers[i] = config.NATSAuthReaderWord
+			}
 		}
 		slog.Info("introspection binding", "account", account.Address, "introspectors", strings.Join(readers, " "))
+	}
+}
+
+// natsIntrospect is the NATS auth service's read of a session's token: provider's introspection
+// as the reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
+// it to accounts that leave nats out is answered not live, and refused at the hub, as it is to a
+// listed caller its entry does not name. A token bound to none is read as before.
+func natsIntrospect(provider *oauth.Provider) func(context.Context, string) (oauthwire.Introspection, error) {
+	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		return provider.IntrospectAs(ctx, token, config.NATSAuthReader())
 	}
 }
 

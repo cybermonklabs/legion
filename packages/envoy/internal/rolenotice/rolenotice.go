@@ -372,7 +372,7 @@ func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
 		"The event ID of the message is " + source + ".",
-		named(n.Copy),
+		Named(n.Copy),
 		"Envoy kept the message at " + n.KeptAt.UTC().Format(time.RFC3339) +
 			". Envoy dropped the message at " + n.DroppedAt.UTC().Format(time.RFC3339) + ".",
 		drop.Explanation(),
@@ -414,7 +414,8 @@ const dispatchPostUnquoted = "Envoy names a comment or a message from Dispatch b
 // Dispatch message, which the letter names by its event id alone.
 const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
 
-// named is the line of item's dead letter that says which message item is. A message from any
+// Named is the line that says which message item is, in a dead letter and in the listener's
+// receipt of a message a holder's session took (cmd/listener keptRoleReceipt). A message from any
 // source but dispatch is named by its first line: its summary cut by contracts.OneLineSummary, the
 // rule the publish route cuts every summary it stores by, so a copy the route kept is quoted as it
 // was stored, and a raw role publish's at the same 160 runes, which also keeps the line within 960
@@ -428,7 +429,7 @@ const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and name
 // alone, and the line says only that (dispatchUnquoted). So is a post whose id, counted at each of
 // its two places, and the reference's owner come to more than dispatchCopiedRunes runes or
 // dispatchCopiedBytes escaped bytes, since a cut reference would point nowhere.
-func named(item contracts.Envelope) string {
+func Named(item contracts.Envelope) string {
 	if item.Source != "dispatch" {
 		return "The first line of the message is: " + contracts.OneLineSummary(item.PayloadSummary)
 	}

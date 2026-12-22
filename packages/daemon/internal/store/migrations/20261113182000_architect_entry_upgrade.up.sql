@@ -82,7 +82,7 @@
 -- reports the highest row the two blocks leave standing, a migration of main's that neither
 -- block touches (20261114031356_merge_queue_removal at the forward merge of 2026-11-14).
 -- A rollback below contract 144 takes the steps of each release it crosses as well
--- (docs/kubernetes.md).
+-- (docs/kubernetes/the-ways-back-a-rollback-runs.md).
 --
 -- The first drop and the first delete are 20261114061900_phase_entry_verbatim's way back, and the
 -- four drops after them and the second delete are 20261114020537_claim_entry_handshake's. Each of

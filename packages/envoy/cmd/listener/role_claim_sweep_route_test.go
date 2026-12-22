@@ -131,11 +131,7 @@ func (kv *sweepRouteRoleKV) deleting(key string) {
 }
 
 func (kv *sweepRouteRoleKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
-	kv.mu.Lock()
-	kv.deletes[key]++
-	kv.deleteTotal++
-	kv.mu.Unlock()
-	time.Sleep(sweepRouteCallDelay)
+	kv.deleting(key)
 	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 

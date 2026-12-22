@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // operatorServedUnder names, for each claim field the operator route serves under a key that is
@@ -95,7 +96,9 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: "LEGION-500", Issue: "LEGION-500", Role: claim.RoleImplementer,
 		Generation: 3, TreeEpoch: 2,
-		Session: "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
+		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		AnsweredModel:     "anthropic/claude-sonnet-4-5",
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
 		RoleEntries:    supervise.RoleEntries{claim.RoleTester: {Given: 2, Served: 1}},
 		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},
@@ -179,7 +182,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 			Tool: "bash", CallID: "toolu_impl_11", ArgsBytes: 128, ArgsHash: "9b2e45c0d1f8a673",
 			StartedAt: at.Add(-time.Minute), EndedAt: at.Add(-30 * time.Second),
 		},
-		ActivityAt: at.Add(-3 * time.Minute), ActivityBackground: true,
+		ActivityAt: at.Add(-3 * time.Minute), ActivityBackground: true, ActivityBackgroundSince: at.Add(-3 * time.Hour),
 		ActivityKinds: []string{"async-job"}, ActivityNextReminderAt: at.Add(10 * time.Minute),
 	}
 	fields := reflect.ValueOf(current)

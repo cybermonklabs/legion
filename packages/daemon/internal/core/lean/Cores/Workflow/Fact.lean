@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+import Cores.Workflow.ReviewHandler
 
 /-!
 # The engine's fact over one issue, as the runner applies it
@@ -117,10 +118,15 @@ def RunOver (s : State) (r : OpenRun) : Prop :=
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
-(into main or into another issue's branch) stays. Every other field of a row and a task is unchanged. -/
+(into main or into another issue's branch) stays. The write that makes the own pull request merged leaves no conflict of
+its head with its base on it, neither the confirmed one (`conflictingHead`) nor a first read waiting for its second
+(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`). Every other
+field of a row and a task is unchanged. -/
 def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
-  (s.pullRequest.state = PullRequestMerged →
-    pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  ((s.pullRequest.state = PullRequestMerged →
+      pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+    (s.pullRequest.state ≠ PullRequestMerged → pr.state = PullRequestMerged →
+      pr.conflictingHead = "" ∧ pr.conflictRead = "")) ∧
   rows.length = s.rows.length ∧
     (∀ k, k < rows.length → rows.getD k default = { s.rows.getD k default with decision := (rows.getD k default).decision }) ∧
   tasks.length = s.tasks.length ∧
@@ -308,36 +314,54 @@ def AncestryWrite (s : State) (tasks : List Task) : Prop :=
         (t.passedHeadOnMain = true → t'.passedHeadOnMain = true)
 
 /-- The key under which the engine writes, beside a read's answer, the digest of the inputs that read compared
-(`record.ReadInputsKey`, `workflow/attestation.go:684` at #10082's head 0d2156a2). -/
+(`record.ReadInputsKey`). -/
 def readKey (t : Task) : String := "read:" ++ t.id
 
+/-- The key under which the engine writes, beside the digest, the value naming the inputs the read compared
+(`record.ReadComparedKey`): the read's prefix and a dot, which no task's id holds, so it is the read key of no task. -/
+def readComparedKey (t : Task) : String := "read:" ++ t.id ++ ".compared"
+
 /-- The engine's guard on the answer `inputs` of the read of the head of the task at `i` (`attestationJoined`,
-`workflow/attestation.go:634-690` at #10082's head 0d2156a2). The engine records nothing for an answer outside it:
-- the read is of the task's joined head, which is not empty (`:636`, `:647-649`, `ATTESTATION_STALE_READ`);
-- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:654-657`; the copy's `readInputs`);
+`workflow/attestation.go:614-666`). The engine records nothing for an answer outside it:
+- the read is of the task's joined head, which is not empty (`:615-616`, `:627-629`, `ATTESTATION_STALE_READ`);
+- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:634-637`; the copy's `readInputs`);
 - each input of the answer is the task's own head at its joined head (`record.HeadReadKey`), or the head the read
-  expects under its key (`:661-668`); `:658-660` compares the source heads the read was asked with, which the copy's
-  read does not carry, so that check is the read being asked of the inputs the task needs now;
-- where the task has a pull request (the loader reads `pullState` and `pullHead` from one row), it stands at the read's
-  head (`:669-676`). The copy reads a pull request as present where its state is not empty, as `passedHeadCurrent` does.
-`:635-646` (the plan attests, the join attempt, branch and needs, the task passed or waiting for its attestation, the
-run the read names) are the read being due and asked. -/
+  expects under its key (`:641-648`); `:638-640` compares the source heads the read was asked with, which the copy's
+  read does not carry, so that check is the read being asked of the inputs the task needs now.
+The read is of the joined head, a commit that does not change, so the head the task's pull request stands at does not
+fence it: whether a pass at the joined head stands at the pull request's head is the core's to read (`carriedTo`,
+`passedHeadCurrent`). `:615-626` (the plan attests, the join attempt, branch and needs, the task passed or
+waiting for its attestation, the run the read names) are the read being due and asked. -/
 def ReadAnswerOK (s : State) (i : Nat) (inputs : List Input) : Prop :=
   let t := s.tasks.getD i default
   t.joinedHead ≠ "" ∧ (readInputs s t).2 = true ∧
-    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head) ∧
-    (t.pullState = "" ∨ t.pullHead = t.joinedHead)
+    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head)
 
 instance (s : State) (i : Nat) (inputs : List Input) : Decidable (ReadAnswerOK s i inputs) := by
   unfold ReadAnswerOK; infer_instance
 
-/-- What the engine writes for an answer it takes (`workflow/attestation.go:677-687` at 0d2156a2, main's #9982 rule E1,
-a REGRESSION fix #10082 carries): the answer replaces the task's joined inputs, with the digest `digest` of the inputs
-the read compared under `readKey`, its joined head kept; the loader reads that digest back as the inputs the read
-compared (`readCompared`, `readComparedKnown`: `Task`'s docstring, `Types.lean`). -/
-def answeredTask (s : State) (t : Task) (inputs : List Input) (digest : String) : Task :=
-  { t with joinedInputs := putInput (inputs.foldl putInput []) { key := readKey t, head := digest },
+/-- What the engine writes for an answer it takes (`attestationJoined` in `workflow/attestation.go`): the answer
+replaces the task's joined inputs, with the digest `digest` of the inputs the read compared under `readKey` and, beside
+it under `readComparedKey`, the value `compared` that names those inputs, its joined head kept; the loader names those
+inputs as the ones the read compared (`readCompared`, `readComparedKnown`: `Task`'s docstring, `Types.lean`). The
+copy holds `digest` and `compared` as opaque strings: the loader reads `compared` back as `readCompared`, which the
+copy sets itself. -/
+def answeredTask (s : State) (t : Task) (inputs : List Input) (digest compared : String) : Task :=
+  { t with joinedInputs := putInput (putInput (inputs.foldl putInput []) { key := readKey t, head := digest })
+             { key := readComparedKey t, head := compared },
            readCompared := (readInputs s t).1, readComparedKnown := true }
+
+/-- The inputs a read's answer found, as the loader reads them of a task's joined inputs: every input whose key is
+neither the own-head read's nor a read's (`record.ReadCompared`'s fallback, `corerun/workflowcore.LoadedRead`). -/
+def foundInputs (t : Task) : List Input :=
+  t.joinedInputs.filter fun x => !("head:".isPrefixOf x.key || "read:".isPrefixOf x.key)
+
+/-- What the loader leaves of a task whose read holds its digest alone, as a daemon that reads only the digest writes
+it (`record.ReadCompared`'s fallback). `digestMatch` is the loader's test that the digest of the inputs the answer
+found is the read's, which the copy holds opaque: where it holds, the found inputs (`foundInputs`), known; where it does
+not, the task as it was, its read unknown, which the loader reads by its digest at load instead. -/
+def loadedDigestOnly (t : Task) (digestMatch : Bool) : Task :=
+  if digestMatch then { t with readCompared := foundInputs t, readComparedKnown := true } else t
 
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=
@@ -348,6 +372,28 @@ nothing in `s'` and did not so in `s` (a task returned to the place where it wai
 waits for nothing). The engine's review moves follow Go's `transition`, which hands the new step's start off to the
 fact (`startWith`, `workflow/effects_starts.go:34-114` at 1f57adef), as `engineMove` leaves its start owed. -/
 def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter fun p => p ∉ idleSteps s
+
+/-- The engine's settle of task `task`'s review round on the row the record holds, with no new decision
+(`settleRound`, `workflow/review.go:1733-1735`, its body `settleReview` at `:1737-1809`, at main e3ffe20cd5ea), on
+the engine's own copy of that body (`engineSettleReview`, `ReviewHandler.lean`): where the round is
+open, a request for changes rejects it (the engine's `rejectedAttestation` for a task on an attesting plan, then the
+return), an approval passes the review step and moves the task on, and a stuck round writes its told marks or clears its
+deferral. The engine settles a round so after a push, a draft change or a merge (`reaskRound`,
+`workflow/pullrequest.go:799-830`, called at `:627`, `:629`, `:710`, `:739`, `:1077`, `:1144` and
+`workflow/links.go:605`), after a held batch (`settleRoundsAfter`, `pullrequest.go:873-905`, called at `:663`, `:1886`
+and `workflow/resume.go:229`), at the read of a merge state (`review.go:433`, `:1354`) and at a retry in reviewing
+(`workflow/engine_retry.go:516-517`). The round as the fact found it (`before`), who the notice says acted (`said`)
+and whether the reviewer answered (`answered`) are the caller's, so the write admits any. Where Go errs the fact's
+transaction rolls back (`engineSettleReview` is `none`), and the record keeps `s`. -/
+def roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
+    State × List Effect :=
+  let (ti, found) := taskIndex s.tasks task
+  if !found then (s, []) else
+  let t := s.tasks.getD ti default
+  match engineSettleReview { s, effects := [], «at» } ti (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
+      before said answered with
+  | some st => (st.s, st.effects)
+  | none => (s, [])
 
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
@@ -396,9 +442,12 @@ def childrenHeld (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (
     with childrenWait := cw, childrenWaitedAt := since }
 
 /-- A task state the loader gives outside a hold: running, passed, verifying or done. The loader maps each record
-state of a task to one of the core's states (`corerun/workflowcore/line.go:191-224`: waiting and running to running,
-passed, verifying, done and left to done, and the holds), and `NoHolds` excludes the holds; no record state loads as
-another (`""` is no state the loader writes). -/
+state of a task to one of the core's states (`line.state`, `corerun/workflowcore/line.go:191-224`: waiting and running
+to running, passed to passed, done to done or, its issue's close waiting, verifying, left to done, and held and stopped
+to the holds; `TestEveryRecordTaskStateLoadsAsOneOfTheCoresFourOrAHold`, `corerun/workflowcore/line_state_test.go`), and
+`NoHolds` excludes the holds: on main a held or stopped task still loads as held, so this premise reads the loader only
+where no hold stands, which p-core-holds' Go makes every state, pending t-g1-ho (INFRA-6532 plan task, INV-F10): the
+merge order, not a gap. No record state loads as another (`""` is no state the loader writes). -/
 def LoadedState (t : Task) : Prop :=
   t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone
 
@@ -416,12 +465,13 @@ gives.
 **Known incomplete.** The audit of every engine write at daemon-cutover 1f57adef (INFRA-6532,
 `local-notes/engine-writes-1f57.md` in the coordinator's session folder, 2026-12-18) found writes no constructor here
 models (its rows G1-G31: the close hold, the engine's attestations, told marks, the waits it sets, sign-off rows,
-re-plans, new runs, tree clears, ...) and constructors to widen (W1-W5); and #10082's engine review handler is modelled
-only by its after-cutover pull request. The writes the close makes are modelled (the move time, a ready task's start
-waiting for its join and its join attempt, the clear of a role's handoff, the stop of a lost role, the hold of a start on
-the issue's children: `moved`, `readyJoin`, `clearHandoff`, `stopTask`, `childrenHold`; G1On10082's close trace,
-2026-12-19). The other writes are the constructors `unlisted` and `reviewWrite`, which admit any state: the guarantee
-covers them, and each step of its proof that reads one is a `sorry` naming the gap (`ProgressWrites.lean`). -/
+re-plans, new runs, tree clears, ...) and constructors to widen (W1-W5). The writes the close makes are modelled (the
+move time, a ready task's start waiting for its join and its join attempt, the clear of a role's handoff, the stop of a
+lost role, the hold of a start on the issue's children: `moved`, `readyJoin`, `clearHandoff`, `stopTask`,
+`childrenHold`; G1On10082's close trace, 2026-12-19), and so are the engine's review handler and its settle of a
+review round (`reviewHandler`, `roundSettle`, `ReviewHandler.lean`). The other writes are the constructor `unlisted`,
+which admits any state: the guarantee covers them, and each step of its proof that reads one is a `sorry` naming the
+gap (`ProgressWrites.lean`). -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
   /-- The answer of a read the core asked (`read_attestations`), as the engine's guard takes it (`ReadAnswerOK`,
   `workflow/attestation.go:634-690` `attestationJoined` at 0d2156a2): the outbox reads GitHub
@@ -429,9 +479,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   digest of the inputs the read compared (`answeredTask`); the issue write makes the fact settle. The core asks the read
   only where it is due (`queueAttestationRead`, `Attest.lean`), so the answer is of a task whose read is due.
   Known limit: a read asked while due and answered after a need of the task was returned is outside this write. -/
-  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) : i < s.tasks.length →
+  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) : i < s.tasks.length →
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
-      EngineWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest)) [] []
+      EngineWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared)) [] []
   /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
   its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
   `SetStepWait(none)`, then `startWaited`). -/
@@ -549,11 +599,34 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
       i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       EngineWrite s (childrenHeld s i cw since mf) [] []
-  /-- A write of #10082's engine review handler (`Engine.review`, `workflow/review.go`, and its round settles): its
-  model is the after-cutover pull request's (SHARED, the classification's row "Review handler: HANDOFF_HEAD_REQUIRED,
-  the unstood rejoin, completion time max(t, 1)"; p-after-cutover's "the review handler as an engine write"), so this
-  constructor admits any state, and each step of the proof that reads it is a `sorry` naming that row. -/
-  | reviewWrite (s s' : State) : EngineWrite s s' [] []
+  /-- The engine's review handler on a deciding GitHub review of a task's own pull request or a linked one
+  (`Engine.review`, `workflow/engine.go:429`, `workflow/review.go:1049-1196` at main e3ffe20cd5ea;
+  `Workflow.reviewHandler`, `ReviewHandler.lean`, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`,
+  so a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
+  off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
+  reviewed task's state is a state the loader gives outside a hold (`LoadedState`); the starts the write hands off are
+  left owed to the fact (`handedOff`). A request for changes on a task whose own pull request merged returns nothing:
+  no input returns, no fail or wait is written, and the reviewer is told once (the spec's work on main;
+  `engineRejectedAttestation`, `engineTellOwnOnMain`; Go `attestation.go:480-492`, `tellOwnWorkOnMain` `:587-614`). A
+  request for changes on a task the settle rejoined at its reviewer is applied as Go applies it (ClassifyJoinWait
+  2026-12-19, trigger (2a)): `returnAttested` writes the attestation wait over the join wait (`engineReturnAttested`,
+  `engineWait`; Go `attestation.go:257-259`, `waitAttestation` `:331-345`), and the core's settle rejoins it on its
+  rejected or unreported row (`settleAttestations`, `Step.lean`). An approval moves
+  no task that waits (trigger (2b): `approveAttestation` answers false while any wait stands, Go `attestation.go:169`,
+  the copy's `Review.lean` `approveAttestation`). On main the review path still has the linger guards, the children's
+  hold of a returned input and the stop of a task with no step to return to, which `ReviewHandler.lean` drops as
+  decided, pending t-g1-ho; a write of theirs leaves a hold or changes nothing, and the handler's write is main's
+  elsewhere. -/
+  | reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) :
+      LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default) →
+      EngineWrite s (Workflow.reviewHandler s «at» v).1 (handedOff s (Workflow.reviewHandler s «at» v).1) []
+  /-- The engine's settle of a task's review round on the row the record holds (`roundSettle`): the task's state is
+  one the loader gives outside a hold (`LoadedState`), and the starts it hands off are left owed to the fact
+  (`handedOff`). -/
+  | roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round) (said : String) (answered : Bool) :
+      LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default) →
+      EngineWrite s (roundSettle s «at» task before said answered).1
+        (handedOff s (roundSettle s «at» task before said answered).1) []
   /-- A write of the engine that no constructor above models (the audit's rows G1-G31 and widenings W1-W5,
   `engine-writes-1f57.md`): it admits any state, and each step of the proof that reads it is a `sorry` naming that gap. -/
   | unlisted (s s' : State) : EngineWrite s s' [] []

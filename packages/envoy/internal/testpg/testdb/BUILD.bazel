@@ -106,7 +106,6 @@ go_library(
 go_test(
     name = "testdb_test",
     srcs = [
-        "drop_test.go",
         "slots_test.go",
         "testdb_test.go",
     ],

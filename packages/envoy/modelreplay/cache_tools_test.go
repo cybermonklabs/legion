@@ -108,11 +108,11 @@ func TestEachExecutableIsHashedOncePerProcess(t *testing.T) {
 // Making a runner reads neither executable; only a cached call's key needs their digests.
 func TestQuintWithoutTheCacheReadsNeitherExecutable(t *testing.T) {
 	// Not parallel: it replaces PATH, QUINT_HOME and the cache setting (t.Setenv below).
-	root, err := RepoRoot()
+	_, pins, err := RepoRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
+	pinned, evaluator, err := readQuintPins(pins)
 	if err != nil {
 		t.Fatal(err)
 	}

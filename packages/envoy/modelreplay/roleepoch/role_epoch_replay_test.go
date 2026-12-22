@@ -57,7 +57,7 @@ var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark",
 // Not parallel: modelreplay.Quint and repositoryRoot read the working directory, which
 // TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt moves while its fault subtests run.
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
-	root := repositoryRoot(t)
+	root, _ := repositoryRoot(t)
 	entry := readModelEntry(t, root)
 	_, url := testnats.Start(t)
 	quint := modelreplay.Quint(t)
@@ -174,12 +174,12 @@ func (r *replayer) step(before, after decodedState) error {
 		}
 		r.taken[map[string]string{"renew": "renewal", "adopt": "adoption"}[after.action]]++
 	case "handBack":
-		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{}); err != nil {
+		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{}, nil); err != nil {
 			return fmt.Errorf("hand back %s: %w", role, err)
 		}
 		r.taken["hand-back mark"]++
 	case "release":
-		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{ClientInstanceID: storeProcesses[held.Process]}); err != nil {
+		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{ClientInstanceID: storeProcesses[held.Process]}, nil); err != nil {
 			return fmt.Errorf("release %s: %w", role, err)
 		}
 		r.taken["release"]++
