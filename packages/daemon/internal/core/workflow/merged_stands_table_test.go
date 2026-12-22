@@ -390,14 +390,15 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
 		// Go only: the same for x whose line merges (the copy's Step.lean:479-482 and its mergeAttested,
 		// merged-gate item 3): x moves on, its gate opens on its own merge, and its merge takes the merge
-		// already made (the state's pull request is x's own, merged to main). No read of x's head is asked
+		// already made (the state's pull request is x's own, merged to main), after the retro beside the
+		// merge its entry opens (the line has no retro place: S7 enterMerge). No read of x's head is asked
 		// at its gate: its work is on main (row 7b of Main9982.lean, mergeAttested).
 		{name: "site1_go_only_review_hold_merged_merges",
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep, msMergeStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
 			want: []string{"task x: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
-				"effect notice", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
+				"effect notice", "effect retro_beside_merge", "effect take_merge", "effect end_step task=x result=passed returnedTo=0"}},
 		// Site 2a: t's failure records no failed input, and t's own pull request merged.
 		{name: "site2a_t_merged", start: msNoFailed(PullRequestMerged, ""), event: NewReport(200, msTReport()),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
