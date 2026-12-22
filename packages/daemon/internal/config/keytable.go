@@ -181,6 +181,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.AdmissionP0Bound = v }),
 		},
 		{
+			Name: "fact_scope", Default: "`tree`", RequiredBy: "no",
+			Description: "How the daemon serializes its writes within the project: `tree` lets a write the daemon scopes to its issue trees run beside the writes of other trees, under the project barrier held shared and each of its trees' keys; `serial` runs every write under the project barrier held exclusive, one write of the project at a time. Until the daemon scopes its writes to their trees, every write holds the barrier exclusive and `tree` behaves as `serial`; once it does, `serial` is the way back from `tree` with no rollback of the image.",
+			Read:        reads(readString, func(f *fileConfig, v *string) { f.FactScope = v }),
+		},
+		{
 			Name: "controller", Default: "`operator`", RequiredBy: "no",
 			Description: "Who runs the project's controller: `operator`, a person with `legion controller start`, or `daemon`, a pod the daemon launches and keeps running (a pane of its own window under `runtime: tmux`), which needs `dispatch_url`.",
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.Controller = v }),
@@ -192,7 +197,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
-			Description: "Whether the project's controller may make work of its own project P0 in Dispatch with its own credential, with no person's token: the daemon publishes the registered controller's session to Dispatch, which then takes a P0 write from a broker credential that proves that session; off, each publication clears the session. It takes effect only under `dispatch_token_broker: true`, and the loader warns where it is on without it.",
+			Description: "Whether the project's controller may make work in its own project P0 with its own broker credential. It requires `dispatch_token_broker: true`. Turning it off does not revoke the controller's status authority.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),
 		},
 		{
@@ -227,7 +232,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "operator_token_file", Default: "none: the boot refuses a daemon that names no operator token", RequiredBy: "yes",
-			Description: "The file holding the operator's bearer token, which `legion controller start`, `legion claims`, `legion project`, `legion intake` and `legion issue status` present and the daemon's operator routes authenticate against; make it one long random string readable by its owner alone.",
+			Description: "The file holding the operator's bearer token, which the daemon's operator routes authenticate against: `legion controller start`, every `legion claims` command, every `legion project` and `legion intake` command and `legion issue status` present it, and `legion state` presents it, since every read of the state needs a credential, and with it names who suspended each claim nothing will wake; make it one long random string readable by its owner alone.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.OperatorTokenFile = v }),
 		},
 		{
@@ -452,6 +457,14 @@ var topLevelKeys = func() []keyDescriptor {
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
 		},
 		{
+			Name: "blocker_merge_ends_wait", Default: "`false`", RequiredBy: "no",
+			Description: "Enable only after the project records the removal of its deploy-only start holds. " +
+				"By default, a `blocked_by` link waits for `done`. " +
+				"With this setting on, the wait can also end when a controller read confirms the required merges into the default branch. " +
+				"A daemon of an earlier release refuses the key at load (`unknown key blocker_merge_ends_wait`), so remove it from `legion.yaml` before you pin such a release.",
+			Read: reads(readBool, func(f *fileConfig, v *bool) { f.BlockerMergeEndsWait = v }),
+		},
+		{
 			Name: "controller_turn_bound_minutes", Default: "`90`", RequiredBy: "no",
 			Description: "Under `controller: daemon`, how many minutes a turn of the project's controller may stay open, whether or not steps still arrive in it, before the daemon ends that launch as its stall backstop ends one and counts the end against the session; the next launch resumes the session, and, once the session has finished a turn, a second such end with no finished turn between starts a fresh session. Decimals allowed; `0` turns the rule off.",
 			Read:        reads(readMinutesOrOff, func(f *fileConfig, v *time.Duration) { f.ControllerTurnBound = v }),
@@ -646,6 +659,10 @@ var nestedKeys = []memberGroup{
 			Description: "The secretsd key holding that PEM, as one key name with no whitespace in it."},
 		{Name: "token_command", Default: "the App's credential comes from one of the other three keys", RequiredBy: "when the App names none of `private_key`, `private_key_command` and `private_key_secret`: an App carries exactly one credential",
 			Description: "A command that prints an installation token the daemon uses in the App's place; its own answer names each installation, which is why `installations` may not be set beside it."},
+		{Name: "app_operations_url", Default: "none: boot reads the App's identity from a released token and rate readings skip this App", RequiredBy: "when `app_operations_token_file` is set",
+			Description: "Cipher's base URL for reading the App's identity and installations under `token_command`. The URL has no path, query, fragment or user and uses HTTPS unless its host is a loopback address."},
+		{Name: "app_operations_token_file", Default: "none", RequiredBy: "when `app_operations_url` is set",
+			Description: "Absolute path of the daemon's projected account token for Cipher. Cipher must list the account as `legion-daemond` and bind that caller to this App."},
 		{Name: "installations", Default: "the daemon finds each owner's installation itself", RequiredBy: "no",
 			Description: "The App's installation id for each owner, where the deployment pins them rather than letting the daemon look each one up."},
 	}},
@@ -679,21 +696,27 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "projects.<KEY>.experiments.<NAME>", Members: []member{
 		{Name: "mode", Default: "`off`", RequiredBy: "no",
-			Description: "The arm each of the project's new units is given: `off` no arm, `on` the one `on_variant` names, `random` one drawn among the variants by weight; the draw is made once and the unit keeps it."},
+			Description: "The arm each new unit receives: `off` no arm, `on` the one `on_variant` names, `random` one drawn by weight, or `hash` one picked by issue key and weight. `hash` requires `unit: issue` and uses the experiment name as its GrowthBook v2 seed. The unit keeps its recorded draw."},
 		{Name: "unit", Default: "`tree`", RequiredBy: "no",
 			Description: "What the experiment draws one at a time: a whole `tree`, or each `issue` on its own."},
+		{Name: "live_trial", Default: "`false`", RequiredBy: "no",
+			Description: "Set to `true` on an issue-level hash experiment to let its Oh My Pi launches journal the intended instruction text for recorded hash assignments. This journal does not confirm provider delivery."},
+		{Name: "starts_at", Default: "none: a block with `mode: hash` must name a timestamp", RequiredBy: "when `mode` is `hash`",
+			Description: "The earliest eligible Dispatch issue creation time, inclusive, in UTC RFC 3339 with whole seconds and a `Z` suffix. `starts_at` applies to `mode: hash` trials and `mode: on` issue rollouts. Earlier issues and issues without a known creation time are not enrolled."},
+		{Name: "ends_at", Default: "no upper cutoff", RequiredBy: "no",
+			Description: "The exclusive creation-time bound for a dated trial or rollout, in UTC RFC 3339 with whole seconds and a `Z` suffix. It must be later than `starts_at`. Recorded arms do not change."},
 		{Name: "roles", Default: "every issue role", RequiredBy: "no",
 			Description: "The Legion issue roles whose launches load the experiment's arms; a launch of another role loads none of this experiment's overlays or instructions while its unit keeps the arm it drew, so the roles that judge the work can stay out of what the experiment changes."},
 		{Name: "on_variant", Default: "none: a block whose mode is `on` is refused without it", RequiredBy: "when `mode` is `on`: that mode gives every unit one named variant",
 			Description: "The variant `mode: on` gives every unit, which must be one this experiment lists."},
 		{Name: "variants", Default: "none: a block that lists no variant is refused", RequiredBy: "yes",
-			Description: "The arms the experiment draws among, and at least two of them while the mode is not `off`, since a draw among one arm measures nothing."},
+			Description: "The arms the experiment draws among. A declaration with `mode: on` and `starts_at` may list just the shipped variant. Other declarations need at least two arms unless their mode is `off`."},
 	}},
 	{Path: "projects.<KEY>.experiments.<NAME>.variants[]", Members: []member{
 		{Name: "name", Default: "none: an arm that names no name is refused", RequiredBy: "yes",
 			Description: "The arm's name, 1 to 32 characters of a-z, 0-9 and `-`, which every draw into it records and which the experiment names once."},
 		{Name: "weight", Default: "`1`", RequiredBy: "no",
-			Description: "How much of a random draw this arm takes against the other arms' weights, as a whole number above zero."},
+			Description: "This arm's relative weight for `random` and `hash` draws, as a whole number above zero. For `hash`, all weights must total at most 9007199254740991, the largest exactly representable safe integer in JavaScript."},
 		{Name: "config_files", Default: "a unit drawn into this arm names no overlay of the arm's own", RequiredBy: "no",
 			Description: "The Oh My Pi settings overlays each role the experiment reaches (`roles`) of a unit drawn into this arm names in `PI_CONFIG_FILES`, as absolute paths; the arm that names no file is the control the others are measured against."},
 		{Name: "instructions", Default: "a role of a unit drawn into this arm gains nothing", RequiredBy: "no",
@@ -740,6 +763,8 @@ var nestedKeys = []memberGroup{
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
 			Description: "Where every pod's Oh My Pi keeps its conversation: `postgres`, whose URL the providers Secret holds, or `cloudsql-iam`, which each pod signs in to over IAM; `pvc` and an omitted key are refused, since a conversation kept as a file on the pod's own disk dies with the pod and the next launch's resume fails on it."},
+		{Name: "capture_session_evidence", Default: "`false`", RequiredBy: "no",
+			Description: "Off-production only. Keep the exact composed launch prompt and complete Oh My Pi turn-end records in the shared session PostgreSQL database. Requires `session_store: postgres` and the broker's `exchange_audience` to bind each write to the native session ID. Records may contain private prompt or transcript data. Leave this off in production."},
 		{Name: "session_dsn_secret", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The key of the providers Secret holding that database's `postgres://…` URL, which every pod mounts read-only; `cloudsql-iam` refuses the key rather than leaving it inert."},
 		{Name: "session_database", Default: "none: `cloudsql-iam` is refused without it", RequiredBy: "when `session_store` is `cloudsql-iam`",

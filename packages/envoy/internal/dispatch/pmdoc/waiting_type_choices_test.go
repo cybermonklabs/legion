@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
+//nolint:paralleltest // substitutes the reference manifest that compileManifest reads.
 func TestAWaitingTypeRequiresChoicesAsOfTheStoreVersion(t *testing.T) {
-	// Not parallel: substitutes the reference manifest that compileManifest reads.
 	original := embedded
 	store := original.schema
 	since := store.Version + 1

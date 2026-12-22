@@ -147,14 +147,15 @@ export interface BrokerToken {
 /**
  * A placeholder of Cipher's proxy, as a placeholder trade answers it (`proxyPlaceholder`): the
  * string a request carries where a token would be, which the broker's proxy swaps a token of its
- * own in for on each request its rule allows, and how the session reaches the proxy - its URL, the
- * certificate its hosts' certificates are signed by, and each name behind it with the hosts it may
- * reach. The proxy's password is the placeholder itself, and so is each name's value, so neither
- * is kept beside it. The answer's grant id and lifetime are checked (`#readPlaceholder`) and not
- * kept: a caller asks for a placeholder at the moment it sends the one request it is for.
+ * own in for on each request its rule allows, and how the session reaches the proxy: its URL,
+ * password, the certificate its hosts' certificates are signed by, and each name behind
+ * it with the hosts it may reach. Each name's value is the placeholder. The answer's grant id and
+ * lifetime are checked and not kept: a caller asks for a placeholder at the moment it sends the
+ * one request it is for.
  */
 export interface ProxyPlaceholder {
   readonly placeholder: string;
+  readonly proxyPassword: string;
   readonly proxyUrl: string;
   readonly caCertificate: string;
   readonly names: Readonly<Record<string, { readonly hosts: readonly string[] }>>;
@@ -1243,10 +1244,10 @@ export class BrokerTokenClient {
    * an issued type other than {@link TOKEN_TYPE_PROXY_PLACEHOLDER}, a `token_type` other than
    * {@link TOKEN_TYPE_NOT_APPLICABLE} (read from the answer's own body, as `#read` reads it), no
    * usable expiry, a refresh token, a placeholder without {@link PLACEHOLDER_PREFIX}, no grant id,
-   * or a proxy release that is not whole - a proxy URL that is no http URL, no authority, a
-   * password other than the placeholder, a name with no host or whose value is not the
-   * placeholder. A string that does not open with the prefix could be a token, and a client that
-   * sent it through a proxy would hand it out. A name's hosts are the hosts its airlock entry
+   * or an incomplete proxy release: a non-HTTP proxy URL, no authority, an invalid proxy
+   * password, a name with no host or whose value is not the placeholder. An access token without
+   * the placeholder prefix could be a real credential a client would hand to the proxy. A name's
+   * hosts are the hosts its airlock entry
    * allows for that name's value (`oauthwire.AirlockName`), so they are this placeholder's hosts
    * only where that value is the placeholder. No value the broker wrote is quoted in these
    * refusals, as in `#read`'s.
@@ -1279,23 +1280,34 @@ export class BrokerTokenClient {
     ) {
       throw refused("an access_token that is no placeholder");
     }
-    // Held before anything else is read, so no refusal below and no line after prints it.
-    holdSecret(placeholder, Date.now() + seconds * 1000);
-    if (typeof body["grant_id"] !== "string" || body["grant_id"] === "")
-      throw refused("no grant_id");
+    const lapsesAt = Date.now() + seconds * 1000;
+    holdSecret(placeholder, lapsesAt);
     const release = body["proxy"];
     if (typeof release !== "object" || release === null) throw refused("no proxy release");
     const {
       proxy_url: proxyUrl,
       ca_certificate: caCertificate,
-      proxy_password: password,
+      proxy_password: proxyPassword,
       names,
     } = release as Record<string, unknown>;
+    // Legacy replies put the placeholder in this same field. A distinct password needs room for
+    // 128 bits of entropy, and must leave room for the username in Basic proxy auth.
+    if (
+      typeof proxyPassword !== "string" ||
+      (proxyPassword !== placeholder &&
+        (proxyPassword.length < 22 ||
+          proxyPassword.length > 43 ||
+          /[^A-Za-z0-9-]/.test(proxyPassword)))
+    ) {
+      throw refused("no usable proxy_password");
+    }
+    if (proxyPassword !== placeholder) holdSecret(proxyPassword, lapsesAt);
+    if (typeof body["grant_id"] !== "string" || body["grant_id"] === "")
+      throw refused("no grant_id");
     if (typeof proxyUrl !== "string" || !isHttpUrl(proxyUrl))
       throw refused("a proxy_url that is no http URL");
     if (typeof caCertificate !== "string" || caCertificate.trim() === "")
       throw refused("no ca_certificate");
-    if (password !== placeholder) throw refused("a proxy_password other than the placeholder");
     if (typeof names !== "object" || names === null || Object.keys(names).length === 0) {
       throw refused("no name behind the proxy");
     }
@@ -1315,7 +1327,7 @@ export class BrokerTokenClient {
       }
       read[name] = { hosts: hosts as string[] };
     }
-    return { placeholder, proxyUrl, caCertificate, names: read };
+    return { placeholder, proxyPassword, proxyUrl, caCertificate, names: read };
   }
 }
 

@@ -532,6 +532,18 @@ func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
 	}
 }
 
+// A create does not order routing, and a sentinel write proves it only on its member.
+// Independent writers need the stream leader's bucket subscription on every member.
+func awaitClusteredSessionBucket(t *testing.T, cluster *testnats.Cluster, conn *natsgo.Conn, replicas int) {
+	t.Helper()
+	streams, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testnats.AwaitStreamCopies(t, streams, "KV_"+SessionBucket, replicas)
+	cluster.AwaitBucket(t, SessionBucket)
+}
+
 // On a bucket of three copies a stale conditional write is a conflict as on one copy. nats.go
 // reads a wrong last sequence as either 10071 or 10164 (jetstream's
 // JSErrCodeStreamWrongLastSequenceConstant, which it says a replicated stream can answer);
@@ -552,20 +564,7 @@ func TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict(t *testin
 			if _, err := js.CreateKeyValue(createCtx, SessionBucketConfig(replicas)); err != nil {
 				t.Fatal(err)
 			}
-			// The create's answer does not say the first write has a responder. The member that conn
-			// is on routes a write by the subscription the stream's leader holds on the bucket's
-			// subjects, and that subscription reaches the member over the cluster's routes on a
-			// clock of its own, apart from the create's answer (testnats.Cluster.AwaitBucket): a
-			// write sent as the create answers can be answered "no responders" by a stream that is
-			// already led, its copies settled. So the write waits for both: the stream holds its
-			// copies under a leader that takes writes (AwaitStreamCopies), and every member routes
-			// the bucket's subjects (AwaitBucket).
-			streams, err := conn.JetStream()
-			if err != nil {
-				t.Fatal(err)
-			}
-			testnats.AwaitStreamCopies(t, streams, "KV_"+SessionBucket, replicas)
-			cluster.AwaitBucket(t, SessionBucket)
+			awaitClusteredSessionBucket(t, cluster, conn, replicas)
 			store := NewKVStore(connRequester{conn})
 			first, err := store.Write(ctx, "ses-1", Record{Start: 1}, 0)
 			if err != nil {
@@ -622,6 +621,7 @@ func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *test
 	if _, err := CreateSessionBucket(ctx, admin, connRequester{admin}, 3, StoreState{Cutover: CutoverDone}); err != nil {
 		t.Fatal(err)
 	}
+	awaitClusteredSessionBucket(t, cluster, admin, 3)
 	writer := func() *KVStore {
 		conn := testnats.Connect(t, cluster.URL())
 		t.Cleanup(conn.Close)

@@ -4,8 +4,14 @@ package leanlink
 
 /*
 #include <lean/lean.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <string.h>
+
+// ll_self names the calling OS thread, so a call can tell whether it already runs on the Lean
+// thread (run, Batch).
+static uintptr_t ll_self(void) { return (uintptr_t)pthread_self(); }
 
 typedef lean_object* (*ll_init_fn)(uint8_t);
 typedef lean_object* (*ll_load_fn)(lean_object*);
@@ -80,6 +86,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -92,15 +99,32 @@ const Available = true
 var (
 	startOnce sync.Once
 	calls     chan func()
-	initMu    sync.Mutex
-	inited    = map[unsafe.Pointer]error{}
+	// leanThread is the Lean thread's ll_self, set once that thread starts. The goroutine locked to
+	// it is the only one that runs there, so a call that finds itself on it is inside a Batch.
+	leanThread atomic.Uintptr
+	// inited holds each initialized module's answer (an error, or nil), keyed by its InitFn. It is
+	// written only on the Lean thread, so two first calls of one module initialize it once.
+	inited sync.Map
 )
 
+func onLeanThread() bool {
+	t := leanThread.Load()
+	return t != 0 && uintptr(C.ll_self()) == t
+}
+
+// run runs f on the Lean thread and waits for it. Each call there costs a hand-off between two OS
+// threads, which under CPU contention waits for the scheduler twice; inside a Batch, f runs in
+// place instead.
 func run(name string, f func()) {
+	if onLeanThread() {
+		f()
+		return
+	}
 	startOnce.Do(func() {
 		calls = make(chan func())
 		go func() {
 			runtime.LockOSThread()
+			leanThread.Store(uintptr(C.ll_self()))
 			for c := range calls {
 				c()
 			}
@@ -118,19 +142,30 @@ func run(name string, f func()) {
 	timer.Stop()
 }
 
+// Batch runs f on the Lean thread, where every Lean call f makes (Load, Step, Close, RoundTrip)
+// runs in place: a comparison of many events pays for one hand-off to that thread, not one per
+// call. Deadline bounds f as a whole, and every other goroutine's Lean calls wait until it returns,
+// so a batch is one comparison, not a whole test. A Batch inside a Batch runs in place.
+func Batch(name string, f func()) {
+	run(name, f)
+}
+
 func (m Module) init() error {
-	initMu.Lock()
-	defer initMu.Unlock()
-	if err, ok := inited[m.InitFn]; ok {
+	if v, ok := inited.Load(m.InitFn); ok {
+		err, _ := v.(error)
 		return err
 	}
 	var err error
 	run(m.Name+" initializer", func() {
+		if v, ok := inited.Load(m.InitFn); ok {
+			err, _ = v.(error)
+			return
+		}
 		if C.ll_init(m.InitFn) == 0 {
 			err = fmt.Errorf("leanlink: the initializer of %s failed", m.Name)
 		}
+		inited.Store(m.InitFn, err)
 	})
-	inited[m.InitFn] = err
 	return err
 }
 

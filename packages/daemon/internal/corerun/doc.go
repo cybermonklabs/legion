@@ -64,7 +64,8 @@
 //     transaction loads the kept effects of the whole step beside the state it wrote. The Core opens
 //     its fact before the load (Core.OpenFact) and settles it after the last carrier
 //     (Core.SettleFact), in the same transaction. It joins a transaction already open on ctx
-//     (store.Transact); otherwise it takes the pool's fact turn first (Pool.FactTurn). An error
-//     anywhere rolls back everything of the apply.
+//     (store.TransactScoped); otherwise the runner opens the transaction, after the pool's fact gate
+//     held exclusive (Pool.FactGate), with the project barrier held exclusive. An error anywhere
+//     rolls back everything of the apply.
 //  5. The composed step only. A Runner holds the one Core whose composed step it calls.
 package corerun
