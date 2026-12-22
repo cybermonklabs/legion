@@ -652,8 +652,8 @@ tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs
 the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
-Actions they never skip. The two package scripts run them as CI does, each in a process of its
-own, under the one `--timeout 266000` and the row-deadline preload:
+Actions they never skip. The two package scripts run independent files in up to four Bun worker
+processes. Cases within each file still run in order, with the same 266000 ms test guard:
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:answers-omp
