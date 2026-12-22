@@ -135,6 +135,12 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 	if fix.task != "u" || fix.phase != string(phase.Implementing) || fixer.token != starts["u"].agent.token || fixer.session != starts["u"].agent.session {
 		t.Fatalf("u's repair was not delivered to its original claim and session: %+v, claim=%s session=%s", fix, fixer.token, fixer.session)
 	}
+	if !shared && !otherInput {
+		atStart := attesterReleaseSnapshot(t, r)
+		if atStart.wRun != string(record.RunOpen) || atStart.wStarts != before.wStarts || atStart.joinAttempt != before.joinAttempt || atStart.uRuns != 2 {
+			t.Fatalf("u did not start on its separate key while w's original run stayed open: %+v", atStart)
+		}
+	}
 	if shared && fixer.token != tester.token {
 		tester.mu.Lock()
 		inTurn := tester.inTurn
@@ -162,13 +168,21 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 		t.Fatalf("u's implementation started %d times, want the original and exactly one repair: %+v", postFix.uRuns, postFix)
 	}
 	if !shared {
-		if !otherInput && (postFix.wRun != string(record.RunOpen) || postFix.joinAttempt != before.joinAttempt) {
-			t.Fatalf("w did not retain its original run while u repaired on another key: %+v", postFix)
+		if !otherInput {
+			// Once u passes at a new head, the old read is stale even on a separate key.
+			var original string
+			err := r.st.Pool().QueryRow(context.Background(), `select run from step_starts
+				where issue = $1 and task = 'w' and kind = 'step' and place = 1 and starts = $2`, r.key, before.wStarts).Scan(&original)
+			if err != nil || original != string(record.RunEnded) || postFix.joinAttempt != before.joinAttempt+1 {
+				t.Fatalf("w's stale run after u passed at a new head = %q (%v), join attempt %d; want it ended at attempt %d", original, err, postFix.joinAttempt, before.joinAttempt+1)
+			}
 		}
 		return
 	}
 
-	rereader, reread := r.nextStep("w's tester on the corrected join")
+	resumed := r.takeStarts("w")["w"]
+	rereader := resumed.agent
+	reread, _ := taskStepOf(resumed.prompt)
 	if reread.task != "w" || reread.phase != string(phase.Testing) || rereader.token != tester.token || rereader.session != tester.session {
 		t.Fatalf("w did not restart its tester on k: %+v, claim=%s session=%s", reread, rereader.token, rereader.session)
 	}
