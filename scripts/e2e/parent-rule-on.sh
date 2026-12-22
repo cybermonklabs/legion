@@ -7,8 +7,8 @@
 # Dispatch takes as its one done. The driver
 # (packages/daemon/internal/daemon/parent_rule_on_live_test.go, which this script builds with
 # `-tags e2e`) makes the run twice, each on a rig of its own: with the project listed, where each
-# of its five checks must pass, and with another project listed in its place, the control, where
-# each must fail. Each check
+# of its five checks must give the rule's verdict, and with another project listed in its place,
+# where each must give its rule-absent verdict. Each check
 # prints `== <run>/<name>`, what it drove and read, and one line `ok <run>/<name>` or
 # `FAIL <run>/<name>`; scripts/e2e/docs/parent-rule-on.md says what each holds.
 #
@@ -28,8 +28,8 @@
 # daemon's log, Dispatch's and what each `dispatch` command printed. Nothing reaches github.com or
 # a deployed Dispatch.
 # The run around the driver is lib/live-daemon-proof.sh's, under a test deadline of 30 minutes: each
-# of the two runs walks its issue to done with a scratch Dispatch of its own, and the listed run's
-# last check waits up to three minutes for the daemon's write.
+# of the two runs walks its issue to done with a scratch Dispatch of its own. The last check in
+# both runs waits for the daemon to apply the child's close before judging the daemon's writes.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

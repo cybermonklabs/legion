@@ -4,9 +4,9 @@
 // that starts with the project in DISPATCH_PARENT_STATUS_RULE_PROJECTS repairs the closed parent
 // that holds an open child, refuses a parent's close while a child is open and reopens the closed
 // ancestors of a reopened child, and the whole daemon starts nothing for the repaired parent and
-// writes it done once its last child closed. The same run with another project listed in its place
-// is its control, and each of its checks must fail there. scripts/e2e/parent-rule-on.sh builds
-// this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// writes it done once its last child closed. With another project listed instead, each check
+// must give its rule-absent verdict. scripts/e2e/parent-rule-on.sh builds this driver with
+// `-tags e2e` and owns the nats-server; it runs against the PostgreSQL server the caller names.
 //
 // Dispatch is the real server this checkout builds, on a database of its own, with its events on
 // the run's broker, which the daemon consumes. The daemon is the whole daemon with dispatch_url at
@@ -22,6 +22,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,9 +52,9 @@ var parentRuleOnRepaired = regexp.MustCompile(`msg="dispatch: parent status repa
 // in both runs and the control shows it acting on no project the list does not hold.
 const parentRuleOnOtherProject = "WIDE"
 
-// TestParentRuleOnLive runs the proof's five checks twice, each time on a rig of its own: with
-// the rig's project in DISPATCH_PARENT_STATUS_RULE_PROJECTS when Dispatch starts again, where each
-// check must pass, and with another project there in its place, where each must fail.
+// TestParentRuleOnLive runs the five checks on two rigs. Each check must give the rule's verdict
+// when Dispatch restarts with the rig's project listed, and its rule-absent verdict when
+// Dispatch restarts with another project listed.
 func TestParentRuleOnLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live) and names each run's daemon log with t.Setenv.
 	fixtureenv.Live(t)
@@ -219,8 +220,8 @@ func (p *parentRuleOnRun) judge(name string, run func() error) {
 	}
 }
 
-// parentRuleOnAbsent is a check's reading of the rule's absence from the rig's project, the one
-// failure the control passes on.
+// parentRuleOnAbsent is a check's reading of the rule's absence from the rig's project, the
+// verdict the unlisted run requires.
 type parentRuleOnAbsent struct{ error }
 
 // parentRuleOnUnjudged is a check's failure that says nothing of the rule: a step the check needs
@@ -239,6 +240,7 @@ func (p *parentRuleOnRun) repairCounted() error {
 		return parentRuleOnUnjudged{errors.New("the output of Dispatch's second start holds no line `dispatch: parent status repair finished`, though the rule is on in both runs")}
 	}
 	p.note("Dispatch's start log: %s", found[0])
+	reopened, failed := found[1], found[2]
 	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		return err
@@ -248,11 +250,11 @@ func (p *parentRuleOnRun) repairCounted() error {
 		return err
 	}
 	childStays := child.Status == "backlog" && liveString(child.Parent) == p.parent
-	if found[1] == "0" && found[2] == "0" && parent.Status == record.DoneStatus && childStays {
+	if reopened == "0" && failed == "0" && parent.Status == record.DoneStatus && childStays {
 		return parentRuleOnAbsent{fmt.Errorf("Dispatch's repair reopened 0, and shows %s done with %s in backlog under it", p.parent, p.child)}
 	}
-	if found[1] != "1" || found[2] != "0" {
-		return fmt.Errorf("Dispatch's repair reopened %s and failed %s, want 1 and 0", found[1], found[2])
+	if reopened != "1" || failed != "0" {
+		return fmt.Errorf("Dispatch's repair reopened %s and failed %s, want 1 and 0", reopened, failed)
 	}
 	if parent.Status != "in_progress" {
 		return fmt.Errorf("Dispatch shows %s %s after the repair, want in_progress", p.parent, parent.Status)
@@ -301,14 +303,8 @@ func (p *parentRuleOnRun) repairedParentStartsNothing() error {
 		}
 		return fmt.Errorf("Dispatch holds no repair event of %s after sequence %d, and shows it %s", p.parent, p.before.seq, parent.Status)
 	}
-	var applied bool
-	testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		err := p.st.Pool().QueryRow(p.t.Context(),
-			"select exists(select from processed_events where source = 'dispatch' and event_id = $1)", repair.factID()).Scan(&applied)
-		return err == nil && applied
-	})
-	if !applied {
-		return fmt.Errorf("the daemon applied no repair event %s of %s within %s", repair.factID(), p.parent, stepRecordsWait)
+	if err := p.waitDispatchApplied(p.parent, repair); err != nil {
+		return err
 	}
 	time.Sleep(liveSettle)
 	after := p.issueRow(p.parent)
@@ -356,7 +352,7 @@ func (p *parentRuleOnRun) closeRefused() error {
 	case code == 0 && request.status == http.StatusOK && parent.Status == record.DoneStatus:
 		return parentRuleOnAbsent{fmt.Errorf("the person's close of %s was taken while %s was open: Dispatch answered %s and shows it done", p.openParent, p.openChild, request)}
 	default:
-		return parentRuleOnUnjudged{fmt.Errorf("the person's close of %s exited %d, Dispatch answered %s and shows it %s: %s", p.openParent, code, request, parent.Status, printed)}
+		return fmt.Errorf("the person's close of %s exited %d, Dispatch answered %s and shows it %s: %s", p.openParent, code, request, parent.Status, printed)
 	}
 }
 
@@ -393,22 +389,14 @@ func (p *parentRuleOnRun) reopenReopensAncestors() error {
 	}
 }
 
-// doneOnceAfterLastChild: while the child is open the daemon asks Dispatch for no status of the
-// repaired parent; the person's `dispatch issue-update --status done` of the child, with its
-// reason, is taken, and the daemon then asks for the parent's status once, which Dispatch answers
-// 200 and stores as the parent's one done; the daemon holds the parent at the generation its run
-// ended in. Absent: the parent was never repaired, so Dispatch shows it done, and liveSettle after
-// the child's close the daemon has asked for no status of it and Dispatch stored none. The
-// requests are read from Dispatch's request log, so a write Dispatch refused, which stores no
-// event, counts.
+// doneOnceAfterLastChild judges the daemon's status writes of the parent after it applies the
+// child's close. The listed run expects no request while the child is open, then one request
+// answered 200 and one stored done at the same generation. The unlisted run expects an already
+// done parent and no request or stored status. The request log also counts refused writes.
 func (p *parentRuleOnRun) doneOnceAfterLastChild() error {
-	parent, err := p.dispatchIssue(p.parent)
+	before, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		return err
-	}
-	repaired := parent.Status == "in_progress"
-	if !repaired && parent.Status != record.DoneStatus {
-		return fmt.Errorf("Dispatch shows %s %s before %s's close, want in_progress, or done where it was never repaired", p.parent, parent.Status, p.child)
 	}
 	writes, err := p.daemonStatusWrites()
 	if err != nil {
@@ -416,6 +404,10 @@ func (p *parentRuleOnRun) doneOnceAfterLastChild() error {
 	}
 	if requests := p.daemonStatusRequests(); len(requests) != 0 || len(writes) != 0 {
 		return fmt.Errorf("while %s was open, the daemon asked %v of %s and Dispatch stored %v, want nothing", p.child, requests, p.parent, writes)
+	}
+	child, err := p.dispatchIssue(p.child)
+	if err != nil {
+		return err
 	}
 	printed, code, request, err := p.personWrite("close-child", p.child, "--status", record.DoneStatus,
 		"--reason", "The downstream calculator is retained as it is.")
@@ -425,7 +417,21 @@ func (p *parentRuleOnRun) doneOnceAfterLastChild() error {
 	if code != 0 || request.status != http.StatusOK {
 		return parentRuleOnUnjudged{fmt.Errorf("the person's close of %s exited %d and Dispatch answered %s: %s", p.child, code, request, printed)}
 	}
-	if repaired {
+	events, err := p.events(p.child, child.LastSeq)
+	if err != nil {
+		return err
+	}
+	closed := slices.IndexFunc(events, func(event scratchEvent) bool {
+		return event.Type == "issue.closed" && event.status() == record.DoneStatus
+	})
+	if closed == -1 {
+		return parentRuleOnUnjudged{fmt.Errorf("Dispatch holds no done event of %s after sequence %d", p.child, child.LastSeq)}
+	}
+	closeEvent := events[closed]
+	if err := p.waitDispatchApplied(p.child, closeEvent); err != nil {
+		return err
+	}
+	if before.Status == "in_progress" {
 		testwait.Holds(doneByChecksReadWait, 200*time.Millisecond, func() bool { return len(p.daemonStatusRequests()) > 0 })
 	}
 	time.Sleep(liveSettle)
@@ -433,27 +439,25 @@ func (p *parentRuleOnRun) doneOnceAfterLastChild() error {
 	if writes, err = p.daemonStatusWrites(); err != nil {
 		return err
 	}
-	if !repaired {
-		if len(requests) != 0 || len(writes) != 0 {
-			return fmt.Errorf("after %s's close, the daemon asked %v of the never-repaired %s and Dispatch stored %v, want nothing", p.child, requests, p.parent, writes)
-		}
-		return parentRuleOnAbsent{fmt.Errorf("%s was never repaired: %s after %s's close, the daemon asked for no status of it and Dispatch stored none", p.parent, liveSettle, p.child)}
-	}
-	if len(requests) != 1 || requests[0].status != http.StatusOK || !slices.Equal(writes, []string{record.DoneStatus}) {
-		return fmt.Errorf("after %s's close, the daemon asked %v of %s and Dispatch stored %v, want one request answered 200 and one done", p.child, requests, p.parent, writes)
-	}
-	parent, err = p.dispatchIssue(p.parent)
+	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		return err
 	}
 	after := p.issueRow(p.parent)
-	if parent.Status != record.DoneStatus || after.Phase != phase.Done || after.Generation != p.before.record.Generation {
-		return fmt.Errorf("after the daemon's done: Dispatch shows %s %s, and the daemon holds generation %d in %s, want done at generation %d",
-			p.parent, parent.Status, after.Generation, after.Phase, p.before.record.Generation)
+	switch {
+	case before.Status == "in_progress" && parent.Status == record.DoneStatus &&
+		len(requests) == 1 && requests[0].status == http.StatusOK && slices.Equal(writes, []string{record.DoneStatus}) &&
+		after.Phase == phase.Done && after.Generation == p.before.record.Generation:
+		p.note("the daemon asked %v of %s after applying %s's close, and Dispatch stored %v; it holds generation %d done", requests, p.parent, p.child, writes, after.Generation)
+		p.keepEvents(p.parent)
+		return nil
+	case before.Status == record.DoneStatus && parent.Status == record.DoneStatus && len(requests) == 0 && len(writes) == 0:
+		return parentRuleOnAbsent{fmt.Errorf("%s stayed done: %s after applying %s's close, the daemon asked for no status of it and Dispatch stored none",
+			p.parent, liveSettle, p.child)}
+	default:
+		return fmt.Errorf("after the daemon applied %s's close, %s went from %s to %s, with daemon requests %v, stored statuses %v, and generation %d in %s (generation before restart %d)",
+			p.child, p.parent, before.Status, parent.Status, requests, writes, after.Generation, after.Phase, p.before.record.Generation)
 	}
-	p.note("the daemon asked %v of %s once %s closed, and Dispatch stored %v; it holds generation %d done", requests, p.parent, p.child, writes, after.Generation)
-	p.keepEvents(p.parent)
-	return nil
 }
 
 // personWrite runs `dispatch issue-update --issue <key> <args>` as the person, keeps what it
@@ -521,6 +525,25 @@ func (p *parentRuleOnRun) repairEvent() (scratchEvent, bool, error) {
 		}
 	}
 	return scratchEvent{}, false, nil
+}
+
+// waitDispatchApplied anchors negative observations to the daemon's application of a specific
+// Dispatch event, rather than to Dispatch's write of it.
+func (p *parentRuleOnRun) waitDispatchApplied(key string, event scratchEvent) error {
+	id := event.factID()
+	bound := testwait.Bounded(p.t, stepRecordsWait, testwait.Margin)
+	ctx, cancel := context.WithTimeout(p.t.Context(), bound)
+	defer cancel()
+	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
+		var applied bool
+		err := p.st.Pool().QueryRow(ctx,
+			"select exists(select from processed_events where source = 'dispatch' and event_id = $1)", id).Scan(&applied)
+		return err == nil && applied
+	}) {
+		return parentRuleOnUnjudged{fmt.Errorf("the daemon did not apply %s %s of %s within %s", event.Type, id, key, bound)}
+	}
+	p.note("the daemon applied %s %s of %s at sequence %d (processed_events)", event.Type, id, key, event.Seq)
+	return nil
 }
 
 // daemonStatusWrites is each status Dispatch stored on the parent from the daemon's session since
