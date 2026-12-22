@@ -10,7 +10,7 @@ import Cores.Workflow.C5
 `report` (`Step.lean:601-767` on #10082's core) refuses, repeats, owes a run's entry again, or takes the report. A
 refusal and a repeat write only the applied keys and add a refusal (`refuse`, `refuseSpent`). A report behind its
 role's entry owes that entry again where the entry's task runs free at its place (LEGION 2026-12-16 16:31Z): the owe
-is of a run of the record (`entry_spec`), so it keeps `OwesApart` (`RunsApart`) and `EntriesBelow`. A taken report
+is of a run of the record (`checked_spec`), so it keeps `OwesApart` (`RunsApart`) and `EntriesBelow`. A taken report
 writes its row, its key, the time, its evidence, its task's joined head and inputs, the merger's receipt and tells, and
 closes the owed tasks of its run (`C5Reach.Pre`), each of whose task has its run open (`EventOK`'s report clause);
 then it moves its task where its task runs at a step and the report is of its current run (`Moves`, `Current`), and
@@ -149,14 +149,14 @@ structure Parts : Prop where
 /-- A report behind its role's entry keeps the invariant: a refusal, after an owe of a run of the record again. -/
 theorem invAt_behind {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hb : StaleEntryBehind s r) {w : String}
-    (hp : IdsPositive (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
-          if owes s.owed r.claim (Case.entry s r) then
+    (hp : IdsPositive (refuse (if runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place then
+          if owes s.owed r.claim (Case.checked s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
         else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w).2) :
-    InvAt P (refuse (if runsFreeAt s.tasks (Case.entry s r).task (Case.entry s r).place then
-          if owes s.owed r.claim (Case.entry s r) then
+    InvAt P (refuse (if runsFreeAt s.tasks (Case.checked s r).task (Case.checked s r).place then
+          if owes s.owed r.claim (Case.checked s r) then
             (emit { s, effects := [], «at» := t } { (default : Effect) with
               kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
           else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
@@ -166,11 +166,11 @@ theorem invAt_behind {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
   split
   · split
     · exact keeps_emit h0 _
-    · obtain ⟨hrun, -⟩ := entry_spec s r hb.1.2.2.1
+    · obtain ⟨hrun, -⟩ := checked_spec s r hb.1.2.2.1
       refine ProgressEntry.owe_keeps h0 _ _ ?_ ?_
       · exact int64_le_max_left (le_highestEntry hrun _ rfl)
       · intro x hx h1 h2 h3 h4
-        exact runsApart_of h x hx (Case.entry s r) hrun h1 h2 h3 h4
+        exact runsApart_of h x hx (Case.checked s r) hrun h1 h2 h3 h4
   · exact h0
 
 /-! ## A taken report -/

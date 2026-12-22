@@ -119,32 +119,42 @@ func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 
 // issueFinal is Step at the issue-final decision (merge_final), which the engine asks where no merge
 // candidate remains (s5-plan.md:74,103): no take is left to move the issue, since each selected task
-// that merged took its merge early, and the last unfinished one was cancelled. Where the issue has
-// no own state, every task of its plan is finished (stepsPassed: a task at its merge, or any other
-// unfinished one, holds it), and a task took its merge at its merge place on this generation
-// (tookMergeAtMergePlace), the issue enters verifying: enter_verifying names the last such task in
-// plan order, the task the verifying stands over, with no take, merger, check or taken merge of its
-// own. Where CloseHeld holds that move, merge_waiting says so, and nothing more. Anything else
-// decides nothing. No state changes: the runner writes the issue's own state, which the next load
-// reads. It reads each task by its state, never by its id, so task "" of a run with no plan rows
-// counts as any other task.
+// that merged took its merge early, and the last unfinished one was cancelled. It decides as
+// issueFinalDecision does. No state changes: the runner writes the issue's own state, which the next
+// load reads.
 func issueFinal(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	st.issueFinalDecision()
+	return st.s, st.effects
+}
+
+// issueFinalDecision moves the issue into verifying with no take where its last task is done: the
+// issue has no own state, no task verifies yet, every task of its plan is done (isDone: a task at
+// its merge, any other unfinished one, and a task that passed its steps but still waits for its
+// attestation or ancestry check hold it, R24), and a task took its merge at its merge place on this
+// generation (tookMergeAtMergePlace): enter_verifying names the last such task in plan order, the
+// task the verifying stands over, with no take, merger, check or taken merge of its own. Where
+// CloseHeld holds that move, merge_waiting says so, and nothing more. Anything else decides nothing.
+// The issue-final decision (issueFinal) asks it, and so does the settle that makes a task done
+// (finishAttested), so the issue moves when its last task becomes done with no other merge. It reads
+// each task by its state, never by its id, so task "" of a run with no plan rows counts as any other
+// task.
+func (st *stepping) issueFinalDecision() {
 	over, took := "", false
-	for _, t := range s.Tasks {
+	for _, t := range st.s.Tasks {
 		if tookMergeAtMergePlace(t) {
 			over, took = t.ID, true
 		}
 	}
-	finished := !slices.ContainsFunc(s.Tasks, func(t Task) bool { return !stepsPassed(t) })
+	finished := !slices.ContainsFunc(st.s.Tasks, func(t Task) bool { return !isDone(t) })
+	verifies := slices.ContainsFunc(st.s.Tasks, func(t Task) bool { return t.State == TaskVerifying })
 	switch {
-	case s.OwnState != "" || !took || !finished:
-	case s.CloseHeld:
+	case st.s.OwnState != "" || verifies || !took || !finished:
+	case st.s.CloseHeld:
 		st.emit(Effect{Kind: EffectMergeWaiting})
 	default:
 		st.emit(Effect{Kind: EffectEnterVerifying, Step: StepRecord{Task: over}})
 	}
-	return st.s, st.effects
 }
 
 // tookMergeAtMergePlace says whether t took its merge at its merge place: t stands done at a merge

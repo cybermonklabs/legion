@@ -237,6 +237,7 @@ import Cores.Workflow.Faults.AcceptanceReport
 import Cores.Workflow.Witnesses.SiblingTesters
 import Cores.Workflow.AttestHeadScope
 import Cores.Workflow.Faults.SiblingHeadsWait
+import Cores.Workflow.Faults.PlaceZeroOwnRun
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
