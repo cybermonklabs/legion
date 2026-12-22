@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -164,18 +166,26 @@ func TestATaskBranchReadOfAHeadThatDoesNotHoldTheHeadHeardReadsAgain(t *testing.
 // the read's compare of main with h, a commit ahead, and holds that answer back until the test has
 // acted:
 //   - "main moves to the read's head after its compare": main moves to h before the read's next call
-//     reaches GitHub, so e's branch holds nothing main lacks from then on. The read must not leave
-//     the merge waiting for a pull request nobody opens: the row is run until it finishes, as a lane
-//     runs a failed row again on its backoff, and the merge finishes: the issue stands in verifying,
-//     e done at its merge, e's branch read clear at h, GitHub holds no pull request and no read of
-//     e's branch is left.
+//     reaches GitHub, so e's branch holds nothing main lacks from then on, and the row runs twice,
+//     as a lane runs a failed row again on its backoff.
+//     The first try fails on GitHub's refusal of the open ("No commits between main and <e's
+//     branch>") and records and tells nothing: the outbox holds the rows it held before the try, each
+//     as it was, the read's row among them with that refusal as its last error; no fact of the read
+//     is applied; the record holds no pull request of the issue; e's branch is read clear nowhere;
+//     the issue stands in merging, e running at its merge; and GitHub holds no pull request.
+//     The second try finishes the merge: the issue stands in verifying, e done at its merge, e's
+//     branch read clear at h, GitHub holds no pull request, and no read of e's branch is left. It
+//     tells one notice, the merge's close-waits; nothing it tells repeats what the first try told,
+//     and nothing either try tells (a notice, or a message to a role, an agent or the controller)
+//     stands twice in the outbox.
 //   - "control: main stays where it was": main stays where it was. The read opens e's pull request
-//     and the merge waits for it: the issue stands in merging, e running at its merge, GitHub holds
-//     the one pull request Legion opened for e, and no read of e's branch is left.
+//     at its first try and the merge waits for it: the issue stands in merging, e running at its
+//     merge, GitHub holds the one pull request Legion opened for e, and no read of e's branch is left.
 //
-// The fault the first case catches is a read that answers ahead from one compare and opens nothing
-// because a later compare found nothing ahead: the row is spent as ahead, no pull request exists,
-// and the merge waits in merging with no event to come.
+// The faults the first case catches: a read that answers ahead from one compare and opens nothing
+// because a later compare found nothing ahead, or that spends the row as ahead on GitHub's refusal
+// of the open, so no pull request exists and the merge waits in merging with no event to come; and a
+// read whose failed try tells what its next try tells again.
 func TestATaskBranchReadWhoseHeadMainCoversAfterItsCompareFinishesTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -217,6 +227,8 @@ func TestATaskBranchReadWhoseHeadMainCoversAfterItsCompareFinishesTheMerge(t *te
 				return true
 			})
 			read := readRowAfterReport(t, rig, merger)
+			// The outbox before the first try begins: what that try queues is every row it adds.
+			before := issueOutbox(t, rig)
 			answered := make(chan error, 1)
 			go func() { answered <- rig.execute(read) }()
 			select {
@@ -229,40 +241,185 @@ func TestATaskBranchReadWhoseHeadMainCoversAfterItsCompareFinishesTheMerge(t *te
 			}
 			close(release)
 			err := <-answered
-			for try := 1; err != nil && try < 3; try++ {
-				t.Logf("try %d of the read of e's branch answered %v; the row runs again, as a lane runs a failed row on its backoff", try, err)
-				err = rig.execute(read)
-			}
-			if err != nil {
-				t.Fatalf("the read of e's branch answered %v at its third try; want it finished", err)
-			}
-			reads := taskBranchReadRows(t, rig)
-			pulls := rig.github.PullRequests()
 			if !tc.advance {
+				if err != nil {
+					t.Fatalf("the read of e's branch answered %v; want it finished", err)
+				}
 				stillMerging(t, rig, "the read of e's branch, which holds a commit main lacks")
+				pulls := rig.github.PullRequests()
 				if len(pulls) != 1 {
 					t.Fatalf("the pull requests GitHub holds after the read = %+v; want the one the read opens for task e", pulls)
 				}
 				if wrong := legionPullRequest(pulls[0], "e", branch, "main"); wrong != "" {
 					t.Fatalf("the pull request the read opened for task e = %+v: %s", pulls[0], wrong)
 				}
-				if len(reads) != 0 {
+				if reads := taskBranchReadRows(t, rig); len(reads) != 0 {
 					t.Fatalf("after the read ahead of main the outbox holds the reads %v of e's branch; want none", reads)
 				}
 				return
 			}
-			mergeFinished(t, rig, "the read of e's branch, whose head main came to hold after the read's compare")
-			if len(pulls) != 0 {
+
+			refusal := "No commits between main and " + branch
+			if err == nil || !strings.Contains(err.Error(), refusal) {
+				t.Errorf("the first try of the read of e's branch answered %v; want it failed on GitHub's refusal of the open, %q", err, refusal)
+			}
+			afterFirst := issueOutbox(t, rig)
+			firstTold := toldSince(before, afterFirst)
+			if added := addedSince(before, afterFirst); len(added) != 0 {
+				t.Errorf("the first try queued the rows %+v; want none: a try that fails tells nothing", added)
+			}
+			for id, row := range before {
+				got, ok := afterFirst[id]
+				switch {
+				case !ok:
+					t.Errorf("after the first try the outbox no longer holds row %d %+v; want every row it held before the try", id, row)
+				case got.kind != row.kind || got.payload != row.payload:
+					t.Errorf("after the first try row %d is %+v; want it as it was, %+v", id, got, row)
+				}
+			}
+			if row := afterFirst[read]; !strings.Contains(row.lastError, refusal) {
+				t.Errorf("after the first try the read's row %d has the last error %q; want GitHub's refusal of the open, %q", read, row.lastError, refusal)
+			}
+			if applied := branchReadFactsApplied(t, rig); len(applied) != 0 {
+				t.Errorf("the first try applied the facts %v; want none", applied)
+			}
+			if n := pullRequestRowsOfIssue(t, rig); n != 0 {
+				t.Errorf("after the first try the record holds %d pull requests of %s; want none", n, taskBranchIssue.Key)
+			}
+			if pulls := rig.github.PullRequests(); len(pulls) != 0 {
+				t.Errorf("after the first try GitHub holds the pull requests %+v; want none", pulls)
+			}
+			issue, e := readIssue(t, rig.pool, taskBranchIssue.Key), rig.task(t, "e")
+			if issue == nil || issue.Phase != phase.Merging || e.State != record.TaskRunning || e.Place != atItsMerge || e.BranchReadHead != "" {
+				t.Errorf("after the first try %s stands in %s and e is %s at %+v, read clear at %q; want merging, e running at its merge, read clear nowhere",
+					taskBranchIssue.Key, phaseOf(issue), e.State, e.Place, e.BranchReadHead)
+			}
+
+			if err := rig.execute(read); err != nil {
+				t.Fatalf("the second try of the read of e's branch answered %v; want it finished", err)
+			}
+			mergeFinished(t, rig, "the second try of the read of e's branch, whose head main came to hold after the first try's compare")
+			if pulls := rig.github.PullRequests(); len(pulls) != 0 {
 				t.Fatalf("the read opened the pull requests %+v; want none: main holds every commit of e's branch", pulls)
 			}
 			if e := rig.task(t, "e"); e.BranchReadHead != head {
-				t.Fatalf("after the read e's branch is read clear at %q; want %s, the head the read compared", e.BranchReadHead, head)
+				t.Fatalf("after the second try e's branch is read clear at %q; want %s, the head the read compared", e.BranchReadHead, head)
 			}
-			if len(reads) != 0 {
-				t.Fatalf("after the read the outbox still holds the reads %v of e's branch; want none", reads)
+			if reads := taskBranchReadRows(t, rig); len(reads) != 0 {
+				t.Fatalf("after the second try the outbox still holds the reads %v of e's branch; want none", reads)
+			}
+			afterSecond := issueOutbox(t, rig)
+			added := addedSince(afterFirst, afterSecond)
+			for _, id := range added {
+				t.Logf("the second try queued row %d: %s %s", id, afterSecond[id].kind, afterSecond[id].payload)
+			}
+			var notices []string
+			for _, id := range added {
+				if row := afterSecond[id]; row.kind == string(record.OutboxKindNotice) {
+					notices = append(notices, row.noticeKind)
+				}
+			}
+			if !slices.Equal(notices, []string{"close-waits"}) {
+				t.Errorf("the second try queued the notices %q; want the merge's close-waits alone", notices)
+			}
+			for id, row := range toldSince(afterFirst, afterSecond) {
+				for firstID, first := range firstTold {
+					if row.kind == first.kind && row.payload == first.payload {
+						t.Errorf("the second try told again, in row %d, what the first try told in row %d: %s %s", id, firstID, row.kind, row.payload)
+					}
+				}
+			}
+			for id, row := range toldSince(before, afterSecond) {
+				for otherID, other := range afterSecond {
+					if otherID != id && toldKinds[other.kind] && other.kind == row.kind && other.payload == row.payload {
+						t.Errorf("the outbox tells twice what a try of the read told, in rows %d and %d: %s %s", id, otherID, row.kind, row.payload)
+					}
+				}
 			}
 		})
 	}
+}
+
+// issueOutboxRow is a row the outbox holds for taskBranchIssue: its kind, its payload as PostgreSQL
+// writes the JSON back, the kind its payload names (a notice's), and its last error.
+type issueOutboxRow struct {
+	kind, payload, noticeKind, lastError string
+}
+
+// toldKinds are the kinds of outbox row that tell a person, a role or an agent something.
+var toldKinds = map[string]bool{string(record.OutboxKindNotice): true, string(record.OutboxKindRoleMessage): true,
+	string(record.OutboxKindAgentMessage): true, string(record.OutboxKindControllerNotice): true}
+
+// issueOutbox is every row the outbox holds for taskBranchIssue, by id.
+func issueOutbox(t *testing.T, rig *taskBranchRig) map[int64]issueOutboxRow {
+	t.Helper()
+	rows, err := rig.pool.Query(context.Background(), `select id, kind, payload::text, coalesce(payload->>'kind', ''), coalesce(last_error, '')
+		from outbox where issue = $1`, taskBranchIssue.Key)
+	if err != nil {
+		t.Fatalf("read the outbox of %s: %v", taskBranchIssue.Key, err)
+	}
+	defer rows.Close()
+	held := map[int64]issueOutboxRow{}
+	for rows.Next() {
+		var id int64
+		var row issueOutboxRow
+		if err := rows.Scan(&id, &row.kind, &row.payload, &row.noticeKind, &row.lastError); err != nil {
+			t.Fatalf("read a row of the outbox of %s: %v", taskBranchIssue.Key, err)
+		}
+		held[id] = row
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the outbox of %s: %v", taskBranchIssue.Key, err)
+	}
+	return held
+}
+
+// addedSince is the id of each row of after that before did not hold, in order.
+func addedSince(before, after map[int64]issueOutboxRow) []int64 {
+	var added []int64
+	for _, id := range slices.Sorted(maps.Keys(after)) {
+		if _, ok := before[id]; !ok {
+			added = append(added, id)
+		}
+	}
+	return added
+}
+
+// toldSince is each row of after that before did not hold and that tells (toldKinds), by id.
+func toldSince(before, after map[int64]issueOutboxRow) map[int64]issueOutboxRow {
+	told := map[int64]issueOutboxRow{}
+	for _, id := range addedSince(before, after) {
+		if row := after[id]; toldKinds[row.kind] {
+			told[id] = row
+		}
+	}
+	return told
+}
+
+// branchReadFactsApplied is the event id of each fact a read of a task's branch applied, the read's
+// answer (task-branch-read:) and the opened of the pull request it recorded (task-branch-read-opened:).
+func branchReadFactsApplied(t *testing.T, rig *taskBranchRig) []string {
+	t.Helper()
+	rows, err := rig.pool.Query(context.Background(), `select event_id from processed_events
+		where source = 'outbox' and starts_with(event_id, 'task-branch-read') order by event_id`)
+	var ids []string
+	if err == nil {
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		t.Fatalf("read the facts the reads of a task's branch applied: %v", err)
+	}
+	return ids
+}
+
+// pullRequestRowsOfIssue is how many pull requests the record holds for taskBranchIssue.
+func pullRequestRowsOfIssue(t *testing.T, rig *taskBranchRig) int {
+	t.Helper()
+	var n int
+	if err := rig.pool.QueryRow(context.Background(), `select count(*) from pull_requests where issue = $1`, taskBranchIssue.Key).Scan(&n); err != nil {
+		t.Fatalf("count the pull requests of %s: %v", taskBranchIssue.Key, err)
+	}
+	return n
 }
 
 // e, the task that merges, stands at its merge with no pull request of its own
