@@ -146,7 +146,6 @@ type startupLeases struct {
 	anchorSpellingFill      duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
-	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases

@@ -228,13 +228,17 @@ test("the docs glue's form is the one whose names the module's docs package decl
   );
 });
 
-/** VersionBlocks as each docs package Dispatch served a case declares it: of the stored text
- *  alone, and of the artifact and the stored text, whose blocks without a written id take the id
- *  the artifact and their content derive. */
+/** VersionBlocks as each docs package before the versions accessor declares it. */
 const VERSION_BLOCKS_DECLARED =
   "func VersionBlocks(stored string) (string, []model.ArtifactBlock, error)";
+
+/** VersionBlocks as a docs package that reads a version through the versions accessor declares
+ *  it: of that version alone, and of the artifact and that version, whose blocks without a written
+ *  id take the id the artifact and their content derive. */
+const VERSION_BLOCKS_STORED =
+  "func VersionBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error)";
 const ARTIFACT_VERSION_BLOCKS_DECLARED =
-  "func VersionBlocks(artifactID, stored string) (string, []model.ArtifactBlock, error)";
+  "func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error)";
 
 /** A module of Dispatch's name whose docs package holds `declaration`, where given, in one Go
  *  file, and a test file that declares VersionBlocks as the declaring form calls it. */
@@ -251,22 +255,26 @@ function versionBlocksModule(declaration?: string): string {
 }
 
 // Catches: a version-blocks glue's form chosen by anything but how the module's docs package
-// declares VersionBlocks: a module that declares none given the form that calls it, which does
+// declares VersionBlocks: a module that declares none given a form that calls it, which does
 // not build there; one that declares it given the form that reads no blocks, so a version read
-// with ?blocks=true is answered without them; one that declares it of the artifact and the text
-// given the form that calls it of the text alone, or the reverse, which does not build there; a
+// with ?blocks=true is answered without them; one that declares it over a stored version, of the
+// artifact or not, given the form that calls it the other way, or one that declares it over a
+// version's markdown given a form that passes it a stored version, which does not build there; a
 // test file's or a comment's declaration taken for the package's; or a module that declares it in
 // another way given a form anyway rather than refused naming what it declares. The control is
-// this repository's envoy module, which declares it of the artifact and the text.
+// this repository's envoy module, which declares it of the artifact and a stored version.
 test("the version-blocks glue's form is the one the docs package's VersionBlocks chooses, and another declaration is a rig error", () => {
   const commit = "e".repeat(40);
-  const { declared, artifact, undeclared } = VERSION_BLOCKS_GLUE.forms;
+  const { declared, stored, artifact, undeclared } = VERSION_BLOCKS_GLUE.forms;
   expect(versionBlocksGlue(ENVOY_MODULE, commit)).toBe(artifact.source);
   expect(
     versionBlocksGlue(versionBlocksModule(`${ARTIFACT_VERSION_BLOCKS_DECLARED} {}`), commit)
   ).toBe(artifact.source);
   expect(versionBlocksGlue(versionBlocksModule(`${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
     declared.source
+  );
+  expect(versionBlocksGlue(versionBlocksModule(`${VERSION_BLOCKS_STORED} {}`), commit)).toBe(
+    stored.source
   );
   expect(versionBlocksGlue(versionBlocksModule(), commit)).toBe(undeclared.source);
   expect(versionBlocksGlue(versionBlocksModule(`// ${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
@@ -537,13 +545,15 @@ test("the upload-precondition glue's selected forms build, and the declaring for
   expect(mismatched.stderr).toContain("input.precondition undefined");
 });
 
-/** A module of Dispatch's name, planted here and no served commit's, whose docs package declares
- *  a VersionBlocks of Dispatch's signature that answers from what it is given, of the stored text
- *  alone (`stored`) or of the artifact and the stored text (`artifact`), or none (`none`), and
- *  holds the version-blocks glue's form `form`, else the one its declaration chooses
- *  (versionBlocksGlue), at the path a build places it, beside a probe that calls that form once. */
+/** A module of Dispatch's name, planted here and no served commit's, whose docs package declares,
+ *  where `declares` names a signature, a VersionBlocks of that signature that answers from what
+ *  it is given (over a version's markdown, `markdown`, over a version the versions accessor reads,
+ *  `stored`, or of the artifact and such a version, `artifact`, beside a versions package with
+ *  that type), or none (`none`), and holds the version-blocks glue's form `form`, else the one its
+ *  declaration chooses (versionBlocksGlue), at the path a build places it, beside a probe that
+ *  calls that form once. */
 function versionBlocksProbeModule(
-  declares: "stored" | "artifact" | "none",
+  declares: "markdown" | "stored" | "artifact" | "none",
   form?: VersionBlocksGlue
 ): string {
   const module = fresh();
@@ -559,23 +569,37 @@ function versionBlocksProbeModule(
     '\tID string `json:"id"`',
     "}",
   ]);
-  const declarations = {
-    stored: [
+  write("internal/dispatch/versions/versions.go", [
+    "package versions",
+    "",
+    "type Stored struct{ Text string }",
+  ]);
+  const bodies = {
+    markdown: [
+      `import "${DISPATCH}/model"`,
+      "",
       `${VERSION_BLOCKS_DECLARED} {`,
       '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
       "}",
     ],
-    artifact: [
-      `${ARTIFACT_VERSION_BLOCKS_DECLARED} {`,
-      '\treturn "rendered " + artifactID + " " + stored, []model.ArtifactBlock{{ID: artifactID}}, nil',
+    stored: [
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/versions"\n)`,
+      "",
+      `${VERSION_BLOCKS_STORED} {`,
+      '\treturn "rendered " + stored.Text, []model.ArtifactBlock{{ID: stored.Text}}, nil',
       "}",
     ],
-  } as const;
+    artifact: [
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/versions"\n)`,
+      "",
+      `${ARTIFACT_VERSION_BLOCKS_DECLARED} {`,
+      '\treturn "rendered " + artifactID + " " + stored.Text, []model.ArtifactBlock{{ID: artifactID}}, nil',
+      "}",
+    ],
+  };
   write("internal/dispatch/docs/mutation.go", [
     "package docs",
-    ...(declares === "none"
-      ? []
-      : ["", `import "${DISPATCH}/model"`, "", ...declarations[declares]]),
+    ...(declares === "none" ? [] : ["", ...bodies[declares]]),
   ]);
   writeFileSync(
     path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
@@ -594,10 +618,10 @@ function versionBlocksProbeModule(
   return module;
 }
 
-// Each selected form builds; the form of the artifact and the text gives VersionBlocks the
-// artifact it is given; each declaring form builds only beside its own declaration; and the
-// undeclared form reads no blocks.
-test("the version-blocks glue's selected forms build, and each declaring form requires its VersionBlocks", () => {
+// Each selected form builds; the form of the artifact gives VersionBlocks the artifact it is
+// given; each declaring form cannot build without VersionBlocks or against another declaration;
+// and the undeclared form reads no blocks.
+test("the version-blocks glue's selected forms build, and the declaring forms require VersionBlocks as they call it", () => {
   const withArtifact = runProbe(versionBlocksProbeModule("artifact"));
   expect(withArtifact.exitCode, withArtifact.stderr).toBe(0);
   expect(JSON.parse(withArtifact.stdout)).toEqual([
@@ -606,23 +630,29 @@ test("the version-blocks glue's selected forms build, and each declaring form re
     true,
     null,
   ]);
-
-  const called = runProbe(versionBlocksProbeModule("stored"));
-  expect(called.exitCode, called.stderr).toBe(0);
-  expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
+  for (const declares of ["markdown", "stored"] as const) {
+    const called = runProbe(versionBlocksProbeModule(declares));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
+  }
 
   const none = runProbe(versionBlocksProbeModule("none"));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
 
-  const { declared, artifact } = VERSION_BLOCKS_GLUE.forms;
-  const mismatched = runProbe(versionBlocksProbeModule("none", declared.source));
-  expect(mismatched.exitCode).not.toBe(0);
-  expect(mismatched.stderr).toContain("undefined: VersionBlocks");
+  const { declared, stored, artifact } = VERSION_BLOCKS_GLUE.forms;
+  for (const form of [declared.source, stored.source, artifact.source]) {
+    const mismatched = runProbe(versionBlocksProbeModule("none", form));
+    expect(mismatched.exitCode).not.toBe(0);
+    expect(mismatched.stderr).toContain("undefined: VersionBlocks");
+  }
+  const crossed = runProbe(versionBlocksProbeModule("markdown", stored.source));
+  expect(crossed.exitCode).not.toBe(0);
+  expect(crossed.stderr).toContain("cannot use versions.Stored");
 
-  const textAlone = runProbe(versionBlocksProbeModule("stored", artifact.source));
-  expect(textAlone.exitCode).not.toBe(0);
-  expect(textAlone.stderr).toContain("too many arguments in call to VersionBlocks");
+  const storedAlone = runProbe(versionBlocksProbeModule("stored", artifact.source));
+  expect(storedAlone.exitCode).not.toBe(0);
+  expect(storedAlone.stderr).toContain("too many arguments in call to VersionBlocks");
 });
 
 /** The pmdoc and model packages a planted module holds for the declared glues' probes: the types

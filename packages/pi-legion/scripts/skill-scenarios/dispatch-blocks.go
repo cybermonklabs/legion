@@ -8,7 +8,7 @@
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
 // dispatch-blocks-docs-anchor.go, the form of the version-blocks glue the checkout's declaration
 // of VersionBlocks chooses, dispatch-blocks-docs-with-artifact-version-blocks.go,
-// dispatch-blocks-docs-with-version-blocks.go or
+// dispatch-blocks-docs-with-stored-version-blocks.go, dispatch-blocks-docs-with-version-blocks.go or
 // dispatch-blocks-docs-without-version-blocks.go, the form of the ask-state glue the checkout's
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
 // dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the

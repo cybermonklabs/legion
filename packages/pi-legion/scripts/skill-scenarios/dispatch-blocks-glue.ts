@@ -309,10 +309,11 @@ export function uploadPreconditionGlue(declares: ParserDeclarations): UploadPrec
  *  /api/v1/artifacts/{id}/versions/{number}?blocks=true reads it (SkillScenariosVersionBlocks,
  *  which dispatch-blocks.go's `version-blocks` calls), by how a commit's docs package declares
  *  VersionBlocks, the function that route calls for blocks=true: for a package that declares it
- *  of the artifact and the stored text (`artifact`), whose blocks without a written id take the id
- *  the artifact and their content derive, or of the stored text alone (`declared`), its source
- *  holds that call alone; for one that declares none, whose route reads no `blocks` and answers
- *  the version as it answers it without one, its source reads nothing and says so. */
+ *  of the artifact and a version as the versions accessor reads it (`artifact`), whose blocks
+ *  without a written id take the id the artifact and their content derive, of that version alone
+ *  (`stored`) or over a version's markdown (`declared`), its source holds that call alone; for one
+ *  that declares none, whose route reads no `blocks` and answers the version as it answers it
+ *  without one, its source reads nothing and says so. */
 export const VERSION_BLOCKS_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
@@ -322,7 +323,7 @@ export const VERSION_BLOCKS_GLUE = {
       source: "dispatch-blocks-docs-with-artifact-version-blocks.go",
       declares: {
         VersionBlocks:
-          /^func VersionBlocks\(\w+, \w+ string\) \(string, \[\]model\.ArtifactBlock, error\)/,
+          /^func VersionBlocks\(\w+ string, \w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
       },
     },
     declared: {
@@ -330,6 +331,13 @@ export const VERSION_BLOCKS_GLUE = {
       declares: {
         VersionBlocks:
           /^func VersionBlocks\(\w+ string\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
+    stored: {
+      source: "dispatch-blocks-docs-with-stored-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-version-blocks.go", declares: {} },

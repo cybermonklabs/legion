@@ -40,7 +40,7 @@ body: |-
   `backfill-anchor-blocks` pins a row only to the
   block that holds its own mark. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
-  form into its canonical spelling, so a serving process opens one more connection: 129.
+  form into its canonical spelling, so a serving process opens one more connection: 128.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439
