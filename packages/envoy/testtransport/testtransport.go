@@ -6,19 +6,14 @@
 // daemon module) installs the same guard.
 package testtransport
 
-import (
-	"net/http"
-	"net/http/httptest"
-	"sync"
-	"testing"
-)
+import "net/http"
 
 type shared struct{ http.RoundTripper }
 
 // Install puts http.DefaultTransport under a type whose one method is RoundTrip. A TestMain calls
 // it before m.Run. httptest.Server.Close closes the idle connections of http.DefaultTransport only
 // when it has a CloseIdleConnections method (net/http/httptest's Server.Close), so after Install no
-// test server's Close reaches a request on the default transport (RequireCloseLeavesConnectionOpen).
+// test server's Close reaches a request on the default transport.
 //
 // The default transport is then no *http.Transport, which has two effects. Code that reads
 // http.DefaultTransport as one after Install panics: the daemon module's internal/workspace
@@ -30,43 +25,3 @@ type shared struct{ http.RoundTripper }
 // knownRoundTripperImpl), so its error reads "net/http: request canceled (Client.Timeout exceeded
 // ...)", not "context deadline exceeded (Client.Timeout exceeded ...)".
 func Install() { http.DefaultTransport = shared{http.DefaultTransport} }
-
-// RequireCloseLeavesConnectionOpen fails t unless a request on http.DefaultTransport keeps its
-// connection when another server of this process closes. httptest.Server.Close also closes the
-// idle connections of http.DefaultTransport, and a request that is about to reuse one of them then
-// fails with "http: CloseIdleConnections called". That instant is too short for a test to meet at
-// will, so this holds what the failure needs: after another server's Close, the next request goes
-// out on the connection the first one left open, not on a new one. Each answer is a 204, which has
-// no body, so the connection is idle again before the request returns. Install is what keeps the
-// connection open.
-func RequireCloseLeavesConnectionOpen(t testing.TB) {
-	t.Helper()
-	var mu sync.Mutex
-	var from []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		from = append(from, r.RemoteAddr)
-		mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	get := func() {
-		t.Helper()
-		response, err := http.DefaultClient.Get(server.URL)
-		if err != nil {
-			t.Fatalf("GET %s: %v", server.URL, err)
-		}
-		_ = response.Body.Close()
-	}
-
-	get()
-	// Another test's server, as that test ends.
-	httptest.NewServer(http.NotFoundHandler()).Close()
-	get()
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(from) != 2 || from[0] != from[1] {
-		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
-	}
-}

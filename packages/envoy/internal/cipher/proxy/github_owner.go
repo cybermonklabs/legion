@@ -124,6 +124,7 @@ type ownerAsk struct {
 	repositoryID  int64
 	status        int
 	reason        string
+	rate          githubRate
 }
 
 // installations returns the bound App's released tokens for granted slots in lookup order.
@@ -150,9 +151,9 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	}
 	var unanswered error
 	for _, value := range installations {
-		status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token)
+		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token)
 		if l.line != nil {
-			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status}
+			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}
 			if err != nil {
 				asked.reason = err.Error()
 			}
@@ -175,34 +176,34 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	return "", ErrRepositoryUnknown
 }
 
-// askRepositoryOwner is one GET /repositories/{id} under token: GitHub's status, and for a 200 the
-// full_name its answer names. An error is a call that did not happen, in upstreamReason's words, or
-// a 200 whose answer names no OWNER/REPO.
-func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string) (int, string, error) {
+// askRepositoryOwner reads the status and rate headers of GET /repositories/{id}, and the
+// full_name of a 200 response. A failed request or a 200 without OWNER/REPO returns an error.
+func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, token string) (int, string, githubRate, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+s.gitHubAPIHost+"/repositories/"+strconv.FormatInt(repositoryID, 10), nil)
 	if err != nil {
-		return 0, "", err
+		return 0, "", githubRate{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
-		return 0, "", errors.New(upstreamReason(err))
+		return 0, "", githubRate{}, errors.New(upstreamReason(err))
 	}
 	defer answer.Body.Close()
+	rate := githubRateOf(answer.Header)
 	read := io.LimitReader(answer.Body, maxOwnerAnswer)
 	if answer.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, read)
-		return answer.StatusCode, "", nil
+		return answer.StatusCode, "", rate, nil
 	}
 	var repository struct {
 		FullName string `json:"full_name"`
 	}
 	if err := json.NewDecoder(read).Decode(&repository); err != nil {
-		return answer.StatusCode, "", errors.New("GitHub's answer for the repository could not be read")
+		return answer.StatusCode, "", rate, errors.New("GitHub's answer for the repository could not be read")
 	}
 	if _, _, ok := splitRepository(repository.FullName); !ok {
-		return answer.StatusCode, "", errors.New("GitHub's answer for the repository names no OWNER/REPO")
+		return answer.StatusCode, "", rate, errors.New("GitHub's answer for the repository names no OWNER/REPO")
 	}
-	return answer.StatusCode, repository.FullName, nil
+	return answer.StatusCode, repository.FullName, rate, nil
 }
