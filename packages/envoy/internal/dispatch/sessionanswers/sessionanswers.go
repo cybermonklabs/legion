@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,28 +164,36 @@ func currentQuery(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4", false) + itemOrder
 }
 
-// cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
-// destination arm, created since $1 with the session's topic $2 in its published_destinations,
-// has a published_at that is not at or before the cut. The outbox stops changing an event's
-// destinations once it sets published_at, but nothing dates a destination before that. An
-// ask.resolved that is no decline (declinedResolution) is no item of the arm, so it leaves
-// nothing unknown. destination_events holds only what those two tests read of each event: its
-// type, its resolution and its published_at. The events shadow supplies the upper created_at
-// bound. destination_events is materialized, so the planner plans it to read every row, and it
-// reads the arm's events through the destination index. An exists over the events themselves is
-// planned to stop at its first row: it reads the window's events by time, and where none
-// matches, as in most reads, all of them.
+// A delivery of a readable item can leave the list unknown at a cut: once the outbox adds a
+// destination, it cannot say whether it reached that destination before it settled the event.
+// Keep the destination scan materialized so even when no row qualifies PostgreSQL uses the
+// destination index rather than walking the window by time and looking for an early match.
 var cutPublicationQuery = `
 	with destination_events as materialized (
-		select e.type, e.payload->'resolution' as resolution, e.published_at` + destinationPredicate("$1", "$2") + `
+		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
+		` + destinationPredicate("$1", "$2") + `
 	)
 	select exists (
-		select 1 from destination_events
+		select 1 from destination_events x
 		where (type <> 'ask.resolved' or ` + declinedResolution + `)
 		  and (published_at <= $3::timestamptz) is not true
+		  and (` + access.ViewerFlag("$4", "all") + ` or case
+		    when x.type in ('ask.answered', 'ask.resolved') then exists (
+		      select 1 from asks a` + postOwnerJoins("a", true) + `
+		      where a.id::text = x.id and ` + readablePost("$4", true) + `
+		    )
+		    when x.type = 'comment.created' then exists (
+		      select 1 from comments c` + postOwnerJoins("c", true) + `
+		      where c.id::text = x.id and ` + readablePost("$4", true) + `
+		    )
+		    when x.type in ('message.created', 'message.answered') then exists (
+		      select 1 from messages m` + issueOwnerJoin("m", true) + `
+		      where m.id::text = x.id and ` + readableMessage("$4", true) + `
+		    )
+		    else false end)
 	)`
 
 // cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
@@ -202,7 +211,7 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5", true) + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -295,10 +304,56 @@ const directCommandThread = `exists (
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
 	)`
 
+func issueOwnerJoin(post string, atCut bool) string {
+	key := post + ".issue_key"
+	join := "\n\tleft join issues i on i.key = " + key
+	if atCut {
+		// The issue's project does not change. If no state event supplies an issue at the cut,
+		// read only its project from the current row, not the issue's present title.
+		join += `
+	left join lateral (
+		select project_key from public.issues where i.key is null and key = ` + key + ` offset 0
+	) current_issue on true`
+	}
+	return join
+}
+
+func postOwnerJoins(post string, atCut bool) string {
+	id := post + ".artifact_id"
+	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
+	if atCut {
+		join += `
+	left join lateral (
+		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
+	) current_artifact on true`
+	}
+	return join
+}
+
+func readablePost(viewer string, atCut bool) string {
+	project := "coalesce(i.project_key, ar.project_key)"
+	session := "ar.session_id"
+	if atCut {
+		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
+		session = "coalesce(ar.session_id, current_artifact.session_id)"
+	}
+	return `(case when ` + project + ` is null then ` + session + ` is not null
+		else ` + access.ProjectClause(project, viewer) + ` end)`
+}
+
+func readableMessage(viewer string, atCut bool) string {
+	project := "i.project_key"
+	if atCut {
+		project = "coalesce(i.project_key, current_issue.project_key)"
+	}
+	return `(m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)`
+}
+
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
 // the answer that the ask's newest state event at the cut carries.
-var itemRows = `
+func itemRows(viewer string, atCut bool) string {
+	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 	       null::jsonb as author, null::text as body, null::text as dispatch_words, n.answer, a.answer as row_answer,
@@ -313,10 +368,9 @@ var itemRows = `
 	       false as targeted
 	from answer_ids x
 	join asks a on a.id::text = x.id
-	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id
+	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + postOwnerJoins("a", atCut) + `
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
+	  and ` + readablePost(viewer, atCut) + `
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -330,10 +384,9 @@ var itemRows = `
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join asks a on a.id = c.ask_id
-	left join issues i on i.key = c.issue_key
-	left join artifacts ar on ar.id = c.artifact_id
+	left join asks a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
+	  and ` + readablePost(viewer, atCut) + `
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
@@ -352,8 +405,7 @@ var itemRows = `
 	       m.target is not null
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join messages m on m.id::text = coalesce(x.id, s.id)
-	left join issues i on i.key = m.issue_key
+	join messages m on m.id::text = coalesce(x.id, s.id)` + issueOwnerJoin("m", atCut) + `
 	cross join lateral (
 		select case when m.issue_key is null and m.broadcast_id is null
 			and m.target = 'session:' || $1 and not (m.author ? 'act')
@@ -409,6 +461,7 @@ var itemRows = `
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
+	  and ` + readableMessage(viewer, atCut) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -424,11 +477,10 @@ var itemRows = `
 	       '',
 	       false
 	from decline_ids x
-	join asks a on a.id::text = x.id
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id
+	join asks a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
-	`
+	  and ` + readablePost(viewer, atCut)
+}
 
 const itemOrder = ` order by at desc, id desc`
 
@@ -468,13 +520,14 @@ const Window = 72 * time.Hour
 // words, for any other session. The follower route delivers an ask's answer, decline and replies
 // to its followers; the session route, the claimant route and a credit on the issue's primary
 // document each deliver some of them to sessions that do not own the ask.
-func List(ctx context.Context, pool *store.Pool, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
 	topic := contracts.LegacyAgentSubject(session)
+	seen := access.VisibilityArgument(viewer)
 	var rows pgx.Rows
 	var err error
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		var unknown bool
-		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time())
+		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time(), seen)
 		if err := row.Scan(&unknown); err != nil {
 			return nil, fmt.Errorf("read session %q answers: %w", session, err)
 		}
@@ -485,13 +538,13 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 		if commandOutcomes {
 			statement = commandCutQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time())
+		rows, err = pool.Query(ctx, statement, session, since, topic, cut.Time(), seen)
 	} else {
 		statement := query
 		if commandOutcomes {
 			statement = commandQuery
 		}
-		rows, err = pool.Query(ctx, statement, session, since, topic)
+		rows, err = pool.Query(ctx, statement, session, since, topic, seen)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read session %q answers: %w", session, err)
