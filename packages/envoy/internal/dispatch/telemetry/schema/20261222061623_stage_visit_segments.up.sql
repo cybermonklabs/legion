@@ -9,11 +9,13 @@
 --   2. merge_queue: a credited pull request's stay in the merge queue (events.issue_pull_requests'
 --      queue_stays), to no end while it stays;
 --   3. spec_lock: the daemon holding the issue's work on its spec: a closed design gate of any
---      step (the state lane's designGate change, value closed), to the gate's next change of that
---      step or to the issue's next designGate change that names no step (to any value, null
---      among them), whichever comes first in the lane's order; and the root waiting on a person's
---      review of a spec version (waitingOn, kind gate). A stepless change opens no lock itself;
---      after it, only waitingOn of kind gate marks new lock time;
+--      step (the state lane's designGate change, value closed; older daemons), to the gate's next
+--      change of that step or to the issue's next designGate change that names no step (to any
+--      value, null among them), whichever comes first in the lane's order; a stepless designGate
+--      change to closed (a daemon that keeps one gate per issue, when the owner's work starts
+--      before the person's approval), to the issue's next stepless change to another value; and
+--      the root waiting on a person's review of a spec version (waitingOn, kind gate; older
+--      daemons);
 --   4. other: the rest of the visit.
 -- One row per visit with a start and per segment, the four segments of every such visit, a
 -- segment no moment takes with 0 seconds; a visit whose start is missing has no length to split
@@ -124,13 +126,22 @@ FROM (
             UNION ALL
             -- 3. Each closed design gate, read from the state lane itself as
             -- events.issue_state_spans reads it, but keeping every change, a change to null among
-            -- them: a step's change to closed runs to the next designGate change of the same step or
-            -- of no step, to any value, in the lane's order (commit time, store, sequence, place in
-            -- the event), so a change later in that order at the same instant still ends it.
-            SELECT arrayMap(i -> CAST((g[i].1,
-                        if(arrayExists((x, j) -> j > i AND (x.5 = g[i].5 OR x.5 = ''), g, arrayEnumerate(g)),
-                            arrayFirst((x, j) -> j > i AND (x.5 = g[i].5 OR x.5 = ''), g, arrayEnumerate(g)).1, no_end), 3), claim_row),
-                    arrayFilter(i -> g[i].5 != '' AND g[i].6 = 'closed', arrayEnumerate(g))), toUInt64(0)
+            -- them, in the lane's order (commit time, store, sequence, place in the event), so a
+            -- change later in that order at the same instant counts after it:
+            --   * a step's change to closed (older daemons, a gate per step) runs to the next
+            --     designGate change of the same step or of no step, to any value;
+            --   * a stepless change to closed (a daemon that keeps one gate per issue writes it once,
+            --     when the owner's work starts before the person's approval) runs to the issue's next
+            --     stepless change to another value: the person's approval opens it.
+            SELECT arrayConcat(
+                    arrayMap(i -> CAST((g[i].1,
+                            if(arrayExists((x, j) -> j > i AND (x.5 = g[i].5 OR x.5 = ''), g, arrayEnumerate(g)),
+                                arrayFirst((x, j) -> j > i AND (x.5 = g[i].5 OR x.5 = ''), g, arrayEnumerate(g)).1, no_end), 3), claim_row),
+                        arrayFilter(i -> g[i].5 != '' AND g[i].6 = 'closed', arrayEnumerate(g))),
+                    arrayMap(i -> CAST((g[i].1,
+                            if(arrayExists((x, j) -> j > i AND x.5 = '' AND x.6 != 'closed', g, arrayEnumerate(g)),
+                                arrayFirst((x, j) -> j > i AND x.5 = '' AND x.6 != 'closed', g, arrayEnumerate(g)).1, no_end), 3), claim_row),
+                        arrayFilter(i -> g[i].5 = '' AND g[i].6 = 'closed', arrayEnumerate(g)))), toUInt64(0)
             FROM (
                 SELECT arraySort(x -> (x.1, x.2, x.3, x.4), groupArray((at, state_id, seq, place, step, new_text))) AS g
                 FROM (

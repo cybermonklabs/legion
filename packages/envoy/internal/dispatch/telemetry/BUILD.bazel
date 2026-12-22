@@ -118,7 +118,7 @@ CONTAINER_PARTS = {
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
-        "TestStageVisitSegmentsEndAStepsLockAtAStepslessGateChange",
+        "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
         "TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits",
     ],
     "telemetry_containers_ci_wait_volume_test": [

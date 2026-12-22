@@ -143,36 +143,61 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	}
 }
 
-// stepGateFixture is three issues, each one architect's visit 10:00 to 11:00 in which the spec
-// step's gate closes at 10:10 and the issue's next designGate change names no step: to null at
-// 10:20 (TL-82), to open at 10:10 in a later message of the same instant (TL-83), and to closed at
-// 10:20 (TL-84).
+// gateChange is one designGate change of the state lane at hm on 2026-12-15; step "" is a stepless
+// change, which a daemon that keeps one gate per issue writes.
+type gateChange struct {
+	hm, step string
+	from, to any
+}
+
+// stepGateFixture is five issues, each one architect's visit 10:00 to 11:00, with these design
+// gate changes, each in a message of its own, in this order:
+//   - TL-82: the spec step closed at 10:10, then a stepless change to null at 10:20;
+//   - TL-83: the spec step closed at 10:10, then a stepless change to open at 10:10, later in the
+//     lane's order at the same instant;
+//   - TL-84: the spec step closed at 10:10, then a stepless change to closed at 10:20, never opened;
+//   - TL-85: a stepless change to closed at 10:10 (the owner's work started before the person's
+//     approval), then to open at 10:40 (the approval);
+//   - TL-86: only a stepless change to open at 10:20 (the approval came first).
 func stepGateFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	at := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
 	for _, c := range []struct {
-		issue, when string
-		to          any
-	}{{"TL-82", "10:20", nil}, {"TL-83", "10:10", "open"}, {"TL-84", "10:20", "closed"}} {
+		issue   string
+		changes []gateChange
+	}{
+		{"TL-82", []gateChange{{"10:10", "spec", nil, "closed"}, {"10:20", "", nil, nil}}},
+		{"TL-83", []gateChange{{"10:10", "spec", nil, "closed"}, {"10:10", "", nil, "open"}}},
+		{"TL-84", []gateChange{{"10:10", "spec", nil, "closed"}, {"10:20", "", nil, "closed"}}},
+		{"TL-85", []gateChange{{"10:10", "", nil, "closed"}, {"10:40", "", "closed", "open"}}},
+		{"TL-86", []gateChange{{"10:20", "", nil, "open"}}},
+	} {
 		launch := strings.ToLower(c.issue) + "-architect"
 		f.issue(c.issue, "issue.created", at("09:00"), at("09:00"), "in_progress", []string{"type:spec-change"}, []string{}, "ann@example.com")
 		f.comment(c.issue, at("10:00"), farm, "Stage started: architect "+launch+"\nSession: ses_"+launch+"\nModel: model-a")
-		f.state(c.issue, at("10:10"), map[string]any{"field": "designGate", "step": "spec", "old": nil, "new": "closed"})
-		f.state(c.issue, at(c.when), map[string]any{"field": "designGate", "old": nil, "new": c.to})
+		for _, g := range c.changes {
+			change := map[string]any{"field": "designGate", "old": g.from, "new": g.to}
+			if g.step != "" {
+				change["step"] = g.step
+			}
+			f.state(c.issue, at(g.hm), change)
+		}
 		f.comment(c.issue, at("11:00"), farm, "Stage ended: "+launch+", exit 0")
 	}
 	return f
 }
 
 // A stepless designGate change ends a step's spec lock whatever its value, null among them, and a
-// change later in the lane's order at the same instant ends it there; it opens no lock itself. So
-// spec_lock reads 600, 0 and 600 s of each one-hour visit.
-func TestStageVisitSegmentsEndAStepsLockAtAStepslessGateChange(t *testing.T) {
+// change later in the lane's order at the same instant ends it there. A stepless change to closed
+// holds the issue's work until its next stepless change to another value, and a stepless open
+// alone holds nothing. So spec_lock reads 600, 0, 600 + 2,400 (the step's gate, then the stepless
+// hold to the visit's end), 1,800 and 0 s of each one-hour visit.
+func TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
 	stepGateFixture(t).send(store)
 	refreshTimeline(t, store)
-	for issue, want := range map[string]string{"TL-82": "600\t3000", "TL-83": "0\t3600", "TL-84": "600\t3000"} {
+	for issue, want := range map[string]string{"TL-82": "600\t3000", "TL-83": "0\t3600", "TL-84": "3000\t600", "TL-85": "1800\t1800", "TL-86": "0\t3600"} {
 		query := "SELECT sumIf(seconds, segment = 'spec_lock'), sumIf(seconds, segment = 'other') FROM events.stage_visit_segments(project = 'TL', issue_key = '" + issue + "')"
 		if got := timelineRows(t, store, query); got != want {
 			t.Errorf("%s's spec_lock and other seconds: got %q, want %q", issue, got, want)
