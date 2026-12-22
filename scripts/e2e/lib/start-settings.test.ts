@@ -2214,7 +2214,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       {
         why: "The Go Job forms TESTNATS_SERVER_<release> from a validated numeric release. Its value is the path to the digest-checked server executable, not a credential.",
         refused: [
-          `scripts/e2e/lib/daemon-go-job-run.sh:222: "TESTNATS_SERVER_\${release//./_}=$scratch/bin/nats-server": a declaration whose name this reader cannot read, of a tainted value`,
+          `scripts/e2e/lib/daemon-go-job-run.sh:223: "TESTNATS_SERVER_\${release//./_}=$scratch/bin/nats-server": a declaration whose name this reader cannot read, of a tainted value`,
         ],
       },
       {

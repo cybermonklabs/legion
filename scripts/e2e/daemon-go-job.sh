@@ -518,7 +518,8 @@ if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then resu
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
-  printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$number:$name]:-0}"
+  subtest_key=$number:$name
+  printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
     SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
