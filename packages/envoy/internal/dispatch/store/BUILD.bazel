@@ -86,6 +86,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
@@ -258,6 +259,7 @@ go_test(
         "priority_members_fields_migrations_test.go",
         "priority_members_lock_twins_test.go",
         "priority_members_migrations_test.go",
+        "project_controller_status_binding_migration_test.go",
         "project_rank_order_migration_test.go",
         "projects_default_assignee_not_null_migration_test.go",
         "pull_request_heads_attribution_complete_migration_test.go",
@@ -301,6 +303,7 @@ go_test(
         "sqlstate_test.go",
         "statement_timeout_test.go",
         "store_test.go",
+        "stored_order_export_delta_test.go",
         "template_drop_bound_test.go",
         "text_tree_partition_repair_test.go",
         "text_tree_partitions_test.go",
@@ -317,6 +320,9 @@ go_test(
         "vector_update_migration_test.go",
         "version_count_migrations_test.go",
         "version_count_test.go",
+        "version_form_migrations_lock_test.go",
+        "version_text_inventory_test.go",
+        "version_text_row_shape_test.go",
         "word_questions_test.go",
         "writebatch_test.go",
         "writing_check_events_reader_migration_test.go",
@@ -326,9 +332,15 @@ go_test(
         anchored(MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        # version_text_inventory_test.go reads the module's non-test Go source and module path.
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
+        # stored_order_export_delta_test.go sources cluster.sh and its common scripts.
+        "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
+        "//packages/envoy/loadtest:common_scripts",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
@@ -380,6 +392,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
@@ -456,6 +469,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
+        "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )
