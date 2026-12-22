@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -54,6 +57,17 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 				return scopedReadState(wholeCheck, tc.wantWhole, liveRepo, doneByChecksSecondHead)(read)
 			})
 			if tc.wantWhole == record.CheckStateNoResult {
+				r.awaitIssue(r.key, "the unnamed check has no pass at its own head", func(issue api.Issue) error {
+					wait := issue.CloseWait
+					if issue.Phase != phase.Verifying || wait == nil || wait.Unread != nil || len(wait.Checks) != 1 {
+						return fmt.Errorf("phase = %s, close wait = %+v; want verifying with one decided check holding close", issue.Phase, wait)
+					}
+					check := wait.Checks[0]
+					if check.ID != wholeCheck || check.Reason != dispatch.PassStandsReasonNoResult {
+						return fmt.Errorf("close waits for %+v, want %s with no result", check, wholeCheck)
+					}
+					return nil
+				})
 				requireScopedCloseHeld(t, r, "a whole-change pass at the part's head")
 				return
 			}
