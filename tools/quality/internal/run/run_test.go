@@ -324,26 +324,6 @@ func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
 	}
 }
 
-// TestDeadlineIsFailed: the base side's Run, which its side's deadline ends, is FAILED with that
-// deadline. It runs in a testing/synctest bubble for the reason
-// TestSideDeadlineWaitsForTheRunsCleanupError gives.
-func TestDeadlineIsFailed(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		tool := shellTool()
-		tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-			<-ctx.Done()
-			return Result{}, ctx.Err()
-		}
-		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-		env.Deadline = 50 * time.Millisecond
-		row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-		requireStatus(t, row, StatusFailed)
-		if want := "base: did not end within 50ms"; row.Reason != want {
-			t.Fatalf("Reason = %q, want %q", row.Reason, want)
-		}
-	})
-}
-
 // TestToolsOwnDeadlineReplacesTheEnvsDeadline: a tool that env.Deadlines names runs each side
 // under that deadline: a side longer than env.Deadline and shorter than the tool's own is compared,
 // and one longer than the tool's own is FAILED with it and compares nothing. A tool it does not

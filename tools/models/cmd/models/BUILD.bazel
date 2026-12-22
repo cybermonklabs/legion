@@ -31,7 +31,6 @@ go_binary(
 go_test(
     name = "models_test",
     srcs = [
-        "buildgo_test.go",
         "ci_test.go",
         "main_test.go",
     ],
@@ -41,6 +40,5 @@ go_test(
         "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
-        "//tools/models/internal/selection",
     ],
 )

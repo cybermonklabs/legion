@@ -22,7 +22,7 @@ import (
 func TestALeakCheckReadCountsUnderTheLeakCheckCallerKind(t *testing.T) {
 	counter := githubrate.NewCounter()
 	counter.Register(sourceToken, "77")
-	githubrest.SetTransport(counter.Transport(nil))
+	githubrest.SetTransport(counter.Transport("", nil))
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	fake := serveCheck(t, func(w http.ResponseWriter, _ *http.Request, tag string) {
