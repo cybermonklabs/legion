@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -178,10 +180,12 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 			if err := os.WriteFile(probe, pluginLoadProbe, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			models := exec.Command(omp, "models", "--extension", probe, "--json")
+			models := exec.CommandContext(testwait.Context(t), omp, "models", "--extension", probe, "--json")
 			models.Env, models.Dir = environ, dir
 			var stderr bytes.Buffer
 			models.Stderr = &stderr
+			// A child of Oh My Pi left holding the standard error pipe would hold Run past the kill.
+			models.WaitDelay = time.Second
 			if err := models.Run(); err != nil {
 				t.Fatalf("omp models with the probe: %v\n%s", err, stderr.String())
 			}
@@ -322,12 +326,12 @@ func packedRelease(t *testing.T, name string) string {
 			return
 		}
 		delete(packs.byName, name)
-		<-held.done
+		testwait.Receive(t, "the pack of "+name+" to end before its directory is removed", held.done)
 		if err := os.RemoveAll(held.dir); err != nil {
 			t.Errorf("remove the pack of %s: %v", name, err)
 		}
 	})
-	<-held.done
+	testwait.Receive(t, "the pack of "+name, held.done)
 	if held.err != nil {
 		t.Fatalf("pack %s: %v", name, held.err)
 	}

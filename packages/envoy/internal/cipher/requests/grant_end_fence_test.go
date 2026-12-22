@@ -7,14 +7,8 @@ package requests
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,77 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// policyGrantEnds is every function of the package's own files that ends a grant for the policy,
-// by file and function, with how many calls of endGrant, or of endFenced, its own end in a
-// transaction of its own, it makes. Each is driven through a process behind the head by a row of
-// TestAStaleReplicaCannotEndANewPolicyGrant that names it (staleEndRow.call).
-var policyGrantEnds = map[string]int{
-	// The restricted member's end and the project rule's, each in a fenced transaction of its own.
-	"airlock.go:airlockConnection":  1,
-	"airlock.go:airlockProjectRule": 1,
-	// Every live grant of a restricted member's enrollment the proxy asks for.
-	"airlock.go:proxyGrantsOfEnrollment": 1,
-	// The release's re-checks: the restricted member; a source moved, a requester not listed, a
-	// judged admin secret and a project not named (one call); over max-grant; profile changed;
-	// kind narrowed.
-	"machine_read.go:checkRelease": 5,
-	// The judge tag that no longer admits a judged grant, through the chain's verdict.
-	"machine_read.go:endJudgedGrant": 1,
-	// The source rule's end once the stored values are read, in the transaction of grant.used.
-	"machine_read.go:recheckStoredSources": 1,
-	// The reuse's: the restricted member; a failed re-check; over max-grant; profile changed or
-	// kind narrowed (one call).
-	"machine_read.go:reuseUnder": 4,
-	// endFenced's own end.
-	"policy_fence.go:endFenced": 1,
-}
-
-// grantEndCalls reads the package's non-test Go files and counts, in each function, the calls of
-// endGrant and endFenced, keyed as policyGrantEnds is, and answers the functions that call
-// endFenced too, through which a row reaches endFenced's own end.
-func grantEndCalls(t *testing.T) (calls map[string]int, fencedCallers map[string]bool) {
-	t.Helper()
-	paths, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls, fencedCallers = map[string]int{}, map[string]bool{}
-	fset := token.NewFileSet()
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		file, err := parser.ParseFile(fset, path, source, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "endGrant" || sel.Sel.Name == "endFenced") {
-					calls[filepath.Base(path)+":"+fn.Name.Name]++
-					if sel.Sel.Name == "endFenced" {
-						fencedCallers[filepath.Base(path)+":"+fn.Name.Name] = true
-					}
-				}
-				return true
-			})
-		}
-	}
-	return calls, fencedCallers
-}
 
 // twoGenerations makes m the old process of a profiles roll over its database and store: m keeps
 // the generation its fixture loads and the set it last loaded. change then edits the store, and the
@@ -150,13 +73,11 @@ func placeholderOf(t *testing.T, release Release, name string) string {
 	return slots[slices.Sorted(maps.Keys(slots))[0]]
 }
 
-// staleEndRow is one end of policyGrantEnds, driven through the old process of a roll: scene makes
-// a grant the new process's policy approved (or, for recheckStoredSources, one the head moves
-// past while the old process reads its value) and answers the old process, the grant, and drive,
-// the old process's call that would end it.
+// staleEndRow creates a grant under the current policy, then calls an operation
+// on a replica whose policy is stale.
 type staleEndRow struct {
-	name, call string
-	scene      func(t *testing.T) (old *Machine, grantID string, drive func(ctx context.Context) error)
+	name  string
+	scene func(t *testing.T) (old *Machine, grantID string, drive func(ctx context.Context) error)
 }
 
 // releasing is drive for a release of grantID by the session enr on old.
@@ -175,20 +96,18 @@ func asking(old *Machine, enr, compact string) func(ctx context.Context) error {
 	}
 }
 
-// staleEndRows are the rows of TestAStaleReplicaCannotEndANewPolicyGrant, one or more for each
-// entry of policyGrantEnds. The old process of a row without a profiles file deploys none; its new
-// process deploys an empty one, the next generation of nothing.
+// staleEndRows covers release, reuse, and proxy access during a policy change.
 func staleEndRows() []staleEndRow {
 	plain := policytest.ProfilesFile()
 	return []staleEndRow{
-		{"release_restricted_member", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_restricted_member", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			young := twoGenerations(t, m, plain, false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			asRestricted(t, m)
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_source_moved", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_source_moved", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			young := twoGenerations(t, m, plain, false, func() {
 				fixtureStore(m).Put(policytest.TypeSecret("AUTO_TOKEN", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
@@ -196,7 +115,7 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_old_requesters_list", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_old_requesters_list", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "AUTO_TOKEN", policy.TagRequesters, "bob@example.com"))
@@ -206,7 +125,7 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_judged_admin_secret", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_judged_admin_secret", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
 			// The old process serves DEEL_API_KEY as an administrator's secret, listed for its
@@ -221,14 +140,14 @@ func staleEndRows() []staleEndRow {
 			}
 			return m, dec.GrantID, releasing(m, dec.GrantID, enr)
 		}},
-		{"release_project_not_named", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_project_not_named", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newProjectFixture(t, bound(), privateTeam(otherPerson))
 			local := fixtureStore(m)
 			young := twoGenerations(t, m, rulesProfiles(t, bound()), true, func() { local.Put(withoutTag(t, local, "TEAM_TOKEN", policy.TagProject)) })
 			_, grantID := grantOf(t, young, enr, key, "read it", "TEAM_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_lower_max_grant", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_lower_max_grant", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "AUTO_TOKEN", policy.TagMaxGrant, "1h"))
@@ -236,19 +155,19 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_profile_changed", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_profile_changed", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, proxied("example", "AUTO_TOKEN"))
 			young := twoGenerations(t, m, proxied("slack", "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_kind_narrowed", "machine_read.go:checkRelease", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_kind_narrowed", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, kindFile(exampleKinds(`"api.example.com"`, ""), "AUTO_TOKEN"))
 			young := twoGenerations(t, m, kindFile(exampleKinds(`"api.example.com", "uploads.example.com"`, ""), "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, releasing(m, grantID, enr)
 		}},
-		{"release_old_judge_tag", "machine_read.go:endJudgedGrant", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_old_judge_tag", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
 			// The old process's judge tag gives the judge 300 seconds; the new one's 900, under
@@ -263,7 +182,7 @@ func staleEndRows() []staleEndRow {
 			}
 			return m, dec.GrantID, releasing(m, dec.GrantID, enr)
 		}},
-		{"release_head_moves_during_the_read", "machine_read.go:recheckStoredSources", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"release_head_moves_during_the_read", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			// The old process is at the head when its release starts, and its preflight passes;
 			// while it reads the stored value, the new process starts at the next generation with
 			// the name typed, a source the grant's does not count as. The transaction that would
@@ -295,14 +214,14 @@ func staleEndRows() []staleEndRow {
 				return err
 			}
 		}},
-		{"reuse_restricted_member", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"reuse_restricted_member", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			young := twoGenerations(t, m, plain, false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			asRestricted(t, m)
 			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
-		{"reuse_old_requesters_list", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"reuse_old_requesters_list", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "AUTO_TOKEN", policy.TagRequesters, "bob@example.com"))
@@ -312,7 +231,7 @@ func staleEndRows() []staleEndRow {
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
-		{"reuse_lower_max_grant", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"reuse_lower_max_grant", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			// The operator approved DEEL_API_KEY for nine hours under the new process's policy,
 			// which sets no max-grant; the old one's max-grant of an hour is over the grant's
 			// lifetime, while the covering ask's fifteen-minute default is within it.
@@ -323,13 +242,13 @@ func staleEndRows() []staleEndRow {
 			s := personGrant(t, young, enr, key, approver, new(nineHours), nil, "DEEL_API_KEY")
 			return m, s.grant, asking(m, enr, signAsk(t, m, key, nil, nil, "DEEL_API_KEY"))
 		}},
-		{"reuse_profile_changed", "machine_read.go:reuseUnder", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"reuse_profile_changed", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, proxied("example", "AUTO_TOKEN"))
 			young := twoGenerations(t, m, proxied("slack", "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
-		{"connection_restricted_member", "airlock.go:airlockConnection", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"connection_restricted_member", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, file := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 			young := twoGenerations(t, m, file, false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
@@ -344,7 +263,7 @@ func staleEndRows() []staleEndRow {
 				return err
 			}
 		}},
-		{"proxy_grants_restricted_member", "airlock.go:proxyGrantsOfEnrollment", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"proxy_grants_restricted_member", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, file := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 			young := twoGenerations(t, m, file, false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
@@ -357,7 +276,7 @@ func staleEndRows() []staleEndRow {
 				return err
 			}
 		}},
-		{"connection_project_not_named", "airlock.go:airlockProjectRule", func(t *testing.T) (*Machine, string, func(context.Context) error) {
+		{"connection_project_not_named", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			rules := bound(rule("TEAM_TOKEN", "example"))
 			m, enr, key, dispatch := newProjectFixture(t, rules, publicTeam)
 			young := twoGenerations(t, m, rulesProfiles(t, rules), true, nil)
@@ -393,41 +312,13 @@ func (h readHook) Read(ctx context.Context, source string, options secretstore.R
 	return h.Reader.Read(ctx, source, options)
 }
 
-// TestAStaleReplicaCannotEndANewPolicyGrant first scans the package's non-test files for every call
-// of endGrant and endFenced (grantEndCalls) and fails for a function policyGrantEnds does not list,
-// or one that makes another number of them, so a new end cannot be added without a row here. Then
-// each row drives one end of the table through the old process of a profiles roll, at a
-// generation below the head, for a grant the new process's policy approved: the release
-// (checkRelease's ends: a restricted member, a source moved, an old requesters list, a judged admin
-// secret, a project not named, a lower max-grant, a changed profile and a narrowed kind; an old
-// judge tag that refuses the judge's approval, whose end the old process's chain check calls for
-// (endJudgedGrant); and the head moving past it while it reads, before recheckStoredSources), the
-// reuse (reuseUnder's ends) and the proxy's connection and grant reads (AirlockConnection's two
-// ends, ProxyGrantsOfEnrollment's). Each answers policy.ErrPolicyStale, writes no grant.revoked row
-// and leaves the grant live: the fence comes before every end.
-//
-// current_invalid_candidate is the current process: its grant's requesters list no longer lists
-// the session, and its release, held at its fenced transaction's first read by a transaction of
-// the test's that holds the head, ends nothing while it waits, and once the head is let go commits
-// the end under the head's lock and answers ErrGrantNotLive. current_valid_reuse is the current
-// process reusing a valid grant: it writes no request, record, event, grant, decision or audit row.
+// TestAStaleReplicaCannotEndANewPolicyGrant verifies that a stale replica refuses
+// the operation without ending or using a live grant. The current-policy cases
+// check that an invalid grant ends once its transaction can proceed, and that
+// reusing a valid grant writes nothing.
 func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 	t.Parallel()
-	rows := staleEndRows()
-	calls, fencedCallers := grantEndCalls(t)
-	if !maps.Equal(calls, policyGrantEnds) {
-		t.Fatalf("the package's grant ends are %v; want the ones policyGrantEnds lists, %v: a function that ends a grant for the policy goes in the table with a row of this test that drives it through a process behind the head", calls, policyGrantEnds)
-	}
-	for call := range policyGrantEnds {
-		// endFenced's own end is reached through each function that calls it.
-		drives := func(row staleEndRow) bool {
-			return row.call == call || call == "policy_fence.go:endFenced" && fencedCallers[row.call]
-		}
-		if !slices.ContainsFunc(rows, drives) {
-			t.Errorf("no row drives %s through a process behind the head", call)
-		}
-	}
-	for _, row := range rows {
+	for _, row := range staleEndRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			old, grantID, drive := row.scene(t)

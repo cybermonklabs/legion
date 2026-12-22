@@ -18,6 +18,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/results",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
@@ -55,8 +56,8 @@ var _ = declareRoute(routeDecl{
 		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable or read_failed). " +
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
 		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
-		"check_words_moved is true when both the result's check_sha256 and check_version differ from the check's current digest and version. " +
-		"A change in how Dispatch renders the text can change its digest without changing the version. The result carries its own check_version. " +
+		"check_words_moved is false when the result's check_sha256 or check_version still matches the check's digest or version. " +
+		"If both differ, Dispatch compares the current block with the block recorded at the result's check_version, ignoring only the branches attribute. If the recorded block is missing, the words count as moved. A database read error fails the request. " +
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
 		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
 		"A check CI proves is a before_merge check whose ci_check names a GitHub check run other than merge-bot or merge-window, with no run, a negative_control, and no recorded result. " +
