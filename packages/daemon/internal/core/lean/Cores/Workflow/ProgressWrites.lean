@@ -685,30 +685,26 @@ theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.i
     · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
   · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
 
-/-- A task waiting for its agent on a held start stands at no merge, where no held start is a merge's
-(`NoMergeWaits`): the held start's validity reads its start's phase as the phase of the step at the task's place
-(`invalidAgentWait`, `WantsWait`). -/
+/-- A live ordinary held start names the phase the task actually stands at. That phase may be
+Merging (`step.go:498–551`, `agent_wait.go:380–393` at `3981c903`). -/
 theorem heldStart_phase {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
-    (hM : NoMergeWaits s) (h : HeldStart s t i) : phaseAt t ≠ Merging := by
+    (ha : (s.agentWaiters.getD i default).start.auxiliaryRead = none) (h : HeldStart s t i) :
+    phaseAt t = (s.agentWaiters.getD i default).start.phase := by
   obtain ⟨hi, hid, hpl, hg, hep, hv, -⟩ := h
   obtain ⟨k, hk, rfl⟩ := mem_getD ht
   have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
     rw [hid]; exact C5Frames.taskIndex_nodup hN hk
-  have hwm : s.agentWaiters.getD i default ∈ s.agentWaiters := by
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
-    exact List.getElem_mem hi
   rw [← staleWait_eq] at hv
   unfold staleWait at hv
   rw [ite_eq_right (show ¬ ((s.agentWaiters.getD i default).generation ≠ s.generation) from fun hne => hne hg),
     taskWithId_eq, hidx] at hv
-  simp only [↓reduceIte] at hv
+  simp only [↓reduceIte, ha] at hv
   by_cases hk2 : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place
   · rw [ite_eq_right (not_not_intro hk2)] at hv
     by_cases hw : WantsWait s (s.tasks.getD k default) (s.agentWaiters.getD i default)
     · have hph := (hw.2.2.2 hep).2.2.2.2.2.2
       unfold phaseAt
       rw [← hpl, ← hph]
-      exact hM _ hwm
     · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
   · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
 
@@ -859,10 +855,19 @@ theorem runStarted_unstarted {s s' : State} (h : RunStarted s s') : ∀ u ∈ s'
 theorem ledger_runStarted {E : List (String × Int64)} {s s' : State} (h : RunStarted s s') : Ledger E s' :=
   ledger_unstarted (runStarted_unstarted h)
 
-/-- The engine writes inside the close keep the held starts, so they preserve `NoMergeWaits` where it holds. -/
-theorem closeAct_noMergeWaits {s s' : State} (h : CloseAct s (.write s')) (hm : NoMergeWaits s) :
-    NoMergeWaits s' := by
-  cases h <;> exact hm
+/-- Close writes keep every waiter; only a core event can close or replace one. -/
+theorem closeAct_keepsWaiters {s s' : State} (h : CloseAct s (.write s')) :
+    s'.agentWaiters = s.agentWaiters := by
+  cases h <;> rfl
+
+/-- A real close write keeps a merge wait. A planted close that deletes it does not. -/
+theorem closeAct_keepsWaiters_merge_control :
+    let w : AgentWaiter := { (default : AgentWaiter) with start := { (default : Owe) with phase := Merging } }
+    let s : State := { (default : State) with agentWaiters := [w] }
+    let next := { s with movedAt := 1 }
+    let planted := { next with agentWaiters := [] }
+    next.agentWaiters = s.agentWaiters ∧ planted.agentWaiters ≠ s.agentWaiters := by
+  exact ⟨closeAct_keepsWaiters (CloseAct.moved _ _), by decide⟩
 
 /-! ## The writes of a ready task's start (the close's `startReady`) -/
 
@@ -2078,8 +2083,8 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.ledger_gitHub
 /-- info: 'Workflow.Progress.Writes.heldStart_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.heldStart_phase
-/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Writes.closeAct_noMergeWaits
+/-- info: 'Workflow.Progress.Writes.closeAct_keepsWaiters' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Writes.closeAct_keepsWaiters
 /-- info: 'Workflow.Progress.Writes.ledger_reviewHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.ledger_reviewHandler
 /-- info: 'Workflow.Progress.Writes.ledger_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/

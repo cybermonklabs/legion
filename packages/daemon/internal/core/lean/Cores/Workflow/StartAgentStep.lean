@@ -26,6 +26,10 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The words, with the tasks a step has not yet decided -/
 
+/-- The core owes `t` a start at its place and role. -/
+def OwedAt (s : State) (t : Task) : Prop :=
+  ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role
+
 theorem liveTask_iff (s : State) (t : Task) :
     LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧ (t.wait = "" ∨ OwedAt s t) := Iff.rfl
 

@@ -8813,9 +8813,14 @@
       "test": "TestLean_Progress_write_selfCovered"
     },
     {
-      "name": "Workflow.Progress.write_noMergeWaits",
+      "name": "Workflow.Progress.write_waiterPhaseFromPrior",
       "module": "Cores.Workflow.ProgressSelfCovered",
-      "test": "TestLean_Progress_write_noMergeWaits"
+      "test": "TestLean_Progress_write_waiterPhaseFromPrior"
+    },
+    {
+      "name": "Workflow.Progress.write_waiterPhaseFromPrior_merge_control",
+      "module": "Cores.Workflow.ProgressSelfCovered",
+      "test": "TestLean_Progress_write_waiterPhaseFromPrior_merge_control"
     },
     {
       "name": "Workflow.Progress.selfStale_selfFail_fail",
@@ -9023,9 +9028,14 @@
       "test": "TestLean_Progress_Stalls_readmit_agent_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.readmit_needs_noMergeWaits",
+      "name": "Workflow.Progress.Stalls.readmit_merge_keeps_ledger",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
+      "test": "TestLean_Progress_Stalls_readmit_merge_keeps_ledger"
+    },
+    {
+      "name": "Workflow.Progress.Stalls.readmit_merge_refutes_writeKeeps",
+      "module": "Cores.Workflow.ProgressStalls",
+      "test": "TestLean_Progress_Stalls_readmit_merge_refutes_writeKeeps"
     },
     {
       "name": "Workflow.Progress.Stalls.reviewHandler_stalls",
@@ -9113,9 +9123,14 @@
       "test": "TestLean_Progress_Writes_heldStart_phase"
     },
     {
-      "name": "Workflow.Progress.Writes.closeAct_noMergeWaits",
+      "name": "Workflow.Progress.Writes.closeAct_keepsWaiters",
       "module": "Cores.Workflow.ProgressWrites",
-      "test": "TestLean_Progress_Writes_closeAct_noMergeWaits"
+      "test": "TestLean_Progress_Writes_closeAct_keepsWaiters"
+    },
+    {
+      "name": "Workflow.Progress.Writes.closeAct_keepsWaiters_merge_control",
+      "module": "Cores.Workflow.ProgressWrites",
+      "test": "TestLean_Progress_Writes_closeAct_keepsWaiters_merge_control"
     },
     {
       "name": "Workflow.Witnesses.ReachFinishedOnMain.witness_stuck",

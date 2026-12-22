@@ -879,7 +879,7 @@ theorem readmit_agent_stalls :
     ⟨carriedTask, by decide +kernel, ⟨rfl, rfl⟩, by decide +kernel, by decide +kernel⟩,
     by decide +kernel, EngineWrite.readmit _ _ hre⟩
 
-/-! ## The control of `NoMergeWaits`: without it a re-admission breaks the ledger outside PR-9's configuration -/
+/-! ## A stored merge wait keeps the ledger on readmission -/
 
 def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
 
@@ -917,6 +917,25 @@ theorem readmit_needs_noMergeWaits :
   ⟨by decide +kernel, by contract_dec (fun _ => 0), by decide +kernel, by decide +kernel,
     by dsimp only [Readmitted]; decide +kernel, by unfold Writes.ReadmitStalls; decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+private def releaseMergeWait (claimAgent : String) : State :=
+  { beforeMergeReadmit with
+    tasks := [{ mergeWaiting with pullState := PullRequestOpen }]
+    agentWaiters := [{ mergeHeld with claimAgent }]
+    owed := [] }
+
+/-- D4 admits the stored merge wait. Readmission queues its start without breaking the ledger.
+A free, matching waiter starts; changing only the stored agent invalidates it and it never starts. -/
+theorem readmit_merge_keeps_ledger :
+    EngineWrite beforeMergeReadmit mergeReadmitted [("a", 1)] [] ∧ Ledger [("a", 1)] mergeReadmitted ∧
+    ((Workflow.step (releaseMergeWait "m") (NewAgentAvailable 200 3)).2.any
+      (fun f => f.kind == EffectOweTask && f.owe.task == "a")) = true ∧
+    ((Workflow.step (releaseMergeWait "other") (NewAgentAvailable 200 3)).2.any
+      (fun f => f.kind == EffectOweTask && f.owe.task == "a")) = false := by
+  obtain ⟨-, -, -, -, hr, -, -, hq, hl⟩ := readmit_needs_noMergeWaits
+  have hw := EngineWrite.readmit _ _ hr
+  rw [hq] at hw
+  exact ⟨hw, hl, by decide +kernel, by decide +kernel⟩
 
 /-- The carried merge refutes the old write relation, not the real readmission. -/
 theorem readmit_merge_refutes_writeKeeps :

@@ -171,12 +171,13 @@ with the fix the release starts the held start the ready task queued behind (`Ac
 (`regression_ok`, `regression_hold`, `preFix_refuted`). An agent held by children leaves its held start with no
 blocker, a hold `AtWrites NoHolds` takes (`Holds.agent_held_cx`).
 
-The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
-part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
-engine write the copy models and every write of the close keep (`write_noMergeWaits`,
-`Writes.closeAct_noMergeWaits`), and the loader reads from the core's own waits (`Progress.lean` cites the Go); without
-it a re-admission breaks the ledger outside PR-9's configuration (`Stalls.readmit_needs_noMergeWaits`);
-`Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
+The loader's contract `InvL` uses `ContractL`, which omits `OwesApart` from the proof's `Contract`.
+Both admit waits at merges. An ordinary held start names the phase the task stands at (`Writes.heldStart_phase`).
+Modeled writes preserve recorded waiter phases (`write_waiterPhaseFromPrior`), and close writes preserve the
+whole waiter list (`Writes.closeAct_keepsWaiters`). Readmission queues a carried merge wait as a pending
+start (`Stalls.readmit_merge_keeps_ledger`); it does not silently lose that start.
+`InvL` also requires `Occupants` where no hold stands and `Ledger []` where neither a hold nor a PR-9 state stands.
+The other premises are `Kept` and the contract on
 acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
 admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
 controller told once, and counts as M1). Three configurations the Go

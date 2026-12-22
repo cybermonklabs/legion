@@ -1393,7 +1393,8 @@ func TestLean_ProgressRequests_eventKeeps_workerLost(t *testing.T) {
 
 var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCovered",
 	"Workflow.Progress.write_selfCovered",
-	"Workflow.Progress.write_noMergeWaits",
+	"Workflow.Progress.write_waiterPhaseFromPrior",
+	"Workflow.Progress.write_waiterPhaseFromPrior_merge_control",
 	"Workflow.Progress.selfStale_selfFail_fail",
 	"Workflow.Progress.selfCovered_control",
 	"Workflow.Progress.SelfCov.r1_route",
@@ -1414,8 +1415,12 @@ func TestLean_Progress_write_selfCovered(t *testing.T) {
 	progressModProgressSelfCovered.Check(t, "Workflow.Progress.write_selfCovered")
 }
 
-func TestLean_Progress_write_noMergeWaits(t *testing.T) {
-	progressModProgressSelfCovered.Check(t, "Workflow.Progress.write_noMergeWaits")
+func TestLean_Progress_write_waiterPhaseFromPrior(t *testing.T) {
+	progressModProgressSelfCovered.Check(t, "Workflow.Progress.write_waiterPhaseFromPrior")
+}
+
+func TestLean_Progress_write_waiterPhaseFromPrior_merge_control(t *testing.T) {
+	progressModProgressSelfCovered.Check(t, "Workflow.Progress.write_waiterPhaseFromPrior_merge_control")
 }
 
 func TestLean_Progress_selfStale_selfFail_fail(t *testing.T) {
@@ -1544,7 +1549,8 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Stalls.readmit_stalls",
 	"Workflow.Progress.Stalls.readmit_start_stalls",
 	"Workflow.Progress.Stalls.readmit_agent_stalls",
-	"Workflow.Progress.Stalls.readmit_needs_noMergeWaits")
+	"Workflow.Progress.Stalls.readmit_merge_keeps_ledger",
+	"Workflow.Progress.Stalls.readmit_merge_refutes_writeKeeps")
 
 func TestLean_Progress_Stalls_Stalls_refutes(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.Stalls.refutes")
@@ -1610,8 +1616,12 @@ func TestLean_Progress_Stalls_readmit_agent_stalls(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_agent_stalls")
 }
 
-func TestLean_Progress_Stalls_readmit_needs_noMergeWaits(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_needs_noMergeWaits")
+func TestLean_Progress_Stalls_readmit_merge_keeps_ledger(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_merge_keeps_ledger")
+}
+
+func TestLean_Progress_Stalls_readmit_merge_refutes_writeKeeps(t *testing.T) {
+	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.readmit_merge_refutes_writeKeeps")
 }
 
 var progressModProgressStallsReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStallsReview",
@@ -1694,7 +1704,8 @@ var progressModProgressWrites = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.Writes.ledger_readmit",
 	"Workflow.Progress.Writes.ledger_gitHub",
 	"Workflow.Progress.Writes.heldStart_phase",
-	"Workflow.Progress.Writes.closeAct_noMergeWaits",
+	"Workflow.Progress.Writes.closeAct_keepsWaiters",
+	"Workflow.Progress.Writes.closeAct_keepsWaiters_merge_control",
 	"Workflow.Progress.Writes.ledger_reviewHandler",
 	"Workflow.Progress.Writes.ledger_roundSettle")
 
@@ -1710,8 +1721,12 @@ func TestLean_Progress_Writes_heldStart_phase(t *testing.T) {
 	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.heldStart_phase")
 }
 
-func TestLean_Progress_Writes_closeAct_noMergeWaits(t *testing.T) {
-	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.closeAct_noMergeWaits")
+func TestLean_Progress_Writes_closeAct_keepsWaiters(t *testing.T) {
+	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.closeAct_keepsWaiters")
+}
+
+func TestLean_Progress_Writes_closeAct_keepsWaiters_merge_control(t *testing.T) {
+	progressModProgressWrites.Check(t, "Workflow.Progress.Writes.closeAct_keepsWaiters_merge_control")
 }
 
 func TestLean_Progress_Writes_ledger_reviewHandler(t *testing.T) {
