@@ -16,9 +16,11 @@ import (
 // (held), and the functions a variable or a field that such a parameter writes names, each a
 // function every walk follows by its name (free, among fns), inert where it can be a value that
 // calls nothing the census reads (nil, a function the census holds none of, the result of a call
-// outside the module, a test seam Census.Seams names), seams each variable or field it can be that
-// only test code sets and Census.Seams does not name, and unread where it can be a value the
-// census cannot follow.
+// outside the module, a test seam Census.Seams names), unkept each such function the census holds
+// none of by its Ref ("<path>.<name>": one outside the module, one whose call answers the value, or
+// one of the module that Package.Unkept or Package.Idle lists), which the walk of the capability
+// route's writes judges, seams each variable or field it can be that only test code sets and
+// Census.Seams does not name, and unread where it can be a value the census cannot follow.
 type funcs struct {
 	fns      []*node
 	params   []int
@@ -26,6 +28,7 @@ type funcs struct {
 	captured []paramKey
 	free     []*node
 	seams    []string
+	unkept   []string
 	inert    bool
 	unread   bool
 }
@@ -59,6 +62,11 @@ func (f *funcs) add(more funcs) {
 	for _, name := range more.seams {
 		if !slices.Contains(f.seams, name) {
 			f.seams = append(f.seams, name)
+		}
+	}
+	for _, name := range more.unkept {
+		if !slices.Contains(f.unkept, name) {
+			f.unkept = append(f.unkept, name)
 		}
 	}
 	f.inert = f.inert || more.inert
@@ -133,6 +141,9 @@ func (r *reader) funcsOf(n *node, v value, sites, hold bool, seen map[any]bool) 
 	case program.ReadFunc:
 		return funcs{fns: []*node{v.target}}
 	case program.ReadNil, program.ReadInert, program.ReadOutside:
+		if v.kind != program.ReadNil && v.name != "" {
+			return funcs{inert: true, unkept: []string{v.name}}
+		}
 		return funcs{inert: true}
 	case program.ReadEither:
 		var all funcs
@@ -322,6 +333,9 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 		return funcs{unread: true}
 	}
 	all := funcs{inert: r.prog.StoredInert(key)}
+	for _, ref := range r.prog.StoredRefs(key) {
+		all.unkept = append(all.unkept, ref.Path+"."+ref.Name)
+	}
 	for _, fn := range fns {
 		if each := r.nodes[fn]; each != nil {
 			all.add(funcs{fns: []*node{each}})

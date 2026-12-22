@@ -95,6 +95,7 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 // handleSteps serves POST /api/v2/writes/steps.
 func (s *server) handleSteps(w http.ResponseWriter, r *http.Request) {
 	_ = noteStep(ledgerWriter{}, r.URL.Path)
+	_ = runStep(writeStepRow)
 }
 
 // handleComments serves POST /api/v2/writes/comments.

@@ -682,6 +682,22 @@ func (r *reader) functionValue(value ast.Expr) *node {
 	if lit, ok := expression.(*ast.FuncLit); ok {
 		return r.byLit[lit]
 	}
+	if fn := r.valueFunc(expression); fn != nil {
+		return r.nodeOf(fn)
+	}
+	return nil
+}
+
+// valueFunc is the function or method a function value names in place, instantiated or not; nil
+// for a literal, a variable or any other value.
+func (r *reader) valueFunc(value ast.Expr) *types.Func {
+	expression := ast.Unparen(value)
+	switch generic := expression.(type) {
+	case *ast.IndexExpr:
+		expression = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		expression = ast.Unparen(generic.X)
+	}
 	var object types.Object
 	switch e := expression.(type) {
 	case *ast.Ident:
@@ -696,11 +712,8 @@ func (r *reader) functionValue(value ast.Expr) *node {
 			object = r.pass.TypesInfo.Uses[e.Sel]
 		}
 	}
-	fn, ok := object.(*types.Func)
-	if !ok {
-		return nil
-	}
-	return r.nodeOf(fn)
+	fn, _ := object.(*types.Func)
+	return fn
 }
 
 // nodeOf is the node of a declared function: package api's from its syntax, any other's from the

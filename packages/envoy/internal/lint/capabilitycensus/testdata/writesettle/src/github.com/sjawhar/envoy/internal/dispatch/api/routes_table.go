@@ -22,6 +22,21 @@ type routeRow struct {
 	Pattern  string
 	Handler  http.HandlerFunc
 	Versions routeVersions
+	Read     readEntry
+}
+
+// asOfKind is how a row answers a read at a past time: asOfGate runs a row of asOfAnswers alone at
+// a cut.
+type asOfKind int
+
+const (
+	asOfUnset asOfKind = iota
+	asOfAnswers
+	asOfNoHistory
+)
+
+type readEntry struct {
+	AsOf asOfKind
 }
 
 var rowRegistry []func(*server) routeRow
@@ -43,8 +58,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/writes/drafts", Handler: s.handleDrafts, Versions: onlyV2}
 })
 
+// The capability route's row declares an as-of read, so a cut can reach its context.
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/me/capability-checks", Handler: s.postCapabilityCheck, Versions: onlyV2}
+	return routeRow{Method: http.MethodPost, Pattern: "/me/capability-checks", Handler: s.postCapabilityCheck, Versions: onlyV2, Read: readEntry{AsOf: asOfAnswers}}
 })
 
 type goingToolRoute struct {

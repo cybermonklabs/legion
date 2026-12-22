@@ -40,7 +40,7 @@ func (s *server) judgeCommentWrite(ctx context.Context, q queryer, step ruleStep
 }
 
 func (s *server) judgeDraftTransaction(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {
-	return nil, firstError(specForm(ctx, q, step.key), strategy.Run(ctx), noteStep(&stepBuffer{}, step.key), queueSteps(), sealStep(nil, step.key))
+	return nil, firstError(specForm(ctx, q, step.key), strategy.Run(ctx), noteStep(&stepBuffer{}, step.key), queueSteps(), sealStep(nil, step.key), journalStep(step.key))
 }
 
 // refreshSignIn renews the caller's sign-in, which Census.ResolutionCalls names.

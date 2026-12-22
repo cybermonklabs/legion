@@ -25,6 +25,9 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := countOrAudit(ctx, step.key == ""); err != nil {
 		return nil, err
 	}
+	if err := countJobs(ctx); err != nil {
+		return nil, err
+	}
 	return nil, nil
 }
 
@@ -117,4 +120,28 @@ func auditStatement(table string, audit bool) string {
 		return "insert into audits (name) select '" + table + "'"
 	}
 	return "select count(*) from " + table
+}
+
+const jobsTable = "jobs"
+
+// A statement built at run time by a builder that returns another builder's results, which its
+// entry pins.
+func countJobs(ctx context.Context) error {
+	statement, err := jobsStatement()
+	if err != nil {
+		return err
+	}
+	_, err = sharedPool.Exec(ctx, statement)
+	return err
+}
+
+func jobsStatement() (string, error) {
+	return checkedCountStatement(jobsTable)
+}
+
+func checkedCountStatement(table string) (string, error) {
+	if table == "" {
+		return "", context.Canceled
+	}
+	return "select count(*) from " + table, nil
 }

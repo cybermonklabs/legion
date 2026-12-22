@@ -32,6 +32,7 @@ type Program struct {
 	storedResults   map[string][]StoredResultOf
 	storedOpen      map[string]bool
 	storedInert     map[string]bool
+	storedRefs      map[string][]Ref
 	storedCopies    map[string][]string
 	openElements    map[string]bool
 	types           []*concrete
@@ -194,6 +195,7 @@ func newProgram(packages []*Package) *Program {
 		storedResults:   map[string][]StoredResultOf{},
 		storedOpen:      map[string]bool{},
 		storedInert:     map[string]bool{},
+		storedRefs:      map[string][]Ref{},
 		storedCopies:    map[string][]string{},
 		openElements:    map[string]bool{},
 		implementations: map[string][]*Func{},
@@ -248,6 +250,11 @@ func newProgram(packages []*Package) *Program {
 				funcs := p.resolve(pkg, value)
 				p.stored[key] = appendNew(p.stored[key], funcs...)
 				p.storedInert[key] = p.storedInert[key] || len(funcs) == 0 && value.Func != 0
+				if len(funcs) == 0 && value.Func < 0 && -value.Func <= len(pkg.Refs) {
+					if ref := pkg.Refs[-value.Func-1]; !slices.Contains(p.storedRefs[key], ref) {
+						p.storedRefs[key] = append(p.storedRefs[key], ref)
+					}
+				}
 			}
 			for _, param := range store.Params {
 				if fn := p.function(pkg, param.Func); fn != nil {
@@ -331,6 +338,14 @@ func (p *Program) StoredIn(key string) (funcs []*Func, params []StoredParamOf, o
 // of the module the summary keeps none of, or one outside the module, as ReadInert says.
 func (p *Program) StoredInert(key string) bool {
 	return p.storedInert[key]
+}
+
+// StoredRefs is each function a write of the closure stores in the variable or field key that the
+// closure keeps none of, by its Ref: a literal no summary keeps (Package.Unkept or Package.Idle
+// lists it), a function of the module none keeps, a function outside the module, and one outside
+// the module whose call answers what the write stores (a value that runs that module's code).
+func (p *Program) StoredRefs(key string) []Ref {
+	return p.storedRefs[key]
 }
 
 // StoredCopies is each variable or field whose value the closure copies into the variable or

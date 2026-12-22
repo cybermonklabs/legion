@@ -239,15 +239,19 @@ type Package struct {
 	// Taken is each function of the module, by TextName, that the package's non-test files name
 	// other than as a call's callee: a func value, whose parameters a closure cannot follow.
 	Taken []string
-	// Unkept is each exported function and method of the package the summary does not keep whose
-	// body runs code outside the module (Function.Outside), itself or through a function of the
-	// module no summary keeps, with each such call, by what it runs alone: what a summary of an
-	// importer records at a call of it.
+	// Unkept is each function of the package the summary does not keep that code can run by other
+	// than a call naming it that a summary keeps (an exported function or method, a method of any
+	// name, a function literal it does not call in place, by "function literal at <file>:<line>:
+	// <column>", and a function it takes as a value), whose body runs code outside the module
+	// (Function.Outside), itself or through a function of the module no summary keeps, with each
+	// such call, by what it runs alone: what a summary of an importer records at a call of it, and
+	// what the capability census's walk of the writes judges where an interface's call or a func
+	// value runs it.
 	Unkept []UnkeptFunc
-	// Idle is each exported function and method of the package, by Function.Name, that the
-	// summary does not keep and whose body runs nothing outside the module, itself or through a
-	// function of the module (recordIdle): an importer whose export data omits the function's
-	// type, an unexported one, still knows from it that the function exists and runs nothing.
+	// Idle is each function of the package Unkept would list, by Function.Name, whose body runs
+	// nothing outside the module, itself or through a function of the module (recordUnkept): an
+	// importer whose export data omits the function's type, an unexported one, still knows from it
+	// that the function exists and runs nothing.
 	Idle []string
 	// AssignedVars is each package-level variable, "<path>.<name>", that a function or a function
 	// literal of the package assigns, takes the address of or stores through, whether the summary
@@ -799,14 +803,15 @@ type Interface struct {
 
 // Store is one variable or field of a func type, or of a slice, an array or a map of them,
 // Strings[Var] its key, and what the package's non-test files write in it: Values each function a
-// write names, Params each parameter a write stores, which its function never assigns, Results
-// each result of a call a write stores, one value of a multi-value assignment among them, Copies
-// each variable or field whose value a write copies there (Strings[Copies[i]], its key), as a
-// local the write stores is read back to where its value comes from, Inert whether a write stores
-// a value that runs nothing a rule reads (a literal the summary keeps none of, or the result of a
-// call of a function outside the module, as ReadInert says), and Open whether a write stores
-// anything else or takes its address. Strings[Elem-1] is the func type of a slice's, an array's or
-// a map's elements, whose writes through any other slice OpenElements holds; 0 for a func.
+// write names, a literal the summary keeps none of by its Ref (literalRef), Params each parameter
+// a write stores, which its function never assigns, Results each result of a call a write stores,
+// one value of a multi-value assignment among them, Copies each variable or field whose value a
+// write copies there (Strings[Copies[i]], its key), as a local the write stores is read back to
+// where its value comes from, Inert whether a write stores the result of a call of a function
+// outside the module, which runs nothing a rule reads, as ReadInert says, and Open whether a write
+// stores anything else or takes its address. Strings[Elem-1] is the func type of a slice's, an
+// array's or a map's elements, whose writes through any other slice OpenElements holds; 0 for a
+// func.
 type Store struct {
 	Var     int
 	Values  []Value
