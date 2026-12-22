@@ -121,13 +121,19 @@ func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	return database
 }
 
+func excerptEnv() map[string]string {
+	env := referenceEnv()
+	env[blockIndexWakeSetting] = "1"
+	return env
+}
+
 func (s *excerptSide) start(t *testing.T) {
 	t.Helper()
 	options := dispatchOptions{
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
 		WebDist:    s.webDist,
-		Env:        referenceEnv(),
+		Env:        excerptEnv(),
 	}
 	s.process = s.binary.start(t, s.databaseURL, options)
 	waitTwoBuildHealthy(t, s.process)
@@ -204,7 +210,20 @@ var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decision
 // each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
-	return holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
+	release := holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
+	return func() {
+		release()
+		// A running build that knows this wake can drain now. An earlier release still
+		// uses its own periodic pass; both waits inspect what their servers actually wrote.
+		wakeTwoBuildBlockIndex(t, database)
+	}
+}
+
+func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+		t.Fatalf("wake the block-index pass: %v", err)
+	}
 }
 
 // holdWorkerLeases takes, on one dedicated session of database, the session-level two-key advisory
@@ -1710,8 +1729,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// for its migration. The shared pair and rollback twin run three processes at once.
 	dispatchSlots.reserve(t, 3)
 
-	prev := builds.startPrevious(t, referenceEnv())
-	curr := builds.startCurrent(t, referenceEnv())
+	prev := builds.startPrevious(t, excerptEnv())
+	curr := builds.startCurrent(t, excerptEnv())
 	twin.start(t)
 
 	targetProject := uniqueProjectKey(t, "RLT")

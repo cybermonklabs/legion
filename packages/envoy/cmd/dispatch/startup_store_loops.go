@@ -231,8 +231,11 @@ func (startup *startupState) startStoreLoops() {
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
-	// Timer that stays.
-	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	if wakes.blockIndexTest == nil {
+		go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	} else {
+		go documentService.RunBlockIndexReconciliationOnWake(ctx, blockIndexLeases, wakes.blockIndexTest)
+	}
 	// The reference forms drain: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions

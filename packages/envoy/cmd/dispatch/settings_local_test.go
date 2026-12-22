@@ -379,6 +379,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HORIZON_WARN_EVERY": "250ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BLOCK_INDEX_WAKE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		if boot := resolveWith(t, map[string]string{}); boot.BlockIndexTestWake {
+			t.Error("the block-index wake is enabled without a test setting")
+		}
+		if boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BLOCK_INDEX_WAKE": "1",
+		}); !boot.BlockIndexTestWake {
+			t.Error("the test setting did not enable the block-index wake")
+		}
+	},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET": func(t *testing.T) {
 		const shortQuiet = 3 * time.Second
 		boot := resolveWith(t, map[string]string{
