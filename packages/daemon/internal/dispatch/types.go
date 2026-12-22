@@ -190,6 +190,11 @@ type Client interface {
 	// the version Dispatch holds replaces all four, and one at or below it changes nothing (a
 	// version left out, the source default, counts as 0), so a plan sent again or late changes nothing.
 	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
+	// PutAttestation writes one attestation of the issue onto Dispatch under its key. Dispatch
+	// replaces the attestation's fact with a write whose attempt and entry are not below the ones
+	// it holds and changes nothing for one below them; an equal pair replaces, so the outbox sends
+	// one attestation's writes in the order they were made.
+	PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
@@ -257,6 +262,10 @@ type StepWrite struct {
 	Result     *string    `json:"result,omitempty"`
 	ReturnedTo *int       `json:"returned_to,omitempty"`
 	Report     *string    `json:"report,omitempty"`
+	// StepPullRequest is the pull request the run worked on, `repo` and `pull_request`, left out
+	// together where the write names none. A Dispatch before the two members refuses no write over
+	// them: it takes no key it does not know and drops it.
+	*StepPullRequest
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a
@@ -295,6 +304,13 @@ type StepExperiment struct {
 	Variant    string `json:"variant"`
 }
 
+// StepPullRequest is the pull request a step's run worked on, as the record's step route takes it:
+// the repository, owner/name, and its number from 1, both written or neither.
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
+}
+
 // StepCommits is what the record's commits route takes beside the run's identity
 // (HTTPClient.PutStepCommits): the commit the run started at, its task's head then, and the commit
 // it ended at, the one the ending completion or review decision named, else its task's head then,
@@ -328,12 +344,45 @@ type PlanDocument struct {
 }
 
 // PlanTask is one task of a plan's write: its id, its steps in order, each a role or `role:key`,
-// and the tasks it needs, each by its id, [] for a task that needs none. A nil Needs writes no
-// member, which Dispatch reads as needs not recorded.
+// the tasks it needs, each by its id, [] for a task that needs none, and the steps of the plan that
+// attest its work, [] for none required. A nil Needs or Attesters writes no member, which Dispatch
+// reads as not recorded.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID        string          `json:"id"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs,omitempty"`
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
+// of the step in it, from 1. It mirrors the record's own PlanAttester, because this package imports
+// no record of the daemon's.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
+}
+
+// AttestationWrite is the body of an attestation's write, as Dispatch's route takes it, the actor
+// and the key aside: the attesting run's step record id, that run's entry and join attempt, the
+// attested task's head the step read, the head it read it at, its verdict (pass, fail or read) and
+// the handoff its completion named, left out for none. It mirrors the record's own
+// AttestationRecord.
+type AttestationWrite struct {
+	Step       string `json:"step"`
+	Entry      int64  `json:"entry"`
+	Attempt    int    `json:"attempt"`
+	SourceHead string `json:"source_head"`
+	ReadHead   string `json:"read_head"`
+	Verdict    string `json:"verdict"`
+	Report     string `json:"report,omitempty"`
+}
+
+// AttestationKey is the key of an attestation in Dispatch: the plan's generation, the attested
+// task, the attesting task and the place of the attesting step in that task.
+type AttestationKey struct {
+	Generation     uint64
+	Task, Attester string
+	Place          int
 }
 
 // LegionLabel is the Dispatch label that hands an issue to Legion. A human sets it from the issue

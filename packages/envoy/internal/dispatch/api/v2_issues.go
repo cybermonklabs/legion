@@ -330,13 +330,13 @@ type patchIssueV2Input struct {
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
-	// IncludeParent is taken and ignored, as statusChangeInput.IncludeParent is: it selects no
-	// status-change form.
+	// Keep the resuming route for a key an earlier server may already hold. This field
+	// selects that route but does not enter its status-change plan.
 	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -1154,7 +1154,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees)
+	read, reader, _, err := s.readIssueChecks(r.Context(), key, query.At, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

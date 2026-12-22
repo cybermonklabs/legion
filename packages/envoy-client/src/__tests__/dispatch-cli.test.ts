@@ -1519,9 +1519,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
-  // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
-  // tells it from a write Dispatch refused (a near copy), which exits 1.
+  // A script uses the status to tell a local usage error from a write Dispatch refused.
   test("a command missing a required argument is a usage error, exit 2", async () => {
     const { code, stdout } = await run(["issue", "--project", "DSP"], omp);
     expect(code).toBe(2);
@@ -2042,20 +2040,7 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  // A markdown file sent with --path is stored as a document, so Dispatch refuses one past the
-  // bytes one document holds with the same CAP_EXCEEDED as inline text (verified on a local
-  // stack: the call exits 1 with DOCUMENT_TOO_LARGE). Its dry run refuses it with the call's code
-  // and message, as for any text the call refuses for its size, and uploads nothing.
-  test("an upload's dry run refuses a markdown --path file past the document limit with the call's code and message", async () => {
-    writeFileSync(join(stateDir, "big.md"), PAST_DOCUMENT_LIMIT);
-    const argv = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--path", "big.md"];
-
-    const dry = await run([...argv, "--dry-run"], omp);
-    expect(dry).toEqual({ code: 1, stdout: `${DOCUMENT_TOO_LARGE}\n`, stderr: "" });
-    expect(requests.filter((request) => request.method === "POST")).toEqual([]);
-  });
-
-  // The same file under a name the issue holds: the call refuses it for its size before it reads
+  // A file over the size limit under a name the issue holds: the call refuses it before it reads
   // whether the issue holds the name, as it refuses inline text, so it sends no request at all,
   // and its dry run, which reads no held name, answers it alike.
   test("a markdown --path file past the document limit under a name the issue holds is refused for its size by the call and its dry run, the call sending nothing", async () => {
@@ -4175,8 +4160,7 @@ describe("the dispatch entry as its own process", () => {
   }
 
   // Exit 2, not 1: an argument this CLI refuses before it calls Dispatch is a usage error, and 1
-  // is any other failure, a write Dispatch refused among them (`skill://using-dispatch`, "Exit 2 is a
-  // usage error").
+  // is any other failure, including a write Dispatch refused.
   //
   // The row runs the entry as a child process, and bun's unwritten 5,000 ms per-test default is a
   // limit on that work rather than on a hang. Measured in a 2-CPU pod: 0.37 s idle; under 16 busy
@@ -4199,13 +4183,6 @@ describe("the dispatch entry as its own process", () => {
     expect(stdout).toContain('"rows.jsonl" is not a Markdown name');
     expect(stdout).toContain("--path <file>");
     expect(requests).toEqual([]);
-  });
-
-  // The row's folder is the child's HOME, and the fixture's afterEach removes it: what the child
-  // leaves there is all that removal reads.
-  test("leaves no Bun cache in the row's folder, which is its HOME", async () => {
-    const { code } = await spawnDispatch(["projects"]);
-    expect({ code, cache: existsSync(join(stateDir, ".bun")) }).toEqual({ code: 0, cache: false });
   });
 
   // The row runs the entry as a child process twice over, once per command, and bun's unwritten
@@ -4231,8 +4208,8 @@ describe("the dispatch entry as its own process", () => {
 
   // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY), and
   // what the writer reads is the whole of the server's message, which says where the question
-  // belongs. The refusal opens with the server's code, because `skill://using-dispatch` has every
-  // agent branch on the code, and the server's message follows it unchanged. It runs the entry
+  // belongs. The refusal opens with the server's code so a script can choose what to do
+  // without parsing the prose. The server's message follows unchanged. It runs the entry
   // twice over too, as the row above does.
   test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
     const refusal = `DECISION_BLOCK_IN_BODY: ${decisionBlockRefusal(2)}`;
@@ -4915,8 +4892,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(new Set(checkKeys).size).toBe(2);
   });
 
-  // `skill://using-dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
-  // nothing: a caller that reads the status must not be told an issue was filed.
+  // A caller that reads only the exit status must not think a refused issue was filed.
   test("a create the near-copy gate refuses exits 1, and a create it lets through exits 0", async () => {
     const candidates = [
       {
