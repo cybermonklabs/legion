@@ -104,17 +104,23 @@ const (
 // startDraw lays out the rows and starts the text stream, the same for a write (do) and a search
 // plan (planSearch): the run's random source, the Legion history, the plan, and for the
 // expert-press profile its deliveries and the events they leave room for.
-func (r *seedRun) startDraw() {
+func (r *seedRun) startDraw() error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
 	r.legion = newLegionPlan(r.sizes)
 	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.inboxReader != "" {
+		if err := r.plan.planInboxReader(r.sizes.inboxReader); err != nil {
+			return err
+		}
+	}
 	if r.sizes.expertPress {
 		r.expertPressDeliveries = r.planDeliveries()
 		required := len(r.plan.asks) + len(r.expertPressDeliveries)
 		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
 		r.sizes.Events = r.sizes.TotalEvents - required
 	}
+	return nil
 }
 
 // do writes the whole data set and reports it. It creates projects and their meaning-vector
@@ -150,7 +156,9 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 
 	planned := time.Now()
-	r.startDraw()
+	if err := r.startDraw(); err != nil {
+		return err
+	}
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
@@ -180,6 +188,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"event counters", r.settleEventCounters},
 		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
+		{"inbox reader", r.writeInboxReader},
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},

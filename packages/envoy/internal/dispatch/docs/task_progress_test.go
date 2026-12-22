@@ -9,10 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -352,6 +354,15 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
+func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
+	t.Helper()
+	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	_, logger := testLogger(slog.LevelInfo)
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	return service, fake
+}
+
 // taskProgressLoop is a reconciliation loop (RunTaskProgressReconciliation) whose wakes are the
 // test's own channels, so no notification of the database reaches it: it runs a round at its boot,
 // when the test wakes it, and at each due time a pass of it asked for. The test hooks' worker counts
@@ -562,6 +573,78 @@ func TestTaskProgressCountsALateOldCountOnItsWake(t *testing.T) {
 	loop.awaitRounds(t, 2, "the loop to end the round its wake ran")
 	requireCounted(t, database, key, 1, 2, 2)
 	requireTaskOwed(t, database, "after the round the wake ran,")
+}
+
+// The reconciliation counts on boot. Drift written after that must survive both a ten-minute
+// jump on the injected clock and the first minute of Go time: the old worker used a real
+// time.NewTicker and would recount both issues. Run the worker inside synctest so that ticker
+// would still fire, without waiting a minute on the wall clock.
+func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	late := seedUncountedIssue(t, database, 1, oneOfTwo)
+	counter := &storetest.StatementCounter{}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+
+	// Open the first traced connection outside the bubble. The pool lazily initializes its
+	// cancellation channel on the first connection, and its cleanup closes it outside.
+	if conn, err := traced.Pool.Acquire(context.Background()); err != nil {
+		t.Fatalf("open the traced connection: %v", err)
+	} else {
+		conn.Release()
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		service, fake := newTaskProgressServiceOn(t, traced)
+		var waited, armed bool
+		service.taskProgressTest = &taskProgressTest{waiting: func(_ time.Time, ok bool) {
+			waited = true
+			armed = armed || ok
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go service.RunTaskProgressReconciliation(ctx, nil, nil)
+		synctest.Wait()
+		requireCounted(t, database, late, 1, 2, 1)
+
+		appendSpecVersion(t, database, late, 2, headingBox)
+		storeCount(t, database, late, 2, 3, 2)
+		unstamped := seedUncountedIssue(t, database, 2, headingBox)
+		storeCount(t, database, unstamped, 2, 3, 1)
+		for _, key := range []string{late, unstamped} {
+			if !taskDrift(t, database, key) {
+				t.Fatalf("%s's count, which no stamp of this rule vouches for, is not drift", key)
+			}
+		}
+
+		before := counter.Count()
+		fake.Advance(10 * time.Minute)
+		// This sleep advances only synctest's clock. Wait again so a round woken by
+		// a stray ticker has finished its writes before we check the stored counts.
+		time.Sleep(time.Minute + 5*time.Second)
+		synctest.Wait()
+		if made := counter.Count() - before; made != 0 {
+			t.Errorf("the reconciliation made %d statements after its boot round, want none", made)
+		}
+		if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=1 last=1:boot:no drift"; got != want {
+			t.Errorf("after the span the worker reads %s, want %s: a round ran after the boot round", got, want)
+		}
+		if !waited || armed {
+			t.Errorf("after the boot round the worker waited=%t, armed a timer=%t; want a wait with no timer", waited, armed)
+		}
+		for _, count := range []struct {
+			key                  string
+			done, total, version int
+		}{{late, 2, 3, 2}, {unstamped, 2, 3, 1}} {
+			if done, total, version := taskCount(t, database, count.key); [3]int{done, total, version} != [3]int{count.done, count.total, count.version} {
+				t.Errorf("%s counted %d/%d at version %d after the span, want the drift as written, %d/%d at version %d",
+					count.key, done, total, version, count.done, count.total, count.version)
+			}
+			if !taskDrift(t, database, count.key) {
+				t.Errorf("%s is no longer drift after the span: a round counted it again", count.key)
+			}
+		}
+	})
 }
 
 // Every production writer of a count writes its stamp in the same statement, so the version, the

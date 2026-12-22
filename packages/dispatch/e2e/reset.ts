@@ -26,6 +26,8 @@ const tables = [
   // The read-only personal tokens (migration 20261120023712), a table of their own beside
   // agent_tokens that no foreign key reaches.
   "agent_read_tokens",
+  // Run steps, events and grants follow their run through foreign keys.
+  "going_runs",
   "architecture_sources",
   "legion_current",
   "legion_observations",
@@ -54,6 +56,15 @@ const tables = [
   // named here.
   "branch_commits",
   "ci_merged_head_runs",
+  // The CI record of check runs, the CI-lane messages the intake parked, the stream ranges it never
+  // read and the held claims pending their holder's acknowledgement (migration
+  // 20261222141718_ci_check_runs): no foreign key reaches them, and a row a scenario left would serve
+  // as the next scenario's run of the same id or head, replay into it, read its statuses as
+  // incomplete, or take its delivery's copy as live work.
+  "ci_check_runs",
+  "ci_event_parked",
+  "ci_event_gaps",
+  "ci_event_held",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
@@ -265,11 +276,13 @@ const tables = [
   "merge_window_mergeable_attempts",
   "merge_window_passes",
   "merge_window_post_attempts",
+  "check_run_post_attempts",
   "merge_window_queues",
   "merge_window_reconcile_attempts",
   "merge_window_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "check_run_verdicts",
   // The merge-group cancel's calls, events and recorded runs (migrations
   // 20261206044103_merge_group_cancel and 20261216092429_merge_group_cancel_runs): no foreign key
   // reaches them, and a row a scenario left would make the next scenario's merge-group delivery of
@@ -482,6 +495,10 @@ const kept: Readonly<Record<string, string>> = {
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
     "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+  ci_event_positions:
+    "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
+  ci_event_projections:
+    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
