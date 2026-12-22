@@ -36,11 +36,12 @@
 //   - in a session that keeps records (`RecordTurnState`), one record per reserved attempt
 //     (`attempts`, `./attempt-record`): what it came to, and the row it rests on, each state saved
 //     before the step it allows. What a session whose Legion bridge takes receipts reads of them
-//     (`receipt_states`, `unknown_writes`, `given_up`, `take_confirmed`, `held_links`) is derived
-//     from these records at each save, and this session reads none of it back but the receipt
-//     states of a file that holds no records (`restoredRecords`) and the confirmed entries of
-//     `take_confirmed`: a confirmed record keeps no other sign that its Send ran, which its
-//     restore needs to record a take a process ended before recording (`confirmedWrites`).
+//     (`receipt_states`, `unknown_writes`, `unknown_since`, `given_up`, `take_confirmed`,
+//     `held_links`) is derived from these records at each save, and this session reads none of it
+//     back but the receipt states of a file that holds no records (`restoredRecords`) and the
+//     confirmed entries of `take_confirmed`: a confirmed record keeps no other sign that its Send
+//     ran, which its restore needs to record a take a process ended before recording
+//     (`confirmedWrites`).
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //     A restored plain reservation also counts as written where Claude Code's transcript, or a
@@ -59,12 +60,17 @@
 //     recorded the take of either, so the router records that Send's take once
 //     (`newWrittenEvidence`). A take marker is written once (`recordTakenMessage` ignores one
 //     already there), so where a bridge's answer recorded the take too, that costs nothing.
-//   - the reserved attempts a Stop left unknown beside another attempt of the same message
-//     (`stopLeftUnknown`): the bridge withdrew a line, but the Stop cannot tell whose it was.
+//   - the reserved attempts a Stop left unknown (`stopLeftUnknown`, `stopCovered`): a restored
+//     one beside another attempt of the same message, whose line the bridge withdrew but the Stop
+//     cannot tell whose it was, and a handed Send the Stop named nothing of whose host may still
+//     hold it, with its person's wait start and, where it awaits a row of its words, their digest.
 //     The saved mark keeps them unknown across a restart, even if a later transcript read finds
 //     no row of their own; a row of their own settles them and drops the mark. The mark is no
 //     evidence of a write: with no row or answer under the message's tag, Dispatch's thread of
-//     the message cannot make it one, and recovery answers the attempt with its error.
+//     the message cannot make it one, and recovery answers the attempt with its error. A handed
+//     Send a write of this process still holds is covered instead (`stop_covered`), and becomes
+//     such a mark only if that write ends with no answer of its host or the process ends first,
+//     and no row held while it wrote is linked to it.
 //   - the attempts whose write a Stop withdrew before Claude Code took it, each with the
 //     bridge's reason, or "" for a withdrawal the Stop recorded itself, also while the Send's
 //     accept was still open, and when it was recorded, beside them (`withdrawn_recorded_at`). A
@@ -298,13 +304,13 @@ export const UserTurnStateSchema = z.object({
   /** The wait start of each attempt in `unknown_writes` that a Stop left unknown from a handed
    *  Send (`UserTurnState.stopCovered`), from which its cannot-tell reply waits for its bound. */
   unknown_since: z.array(z.tuple([z.string(), z.number()])).optional(),
-  /** The handed Sends a Stop named nothing of while a write of this process held them, each with
-   *  its wait start (`UserTurnState.stopCovered`): a restart reads each still handed as left
+  /** The handed Sends a Stop named nothing of while a write of this process held them
+   *  (`UserTurnState.stopCovered`), each with its wait start and, where it awaits a row of its
+   *  words, their digest (`AttemptRecord.wordsDigest`): a restart reads each still handed as left
    *  unknown by that Stop. */
-  stop_covered: z.array(z.tuple([z.string(), z.number()])).optional(),
-  /** The digest of the words (`AttemptRecord.wordsDigest`) of each Send in `stop_covered` that
-   *  awaits a row of its words, which the mark the cover becomes keeps. */
-  stop_covered_words: z.array(z.tuple([z.string(), z.string()])).optional(),
+  stop_covered: z
+    .array(z.object({ key: z.string(), since: z.number(), words: z.string().optional() }))
+    .optional(),
   /** Withdrawals of an attempt whose native write is recorded, before the withdrawal or after it,
    *  whose Stop's answer is still owed apart from that receipt (`Withdrawal.afterWrite`). */
   withdrawn_after_write: z.array(z.string()).optional(),
@@ -417,6 +423,42 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
     { handled: [], commands: [], rows: [] },
     "holds no record of this session's turns",
   )
+}
+
+/** A handed Send a Stop that named nothing of it leaves unknown (`UserTurnState.stopCovered`):
+ *  resting on its own row where `row` names it, and keeping the digest `words` of the words a row
+ *  of it would carry (`AttemptRecord.wordsDigest`). */
+export interface StopUnknownEntry {
+  readonly key: string
+  readonly row?: string
+  readonly words?: string
+}
+
+/** A handed Send a Stop that named nothing of it covers while a write of this process holds it
+ *  (`UserTurnState.stopCovered`): its person's wait start, and the digest of its words where it
+ *  awaits a row of them. */
+export interface StopCoverEntry {
+  readonly key: string
+  readonly since: number
+  readonly words?: string
+}
+
+/** A cover as a turn state holds it, by attempt key (`StopCoverEntry`). */
+type StopCover = Omit<StopCoverEntry, "key">
+
+/** The covers a file holds (`stop_covered`), by attempt key. */
+function restoredCovers(restored: UserTurnStateFile): Map<string, StopCover> {
+  return new Map(
+    (restored.stop_covered ?? []).map(({ key, since, words }): [string, StopCover] => [
+      key,
+      words === undefined ? { since } : { since, words },
+    ]),
+  )
+}
+
+/** The covers `covered` holds, as the file saves them (`stop_covered`). */
+function savedCovers(covered: ReadonlyMap<string, StopCover>): StopCoverEntry[] {
+  return [...covered].map(([key, cover]) => ({ key, ...cover }))
 }
 
 /** What every turn state holds, of either kind (`UserTurnState`). */
@@ -543,28 +585,27 @@ export interface TurnState {
    *  line the bridge withdrew. A later read, or a live row, that finds its own row counts it
    *  written and drops the mark, and a read that finds none leaves it unknown, also after a
    *  restart. Resolves once the mark is saved; a failed write leaves it in memory. A withdrawn
-   *  attempt, and one already counted written, is left as it is. */
+   *  attempt, and one already counted written, is left as it is, and so is, in a session that
+   *  keeps records, one a held row is linked to (`linkRow`), which that link decides. */
   stopLeftUnknown(key: string): Promise<void>
   /** Whether the reservation `key` names is still reserved and a Stop left it unknown
    *  (`stopLeftUnknown`), in this process or before a restart, and no row of its own or proof of
    *  its write has settled it since. */
   leftUnknownByStop(key: string): boolean
+  /** When the cannot-tell reply of the Stop's unknown mark of the attempt `key` names is due: the
+   *  person's wait start plus `UNKNOWN_SEND_BOUND_MS`, or 0, due already, for a mark with no wait
+   *  start, as an earlier release saved one; undefined where the attempt holds no owed mark. The
+   *  mark's reply and its wait for a row of its words both end then. */
+  unknownReplyDue(key: string): number | undefined
   /** Records, in one save, what a Stop that named nothing of them leaves of the handed Sends whose
    *  host may still hold them, since that host's cancel can end with Claude Code starting one:
    *  each in `unknown`, which no write of this process holds, is left unknown as `stopLeftUnknown`
-   *  leaves one, resting on its own row where `row` names it, waiting for its bound from `since`
-   *  and keeping the digest `words` of the words a row of it would carry; and each in `covered`,
-   *  whose write this process still holds, is covered (`coveredByStop`) with its `since` and
-   *  `words` until that write ends. So no frame hands one over after the Stop. Resolves once
-   *  saved; a failed write leaves both in memory. */
+   *  leaves one; and each in `covered`, whose write this process still holds, is covered
+   *  (`coveredByStop`) until that write ends. So no frame hands one over after the Stop. Resolves
+   *  once saved; a failed write leaves both in memory. */
   stopCovered(
-    unknown: readonly {
-      readonly key: string
-      readonly row?: string
-      readonly since?: number
-      readonly words?: string
-    }[],
-    covered: readonly { readonly key: string; readonly since: number; readonly words?: string }[],
+    unknown: readonly StopUnknownEntry[],
+    covered: readonly StopCoverEntry[],
   ): Promise<void>
   /** Whether a Stop covered the attempt `key` names while a write of this process held it
    *  (`stopCovered`), and that write has not ended. */
@@ -959,10 +1000,6 @@ export interface ReceiptTurnState extends TurnState {
    *  (`InboxUnansweredError`): the bridge read the line and keeps it, so it may still hand it to
    *  Claude Code (`bridgeMayHold`). */
   lineUnanswered(key: string, since: number): void
-  /** The wait start of the reservation `key` names where a Stop left it unknown from a handed Send
-   *  (`stopCovered`), from which its cannot-tell reply waits for its bound
-   *  (`UNKNOWN_SEND_BOUND_MS`); undefined where it has none, as for a mark an older file saved. */
-  unknownSince(key: string): number | undefined
   /** The held deliveries a receipts connection waits on, as last saved (`inbox_holds`). */
   inboxHolds(): readonly InboxHold[]
   /** The lines among them the bridge held unanswered, with since when, as last saved
@@ -1574,16 +1611,18 @@ function recordTurnState(
    *  with its person's wait start, and the digest of the words of each that awaits a row of them,
    *  until that write ends (`uncover`, `coverUnanswered`). A restart reads each whose record is
    *  still handed as left unknown by that Stop. */
-  const covered = new Map<string, number>(restored.stop_covered ?? [])
-  const coveredWords = new Map<string, string>(restored.stop_covered_words ?? [])
+  const covered = restoredCovers(restored)
   /** Leaves the reserved attempt `key` unknown in memory, as `stopLeftUnknown` saves it: its record,
    *  before its answer, becomes the owed cannot-tell answer of cause `unknown`, resting on the row
    *  `row` names where it rests on none, and keeping the wait start `since` and the words digest
-   *  `words` where it has none. */
+   *  `words` where it has none. A record a row held while its Send wrote is linked to is left as it
+   *  is, at the Stop, at the end of a covered write and at the restore alike: Claude Code may have
+   *  that Send, and the link decides it (`decide`, cause `link`), which a mark would hide. */
   const leaveUnknown = (key: string, row?: string, since?: number, words?: string): void => {
     if (!mayMarkUnknown(key)) return
-    stopUnknown.add(key)
     const record = records.get(key)
+    if ((record?.links?.length ?? 0) > 0) return
+    stopUnknown.add(key)
     if (record === undefined || !awaitsAnswer(record)) return
     setRecord(key, {
       ...record,
@@ -2026,10 +2065,7 @@ function recordTurnState(
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
       ...(unknownWrites.length === 0 ? {} : { unknown_writes: unknownWrites }),
       ...(unknownSince.length === 0 ? {} : { unknown_since: unknownSince }),
-      ...(covered.size === 0 ? {} : { stop_covered: [...covered] }),
-      ...(coveredWords.size === 0
-        ? {}
-        : { stop_covered_words: [...coveredWords].filter(([key]) => covered.has(key)) }),
+      ...(covered.size === 0 ? {} : { stop_covered: savedCovers(covered) }),
       ...(allWithdrawals.length === 0
         ? {}
         : {
@@ -2357,9 +2393,17 @@ function recordTurnState(
       throw error
     })
   }
+  /** When the cannot-tell reply of the Stop's owed unknown mark of `key` is due
+   *  (`UserTurnState.unknownReplyDue`). */
+  const unknownReplyDue = (key: string): number | undefined => {
+    const record = records.get(key)
+    if (!owedUnknownMark(record)) return undefined
+    return record?.since === undefined ? 0 : record.since + UNKNOWN_SEND_BOUND_MS
+  }
   const attemptFacts = (key: string): AttemptFacts => {
     const record = records.get(key)
     const withdrawal = record !== undefined ? undefined : withdrawals.get(key)
+    const due = unknownReplyDue(key)
     return {
       ...(record === undefined ? {} : { record }),
       conflict: legacyConflicts.has(key),
@@ -2367,10 +2411,7 @@ function recordTurnState(
       ...(withdrawal === undefined
         ? {}
         : { withdrawal: { posted: stopAnswerDueOf(key) === undefined } }),
-      boundPending:
-        owedUnknownMark(record) &&
-        record?.since !== undefined &&
-        now() < record.since + UNKNOWN_SEND_BOUND_MS,
+      boundPending: due !== undefined && now() < due,
     }
   }
   // A process can end after a write's save of `written`, or of the confirmed record after it, and
@@ -2379,14 +2420,12 @@ function recordTurnState(
   for (const key of records.keys()) if (takeOwed(key)) takeProved(key)
   // A Stop covered each of these while a write of the process before this one held it, and that
   // process ended before the write did: its host may still hold the Send, so it is left unknown as
-  // the end of that write unanswered would leave it (`coverUnanswered`).
-  for (const [key, since] of covered) {
-    if (records.get(key)?.state === "handed") {
-      leaveUnknown(key, undefined, since, coveredWords.get(key))
-    }
+  // the end of that write unanswered would leave it (`coverUnanswered`), unless a row held while it
+  // wrote is linked to it (`leaveUnknown`).
+  for (const [key, cover] of covered) {
+    if (records.get(key)?.state === "handed") leaveUnknown(key, undefined, cover.since, cover.words)
   }
   covered.clear()
-  coveredWords.clear()
   // A terminal Send's mark waits for a row of its words again, as it did in the process that
   // marked it, only where the restore can count the Sends of those words in flight again (369):
   // no other record still awaits an answer whose words the file does not keep, and no row held
@@ -2551,27 +2590,23 @@ function recordTurnState(
       return write()
     },
     leftUnknownByStop: (key) => unknownMarked(key) && lifecycleOf(key) === "reserved",
+    unknownReplyDue,
     stopCovered(unknown, coveredNow) {
-      for (const { key, row, since, words } of unknown) leaveUnknown(key, row, since, words)
-      for (const { key, since, words } of coveredNow) {
-        rememberBoundedEntry(covered, key, since, HANDLED_ATTEMPTS_MAX)
-        if (words !== undefined)
-          rememberBoundedEntry(coveredWords, key, words, HANDLED_ATTEMPTS_MAX)
+      for (const { key, row, words } of unknown) leaveUnknown(key, row, undefined, words)
+      for (const { key, ...cover } of coveredNow) {
+        rememberBoundedEntry(covered, key, cover, HANDLED_ATTEMPTS_MAX)
       }
       return unknown.length === 0 && coveredNow.length === 0 ? settled : write()
     },
     coveredByStop: (key) => covered.has(key),
     uncover(key) {
       covered.delete(key)
-      coveredWords.delete(key)
     },
     coverUnanswered(key, row) {
-      const since = covered.get(key)
-      if (since === undefined) return settled
-      const words = coveredWords.get(key)
+      const cover = covered.get(key)
+      if (cover === undefined) return settled
       covered.delete(key)
-      coveredWords.delete(key)
-      leaveUnknown(key, row, since, words)
+      leaveUnknown(key, row, cover.since, cover.words)
       return write()
     },
     legacyConflict(key) {
@@ -2945,14 +2980,14 @@ function receiptTurnState(
     legacyUnknown.add(key)
   }
   /** The wait start of each reservation a Stop left unknown from a handed Send (`stopCovered`), from
-   *  which its cannot-tell reply waits for its bound (`ReceiptTurnState.unknownSince`). */
+   *  which its cannot-tell reply waits for its bound (`ReceiptTurnState.unknownReplyDue`). */
   const unknownSince = new Map<string, number>(
     (restored.unknown_since ?? []).filter(([key]) => stopUnknown.has(key)),
   )
   /** The reservations a Stop covered while a write of this process held their line
    *  (`stopCovered`), each with its person's wait start, until that write ends. A restart reads
    *  each still reserved as left unknown by that Stop. */
-  const covered = new Map<string, number>(restored.stop_covered ?? [])
+  const covered = restoredCovers(restored)
   /** Leaves the reserved attempt `key` unknown in memory, as `stopLeftUnknown` saves it, with the
    *  wait start `since` where it has none. */
   const leaveUnknown = (key: string, since?: number): void => {
@@ -2963,8 +2998,9 @@ function receiptTurnState(
   }
   /** The tags (`inboxUserUUID`) of restored reservations' messages under which a row Claude Code
    *  holds, or a bridge's answer, was seen: message-scoped evidence that some attempt of the
-   *  message was written, which a Stop's mark is not (`acceptLegacyRow`). Only a restored
-   *  reservation is ever left unknown by a Stop (`transcriptUnread`), so no other tag is kept. */
+   *  message was written, which a Stop's mark is not (`acceptLegacyRow`). Only restored
+   *  reservations' tags are kept, so a row under a message's tag proves no Stop's mark of a line
+   *  this process wrote. */
   const seenTags = new Set<string>()
   /** The tag of the message the attempt `key` names, or undefined for a key that names none. */
   const messageTag = (key: string): string | undefined => {
@@ -2995,6 +3031,7 @@ function receiptTurnState(
     nativeUnknown.delete(key)
     legacyUnknown.delete(key)
     stopUnknown.delete(key)
+    unknownSince.delete(key)
     legacyConflicts.delete(key)
   }
   /** Takes the rows `found`, a read of the transcript, holds of the restored reservations `keys`. */
@@ -3237,7 +3274,7 @@ function receiptTurnState(
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
       ...(unknownWrites.length === 0 ? {} : { unknown_writes: unknownWrites }),
       ...(unknownSinceSaved.length === 0 ? {} : { unknown_since: unknownSinceSaved }),
-      ...(covered.size === 0 ? {} : { stop_covered: [...covered] }),
+      ...(covered.size === 0 ? {} : { stop_covered: savedCovers(covered) }),
       ...(withdrawals.size === 0
         ? {}
         : {
@@ -3469,8 +3506,8 @@ function receiptTurnState(
   // A Stop covered each of these while a write of the process before this one held its line, and
   // that process ended before the write did: the bridge may still hold the line, so it is left
   // unknown as the end of that write unanswered would leave it (`coverUnanswered`).
-  for (const [key, since] of covered) {
-    if (restoredRows.has(key)) leaveUnknown(key, since)
+  for (const [key, cover] of covered) {
+    if (restoredRows.has(key)) leaveUnknown(key, cover.since)
   }
   covered.clear()
   return {
@@ -3666,10 +3703,15 @@ function receiptTurnState(
       return write()
     },
     leftUnknownByStop: (key) => stopUnknown.has(key) && receipts.get(key) === "reserved",
+    unknownReplyDue(key) {
+      if (!stopUnknown.has(key) || receipts.get(key) !== "reserved") return undefined
+      const since = unknownSince.get(key)
+      return since === undefined ? 0 : since + UNKNOWN_SEND_BOUND_MS
+    },
     stopCovered(unknown, coveredNow) {
-      for (const { key, since } of unknown) leaveUnknown(key, since ?? unanswered.get(key))
-      for (const { key, since } of coveredNow) {
-        rememberBoundedEntry(covered, key, since, HANDLED_ATTEMPTS_MAX)
+      for (const { key } of unknown) leaveUnknown(key, unanswered.get(key))
+      for (const { key, ...cover } of coveredNow) {
+        rememberBoundedEntry(covered, key, cover, HANDLED_ATTEMPTS_MAX)
       }
       return unknown.length === 0 && coveredNow.length === 0 ? settled : write()
     },
@@ -3678,10 +3720,10 @@ function receiptTurnState(
       covered.delete(key)
     },
     coverUnanswered(key) {
-      const since = covered.get(key)
-      if (since === undefined) return settled
+      const cover = covered.get(key)
+      if (cover === undefined) return settled
       covered.delete(key)
-      leaveUnknown(key, since)
+      leaveUnknown(key, cover.since)
       return write()
     },
     legacyConflict(key) {
@@ -3847,8 +3889,6 @@ function receiptTurnState(
     lineUnanswered(key, since) {
       rememberBoundedEntry(unanswered, key, since, HANDLED_ATTEMPTS_MAX)
     },
-    unknownSince: (key) =>
-      stopUnknown.has(key) && receipts.get(key) === "reserved" ? unknownSince.get(key) : undefined,
     unansweredCommands: () =>
       [...commands].filter(
         ([key, status]) =>
