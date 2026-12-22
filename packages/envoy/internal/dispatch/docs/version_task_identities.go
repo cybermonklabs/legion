@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const planTaskBlockType = "plan_task"
@@ -55,10 +56,13 @@ func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, arti
 }
 
 // extendTaskRunsFromPage walks versions highest down to lowest and answers the last version that
-// extended a task's run, lowest when every version of the page did.
+// extended a task's run, lowest when every version of the page did. A version's text is read
+// through the versions accessor, since an earlier version may be stored as a delta of the one after
+// it, and it is admitted by the schema version it declares before it is parsed, as every read of a
+// stored version is (versions.Stored.Admit).
 func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
 	rows, err := q.Query(ctx, `
-		select number, markdown from artifact_versions
+		select number, `+versions.TextOf("")+`, coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
 		where artifact_id = $1 and number between $2 and $3
 		order by number desc
 	`, artifactID, lowest, highest)
@@ -68,15 +72,18 @@ func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID str
 	defer rows.Close()
 	reached := highest + 1
 	for rows.Next() {
-		var number int
-		var markdown *string
-		if err := rows.Scan(&number, &markdown); err != nil {
+		var number, schemaVersion int
+		var text *string
+		if err := rows.Scan(&number, &text, &schemaVersion); err != nil {
 			return 0, err
 		}
-		if number != reached-1 || markdown == nil {
+		if number != reached-1 || text == nil {
 			return reached, nil
 		}
-		stored, err := pmdoc.VersionSource(*markdown)
+		if err := (versions.Stored{Number: number, Text: *text, SchemaVersion: schemaVersion}).Admit(); err != nil {
+			return 0, fmt.Errorf("admit version %d: %w", number, documentSchemaError(err))
+		}
+		stored, err := pmdoc.VersionSource(*text)
 		if err != nil {
 			return 0, fmt.Errorf("parse version %d: %w", number, documentSchemaError(err))
 		}
