@@ -495,3 +495,45 @@ func TestGitHubsAnswerCompletesTheSnapshotOfALinkedPullRequestOnAnyBranch(t *tes
 		})
 	}
 }
+
+type stoppedMergeRecords struct {
+	record.Store
+	ownReads       int
+	refuseSnapshot bool
+}
+
+func (s *stoppedMergeRecords) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, key string) (*record.PullRequest, error) {
+	if key == waitChild {
+		s.ownReads++
+	}
+	return s.Store.MergeRunPullRequestRow(ctx, tx, key)
+}
+
+func (s *stoppedMergeRecords) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, key string, merge record.Merge) (bool, error) {
+	if s.refuseSnapshot {
+		return false, nil
+	}
+	return s.Store.PutMergeSnapshot(ctx, tx, key, merge)
+}
+
+func TestAStoppedChildDoesNotVerifyAtAnUnsavedMergeSnapshot(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	child.Merge = record.Merge{Number: waitChildNumber - 1, Repo: waitRepo, MergedAt: waitMergedAt.Add(-time.Hour)}
+	seedIssue(t, rig.pool, child)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, MergeSHA: waitChildMerge, MergedAt: waitMergedAt})
+	rig.engine.store = &stoppedMergeRecords{Store: rig.engine.store, refuseSnapshot: true}
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		outcome, err := rig.engine.takeRecordedMerge(ctx, tx, child, nil)
+		if err != nil {
+			return err
+		}
+		if outcome.moved {
+			t.Fatal("the stopped child entered verification even though its own merge snapshot was not stored")
+		}
+		return nil
+	})
+	staysHeld(rig, phase.Admitted, "todo", "the snapshot write that did not replace the earlier merge")
+}
