@@ -123,6 +123,8 @@ func TestBoundPublishDoesNotReachTheRolesReplacement(t *testing.T) {
 func TestBoundPublishDistinguishesAnOlderEnvoyRegistrationFromAMovedHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRoleClaimRenewalRig(t)
+	deps := holdRouteBounds(withPublishRoute(t, rig.deps))
+	holdDeliveryBounds(deps.delivery)
 	const role, holder = "bound-older-envoy", "ses_bound_older_envoy"
 	const instance = "11111111111111111111111111111111"
 	register := func(launch uint64) {
@@ -147,18 +149,18 @@ func TestBoundPublishDistinguishesAnOlderEnvoyRegistrationFromAMovedHolder(t *te
 	register(0)
 	body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent",` +
 		`"message":"the owner's acceptance","keep":false,"handoff":false,"expected_holder":"` + holder + `","expected_launch":3}`
-	refused, _ := publishToRole(t, rig.deps, role, body)
+	refused, _ := publishToRole(t, deps, role, body)
 	var failure listenerwire.APIError
 	if err := json.Unmarshal(refused.Body.Bytes(), &failure); err != nil ||
 		refused.Code != http.StatusConflict || failure.Code != "legion_launch_registration_required" {
 		t.Errorf("publish with the old Envoy registration = %d %s, want 409 naming the missing launch capability", refused.Code, refused.Body)
 	}
-	if got := storedForwards(t, rig.deps.client, contracts.LegacyAgentSubject(holder)); got != 0 {
+	if got := storedForwards(t, deps.client, contracts.LegacyAgentSubject(holder)); got != 0 {
 		t.Fatalf("the older plugin received %d forwards, want none", got)
 	}
 	register(3)
 	frames := startStandIn(t, testnats.URL(t), holder)
-	requireDeliveredTo(t, rig.deps, frames, role, holder, body)
+	requireDeliveredTo(t, deps, frames, role, holder, body)
 }
 
 // With the compatibility setting off, a publish that names no source session, to a role no live
