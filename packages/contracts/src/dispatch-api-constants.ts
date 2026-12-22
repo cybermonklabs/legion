@@ -763,10 +763,14 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
  * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
- * routes. It refuses the token on every other route and on `GET /ws/live`, before the handler
- * runs and before the idempotency key is read. The refused request claims no key and writes
- * only the record of the token's use: a broker token's spent DPoP proof or a personal token's
- * last use. No sign-in or other scope makes the refused request possible for that token.
+ * routes. It refuses the token on every other route, on `GET /ws/live` and on
+ * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
+ * refused request claims no key and writes only the record of the token's use: a broker token's
+ * spent DPoP proof or a personal token's last use. No sign-in or other scope makes the refused
+ * request possible for that token. The document socket reads no personal token, so there this
+ * code refuses only a read-only token the secrets broker issued, and a read-only personal token
+ * with no sign-in beside it gets `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token
+ * does there.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
@@ -791,14 +795,15 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
 
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
- * `as_of`: the past time the token reads at) to `GET /ws/live` or to a read that holds no past
- * answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the caller-introspection routes.
- * A route that answers `as_of` answers such a token as of its cut, whatever `as_of` the request
- * sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut; caller-introspection routes,
- * currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2` route answers `as_of`.
- * Dispatch refuses the request before the handler runs and names the cut rather than answering
- * with the present. Outside the read class and the caller-introspection routes, it refuses
- * the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` as above.
+ * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
+ * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the
+ * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
+ * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
+ * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2`
+ * route answers `as_of`. Dispatch refuses the request before the handler runs and names the cut
+ * rather than answering with the present. Outside the read class and the caller-introspection
+ * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
+ * `GET /ws/doc/{room}` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -866,10 +871,11 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 
 /** The close code Dispatch ends a live socket with once the socket reaches its age, a random point
- *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), or once the Identity-Aware Proxy assertion
- *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`). It is in the private 4000-4999 range,
- *  apart from the 4000 a page closes a silent socket with: the page reopens at once and resumes
- *  every subscription, showing no pill and refreshing nothing. */
+ *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), once the Identity-Aware Proxy assertion
+ *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once a broker-issued token's check
+ *  has no answer from the broker one check past the verifier's kept answer. It is in the private
+ *  4000-4999 range, apart from the 4000 a page closes a silent socket with: the page reopens at
+ *  once and resumes every subscription, showing no pill and refreshing nothing. */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;
 
 /** How a verified service token's subject reads wherever an actor is shown.

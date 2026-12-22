@@ -179,12 +179,15 @@ instance (s : State) (t : Task) (R : Int64 → String → Prop) [∀ p id, Decid
 instance (s : State) : Decidable (OwnAttestationStale s) := by unfold OwnAttestationStale; infer_instance
 instance (s : State) : Decidable (FailedAtHead s) := by unfold FailedAtHead; infer_instance
 
-/-- **SHARED stall (row "Pull request moved after the pass; review approved behind the head").** An open task that
-passed or waits at the merge's gate, not on main, whose read of its own head stands for the inputs it needs now
-(`readStands`), while its own pull request stands at another head than the one it joined: `passedHeadCurrent` is
-false, so `finishAttested` never makes it done and the gate never opens on it, and #10082's `returnLacking` returns
-or rejoins it only where the read lacks an input or none can be asked (`readLacksInput`, `unreadable`, both false
-here). After-cutover PR: pull moved after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). -/
+/-- **SHARED stall class (row "Pull request moved after the pass; review approved behind the head").** An open task
+that passed or waits at the merge's gate, not on main, whose read of its own head stands for the inputs it needs now
+(`readStands`), while its own pull request stands at another head than the one it joined. The class is wider than
+the stall: where the pull request is open, the settle's last pass asks whether only merges of main lead from the
+joined head to the pull request's (`forwardWaits`, `read_forward`); on the answer the gate is current where they do
+(`carriedTo`, `passedHeadCurrent`), and the task is returned or rejoined where they do not (`passMoved`);
+`MergesOfMain`'s witnesses show each. What stays a stall is a pull request that is not open (closed at another
+head: `Stalls.pullMoved_stalls`), and an open one whose answer never comes. The whole progress theorem
+(`ProgressCloseWhole`) treats the whole class as one `sorry` branch. -/
 def PullMovedAfterPass (s : State) : Prop :=
   ∃ t, OpenAttesting s t ∧ onMain t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) ∧
@@ -193,10 +196,9 @@ def PullMovedAfterPass (s : State) : Prop :=
 /-- **SHARED stall (row "Pull request moved after the pass; review approved behind the head").** An open task waits for
 its attestation at a review step, not on main, its join ready, its work standing, not rejoined by the settle (it
 implements, or its row neither failed nor requested changes, holds a report the rejoin did not keep alone
-(`unreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z) and its join is current), and its row holds no approval at
-its own pull request's head given on a report: #10082's settle skips it (the review's `continue`), and nothing asks a
-review of the new head (the review step does not run while the task waits). After-cutover PR: the same, the approval
-re-entry (`infra-6532/pull-moved-after-pass`). -/
+(`unreported`) and its join is current), and its row holds no approval, given on a report, at its own pull request's
+head or at a head from which only merges of main lead to it (`carriedTo`): the settle skips it (the review's
+`continue`), and nothing asks a review of the new head (the review step does not run while the task waits). -/
 def ApprovalNotAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     (joinInputs s.tasks t).2 = true ∧ ¬ WorkUnstood s t ∧
@@ -204,17 +206,8 @@ def ApprovalNotAtHead (s : State) : Prop :=
       (rowHere s t).decision.state = DecisionChangesRequested ∨ unreported (rowHere s t) = true ∨
       joinedCurrent s.tasks t = false)) ∧
     (stepAt t t.«at»).1.phase = Reviewing ∧ onMain t = false ∧
-    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead ∧
+    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ carriedTo t (rowHere s t).decision.head = true ∧
       ((rowHere s t).decision.person = true → (rowHere s t).commit ≠ "" ∨ (rowHere s t).record ≠ ""))
-
-/-- **SHARED stall (row "Attestation-head scope").** An open passed task that neither implements nor merges, whose
-joined head does not hold the head an input was attested at by an attester that does not read it
-(`containsAttestationHeads` false): #10082's finish waits for it, and only a task that implements is returned for it
-(`readLacksInput`). The scope of the fence (LEGION 2026-12-18 08:34Z) applies it only to a task that implements or
-merges, so such a task finishes there. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`). -/
-def TesterMissingAttestationHead (s : State) : Prop :=
-  ∃ t ∈ s.tasks, OpenAttesting s t ∧ t.state = TaskPassed ∧ implements t = false ∧ merges t = false ∧
-    containsAttestationHeads s t = false
 
 /-- **SHARED stall (p-after-cutover's item, decided 2026-12-18 19:41Z).** The open attesting task that merges and
 implements nothing, whose joined head does not hold the head an input was attested at by an attester that does not
@@ -267,7 +260,6 @@ structure Excluded (s : State) : Prop where
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
   pullMovedAfterPass : ¬ PullMovedAfterPass s
   approvalNotAtHead : ¬ ApprovalNotAtHead s
-  testerMissingAttestationHead : ¬ TesterMissingAttestationHead s
   mergeMissingAttestationHead : ¬ MergeMissingAttestationHead s
   workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s

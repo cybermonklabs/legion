@@ -267,7 +267,8 @@ func (s *server) goingMembershipStands(ctx context.Context, q queryer, login str
 }
 
 func refreshGoingMembership(membership *identity.Membership, ctx context.Context, _ queryer, login string) error {
-	return membership.Confirm(ctx, login)
+	_, err := membership.Confirm(ctx, login)
+	return err
 }
 
 func currentGoingMembership(membership *identity.Membership, ctx context.Context, q queryer, login string) error {

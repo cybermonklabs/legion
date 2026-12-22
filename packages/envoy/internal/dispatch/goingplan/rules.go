@@ -110,7 +110,7 @@ func issueUpdateProblem(args map[string]any) error {
 		}
 		for name := range args {
 			switch name {
-			case "issue", "status", "include_children", "unlink_children", "include_parent":
+			case "issue", "status", "include_children", "unlink_children":
 			default:
 				return refusal("status options cannot be combined with other field changes")
 			}
@@ -118,7 +118,7 @@ func issueUpdateProblem(args map[string]any) error {
 	}
 	for name := range args {
 		switch name {
-		case "issue", "expected_sequence", "advances_revision", "include_children", "unlink_children", "include_parent":
+		case "issue", "expected_sequence", "advances_revision", "include_children", "unlink_children":
 		default:
 			return nil
 		}

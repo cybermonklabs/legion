@@ -1,17 +1,236 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
+	"os/exec"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
+
+// keepGhFiles gives gh the checked bytes through unlinked files rather than paths
+// another command can replace after the scan.
+func keepGhFiles(args []string, operands []ghroute.FileArgument, contents map[string]string) (_ []string, _ []*os.File, err error) {
+	held := make([]*os.File, 0, len(contents))
+	defer func() {
+		if err != nil {
+			closeGhFiles(held)
+		}
+	}()
+	paths := make(map[string]string, len(contents))
+	out := slices.Clone(args)
+	for _, operand := range operands {
+		prefix, ok := strings.CutSuffix(out[operand.Index], operand.Path)
+		text, scanned := contents[operand.Path]
+		if !ok || !scanned {
+			return nil, nil, errors.New("a file argument has no checked contents")
+		}
+		path, alreadyHeld := paths[operand.Path]
+		if !alreadyHeld {
+			file, err := unlinkedTemp("legion-gh-body-*")
+			if err != nil {
+				return nil, nil, err
+			}
+			path = fmt.Sprintf("/dev/fd/%d", 3+len(held))
+			held = append(held, file)
+			if _, err := file.WriteString(text); err != nil {
+				return nil, nil, err
+			}
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
+				return nil, nil, err
+			}
+			paths[operand.Path] = path
+		}
+		out[operand.Index] = prefix + path
+	}
+	return out, held, nil
+}
+
+func closeGhFiles(files []*os.File) {
+	for _, file := range files {
+		file.Close()
+	}
+}
+
+// runGhChild runs the real gh as a child of this process and is the status to exit with: gh's
+// own exit status, and 128+<signal> for a gh a signal killed, which is the status a shell reads
+// such an end as.
+//
+// gh is a child rather than this process exec'd into, as it was before the guard: the guard may
+// have read this process's standard input to check it, and exec cannot put those bytes back,
+// while a child can be handed them (buffered, nil where the guard read none and gh gets this
+// process's own standard input whole). Standard output is this process's own descriptor, and so
+// is standard error where it is a terminal, so gh's reading of its terminal — its colour, its
+// spinner, its prompts — is what an exec'd gh would have read.
+//
+// This child is given no process group of its own (no procgroup.Configure), unlike every other
+// child of this module. gh is an interactive program — its pager and its editor read the
+// terminal and change its mode — and a process group that is not the terminal's foreground
+// group is stopped by SIGTTIN or SIGTTOU the moment it does either, which is a `gh pr view`
+// that hangs in a pane with no way out. Sharing this process's group is what an exec'd gh had:
+// a terminal's own SIGINT reaches gh with the rest of the group, so there is nothing to
+// forward, and a `legion gh` run outside a terminal is in its parent's group exactly as the
+// exec was.
+//
+// What the terminal does not send is forwarded instead: a SIGTERM or a SIGHUP sent to this
+// process's own pid (forwardTo). An exec'd gh ended on either, and without this a SIGTERM would
+// reach this process alone — main's signal.NotifyContext catches it and the child's context has
+// the cancellation taken off — leaving gh running with nobody waiting for it, and a SIGHUP,
+// which nothing here would catch, would kill this process where it stood and leave gh running.
+// Each goes to child.Process, the pid and not the group: the group is the terminal's to signal,
+// and a process-group signal from here would hit this process again and every sibling of it.
+// SIGHUP is armed only where this process was not started with that signal ignored, because
+// arming it would undo a `nohup gh …` (the comment on the signal.Notify below).
+//
+// The forwarding is armed before the child is started, so that a signal arriving in the moment
+// between the fork and the wait is held in the channel rather than lost: until this process
+// holds a pid there is nothing to forward to, and the two names would otherwise be the
+// swallowed SIGTERM and the fatal SIGHUP again, in a window a loaded machine makes wide. A
+// signal that came before that arming is in no channel at all, and is read from this context's
+// cause instead (endedBySignal): it ends the command with 128+<signal> and gh is never
+// started, where before it was swallowed whole and gh ran on as if nothing had been sent.
+//
+// Its context is this process's with the cancellation taken off (context.WithoutCancel): the
+// cancellation is not wanted — a signal that ends this process's context reaches gh as the
+// signal it was, forwarded here or from the terminal, and gh ends on it and answers with its
+// own status, where the cancellation would kill gh outright, mid-clone, and answer with a
+// status nobody sent.
+//
+// The relay observes requests without changing either output descriptor. The reporter starts
+// with gh, and the child retains the same terminal and signal behavior as an exec'd gh.
+func runGhChild(ctx context.Context, gh string, args, env []string, buffered []byte, checkedFiles []*os.File, stderr io.Writer, call *ghCallRecord) int {
+	child := exec.CommandContext(context.WithoutCancel(ctx), gh, args...)
+	child.Env = env
+	child.ExtraFiles = checkedFiles
+	child.Stdin = os.Stdin
+	if buffered != nil {
+		child.Stdin = bytes.NewReader(buffered)
+	}
+	// The forwarding is armed here, before the fork, and a signal that arrives before there is
+	// a pid to send it to waits in this channel (forwardTo).
+	//
+	// SIGHUP is armed only where this process was not started with it ignored. signal.Notify
+	// installs a handler for every name it is given — the signal "will no longer be ignored",
+	// as os/signal's own doc puts it — and execve resets a caught signal to its default action
+	// in the child, so under `nohup gh …`, which execs through the wrapper into this command
+	// with SIGHUP ignored, arming it would hand gh a SIGHUP that kills it: the one thing nohup
+	// was asked to prevent. Left unarmed, the ignoring is gh's as it is this process's, both
+	// inherited across the exec, and there is nothing to forward because nothing reaches
+	// either. SIGTERM is armed either way: main's own signal.NotifyContext (main.go) has
+	// caught it since before this ran, whatever this process was started with.
+	//
+	// signal.Ignored answers for SIGHUP because the runtime records it: initsig leaves SIGHUP
+	// and SIGINT alone where they were inherited as SIG_IGN and marks them ignored
+	// (runtime's sigInitIgnored). agent-secrets asks the same question of the job-control
+	// signals with a raw sigaction, for which that bookkeeping holds no answer
+	// (packages/envoy/cmd/cipher/secret_signal_linux.go's promptSignalIgnored).
+	forwarded := []os.Signal{syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		forwarded = append(forwarded, syscall.SIGHUP)
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, forwarded...)
+	defer signal.Stop(signals)
+	// A signal that came before the arming above left nothing in that channel: main's
+	// signal.NotifyContext took it, cancelled this context with a cause naming it and raised it
+	// no further, and the child's context drops the cancellation. gh is not started for it.
+	if cause := context.Cause(ctx); cause != nil {
+		if status, ok := endedBySignal(cause); ok {
+			return status
+		}
+		// A cancellation this command cannot name a signal for is no death a shell reads as a
+		// status: it is gh not started, and that is what it answers with.
+		ghroute.PrintRefusal(stderr, ghRunError(gh, cause))
+		return 1
+	}
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	call.startReporting()
+	if err := child.Start(); err != nil {
+		ghroute.PrintRefusal(stderr, ghRunError(gh, err))
+		return 1
+	}
+	defer forwardTo(child.Process, signals)()
+	err := child.Wait()
+	status, err := ghRunStatus(gh, err)
+	if err != nil {
+		ghroute.PrintRefusal(stderr, err)
+	}
+	return status
+}
+
+// ghRunStatus is the status of a run of the real gh at gh that err, exec's answer to Wait, ended:
+// gh's own exit status, and with it nil; or, where err is no exit of gh's, 1 and the refusal naming
+// gh (ghRunError), which the caller prints. exec answers ErrWaitDelay only for a gh that exited 0
+// while something it started still held one of its streams WaitDelay later: gh's own status is 0.
+func ghRunStatus(gh string, err error) (int, error) {
+	var exited *exec.ExitError
+	switch {
+	case err == nil, errors.Is(err, exec.ErrWaitDelay):
+		return 0, nil
+	case errors.As(err, &exited):
+		return procgroup.ExitStatus(exited.ProcessState), nil
+	}
+	return 1, ghRunError(gh, err)
+}
+
+// ghRunError is the refusal of a run of the real gh at gh that err ended before gh answered: its
+// start refused, its wait failed, or a cancellation that is no signal before it started.
+func ghRunError(gh string, err error) error {
+	return fmt.Errorf("run %s: %w", gh, err)
+}
+
+// forwardTo sends each signal it reads from signals on to process, until the returned stop is
+// called. Its caller arms that channel (signal.Notify) before it starts the child and calls
+// this once there is a pid: a signal that arrived in between is in the channel and goes on as
+// soon as this runs, so neither name is lost in the moment between the fork and the wait.
+//
+// The signal goes to the one pid, never to the group: gh shares this process's group, and a
+// signal sent to the group would come back to this process and reach every sibling in it. The
+// two names are what an exec'd gh ended on and what this process is itself ended by — a pane's
+// server sends SIGHUP to everything in it when the pane goes, and a stop sends SIGTERM. Where
+// the sender reached gh as well, the forwarded copy is a second signal, which costs nothing: gh
+// died on the first, and the second finds a pid that is gone, as a closing pane's SIGHUP does.
+// SIGINT is left out for a reason of its own rather than that one: the terminal is its sender
+// here, and it sends it to the whole foreground group every time, so there is no SIGINT this
+// forwarding would be gh's only way of hearing.
+//
+// It is for a process its caller waits for: stop ends the forwarding once that wait is over,
+// and a signal that arrives between the child's exit and stop is sent to a pid that is gone,
+// which Signal answers with an error this drops. The caller's channel is buffered, so the
+// runtime's own delivery never blocks on this.
+func forwardTo(process *os.Process, signals <-chan os.Signal) (stop func()) {
+	done := make(chan struct{})
+	forwarded := make(chan struct{})
+	go func() {
+		defer close(forwarded)
+		for {
+			select {
+			case sig := <-signals:
+				_ = process.Signal(sig)
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-forwarded
+	}
+}
 
 // ghChildEnviron is the environment `legion gh` runs gh with, and the git this command runs to
 // route a call (ghroute.ReadGitRemotes), built in one place so the two never read a different
@@ -108,8 +327,8 @@ var ghChildTestEnviron []string
 //     makes (`gh repo create --source=. --push`) reads, the first through leakguard.Resolve, the
 //     second as the manifest digest its guard holds that check to, the third as the bytecode pair
 //     its guard holds the check to and runs (leakguard.BytecodeCheckerVar), and the fourth as the
-//     rule file its guard runs: without it, that push would run the shared check alone and none of
-//     the role's private-name rules; and LEGION_ROLE and LEGION_ISSUE, which both log.
+//     rule file its guard runs. The private-names pre-push hook reads PRIVATE_NAMES_GITLEAKS_CONFIG.
+//     LEGION_ROLE and LEGION_ISSUE label the call logs.
 //
 // Everything else stays out: the trust stores (but SSL_CERT_FILE and GIT_SSL_CAINFO for the
 // airlock's placeholder, above), GIT_SSL_NO_VERIFY, SSLKEYLOGFILE, GIT_DIR, GIT_WORK_TREE,
@@ -156,7 +375,8 @@ var ghChildNames = map[string]bool{
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
 	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.BytecodeCheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
-	"LEGION_ROLE": true, "LEGION_ISSUE": true,
+	leakguard.PrivateNamesConfigVar: true,
+	"LEGION_ROLE":                   true, "LEGION_ISSUE": true,
 	"DISPATCH_HOST": true, "DISPATCH_SESSION_ID": true, "ENVOY_SESSION_ID": true,
 	"CLAUDE_CODE_SESSION_ID": true, "CLAUDE_CODE_CHILD_SESSION": true,
 }
