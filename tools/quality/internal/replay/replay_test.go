@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -69,39 +70,61 @@ func TestSmallFilesRunInBatchesAndALargeFileAlone(t *testing.T) {
 		names = append(names, p)
 	}
 	slices.Sort(names)
-	var mu sync.Mutex
-	returned := 0
-	var sizes, returnedBeforeBig []int
-	check := func(_ context.Context, _ string, batch []string) ([]diag.Finding, error) {
-		mu.Lock()
-		sizes = append(sizes, len(batch))
-		if slices.Contains(batch, "big.sh") {
-			returnedBeforeBig = append(returnedBeforeBig, returned)
-			if len(batch) != 1 {
-				t.Errorf("big.sh ran in the call %v, want a call of its own", batch)
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		returned := 0
+		var sizes, returnedBeforeBig []int
+		release := make(chan struct{})
+		check := func(_ context.Context, _ string, batch []string) ([]diag.Finding, error) {
+			big := slices.Contains(batch, "big.sh")
+			mu.Lock()
+			sizes = append(sizes, len(batch))
+			if big {
+				returnedBeforeBig = append(returnedBeforeBig, returned)
+				if len(batch) != 1 {
+					t.Errorf("big.sh ran in the call %v, want a call of its own", batch)
+				}
 			}
+			mu.Unlock()
+			if !big {
+				<-release
+			}
+			mu.Lock()
+			returned++
+			mu.Unlock()
+			if slices.Contains(batch, "39.sh") {
+				return nil, errors.New("planted: shellcheck exited 137")
+			}
+			return []diag.Finding{{Path: batch[0]}}, nil
 		}
-		mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-		mu.Lock()
-		returned++
-		mu.Unlock()
-		if slices.Contains(batch, "39.sh") {
-			return nil, errors.New("planted: shellcheck exited 137")
+		type result struct {
+			findings []diag.Finding
+			err      error
 		}
-		return []diag.Finding{{Path: batch[0]}}, nil
-	}
-	found, err := inBatches(context.Background(), check, dir, names)
-	slices.Sort(sizes)
-	if !slices.Equal(sizes, []int{1, 8, 32}) {
-		t.Fatalf("call sizes %v, want 32 and 8 small files and big.sh alone", sizes)
-	}
-	if !slices.Equal(returnedBeforeBig, []int{2}) {
-		t.Fatalf("big.sh's call started when %v other calls had returned, want both small calls (2)", returnedBeforeBig)
-	}
-	if len(found) != 2 || err == nil || !strings.Contains(err.Error(), "planted: shellcheck exited 137") {
-		t.Fatalf("found %d findings, err %v; want the two clean calls' findings and the planted error", len(found), err)
-	}
+		done := make(chan result, 1)
+		go func() {
+			found, err := inBatches(t.Context(), check, dir, names)
+			done <- result{found, err}
+		}()
+		synctest.Wait()
+		started := slices.Clone(sizes)
+		slices.Sort(started)
+		if !slices.Equal(started, []int{8, 32}) {
+			t.Errorf("calls before releasing the small batches = %v, want only the two small batches", started)
+		}
+		close(release)
+		out := <-done
+		slices.Sort(sizes)
+		if !slices.Equal(sizes, []int{1, 8, 32}) {
+			t.Errorf("call sizes %v, want 32 and 8 small files and big.sh alone", sizes)
+		}
+		if !slices.Equal(returnedBeforeBig, []int{2}) {
+			t.Errorf("big.sh's call started when %v other calls had returned, want both small calls (2)", returnedBeforeBig)
+		}
+		if len(out.findings) != 2 || out.err == nil || !strings.Contains(out.err.Error(), "planted: shellcheck exited 137") {
+			t.Fatalf("found %d findings, err %v; want the two clean calls' findings and the planted error", len(out.findings), out.err)
+		}
+	})
 }
 
 func noShellCheck(context.Context, string, []string) ([]diag.Finding, error) {
