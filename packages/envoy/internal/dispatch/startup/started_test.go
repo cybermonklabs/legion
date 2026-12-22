@@ -147,17 +147,41 @@ func (p *recordingPublisher) envelopes() []contracts.Envelope {
 	return append([]contracts.Envelope(nil), p.published...)
 }
 
+// connect sets whether the publisher reports a live connection.
+func (p *recordingPublisher) connect(connected bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.disconnected = !connected
+}
+
 // register registers a server process serving commit, and deregisters it when the test ends
 // unless the test has.
 func register(t *testing.T, database *store.Store, commit string) *processes.Registration {
+	t.Helper()
+	return registerOn(t, database, commit, nil)
+}
+
+// registerStopped registers a process serving commit whose heartbeat ticks on a clock nothing
+// moves, so its row stays as the registration wrote it, as a process killed without
+// deregistering leaves its row.
+func registerStopped(t *testing.T, database *store.Store, commit string) *processes.Registration {
+	t.Helper()
+	return registerOn(t, database, commit, clocktest.New(time.Now()))
+}
+
+// registerOn is register with the registration's heartbeat on heartbeats, the real clock where
+// it is nil.
+func registerOn(t *testing.T, database *store.Store, commit string, heartbeats *clocktest.Fake) *processes.Registration {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys("startup-test-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
-		Commit: commit, SigningKeys: keys.Fingerprints(),
-	}, nil)
+	instance := processes.Instance{Commit: commit, SigningKeys: keys.Fingerprints()}
+	if heartbeats != nil {
+		instance.Clock = heartbeats
+	}
+	registration, err := processes.Register(context.Background(), database.Pool, instance, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %q: %v", commit, err)
 	}
@@ -347,7 +371,7 @@ func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
 // announcement or ran before the row committed, so the other makes one more pass: it begins once
 // the row has committed, since the held publish read it, and while that publish is in flight. Only
 // then is the publish released and the holder's pass awaited. Each process then passes once more,
-// as Run would at its next Interval, with the lock free and the announcement published, so a later
+// as Run would at its next wake, with the lock free and the announcement published, so a later
 // pass that announces the build again or publishes it a second time fails requireEnvelopes, which
 // wants one row and one envelope.
 func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
@@ -458,7 +482,7 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 	announcer := New(serving(database.Pool, publisher, c1))
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	bound := clocktest.New(start)
-	announcer.publishClock = bound
+	announcer.clock = bound
 	passed := make(chan struct{})
 	go func() {
 		defer close(passed)

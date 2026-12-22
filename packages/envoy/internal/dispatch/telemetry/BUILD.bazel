@@ -7,6 +7,7 @@ go_library(
         "client.go",
         "migrate.go",
         "reader.go",
+        "reads.go",
         "run.go",
     ],
     # The schema by the package's own //go:embed pattern (schema/*.up.sql), so a new migration
@@ -16,6 +17,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -38,6 +40,8 @@ go_library(
 # each runs on servers of its own sized 2 GiB, in a named part. The review rounds' other cases ran
 # part 9 past its timeout (run 51155846925), and the timeline's figures by issue type part 1: each
 # has a named part too.
+# Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
+# it as Dispatch's login, have a named part too.
 # keep
 CONTAINER_PARTS = {
     "telemetry_containers_acceptance_edges_test": [
@@ -83,6 +87,14 @@ CONTAINER_PARTS = {
         "TestAnUnknownIntervalChangesOnlyTheTimeItCovers",
         "TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt",
         "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
+    ],
+    "telemetry_containers_dispatch_reads_test": [
+        "TestALimitedMembersBoardReadsNoNumberOfAHiddenProject",
+        "TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits",
+        "TestLegionReaderReadsNoDispatchNumberOfAPrivateProject",
+        "TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers",
+        "TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge",
+        "TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction",
     ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
@@ -249,6 +261,7 @@ go_test(
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
         "design_gate_golden_test.go",
+        "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
         "github_deliveries_public_test.go",
