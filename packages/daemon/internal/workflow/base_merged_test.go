@@ -426,15 +426,17 @@ func TestBaseMergedNoticeAfterManualRetargetAndSiblingMerge(t *testing.T) {
 func TestBaseMergedNoticeWhenBranchIsReusedBeforeRetarget(t *testing.T) {
 	t.Parallel()
 	for _, order := range []struct {
-		name      string
-		openFirst bool
-		readFails bool
-		clockTie  bool
+		name       string
+		openFirst  bool
+		readFails  bool
+		clockTie   bool
+		clockKnown bool
 	}{
 		{name: "old merge recorded first"},
 		{name: "new open recorded first", openFirst: true},
 		{name: "creation clock read fails", openFirst: true, readFails: true},
 		{name: "creation and merge clocks tie", openFirst: true, clockTie: true},
+		{name: "creation clock was already read", clockKnown: true},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
@@ -447,8 +449,12 @@ func TestBaseMergedNoticeWhenBranchIsReusedBeforeRetarget(t *testing.T) {
 			}
 			at := engine.now()
 			openNewPrerequisite := func() {
-				apply("new prerequisite opened", intake.PullRequestOpened{Repo: bmRepo, Number: 24, Branch: bmBranch,
-					Base: "main", HeadSHA: "new-base-head", UpdatedAt: at.Add(time.Minute)})
+				open := intake.PullRequestOpened{Repo: bmRepo, Number: 24, Branch: bmBranch,
+					Base: "main", HeadSHA: "new-base-head", UpdatedAt: at.Add(time.Minute)}
+				if order.clockKnown {
+					open.CreatedAt = at.Add(time.Minute)
+				}
+				apply("new prerequisite opened", open)
 				if pr := storedPullRequest(t, pool, bmRepo, 24); pr == nil || pr.State != record.PullRequestOpen || pr.Branch != bmBranch {
 					t.Fatalf("new prerequisite = %+v, want #24 open on %s", pr, bmBranch)
 				}
@@ -467,14 +473,22 @@ func TestBaseMergedNoticeWhenBranchIsReusedBeforeRetarget(t *testing.T) {
 			apply("dependent retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: 34,
 				Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at.Add(2 * time.Minute)})
 			assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
-			assertBaseMergeClockRead(t, pool, 24)
-			if created := baseMergeStoredClock(t, pool, 24); created != nil {
-				t.Fatalf("prerequisite #24 before REST read has creation clock %s, want unknown", created)
-			}
 			clock := intake.BaseMergeClockReadDone{Repo: bmRepo, Number: 24, CreatedAt: at.Add(time.Minute)}
-			if !order.openFirst {
-				apply("creation clock read before merge", clock)
-				assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
+			created := baseMergeStoredClock(t, pool, 24)
+			if order.clockKnown {
+				assertOutboxCount(t, pool, string(record.OutboxKindBaseMergeClockRead), 0)
+				if created == nil || !created.Equal(clock.CreatedAt) {
+					t.Fatalf("prerequisite #24's observed creation clock = %v, want %s", created, clock.CreatedAt)
+				}
+			} else {
+				assertBaseMergeClockRead(t, pool, 24)
+				if created != nil {
+					t.Fatalf("prerequisite #24 before REST read has creation clock %s, want unknown", created)
+				}
+				if !order.openFirst {
+					apply("creation clock read before merge", clock)
+					assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
+				}
 			}
 			apply("new prerequisite merged", intake.PullRequestMerged{Repo: bmRepo, Number: 24, Base: "main", MergeSHA: "merge-24", MergedAt: at.Add(2 * time.Minute)})
 			if pr := storedPullRequest(t, pool, bmRepo, 24); pr == nil || pr.State != record.PullRequestMerged {

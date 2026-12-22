@@ -134,19 +134,19 @@ func (s *Postgres) MarkBaseMergedNotified(ctx context.Context, tx pgx.Tx, merged
 	return nil
 }
 
+const fillPullRequestCreationClockSQL = `update pull_requests set created_at = $3
+	where lower(repo) = lower($1) and number = $2 and created_at is null`
+
 func (s *Postgres) RecordBaseMergeClock(ctx context.Context, tx pgx.Tx, repo, partner string, number int, createdAt time.Time) ([]PullRequest, error) {
 	// A read can complete after the merge or disqualify one candidate for an already merged
 	// sibling. Recheck only this branch's merged sources with waits, not direct dependents.
-	rows, err := tx.Query(ctx, `with filled as (
-		update pull_requests set created_at = $4
-		where lower(repo) = lower($1) and number = $3 and created_at is null
-	)
+	rows, err := tx.Query(ctx, `with filled as (`+fillPullRequestCreationClockSQL+`)
 	select `+pullRequestColumns+` from pull_requests
-	where lower(repo) in (lower($1), lower(nullif($2, '')))
-	  and branch = (select branch from pull_requests where lower(repo) = lower($1) and number = $3)
+	where lower(repo) in (lower($1), lower(nullif($4, '')))
+	  and branch = (select branch from pull_requests where lower(repo) = lower($1) and number = $2)
 	  and state = 'merged' and exists (select 1 from pull_request_base_merge_waits w
 	    where (w.base_repo, w.base_number) = (pull_requests.repo, pull_requests.number) and not w.notified)
-	order by merged_at, number`, repo, partner, number, createdAt)
+	order by merged_at, number`, repo, number, createdAt, partner)
 	describe := fmt.Sprintf("record the creation clock of %s#%d", repo, number)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)

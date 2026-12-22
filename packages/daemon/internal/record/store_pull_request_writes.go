@@ -90,10 +90,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if !pr.MergedAt.IsZero() {
 		mergedAt = &pr.MergedAt
 	}
-	var createdAt *time.Time
-	if !pr.CreatedAt.IsZero() {
-		createdAt = &pr.CreatedAt
-	}
 	// The row is the pull request of its repository and number (the key, and the unique index on
 	// the lowered repository and the number, migration 20261204192929), so a write replaces the row
 	// of that pull request in any spelling of its repository, and writes the spelling it carries,
@@ -109,9 +105,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision, fix_attempts, blocked_attempts, head_counted, created_at)
+		merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 0, 0, '', $40)
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 0, 0, '')
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -128,7 +124,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, forward_read = excluded.forward_read,
 		conflict_notice = excluded.conflict_notice,
 		merged_at = excluded.merged_at,
-		created_at = coalesce(pull_requests.created_at, excluded.created_at),
 		merged_into_issue_base = case when pull_requests.state = 'merged' then pull_requests.merged_into_issue_base else excluded.merged_into_issue_base end,
 		merged_as_own = excluded.merged_as_own,
 		review_decision = excluded.review_decision,
@@ -143,7 +138,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
 		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
-		createdAt,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A write read before the merge of a merged row: nothing was written, so no issue write is
@@ -152,6 +146,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if !pr.CreatedAt.IsZero() {
+		if _, err := tx.Exec(ctx, fillPullRequestCreationClockSQL, pr.Repo, pr.Number, pr.CreatedAt); err != nil {
+			return fmt.Errorf("%s: store GitHub's creation clock: %w", describe, err)
+		}
 	}
 	noteIssueWrite(ctx, issue)
 	if err := putSettledHeads(ctx, tx, pr); err != nil {

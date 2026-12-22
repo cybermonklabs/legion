@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -203,17 +202,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		t.Parallel()
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
 		engine, _ := waitEngine()
-		root := seedStepRoot(t, pool, "LEGION-208", phase.Implementing, 1)
-		// Seed the pull request with the columns the release before could write.
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), `insert into pull_requests
-				(issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts,
-				 check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
-				 required_workflows, required_workflows_head, mergeability, merge_state, base)
-				values ($1, $2, 42, $3, 'head', $4, '[]', '[]', 0, 0, '[]', 0, '', '', false, 0, 'open', '', '[]', '', '', '', '')`,
-				root.Key, root.Repo, claim.IssueBranch(root.Key), time.Time{})
-			return err
-		})
+		root := stepRoot(t, pool, phase.Implementing)
 		seedKeyed(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
