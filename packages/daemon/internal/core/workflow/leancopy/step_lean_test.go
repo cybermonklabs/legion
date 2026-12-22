@@ -5613,25 +5613,44 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 func TestCarriedGateSnapshotStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
-	s := caseAttesting()
-	s.Tasks[2].Wait, s.Tasks[2].JoinUnqueued = workflow.WaitJoin, true
-	s.Tasks[2].GateSnapshot = workflow.GateSnapshot{Present: true, Head: "c0"}
-	s.Evidence = []workflow.Attestation{{Task: "a", Attester: "d", Position: 1, Entry: 1,
-		SourceHead: "a1", ReadHead: "r", Verdict: workflow.VerdictPass}}
-	events := []workflow.Event{workflow.NewSettle(200)}
-	_, effects := goAnswers(s, events)
-	if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
-		return e.Kind == workflow.EffectJoin && e.Join.Task == "c" &&
-			slices.Contains(e.Join.Snapshot.Needed, workflow.Input{Key: "attestation:a:d:1", Head: "r"})
-	}) {
-		t.Fatalf("carried join did not capture the attestation head: %+v", effects[0])
-	}
-	d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d != nil {
-		t.Fatalf("carried gate snapshot: %v", d)
+	for _, tc := range []struct {
+		name            string
+		currentAttester bool
+	}{
+		{name: "current attester", currentAttester: true},
+		{name: "removed attester"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := caseAttesting()
+			s.Tasks[2].Wait, s.Tasks[2].JoinUnqueued = workflow.WaitJoin, true
+			s.Tasks[2].GateSnapshot = workflow.GateSnapshot{Present: true, Head: "c0"}
+			if tc.currentAttester {
+				s.Tasks[3].Line = []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester,
+					Claim: genClaim(workflow.Tester), Attests: true}}
+			}
+			s.Evidence = []workflow.Attestation{{Task: "a", Attester: "d", Position: 1, Entry: 1,
+				SourceHead: "a1", ReadHead: "r", Verdict: workflow.VerdictPass}}
+			events := []workflow.Event{workflow.NewSettle(200)}
+			_, effects := goAnswers(s, events)
+			i := slices.IndexFunc(effects[0], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectJoin && e.Join.Task == "c"
+			})
+			if i < 0 {
+				t.Fatalf("carried gate join missing: %+v", effects[0])
+			}
+			found := slices.Contains(effects[0][i].Join.Snapshot.Needed,
+				workflow.Input{Key: "attestation:a:d:1", Head: "r"})
+			if found != tc.currentAttester {
+				t.Fatalf("captured attestation head = %t, want %t: %+v", found, tc.currentAttester, effects[0][i])
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatalf("carried gate snapshot: %v", d)
+			}
+		})
 	}
 }
 
