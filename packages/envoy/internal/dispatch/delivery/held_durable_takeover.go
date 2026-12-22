@@ -14,13 +14,16 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // consumerInfo is the request for the durable's state, on the context call.
 func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
-	return d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
+	info, err := d.nats.JS().ConsumerInfo(bus.Stream, d.name, natsgo.Context(call))
+	eventline.APIError("heldDurable.consumerInfo", "CONSUMER.INFO", err)
+	return info, err
 }
 
 // onConnection makes request, a JetStream request, on the client's connection
@@ -231,7 +234,9 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 	// connection: a durable already gone (ErrConsumerNotFound) counts as deleted.
 	deleteDurable := func(call context.Context) error {
 		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-			return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+			err := d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+			eventline.APIError("heldDurable.finishTakeOver", "CONSUMER.DELETE", err)
+			return struct{}{}, err
 		})
 		if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return err

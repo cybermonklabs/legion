@@ -1,5 +1,12 @@
 package main
 
+import (
+	"log/slog"
+	"os"
+
+	"github.com/sjawhar/envoy/eventline"
+)
+
 // Background work is classified at each start in this command. Woken loops run on a wake,
 // retry or due time and may also run at startup. Boot passes and fills start at boot and may
 // retry unfinished work without becoming recurring passes. Timers that stay check for work on a recurring
@@ -7,7 +14,15 @@ package main
 // deliveries. Per-process workers serve one process's own connections or memory. Synchronous
 // boot repairs marked unleased are idempotent and can run safely in concurrent boots.
 func main() {
-	runDispatch(prepareStartup())
+	startup := prepareStartup()
+	// The host name, the pod's, is the name the rate reading, the document sockets and the
+	// outbox's holds give this process; its registry instance exists only once NATS is connected.
+	replica, err := os.Hostname()
+	if err != nil {
+		slog.Warn("dispatch: the event lines name no replica: the host name could not be read", "error", err)
+	}
+	eventline.Start(eventline.Dispatch, replica)
+	runDispatch(startup)
 }
 
 // runDispatch serves Dispatch from startup, the state prepareStartup resolved, until it stops:

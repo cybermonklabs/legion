@@ -7,6 +7,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -158,5 +159,7 @@ func newIntakeTuning() *intakeTuning {
 }
 
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
-	return js.AddConsumer(bus.Stream, config, opts...)
+	info, err := js.AddConsumer(bus.Stream, config, opts...)
+	eventline.APIError("addDurable", "CONSUMER.CREATE", err)
+	return info, err
 }

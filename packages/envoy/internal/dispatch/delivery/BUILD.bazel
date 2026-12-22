@@ -70,6 +70,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
+        "//packages/envoy/eventline",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",

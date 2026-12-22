@@ -7,6 +7,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -35,7 +36,9 @@ type streamEnds struct {
 // read they joined before the consumer's (bus.SessionConsumers' pastStreamEnd).
 func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
 	stream, err := readHeld(ctx, d, func(call context.Context) (*natsgo.StreamInfo, error) {
-		return d.nats.JS().StreamInfo(bus.Stream, natsgo.Context(call))
+		info, err := d.nats.JS().StreamInfo(bus.Stream, natsgo.Context(call))
+		eventline.APIError("heldDurable.readStreamEnds", "STREAM.INFO", err)
+		return info, err
 	})
 	if err != nil {
 		d.tuning.log.Error("dispatch delivery: read the stream's ends to take NATS consumer over", "name", d.name, "error", err)
