@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -82,7 +83,7 @@ func failingDispatchRig(t *testing.T) (consumers *Consumers, pool *pgxpool.Pool,
 	// message's event of its own.
 	feed := capturedFeed(t)
 	spec.ReadDispatchEvent = feed.read
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -146,7 +147,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 	}
 
 	// Run's own sweep, at a period a test can wait out.
-	again, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	again, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -169,7 +170,7 @@ func TestASweepGivesUpNothingOfADurableOpenConsumersMadeAgain(t *testing.T) {
 	if err := stream.DeleteConsumer(context.Background(), dispatch); err != nil {
 		t.Fatalf("delete the Dispatch durable: %v", err)
 	}
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -212,7 +213,7 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 		return errors.Is(err, jetstream.ErrMsgNotFound)
 	})
 	waitAckFloor(t, stream, dispatch, sent.Sequence)
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -242,7 +243,7 @@ func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *test
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.NakDelay = time.Second
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}

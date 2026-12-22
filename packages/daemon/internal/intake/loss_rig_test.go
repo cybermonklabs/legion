@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -378,7 +379,7 @@ func newLossRigOn(t *testing.T, config jetstream.StreamConfig) *lossRig {
 // open opens the project's consumers with the rig's spec as it is now.
 func (r *lossRig) open(t *testing.T) *Consumers {
 	t.Helper()
-	consumers, err := OpenConsumers(t.Context(), r.js, countedFixturePool(r.pool), r.spec)
+	consumers, err := OpenConsumers(t.Context(), r.js, testpg.ForProject(r.pool), r.spec)
 	if err != nil {
 		t.Fatal(err)
 	}

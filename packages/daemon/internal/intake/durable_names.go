@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The daemon's durables on fresh names (ConsumerSpec.Names, consumernames.ModeFresh). Each of the

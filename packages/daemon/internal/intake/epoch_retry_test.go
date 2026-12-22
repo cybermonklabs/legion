@@ -6,6 +6,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -24,7 +25,7 @@ func TestAFailedCreateIsCheckedAgainstTheStreamBeforeItsRetry(t *testing.T) {
 	if _, err := r.stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: "squatter", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenConsumers(ctx, r.js, countedFixturePool(r.pool), r.spec); err == nil {
+	if _, err := OpenConsumers(ctx, r.js, testpg.ForProject(r.pool), r.spec); err == nil {
 		t.Fatal("OpenConsumers created the Dispatch durable with the stream's consumer limit full")
 	}
 	if err := r.stream.DeleteConsumer(ctx, "squatter"); err != nil {

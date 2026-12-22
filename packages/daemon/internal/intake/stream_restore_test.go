@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -52,7 +53,7 @@ func TestARestoredStreamStartsANewEpochAtItsFirstMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", envelope)
-	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

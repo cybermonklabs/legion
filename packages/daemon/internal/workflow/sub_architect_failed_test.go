@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A child's own architect's claim failing holds nothing, even at accepting, its own phase. While
@@ -40,7 +41,7 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 		failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Reason: sentence, Death: "the pod was evicted", Cause: supervise.CauseDied,
 			Budgets: supervise.Budgets{LaunchFailures: 1, Deaths: 3, PromptFailures: 2, PromptRetires: 1},
 			Limits:  supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "sub-architect-failed", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "sub-architect-failed", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the child architect's failed claim: %v", err)
 		}
 	}

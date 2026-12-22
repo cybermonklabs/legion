@@ -109,6 +109,9 @@ func (p *failingRecordPool) PG() *pg.Pool {
 	return nil
 }
 
+// Project is the project of the pool p wraps (pg.ProjectOf).
+func (p *failingRecordPool) Project() string { return pg.ProjectOf(p.TxPool) }
+
 // refuses says whether sql is a statement p refuses now, and counts it when it is.
 func (p *failingRecordPool) refuses(sql string) bool {
 	if !strings.Contains(sql, "intake_failures") || !p.refuse.Load() {

@@ -145,23 +145,44 @@ func (c *Consumers) openFixedEpoch(ctx context.Context, d *durable, stream jetst
 	if err == nil && (!found || epoch.Gap != nil) {
 		c.spec.toldOfGap(d.name)
 	}
+	if err == nil {
+		c.spec.Logger.Info("intake: a durable consumer is created at its checkpoint", "consumer", d.name, "start", epoch.StartSeq)
+	}
 	return consumer, err
 }
 
 func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durableNames, stream jetstream.Stream,
 	config jetstream.ConsumerConfig, previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
-	sameProof := found && !previous.StreamCreated.IsZero()
+	hasCheckpoint := found && !previous.StreamCreated.IsZero()
 	var lower uint64
 	first := names.first
-	if sameProof {
+	if hasCheckpoint {
 		start := c.measureEpoch(ctx, d, stream, config, previous, true).StartSeq
+		identity, err := names.streamID(ctx)
+		if err != nil {
+			return nil, err
+		}
 		lower = start
-		first = func(context.Context) (consumernames.Start, error) {
+		first = func(ctx context.Context) (consumernames.Start, error) {
+			current, _, err := names.store.Read(ctx, d.name)
+			if err != nil {
+				return consumernames.Start{}, err
+			}
+			state, err := names.store.State(ctx)
+			if err != nil {
+				return consumernames.Start{}, err
+			}
+			if current.Current != previous.Physical || state.StreamID != identity {
+				return names.first(ctx)
+			}
+			if state.ReplayFrom > 0 {
+				return consumernames.Start{Seq: min(start, state.ReplayFrom)}, nil
+			}
 			return consumernames.Start{Seq: start}, nil
 		}
 	}
 	return names.openWithStart(ctx, config, first, lower, func(ctx context.Context, physical string, reserved consumernames.Start) error {
-		epoch := c.measureEpoch(ctx, d, stream, config, previous, sameProof)
+		epoch := c.measureEpoch(ctx, d, stream, config, previous, hasCheckpoint)
 		if reserved.Native == "" {
 			// The reserved start includes an operator's earlier replay boundary.
 			epoch.StartSeq = reserved.Seq
@@ -202,8 +223,9 @@ func (c *Consumers) bindEpoch(ctx context.Context, d *durable, stream jetstream.
 	if err != nil {
 		return err
 	}
-	prepared := found && epoch.Physical == info.Name && epoch.StreamCreated.Equal(created.Truncate(time.Microsecond))
-	bound := prepared && epoch.ConsumerCreated.Equal(info.Created.Truncate(time.Microsecond))
+	sameName := found && epoch.Physical == info.Name && epoch.StreamCreated.Equal(created.Truncate(time.Microsecond))
+	bound := sameName && epoch.ConsumerCreated.Equal(info.Created.Truncate(time.Microsecond))
+	prepared := sameName && epoch.ConsumerCreated.IsZero()
 	filters := consumerFilters(info.Config)
 	if bound {
 		if slices.Equal(epoch.Filters, filters) {

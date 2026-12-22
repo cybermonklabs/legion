@@ -30,6 +30,7 @@ func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {
 	t.Run("open transport", testPostgresOpenTransport)
 	t.Run("commit evidence", testPostgresCommitReply)
 	t.Run("session repair", testSessionStoreRepair)
+	t.Run("tree lock fallback", testTreeLockFallback)
 }
 
 // testLivePostgresPolicy puts the real server's replies through each operation
@@ -425,6 +426,31 @@ func testSessionStoreRepair(t *testing.T) {
 	} {
 		if got := fault.SessionCommitAnswered(row.err, row.closed); got != row.answered {
 			t.Errorf("SessionCommitAnswered(%v, %t) = %t, want %t", row.err, row.closed, got, row.answered)
+		}
+	}
+}
+
+// testTreeLockFallback covers the fallbacks a write that held a scope of the project barrier takes
+// (treelock.Next): Transient where the same scope may clear, Permanent where only the exclusive
+// barrier serves the write, each named by its code, and no fallback for any other failure.
+func testTreeLockFallback(t *testing.T) {
+	for _, row := range []struct {
+		state string
+		class fault.Class
+		code  string
+	}{
+		{"LGT02", fault.Transient, "placement"},
+		{"40P01", fault.Transient, "deadlock"},
+		{"40001", fault.Transient, "aborted"},
+		{"LGT01", fault.Permanent, "fence"},
+		{"LGT03", fault.Permanent, "unrecorded"},
+		{"25P02", fault.Permanent, "aborted"},
+	} {
+		checkPostgres(t, fault.TreeLockFallback, fmt.Errorf("apply fact: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
+	}
+	for _, err := range []error{&pgconn.PgError{Code: "23505"}, &pgconn.PgError{Code: "57P01"}, errors.New("tree lock: LGT02"), io.ErrUnexpectedEOF} {
+		if got := fault.Postgres(fault.TreeLockFallback, err); got != nil {
+			t.Errorf("Postgres(TreeLockFallback, %v) = %v, want no fallback", err, got)
 		}
 	}
 }

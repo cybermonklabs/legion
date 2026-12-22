@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -103,7 +104,7 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher"),
 		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "headRepositoryPublisher"),
 		RepairGitHub:             githubtest.NoCoverageRepair(t, "headRepositoryPublisher")}
-	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), spec)
+	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

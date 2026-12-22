@@ -87,9 +87,9 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // So the bounded reads never take more than two thirds of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
-// ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
-// the window at all, because Run works three durable consumers at once and the daemon's own
-// lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
+// ApplyFact's wait on the project barrier (treelock) cannot be derived from the window at all,
+// because Run works three durable consumers at once and the daemon's own lifecycle writes take the
+// same barrier, so what a fact waits for is what else is applying, not how
 // long a read is given. The limit therefore states a share — a third of it left for the
 // unbounded part — instead of a duration.
 //
@@ -683,6 +683,8 @@ func (c *Consumers) repositories() []ghrepo.Repository {
 // (NewGiveUps): the pool, the consumers' spec, the repositories GitHub intake hears now, the
 // decoder's index of the pull requests the issues link, and when the stream was made.
 func (c *Consumers) Records() Records {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, links: c.links, created: c.created}
 }
 
@@ -778,22 +780,16 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 // from, and the store read's error when the counts said idle and the store could not confirm it
 // (unconfirmed, in which case position.Idle is the counts').
 func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, info *jetstream.ConsumerInfo, unconfirmed, err error) {
-	info, err = c.consumerInfo(ctx, name)
-	if err != nil {
-		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer info: %w", label, err)
-	}
-	waiting = info.NumPending + uint64(info.NumAckPending)
-	position = DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Idle: waiting == 0}
+	var epoch record.IntakeEpoch
 	err = readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		epoch, found, err := record.LatestIntakeEpoch(ctx, tx, name)
+		var found bool
+		var err error
+		epoch, found, err = record.LatestIntakeEpoch(ctx, tx, name)
 		if err != nil {
 			return err
 		}
 		if !found {
 			return fmt.Errorf("the %s consumer has no intake epoch", label)
-		}
-		if !matchesEpoch(epoch, info) {
-			return fmt.Errorf("the %s consumer no longer matches intake epoch %d", label, epoch.Epoch)
 		}
 		position.StreamCreated = epoch.StreamCreated
 		position.Epoch, position.Generation = epoch.Epoch, epoch.FilterGeneration
@@ -804,6 +800,20 @@ func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (p
 	if err != nil {
 		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer coverage: %w", label, err)
 	}
+	if names, fresh := c.names.(*durableNames); fresh {
+		// Use the generation bound to the epoch; a coverage poll must not settle a naming operation.
+		info, err = (durableServer{d: names}).Info(ctx, epoch.Physical)
+	} else {
+		info, err = c.consumerInfo(ctx, name)
+	}
+	if err != nil {
+		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer info: %w", label, err)
+	}
+	if !matchesEpoch(epoch, info) {
+		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("the %s consumer no longer matches intake epoch %d", label, epoch.Epoch)
+	}
+	waiting = info.NumPending + uint64(info.NumAckPending)
+	position.AckFloorStream, position.Idle = int64(info.AckFloor.Stream), waiting == 0
 	if !position.Idle {
 		return position, waiting, info, nil, nil
 	}

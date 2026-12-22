@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -66,7 +67,7 @@ func TestGitHubRepairFailureKeepsGapOpenUntilSuccessfulRead(t *testing.T) {
 			return "", nil
 		}
 	}
-	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("reopen consumers: %v", err)
 	}

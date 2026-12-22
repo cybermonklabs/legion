@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestAFreshBootAdoptsTheEpochOfACandidateThatReachedJetStream(t *testing.T) {
@@ -26,7 +28,7 @@ func TestAFreshBootAdoptsTheEpochOfACandidateThatReachedJetStream(t *testing.T) 
 	putRecord(t, pool, logical, consumernames.Record{Start: seqs[1], Op: &consumernames.Op{
 		Kind: consumernames.OpCreate, Candidate: candidate, Owner: "a daemon stopped after its create", ReservedAt: time.Now(),
 	}})
-	tracked := countedFixturePool(pool)
+	tracked := testpg.ForProject(pool)
 	if err := writeTyped(ctx, tracked, func(ctx context.Context, tx pg.Tx) error {
 		_, err := record.StartIntakeEpoch(ctx, tx, record.IntakeEpoch{Consumer: logical, Physical: candidate,
 			StreamCreated: stream.CachedInfo().Created, Filters: []string{legionWakeSubject},
@@ -61,7 +63,7 @@ func TestAFreshBootAdoptsTheEpochOfACandidateThatReachedJetStream(t *testing.T) 
 func TestADelayedCheckpointCannotAdvanceTheNextFilterGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := countedFixturePool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t))
 	const logical = "legion-go-CAPTURE-github"
 	now := time.Now()
 	var old record.IntakeEpoch
@@ -99,5 +101,36 @@ func TestADelayedCheckpointCannotAdvanceTheNextFilterGeneration(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAFreshCheckpointSetsTheStartOfTheNextPhysicalReservation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	first := openIntake(t, js, pool, spec)
+	defer first.Close()
+	logical := WakeConsumerName(spec.Project)
+	old := selectionOf(t, pool, logical)
+	seqs := publishWakes(t, js, 5)
+	ackThrough(t, stream, old.Current, seqs[2])
+	if err := first.checkpointConsumer(ctx, first.durables[wakeDurable]); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteConsumer(ctx, old.Current); err != nil {
+		t.Fatal(err)
+	}
+	second := openIntake(t, js, pool, spec)
+	defer second.Close()
+	selected := selectionOf(t, pool, logical)
+	info := heldInfo(t, stream, selected.Current)
+	if selected.Current == old.Current || selected.Start != seqs[3] || info == nil || info.Config.OptStartSeq != selected.Start {
+		t.Fatalf("selection %+v and consumer %+v must both start at the next sequence %d on a new physical name", selected, info, seqs[3])
+	}
+	if got := fetchSeqs(t, stream, selected.Current); !slices.Equal(got, seqs[3:]) {
+		t.Fatalf("new physical durable delivered %v, want %v", got, seqs[3:])
 	}
 }
