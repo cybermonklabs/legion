@@ -32,7 +32,9 @@ import {
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
   resultRoleWords,
+  testReportReasonFact,
 } from "../issue-page/check-facts";
+import { NodeFacts } from "../issue-page/NodeFacts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -449,7 +451,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
-      {report?.reason ? <p className={`text-sm ${textMutedOnSurface}`}>{report.reason}</p> : null}
+      {report?.reason ? <NodeFacts facts={[testReportReasonFact(report.reason)]} /> : null}
       {report?.history?.length ? (
         <details
           className={`text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}

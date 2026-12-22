@@ -251,6 +251,46 @@ func (r testReportRead) markReportResults(ctx context.Context, q queryer, check 
 	return nil
 }
 
+// An empty inventory can replace declarations, but only for a check some report has bound.
+// Without such a binding, ordinary results do not depend on pull request attribution.
+func hasTestReportBindings(ctx context.Context, q queryer, issue, repo string, blocks []string) (bool, error) {
+	if len(blocks) == 0 {
+		return false, nil
+	}
+	var held bool
+	err := q.QueryRow(ctx, `select exists (
+		select from test_report_bindings b
+		where b.issue_key = $1 and b.block_id = any($2::text[])
+		and ($3::text = '' or exists (
+			select from test_reports r where r.id = b.report_id and lower(r.repository) = lower($3)
+		))
+	)`, issue, blocks, repo).Scan(&held)
+	return held, err
+}
+
+func (c *comparisonReader) readTestReports(ctx context.Context, issue string, checks []displaymodel.CheckBlock) (testReportRead, error) {
+	var blocks []string
+	for _, check := range checks {
+		if mayUseTestReports(check) {
+			blocks = append(blocks, check.BlockID)
+		}
+	}
+	q := c.server.deps.Store.Pool
+	held, err := hasTestReportBindings(ctx, q, issue, "", blocks)
+	if err != nil || !held {
+		return testReportRead{}, err
+	}
+	heads, err := c.attributedHeads(ctx, issue)
+	if err != nil {
+		return testReportRead{}, err
+	}
+	candidates, project, err := testReportHeadsForIssue(ctx, q, issue, heads)
+	if err != nil || len(candidates) == 0 {
+		return testReportRead{}, err
+	}
+	return testReportRead{candidates: candidates, heads: heads, doc: reportCheckDoc(checks), project: project}, nil
+}
+
 func (s *server) resultTestReportNotice(ctx context.Context, request resultRequest) (string, error) {
 	attributes := request.check.Attributes
 	if docs.CarriesCICheck(attributes) || readsTheLiveDeploy(displaymodel.CheckBlock{When: attributes.When, Subject: attributes.Subject}) {
@@ -267,6 +307,10 @@ func (s *server) resultTestReportNotice(ctx context.Context, request resultReque
 		return "", nil
 	}
 	q := s.deps.Store.Pool
+	held, err := hasTestReportBindings(ctx, q, request.check.IssueKey, *repo, []string{request.check.BlockID})
+	if err != nil || !held {
+		return "", err
+	}
 	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, request.check.IssueKey, delivery.HeadAnswers{})
 	if err != nil {
 		return "", err

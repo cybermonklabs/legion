@@ -497,3 +497,16 @@ func TestAnIssuerRepinResettlesOnlyConsumersOfItsPin(t *testing.T) {
 		})
 	}
 }
+
+func TestANamedAgentResultReadDoesNotNeedPullRequestAttribution(t *testing.T) {
+	t.Parallel()
+	rig := newHeadRuleRig(t)
+	id := eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
+	seedExec(t, rig.database, "make pull request heads unreadable",
+		`alter table pull_request_heads rename to pull_request_heads_unreadable`)
+
+	check := checkOf(t, readResultsAt(t, rig.handler, rig.issue, eachHeadH1), "k1")
+	if check.Report != nil || check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{id}) {
+		t.Fatalf("ordinary named result read returned %+v, report %+v; want yes from %s", check.PassStands, check.Report, id)
+	}
+}

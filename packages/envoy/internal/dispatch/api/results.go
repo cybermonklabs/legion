@@ -873,19 +873,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	if atCut {
 		checksAtTheCut(ctx, checks)
 	} else {
-		var reports testReportRead
-		if slices.ContainsFunc(checks, mayUseTestReports) {
-			heads, err := reader.attributedHeads(ctx, issueKey)
-			if err != nil {
-				return issueCheckResults{}, nil, 0, err
-			}
-			candidates, project, err := testReportHeadsForIssue(ctx, s.deps.Store.Pool, issueKey, heads)
-			if err != nil {
-				return issueCheckResults{}, nil, 0, err
-			}
-			if len(candidates) != 0 {
-				reports = testReportRead{candidates: candidates, heads: heads, doc: reportCheckDoc(checks), project: project}
-			}
+		reports, err := reader.readTestReports(ctx, issueKey, checks)
+		if err != nil {
+			return issueCheckResults{}, nil, 0, err
 		}
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index], reports); err != nil {

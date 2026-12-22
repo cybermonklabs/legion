@@ -948,7 +948,7 @@ test("a test report names its run, attempt and tests without inferring a pass", 
 });
 
 test("a test report that cannot decide a check shows the server's reason", async () => {
-  const reason = "No accepted report tested this commit.";
+  const reason = "No accepted report tested **this commit**.";
   const entry = check("c-unproved-report", [], { pass_stands: { answer: "no" } });
   const { getIssueResults, view } = renderTab(verification, [
     {
@@ -962,7 +962,8 @@ test("a test report that cannot decide a check shows the server's reason", async
   };
 
   const card = await screen.findByTestId("verification-check");
-  expect(card.textContent).toContain(reason);
+  expect(within(card).getByText("test report note").tagName).toBe("DT");
+  expect(within(card).getByText(reason).closest("dd")?.textContent).toBe(reason);
   expect(card.textContent).not.toContain("CI run 0");
 });
 

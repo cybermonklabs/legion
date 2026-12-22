@@ -1391,9 +1391,9 @@ export const NODE_FACT_LABELS = joinWords("NODE_FACT_LABELS", {
   skipped: "skipped",
   /** Whether the result still speaks for the work as it stands (`RESULT_STANDS_WORDS`). */
   stands: "how it stands",
-  test_report_reason: "CI test report note",
-  test_report_run: "CI test report",
-  test_report_tests: "CI test",
+  test_report_reason: "test report note",
+  test_report_run: "test report",
+  test_report_tests: "test",
   verdict: "verdict",
 } as const);
 

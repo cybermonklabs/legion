@@ -1,4 +1,5 @@
 import type { CheckResult } from "../../api/types";
+import type { NodeFact } from "./issue-tree";
 
 /**
  * The check and result words that the new issue page and today's Verification tab share
@@ -32,4 +33,8 @@ export function resultRoleWords(result: CheckResult): string {
   return result.issue_key === result.check_issue_key
     ? "no role of this issue"
     : `no role of ${result.issue_key}`;
+}
+
+export function testReportReasonFact(reason: string): NodeFact {
+  return { draw: "text", name: "test_report_reason", value: reason };
 }

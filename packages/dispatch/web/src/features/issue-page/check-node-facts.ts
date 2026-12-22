@@ -5,7 +5,7 @@ import {
 } from "@legion/contracts/check-results-words";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
-import { resultRoleWords } from "./check-facts";
+import { resultRoleWords, testReportReasonFact } from "./check-facts";
 import type { NodeFact } from "./issue-tree";
 import {
   CHECK_WHEN_WORDS,
@@ -75,7 +75,7 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
       facts.push({ draw: "text", name: "test_report_tests", value: testReportTestWords(test) });
     }
     if (check.report.reason !== "") {
-      facts.push({ draw: "text", name: "test_report_reason", value: check.report.reason });
+      facts.push(testReportReasonFact(check.report.reason));
     }
   }
   facts.push({ draw: "text", name: "negative_control", value: check.negative_control });
