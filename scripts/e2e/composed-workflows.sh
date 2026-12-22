@@ -58,6 +58,22 @@ else
     declared_cases+="$item,"
   done
 fi
+git --version | grep 'git version 2.49.1'
+only=$(mktemp -d "$TEST_TMPDIR/no-host-git.XXXXXXXX")
+python3 - "$only" <<'PY'
+import os, pathlib, sys
+for directory in os.get_exec_path():
+    if not os.path.isdir(directory):
+        continue
+    for tool in pathlib.Path(directory).iterdir():
+        dst = pathlib.Path(sys.argv[1], tool.name)
+        if tool.name != 'git' and not dst.is_symlink() and tool.is_file() and os.access(tool, os.X_OK):
+            dst.symlink_to(tool.absolute())
+PY
+git_dir=$(dirname "$(command -v git)")
+case "$git_dir" in /usr/*|/bin|/opt/*) exit 1 ;; esac
+export PATH=$git_dir:$only
+echo "control: only Git is $(command -v git)"
 tools=(bun git jj jq tar awk python3)
 [[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" ]] || tools+=(go)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
