@@ -703,7 +703,8 @@ theorem in_change_join (tasks : List Task) (t : Task) (h : ∀ u ∈ tasks, u.en
     unfold joinIds
     refine List.filter_eq_self.mpr fun id _ => ?_
     simp [carriedUnmerged, hf id]
-  unfold joinInputs joinInputsUnfiltered
+  simp only [joinInputs, joinInputsForReport, joinInputsUnfiltered, reworkReady, Bool.false_and, Bool.not_false,
+    Bool.and_true, Bool.true_or]
   rw [hids]
 
 /-- The carry keeps whether a task's steps passed: the task the verifying stood over is done. -/
@@ -747,7 +748,7 @@ theorem carried_unmerged_base (tasks : List Task) (t : Task)
   have hids : joinIds tasks t = [] := by
     unfold joinIds
     exact List.filter_eq_nil_iff.mpr fun id hid => by simp [h id hid]
-  unfold joinInputs
+  unfold joinInputs joinInputsForReport
   rw [hids]
   rfl
 

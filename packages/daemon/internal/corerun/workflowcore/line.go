@@ -30,7 +30,7 @@ func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task 
 	state := workflow.State{Attests: stored.TaskAttestations, Tasks: make([]workflow.Task, 0, len(stored.Tasks))}
 	var reporting workflow.Task
 	for _, l := range linesOf(stored) {
-		t := l.inputTask(issue)
+		t := l.inputTask(issue, false)
 		t.Line = make([]workflow.LineStep, len(l.steps))
 		for i, step := range l.steps {
 			t.Line[i] = workflow.LineStep{Implements: step.Type == plan.TypeImplementation, Attests: record.AttestingStep(step)}
@@ -56,12 +56,13 @@ func SharedReturnReadInputs(issue record.Issue, stored *record.StoredPlan, task 
 	return headsOf(inputs), true
 }
 
-func (l line) inputTask(issue record.Issue) workflow.Task {
-	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue), Pass: int64(l.task.Counts.Pass)}
+func (l line) inputTask(issue record.Issue, merged bool) workflow.Task {
+	t := workflow.Task{ID: l.task.Task, At: l.at(issue), State: l.state(issue, merged), Pass: int64(l.task.Counts.Pass)}
 	if l.planned {
 		t.Needs = slices.Clone(l.task.Needs)
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
+		t.EndedUnmerged = l.task.EndedUnmerged
 	}
 	return t
 }
