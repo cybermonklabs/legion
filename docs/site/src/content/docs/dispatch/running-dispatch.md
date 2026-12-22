@@ -797,9 +797,11 @@ reads the live server processes again and writes nothing beside one of a build b
 protocol, with no wait for the other facts of the turn-on; a removal then asks catch-up. Until
 then the step is off, a removal answers as with the step off, and `/healthz` reports each read in
 `native_removal.served_read`. A server whose value is `on` makes the read over a NATS connection of
-its own, which it connects before it serves; one whose connect fails, as against a NATS that does
-not answer at its start, logs the failure at `ERROR` and has no read until it restarts. A server
-with no read, NATS turned off among them, logs that once, at `INFO`, and reports `read_failed`.
+its own, which it connects before it serves. One whose connect fails, as against a NATS that does
+not answer at its start, logs the failure at `ERROR` and serves; each later read connects again,
+within its second, and reports `read_failed` until one connect succeeds, so the first tick once
+NATS answers reads, with no restart. A server with no read, NATS turned off, logs that once, at
+`INFO`, and reports `read_failed`.
 
 With the value `off`, or where the turn-off record exists, a server repairs nothing: the step stays
 off, and with the value `on` the record waits for the facts of the turn-on, as at a first turn-on.

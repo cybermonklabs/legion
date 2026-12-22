@@ -148,10 +148,12 @@
 // (api.Latch.Start) and on each minute tick before its try of the write, each read within a second
 // on the wall clock. On served it writes the record in the write's transaction, which reads the
 // live processes below the step's protocol again and judges no other fact of the turn-on, and the
-// tick then tries no write of its own; on any other answer it writes nothing. A process with NATS
-// disabled has no read, and neither has one whose connect of it failed at start, which logs that
-// failure at ERROR: it logs once, at INFO, that it has no read, and reports read_failed. With the
-// setting off, or beside the turn-off record, it repairs nothing.
+// tick then tries no write of its own; on any other answer it writes nothing. A process whose
+// connect of the read failed at start logs that failure at ERROR and serves: each later read
+// connects again within its second (api.BusServedReader) and reports read_failed until one does,
+// so the first tick once NATS answers reads, with no restart. A process with NATS disabled has no
+// read: it logs once, at INFO, that it has no read, and reports read_failed. With the setting off,
+// or beside the turn-off record, it repairs nothing.
 //
 // # GitHub read attempts in readiness
 //

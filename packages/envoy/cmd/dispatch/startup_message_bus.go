@@ -84,27 +84,29 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	// The latch's repair of a restore reads catch-up's served key over a connection of its own,
 	// which envoybus.ConnectCatchupServed makes in the foreground, so only a process whose setting
 	// is on, the only one that repairs, opens it. A connect that fails, as against a bus that does
-	// not answer at boot, leaves the process with no read: it serves, and its repair reports
-	// read_failed until a start connects. The connection closes beside the agent-stream connection,
-	// within that close's bound (closeNATSOnExit), so shutdown's exit reserve still holds.
+	// not answer at boot, leaves the process serving with no connection: each later read connects
+	// again within its own bound (api.BusServedReader), and reports read_failed until one does. The
+	// connection closes beside the agent-stream connection, within that close's bound
+	// (closeNATSOnExit), so shutdown's exit reserve still holds.
 	var servedReader api.ServedReader
 	if natsClient != nil && boot.NativeRemovalStep {
-		reader, err := envoybus.ConnectCatchupServed("dispatch-catchup-served", envoyConfig.Envoy.NatsURLs, env.lookup)
-		if err != nil {
-			slog.Error("dispatch: connect the read of catch-up's served key; this process repairs no restore of the native removal step's turn-on record", "error", err)
-		} else {
-			servedReader = api.NewBusServedReader(reader)
-			closeAgentStream := closeStream
-			closeStream = func() {
-				closed := make(chan struct{})
-				// Per-process shutdown worker.
-				go func() {
-					defer close(closed)
-					closeNATSOnExit("catchup-served", func() { _ = reader.Close() })
-				}()
-				closeAgentStream()
-				<-closed
-			}
+		read := api.NewBusServedReader(func() (*envoybus.CatchupServedReader, error) {
+			return envoybus.ConnectCatchupServed("dispatch-catchup-served", envoyConfig.Envoy.NatsURLs, env.lookup)
+		})
+		if err := read.Connect(); err != nil {
+			slog.Error("dispatch: connect the read of catch-up's served key; the repair of a restore of the native removal step's turn-on record connects again at each read", "error", err)
+		}
+		servedReader = read
+		closeAgentStream := closeStream
+		closeStream = func() {
+			closed := make(chan struct{})
+			// Per-process shutdown worker.
+			go func() {
+				defer close(closed)
+				closeNATSOnExit("catchup-served", func() { _ = read.Close() })
+			}()
+			closeAgentStream()
+			<-closed
 		}
 	}
 

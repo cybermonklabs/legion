@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,9 +28,9 @@ import (
 // and a start of the server keep its store and its URL, so the key stays there across them.
 type catchupBucket struct {
 	server *testnats.Server
+	url    string
 	kv     natsgo.KeyValue
-	reader *envoybus.CatchupServedReader
-	read   ServedReader
+	read   *BusServedReader
 }
 
 // startCatchupBucket starts the row's NATS server, makes envoy_context_records on it where made is
@@ -37,21 +38,41 @@ type catchupBucket struct {
 func startCatchupBucket(t *testing.T, made bool) catchupBucket {
 	t.Helper()
 	server, url := testnats.Start(t)
-	bucket := catchupBucket{server: server}
+	bucket := catchupBucket{server: server, url: url}
 	if made {
 		bucket.kv = testnats.CreateKeyValueOn(t, testnats.Connect(t, url), &natsgo.KeyValueConfig{Bucket: native.ContextRecordsBucket})
 	}
-	reader, err := envoybus.ConnectCatchupServed(t.Name(), []string{url}, func(string) (string, bool) { return "", false })
-	if err != nil {
+	bucket.read = newServedRead(t, (&connectCount{url: url}).connect)
+	if err := bucket.read.Connect(); err != nil {
 		t.Fatalf("connect Dispatch's read of catch-up's served key: %v", err)
 	}
+	return bucket
+}
+
+// newServedRead is a read of catch-up's served key whose connections connect makes, closed at the
+// test's end.
+func newServedRead(t *testing.T, connect func() (*envoybus.CatchupServedReader, error)) *BusServedReader {
+	t.Helper()
+	read := NewBusServedReader(connect)
 	testcleanup.Add(t, func() {
-		if err := reader.Close(); err != nil {
+		if err := read.Close(); err != nil {
 			t.Errorf("close Dispatch's read of catch-up's served key: %v", err)
 		}
 	})
-	bucket.reader, bucket.read = reader, NewBusServedReader(reader)
-	return bucket
+	return read
+}
+
+// connectCount connects Dispatch's read of catch-up's served key to url, and counts the connects
+// that run.
+type connectCount struct {
+	url     string
+	running atomic.Int32
+}
+
+func (c *connectCount) connect() (*envoybus.CatchupServedReader, error) {
+	c.running.Add(1)
+	defer c.running.Add(-1)
+	return envoybus.ConnectCatchupServed("dispatch-catchup-served-test", []string{c.url}, func(string) (string, bool) { return "", false })
 }
 
 // markServed puts catch-up's marker on the served key as catch-up's store writes it: a KV create,
@@ -303,8 +324,8 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 		if !testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			answer, err := bucket.reader.Read(ctx)
-			return err == nil && answer == envoybus.CatchupServedPresent
+			served, err := bucket.read.ReadServed(ctx)
+			return err == nil && served
 		}) {
 			t.Fatal("the read of catch-up's served key did not answer served within 10 s of the NATS server's start")
 		}
@@ -474,4 +495,39 @@ func TestARestoredStackRelatchesOnCatchupsServedKey(t *testing.T) {
 			frame.requireRemovalAsksCatchUp(t, "after the turn-on record's write", remover)
 		})
 	}
+
+	// (10) NATS is down at the start and comes up with no restart. The read starts with no
+	// connection, as a connect that failed at the start leaves it, and the start's read starts a
+	// connect that waits on the stopped server, which holds the start for the read's bound alone:
+	// Start returns within 3 s and served_read reports read_failed. Once that connect has given up
+	// and the server is up again, the first tick connects, reads catch-up's marker and writes the
+	// record, so within one sweep interval of the server's start. Not parallel, as read_hangs.
+	t.Run("nats_up_without_restart", func(t *testing.T) {
+		database := storetest.Open(t)
+		bucket := startCatchupBucket(t, true)
+		bucket.markServed(t)
+		seedRecording(t, database, time.Hour, time.Hour, time.Minute)
+		writeTurnOnRecord(t, database)
+		restoreBeforeTheTurnOn(t, database)
+		bucket.server.Stop(t)
+		connects := &connectCount{url: bucket.url}
+		read := newServedRead(t, connects.connect)
+		began := time.Now()
+		process := startRepairProcess(t, database, database, latchOptions{setting: true, inboxPrefixSet: true, served: read, start: true})
+		if took := time.Since(began); took >= 3*time.Second {
+			t.Fatalf("a start whose read waits on a connect to a stopped NATS server took %s, want it within 3 s", took)
+		}
+		requireTurnOnRecord(t, database, false, "at a start with NATS stopped")
+		requireServedRead(t, "at a start with NATS stopped", process.latch, database, "read_failed", process.fake.Now())
+		if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool { return connects.running.Load() == 0 }) {
+			t.Fatal("the connect the start's read began was still running 30 s later")
+		}
+
+		bucket.server.Start(t)
+		frame, remover := stepFrame(t, process)
+		process.tick(t)
+		requireTurnOnRecord(t, database, true, "after the first tick once NATS is up")
+		frame.requireRemovalAsksCatchUp(t, "after the first tick once NATS is up", remover)
+		requireServedRead(t, "after the first tick once NATS is up", process.latch, database, "", time.Time{})
+	})
 }
