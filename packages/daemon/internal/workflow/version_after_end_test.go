@@ -249,7 +249,8 @@ func TestAVersionAfterANextChangeEndedControls(t *testing.T) {
 // keptVersionRig stands a child in verifying whose tree is not live with its version's request kept:
 // the child merged, its plan's task a done, while its root stands at done with its tree closed: not
 // live, and not lingering, which would refuse the version (versionRefusal). The owner's version 2
-// keeps a and adds x, which needs nothing. The version is taken, the request kept, carried by no
+// keeps a and adds x, which needs a, so the plan keeps one task no task needs, as intake requires
+// (plan.Supported). The version is taken, the request kept, carried by no
 // change, and nothing starts: the child stays in verifying at waitGeneration with x waiting. It
 // answers the rig and the root's record.
 func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
@@ -281,7 +282,7 @@ func keptVersionRig(t *testing.T) (*waitRig, record.Issue) {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{a}, steps)
 	})
 	x := givenTask(t, "Do x.", "implementer")
-	x.ID = "x"
+	x.ID, x.Needs = "x", []string{"a"}
 	result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 	kept := rig.issue(waitChild)
 	requests := rig.requests(waitChild)
@@ -354,7 +355,7 @@ func TestALaterVersionOverAKeptRequestStartsNothing(t *testing.T) {
 	t.Parallel()
 	rig, root := keptVersionRig(t)
 	x := givenTask(t, "Do x well.", "implementer")
-	x.ID = "x"
+	x.ID, x.Needs = "x", []string{"a"}
 	result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 3, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
 	after := rig.issue(waitChild)
 	got, _ := planOf(t, rig, waitChild, waitGeneration).TaskOf("x")
