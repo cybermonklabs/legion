@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type ProjectReleaseEnder string
@@ -33,7 +33,7 @@ var ErrNoUnfinishedProjectRelease = errors.New("no unfinished release has that i
 
 // refuseWhileProjectReleasing is ReleaseIdleIssue's refusal while project has a project release
 // no boot has ended (project_releases.ended_at null), finished or not, read in tx,
-// ReleaseIdleIssue's transaction, after the shared serializer that transaction takes first:
+// ReleaseIdleIssue's transaction, after the project barrier that transaction takes first:
 // errProjectReleaseRunning while one stands, the read's error where the read failed, and nil
 // otherwise. Neither an idle release nor a close of an issue's pod starts while such a project
 // release stands: the transaction refuses before it reads the view or decides anything, since
@@ -125,13 +125,13 @@ type ProjectReleaseClaim struct {
 // stops, and no later read: a claim that lands `released` after the commit, from an idle stop
 // already past its fence or a held suspension whose turn ends, is still the release's to stop.
 //
-// The transaction takes the shared serializer first, as every writer of an idle release's mark
-// does (ReleaseIdleIssue, CancelIssueRelease, IssueRelease), so the take-over and a mark being
-// written or cancelled commit in a line and none is half taken over. The pause's transaction takes
-// it too (Pause), so the read of the project's pause that comes next (releasePauseRefusal) and a
-// pause commit in a line: a pause that committed first refuses this release with a
-// *ProjectPausedError before anything is written, and a pause that comes after it reads this
-// release's record and is refused (ProjectReleasingError).
+// The transaction takes the project barrier exclusive first (TransactScoped), as every writer of
+// an idle release's mark does (ReleaseIdleIssue, CancelIssueRelease, IssueRelease), so the
+// take-over and a mark being written or cancelled commit in a line and none is half taken over.
+// The pause's transaction takes it too (Pause), so the read of the project's pause that comes next
+// (releasePauseRefusal) and a pause commit in a line: a pause that committed first refuses this
+// release with a *ProjectPausedError before anything is written, and a pause that comes after it
+// reads this release's record and is refused (ProjectReleasingError).
 //
 // It runs until one run commits (pg.UntilCommitted), since its caller must know its outcome.
 // Each run writes and reads everything again, so what it answers is the committed run's. Each run
@@ -156,15 +156,12 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 		stop      []ProjectReleaseClaim
 	)
 	err = pg.UntilCommitted(ctx, pg.RetryDaemonStore, s.pool, func(ctx context.Context, _ int) error {
-		return Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return TransactScoped(ctx, s.pool, "start a project release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			takenOver, stop = nil, nil
-			if err := treelifecycle.Serialize(ctx, tx); err != nil {
-				return err
-			}
 			if err := releasePauseRefusal(ctx, tx, project, dispatchProject); err != nil {
 				return err
 			}
-			// Read in each run, once its wait for the serializer is over, so neither that wait nor a
+			// Read in each run, once its wait for the barrier is over, so neither that wait nor a
 			// run the store refused and ran again costs the release any of its bound, which counts
 			// from the run that commits.
 			startedAt := now().UTC()
@@ -306,7 +303,7 @@ func heldPausePods(ctx context.Context, tx pgx.Tx, project string, holds []Pause
 
 // runningProjectReleaseTx is project's release whose acts still run (ProjectRelease.Runs), read
 // in the caller's transaction, and whether one runs. The pause's transaction reads it under the
-// shared serializer, which StartProjectRelease takes too, so a release whose record committed
+// project barrier, which StartProjectRelease takes too, so a release whose record committed
 // before that read is found, and one that starts after it reads the pause (releasePauseRefusal).
 func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (ProjectRelease, bool, error) {
 	release, found, err := readProjectRelease(tx.QueryRow(ctx, newestProjectRelease, project), project)
