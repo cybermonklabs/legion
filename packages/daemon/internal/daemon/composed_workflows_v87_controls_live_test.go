@@ -198,3 +198,19 @@ func assertV87LaunchesOnce(t *testing.T, first, second []fake.Call) {
 		}
 	}
 }
+
+// replayLaunches has rt take each Spawn and Resume of calls again, with the same spec and the same
+// previous locator, through rt's own call path, which records each call before it answers: a
+// control's second launch of a claim, in the record that a launch check reads. The answers do not
+// matter.
+func replayLaunches(t *testing.T, rt *fake.Runtime, calls []fake.Call) {
+	t.Helper()
+	for _, call := range calls {
+		switch call.Method {
+		case "Spawn":
+			_, _ = rt.Spawn(t.Context(), call.Spec)
+		case "Resume":
+			_, _ = rt.Resume(t.Context(), call.Previous, call.Spec)
+		}
+	}
+}

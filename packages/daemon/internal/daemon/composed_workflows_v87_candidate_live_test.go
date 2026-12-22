@@ -151,18 +151,19 @@ func proveV87EarlyCohort(t *testing.T) {
 
 	pausedRig, pausedBoard, _ := bootV87Candidate(t, db, db.pausedDaemon, db.pausedDispatch, true)
 	assertV87Pause(t, paused.Pool(), pausedRig, db, "candidate")
-	// No claim launches twice across the two boots. The repeated-launch control reads the first
-	// boot's launches as the second boot's too, the same check on a doubled observation.
-	second := pausedRig.rt.Calls()
+	pausedRig.d.stop()
+	pausedBoard.stop()
+	// No claim launches twice across the two boots: the check reads each launch the paused boot's
+	// runtime recorded, the runtime that boot's daemon launched through. The repeated-launch
+	// control has that runtime take each launch of the first boot again, through its own Spawn and
+	// Resume (replayLaunches), so the paused boot's own record holds the first boot's launches too.
 	if control == "v87-repeat-launch" {
-		second = append(second, r.rt.Calls()...)
+		replayLaunches(t, pausedRig.rt, r.rt.Calls())
 	}
-	assertV87LaunchesOnce(t, r.rt.Calls(), second)
+	assertV87LaunchesOnce(t, r.rt.Calls(), pausedRig.rt.Calls())
 	if control == "v87-repeat-launch" {
 		t.Fatal("v87 repeated-launch control did not detect its duplicate observation")
 	}
-	pausedRig.d.stop()
-	pausedBoard.stop()
 	pausedBooted := snapshotV87(t, db.pausedDaemon, db.project)
 	assertV87ClaimContinuity(t, pausedBefore.Claims, pausedBooted.Claims, "paused candidate boot")
 	composedCapture(t, "v87-paused-post-boot.json", pausedBooted)
