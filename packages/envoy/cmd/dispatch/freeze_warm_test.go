@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,7 +41,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed := routerFor(t, boot, routes.AppContextOptions{Store: database})
+	seed := routerFor(t, boot, routes.AppContextOptions{
+		Store: database, People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+	})
 	post := func(path, body string) []byte {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
