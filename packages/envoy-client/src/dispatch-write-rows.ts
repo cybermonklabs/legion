@@ -522,6 +522,7 @@ export const WRITE_ROWS = {
   recoverMessageDelivery: acceptedDelivery,
   confirmMessageDeliveryWritten: acceptedDelivery,
   recordMessageDeliveryHandoff: acceptedDelivery,
+  clearMessageDeliveryHandoff: acceptedDelivery,
   setMessageDeliveryHeld: acceptedDelivery,
   setSessionHeld: writeObject({
     session_id: z.string(),
