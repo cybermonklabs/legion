@@ -26,7 +26,7 @@ var _ = declareSettingGroup(settingGroup{
 				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
 					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
 		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
-			Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
+			Description: "Most socket connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
 				" The limit is per process. Admission reserves a connection before loading the room. It counts open " +
 				"connections and connections reserved by pending sockets. A connection or room limit returns 503 " +
 				"before the WebSocket upgrade."},

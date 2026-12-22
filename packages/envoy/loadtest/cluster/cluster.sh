@@ -4374,20 +4374,24 @@ run_replay_logged() { go_on "replay $1" run_replay "$@"; }
 # ---- collect --------------------------------------------------------------------------------------
 
 # zstd_compress: stdin to stdout as zstd (level 19), through the zstandard wheel at a pinned
-# version; the worker image carries no zstd command. uv fetches the wheel into its cache first, in a
-# call of its own on no standard input, and the compression then runs from that cache with
-# --offline, so no fetch reads the stream and one that fails leaves it unread. uv bounds only each
-# request it sends (four tries of its 30 s timeout: about 125 s against an index that accepts and
-# never answers), so the fetch is bounded at ZSTD_FETCH_SECONDS in all: a fetch into an empty cache
-# takes about 2 s, and the bound leaves room for a slow index and for one of uv's own retries.
+# version; the worker image carries no zstd command. A fetch of its own keeps uv from reading the
+# stream, so one that fails leaves it unread, and what it prints goes to stderr, since standard
+# output is the archive. uv bounds only each request it sends (four tries of its 30 s timeout: about
+# 125 s against an index that accepts and never answers), so the fetch is bounded at
+# ZSTD_FETCH_SECONDS in all: a fetch into an empty cache takes about 2 s, and the bound leaves room
+# for a slow index and for one of uv's own retries.
 ZSTD_WHEEL=zstandard==0.23.0
 ZSTD_FETCH_SECONDS=60
 zstd_compress() {
   local rc=0 why
-  timeout "$ZSTD_FETCH_SECONDS" uv run -q --with "$ZSTD_WHEEL" --no-project python3 -c 'import zstandard' </dev/null || rc=$?
+  timeout "$ZSTD_FETCH_SECONDS" uv run -q --with "$ZSTD_WHEEL" --no-project python3 -c 'import zstandard' </dev/null >&2 || rc=$?
   if ((rc != 0)); then
-    why="uv exited $rc (its words above)"
-    ((rc != 124)) || why="it did not end within $ZSTD_FETCH_SECONDS s"
+    case $rc in
+      124) why="it did not end within $ZSTD_FETCH_SECONDS s" ;;
+      125) why="timeout failed (exit 125, its words above)" ;;
+      126 | 127) why="uv could not be run (exit $rc, the words above say why)" ;;
+      *) why="uv exited $rc (its words above)" ;;
+    esac
     note "fetching $ZSTD_WHEEL into uv's cache failed: $why"
     return 1
   fi

@@ -1587,10 +1587,10 @@ func TestAFailedStepOfAnIssuePodsProvisioningReleasesThePodsTurn(t *testing.T) {
 }
 
 // failedLaunch is a launch of spec expected to fail, its panic turned into the test's failure, so a
-// launch that panics fails its own subtest by name rather than the binary. Its one bound is the
-// test binary's deadline (testwait.Context): a loaded machine may take a launch longer than any
-// fixed span to reach the failure its row plants, and a bound of its own that ran out first would
-// end the launch with that bound's error instead of the row's.
+// launch that panics fails its own subtest by name rather than the binary. Its bound is
+// testwait.Context's: a loaded machine may take a launch longer than a short fixed span to reach
+// the failure its row plants, and a short bound of its own that ran out first would end the launch
+// with that bound's error instead of the row's.
 func failedLaunch(t *testing.T, g *rig, spec runtime.SpawnSpec) error {
 	t.Helper()
 	return failedLaunchOn(t, g, testwait.Context(t), spec)
@@ -1772,7 +1772,7 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 // patch again while the throttle lasted, so a server that stays overloaded fails the claim rather
 // than holding its launch for ever. Every row runs at the explicit two-second boot timeout
 // (withTestBootTimeout): the throttle row's verdict is that the launch gives up at that bound after
-// three tries, so it stays a finite bound rather than the rig's deadline default. A row that
+// three tries, so it stays a two-second bound rather than the rig's testwait default. A row that
 // shortened it to 300 ms, to end its tries sooner, put its setup's wait for the role launcher under
 // that bound too, and on a loaded runner the wait ran out, or the setup's launch failed once and
 // left the claim a generation ahead of the setup's events.
@@ -1833,10 +1833,11 @@ func TestAnAPIServerThrottleOnTheAddressRecordSpendsNoLaunchBudget(t *testing.T)
 			})
 			start := time.Now()
 			err := machine.Handle(g.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *first, Kind: runtime.StaleAddress, At: rigNow}})
-			// Remove the two-second bound and each throttled try runs to the test deadline: this row
-			// then passes vacuously after about 200 s, the 845 s CI failure's shape. The guard fails
-			// it by name instead. One minute is far above the three tries' ~6 s at the bound and far
-			// below the deadline.
+			// Remove the two-second bound and each throttled try runs to the rig's default boot
+			// timeout (withWaitsToTheirSpan), testwait.DefaultSpan where the test deadline allows:
+			// this row then passes vacuously after about 200 s, the 845 s CI failure's shape. The
+			// guard fails it by name instead. One minute is far above the three tries' ~6 s at the
+			// bound and below one try at the rig's default.
 			if elapsed := time.Since(start); elapsed > time.Minute {
 				t.Fatalf("the relaunch took %s, want its tries bounded by the two-second boot timeout", elapsed)
 			}
@@ -2037,9 +2038,9 @@ func startSupervisedSandboxRole(
 // the launcher holds the Start: on the wall clock's one second, a loaded CI runner once got the
 // deadline's error without the launcher ever receiving the Start (run 45723523570). The waits that
 // stay on the wall clock, the first spawn's and the issued generation's Stop (stopIssuedChild), run
-// under a boot timeout as long as the test binary's deadline allows (withWaitsToTheDeadline): under
-// the one second they had, a Stop whose write a loaded machine held past it failed, the runtime
-// closed the launcher's connection, and the launcher never received the Stop this test is about.
+// under the rig's default boot timeout (withWaitsToTheirSpan): under one second, a Stop whose write
+// a loaded machine holds past it fails, the runtime closes the launcher's connection, and the
+// launcher never receives the Stop this test is about.
 func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t *testing.T) {
 	t.Parallel()
 	for name, previous := range map[string]bool{
@@ -2214,7 +2215,7 @@ func (g *rig) scriptedStartLauncherOver(
 }
 
 // start is the scripted launcher's first Start of generation, failing the test when none comes
-// before the test binary's deadline (testwait.Context).
+// before its testwait.Context ends.
 func (d *scriptedStartLauncher) start(t *testing.T, generation uint64) shimwire.LauncherStart {
 	t.Helper()
 	ended := testwait.Context(t)
@@ -2225,13 +2226,13 @@ func (d *scriptedStartLauncher) start(t *testing.T, generation uint64) shimwire.
 				return command
 			}
 		case <-ended.Done():
-			t.Fatalf("no generation-%d Start before the test binary's deadline", generation)
+			t.Fatalf("no generation-%d Start before its testwait bound expired", generation)
 		}
 	}
 }
 
 // stop is the scripted launcher's first Stop of generation, failing the test when none comes
-// before the test binary's deadline (testwait.Context).
+// before its testwait.Context ends.
 func (d *scriptedStartLauncher) stop(t *testing.T, generation uint64) shimwire.LauncherStop {
 	t.Helper()
 	ended := testwait.Context(t)
@@ -2242,7 +2243,7 @@ func (d *scriptedStartLauncher) stop(t *testing.T, generation uint64) shimwire.L
 				return command
 			}
 		case <-ended.Done():
-			t.Fatalf("no generation-%d Stop before the test binary's deadline", generation)
+			t.Fatalf("no generation-%d Stop before its testwait bound expired", generation)
 		}
 	}
 }
