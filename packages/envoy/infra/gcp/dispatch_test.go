@@ -102,9 +102,8 @@ const (
 
 // dispatchBrokerAndAppArgs is dispatchArgs with both optional groups set: the secrets-broker relay
 // (agentSecretsUrl with agentSecretsAudience) and the GitHub App (appClientId, appId and the
-// existing Kubernetes Secret and key that hold the private key). It sets oidcAudience with them,
-// the other half of the broker's traffic: the broker's judge reads Dispatch with its own pod's
-// projected token, which Dispatch verifies only with that pair rendered.
+// existing Kubernetes Secret and key that hold the private key). It sets oidcAudience with them
+// to exercise the verifier configuration, independently of any route's account list.
 func dispatchBrokerAndAppArgs(t *testing.T) *gcp.DispatchArgs {
 	t.Helper()
 	args := dispatchArgs()

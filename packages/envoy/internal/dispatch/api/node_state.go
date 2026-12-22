@@ -485,11 +485,9 @@ func takesTheSettleRule(held, asked string) bool {
 // cookie, or a token holding the person scope, the credential actingPerson acts for a person on -
 // and any other caller only a proposal whose recorded author is the author its credential proves,
 // by the root's one author rule (graphstore.SameAuthor, the Go half of graphstore.AuthorIsSQL,
-// which every read binds): the same person for a personal token, the same session for a session
-// the broker verified, and the same workload for a pod's service-account token, whose write the
-// rule reads as that workload's whether it reserved the node for itself or wrote it project-visible
-// under a session its body named. No rule here reads a record any other way. The deployment's
-// shared bearer proves no author (graphstore.ProvesAuthor), and every holder of it is one
+// which every read binds): the same person for a personal token, or the same session for a
+// broker-proven session. Projected service-account tokens cannot reach this handler.
+// The deployment's shared bearer proves no author (graphstore.ProvesAuthor), and every holder of it is one
 // credential, so it settles nothing. The state route holds each move takesTheSettleRule names to
 // this same rule, so the callers who may settle a node are the callers who may move it into or
 // out of proposed or settled.

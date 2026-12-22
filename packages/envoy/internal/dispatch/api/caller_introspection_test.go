@@ -297,10 +297,17 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 		{name: "read-only-personal", request: bearer(readOnlyPersonal), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
 		{name: "writing-personal", request: bearer(personalTokenHolding(t, database, model.ScopePerson)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
 		{name: "shared-agent", request: bearer("agent-token"), want: meV2{Kind: "agent"}},
-		{name: "service-token", request: bearer(issuer.mint(t, serviceTokenAudience)), want: meV2{Kind: "agent", Service: new(serviceTokenSubject)}},
+		{name: "service-token", request: bearer(issuer.mint(t, serviceTokenAudience)), refusal: "UNAUTHORIZED"},
 	} {
 		t.Run(credential.name, func(t *testing.T) {
 			me := rig.serve(credential.request(http.MethodGet, "/api/v2/me"))
+			if credential.refusal == "UNAUTHORIZED" {
+				requireServiceTokenRefused(t, me)
+				for _, route := range routes {
+					assertIntrospectionAnswer(t, rig.served, route, credential.request(route.Method, readOnlyProbePath(route.Pattern)), true)
+				}
+				return
+			}
 			if credential.refusal != "" {
 				if why := notTheGatesRefusal(me, credential.refusal, ""); why != "" {
 					t.Fatalf("GET /api/v2/me %s, want 403 %s", why, credential.refusal)
@@ -344,6 +351,11 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 
 func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, request *http.Request) {
 	t.Helper()
+	assertIntrospectionAnswer(t, served, route, request, false)
+}
+
+func assertIntrospectionAnswer(t *testing.T, served *server, route apiRoute, request *http.Request, refuseServiceToken bool) {
+	t.Helper()
 	name := route.Method + " " + route.Pattern
 	recorder := &cutRecorder{}
 	route.Handler = recorder.handler
@@ -352,7 +364,7 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 		// This future route still has the normal POST keyed-write and person checks after the gate.
 		// Run the outer layers in their order, stopping at this gate rather than those checks.
 		admitted := served.refuseLimitedToken(route, route.Handler)
-		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
+		outer := served.decideServiceToken(served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted)))))
 		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))
 	} else {
 		handler = served.routeHandler(route)
@@ -361,6 +373,13 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	mux.Handle(name, handler)
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
+	if refuseServiceToken {
+		requireServiceTokenRefused(t, response)
+		if len(recorder.runs) != 0 {
+			t.Errorf("%s ran the handler for the refused service-account token", name)
+		}
+		return
+	}
 	if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) || response.Header().Get(contracts.DispatchAsOfHeader) != "" {
 		t.Errorf("%s answered %d %s, handler saw cuts %q, %s header %q; want one handler run with no cut and 204",
 			name, response.Code, strings.TrimSpace(response.Body.String()), recorder.runs,

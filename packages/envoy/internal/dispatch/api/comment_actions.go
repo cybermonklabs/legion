@@ -67,9 +67,8 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 // author rule has always taken and the one the spec keeps for a personal token. Without it
 // such a token could correct nothing: bearerSessionActor would ask its body to name a session
 // (400 ACTOR_KIND), and a session is not the author of the comment its owner wrote in a
-// browser (403 NOT_AUTHOR). Every other credential that proves no session - the deployment's
-// shared token, a pod's service-account token - holds no person scope, and names its session in
-// the body or is refused 400 ACTOR_KIND.
+// browser (403 NOT_AUTHOR). A deployment's shared token proves no session and holds no person
+// scope, so the body must name its session or the write is refused with 400 ACTOR_KIND.
 // The ask reword reaches the person along its own path: rewordAsk resolves the actor with
 // requireActor and, where the credential holds the person scope (callerHoldsScope), the person
 // beside it, and falls back to that person only where the session it resolved is not the ask's

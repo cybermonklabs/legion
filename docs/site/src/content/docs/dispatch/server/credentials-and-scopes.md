@@ -7,7 +7,7 @@ title: Credentials and scopes
 Agents normally authenticate with a personal `dsp_` token minted in Settings, sent as `Authorization: Bearer <token>`.
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 
-With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, Dispatch also accepts a Kubernetes pod's projected service-account token as a bearer credential.
+With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, Dispatch can verify a Kubernetes pod's projected service-account token.
 `DISPATCH_OIDC_ISSUER` names one issuer, or one named issuer for each Kubernetes cluster Dispatch trusts; the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its form.
 At boot the server starts fetching each issuer's discovery document in the background.
 It retries discovery with backoff and rate-limits failure logs.
@@ -15,11 +15,13 @@ Once discovery succeeds, Dispatch verifies a JWT-shaped bearer against the keys 
 Until that issuer's discovery succeeds, Dispatch answers its JWT-shaped bearer with `503 OIDC_ISSUER_UNAVAILABLE` and continues to serve other credentials.
 Startup rejects either setting without the other and names the missing variable.
 With neither setting, the server does not enable this credential.
-A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
-— set from the token, never from the body.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
-While `DISPATCH_PROJECT_REPOSITORY_READERS` lists any entry, a verified token is admitted only as a listed entry, and only at `GET /api/v2/access/projects/{key}/repositories`: every other route of the table and `GET /ws/live` answer it `401 UNAUTHORIZED` before anything is read, as a bearer Dispatch does not know, and so does every route for a token no entry names (`servesServiceToken`, `errServiceTokenOffItsRoute`).
-While it lists none, a token of the one bare issuer URL is accepted on every route and a token of a named issuer on none, since two trusted clusters can each run a service account of one name and an actor a write records names its subject alone.
+Verification grants no route by itself.
+`DISPATCH_PROJECT_REPOSITORY_READERS` grants only `GET /api/v2/access/projects/{key}/repositories`.
+`DISPATCH_ACCESS_ACCOUNTS` grants only `GET /projects/{key}/membership` and `GET /access/person`, at `/api/v1` and `/api/v2`.
+At those routes a verified token not on the route's list gets `403 PROJECT_REPOSITORY_READER_REQUIRED` or `403 ACCESS_ACCOUNT_REQUIRED`, respectively, if it reaches the handler.
+The membership route still answers as for a missing project when the sight check hides the project from the caller.
+All other API routes, public routes included, and `GET /ws/live` refuse verified service-account tokens with `401 UNAUTHORIZED`, even when both lists are empty.
 Beside named issuers an entry is `<subject>=<issuer name>`, which matches that issuer's token alone.
 The access log names such a caller `<issuer name>/<subject>`.
 
@@ -458,7 +460,7 @@ The session check holds the rows classed *the calling session's* whose path name
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:
 addressing another session's conversation is `403 SESSION_SCOPE`, naming the route and the session addressed and pointing at `GET /api/v1/whoami` for the session the credential acts for.
 Only a broker-issued token proves a session;
-a cookie, a personal token, a Kubernetes service-account token and the shared token prove none and are untouched, so a person still uploads into the conversation they name.
+a cookie, a personal token and the shared token prove none, so a person may still upload into the conversation they name.
 
 ## Sign-in required
 
@@ -479,10 +481,9 @@ The limited-token gate refuses it with `403 READ_ONLY_TOKEN` before the write la
 Signing a person in does not change what that token can do.
 
 The project check is a no-op for a credential that carries no project
-— a browser cookie, a personal agent token, a Kubernetes service-account token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
+— a browser cookie, a personal agent token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
 The session check is a no-op only for a credential that proves no session
-— a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
-That is the rule and not a transitional measure: every caller that exists today writes exactly what it wrote before.
+— a browser cookie, a personal agent token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
 A read-only token may carry a project, as a token narrowed from one scoped to a project does.
 Only a caller-introspection `POST` can take it past the limited-token gate to the write layers.
 A job's `public` token carries no project either, so the project check is a no-op for it, and the session check holds it to the session it proved, as it holds every broker token.

@@ -90,15 +90,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, withIssuers(broker), `DISPATCH_ACCESS_ACCOUNTS gives the entry "`+broker+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
 		refusedWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": broker + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
-		// Its reader: the access answers admit a service token whose subject it names, and refuse
-		// one it does not: while it names an entry, a token no entry names is a bearer Dispatch does
-		// not know there, as on every route.
 		if response := accessAccountsHeld(t, boot, broker); response.Code != http.StatusOK {
 			t.Errorf("the access answer to a named subject: %d %s, want 200", response.Code, response.Body.String())
 		}
-		if response := accessAccountsHeld(t, boot, "system:serviceaccount:legion:worker"); response.Code != http.StatusUnauthorized ||
-			!strings.Contains(response.Body.String(), "UNAUTHORIZED") {
-			t.Errorf("the access answer to another subject: %d %s, want 401 UNAUTHORIZED", response.Code, response.Body.String())
+		if response := accessAccountsHeld(t, boot, "system:serviceaccount:legion:worker"); response.Code != http.StatusForbidden ||
+			errorCode(response) != "ACCESS_ACCOUNT_REQUIRED" {
+			t.Errorf("the access answer to another subject: %d %s, want 403 ACCESS_ACCOUNT_REQUIRED", response.Code, response.Body.String())
 		}
 	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {

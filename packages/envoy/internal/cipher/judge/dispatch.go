@@ -30,22 +30,13 @@ var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 // rather than being held in memory.
 const maxDispatchAnswer = 1 << 20
 
-// Dispatch is the broker's read of Dispatch, and it is a read alone. Issue makes two GETs, Ask
-// one and Assignee one, and this type has no other method, no other verb and no body to send:
-// nothing here writes an ask, a comment, a label or a status, and nothing reads a person's own
-// data. Every route they read is authAny (each route's file in internal/dispatch/api), and the
-// projected ServiceAccount token Account reads authenticates as a service actor holding no
-// scope, which reaches an issue, its documents and the asks on it, and nothing that belongs to a
-// person.
+// Dispatch reads issues, specs and asks for the broker. These routes have no service-account
+// list, so they need a bearer credential other than a projected Kubernetes token.
 type Dispatch struct {
 	// BaseURL is the root Dispatch's /api/v1 paths hang off.
 	BaseURL string
-	// Account is the broker's own projected ServiceAccount token for Dispatch, read at call
-	// time rather than once at boot: the kubelet rewrites such a file in place, and a reader
-	// that caches for ciphertoken.AccountTokenCacheTTL picks a rotation up within 30 seconds,
-	// so a rotated token reaches the judge with no restart. It is the interface rather than
-	// the reader so a test can stand in for it; cmd/cipherd wires
-	// ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", the file that setting names).
+	// Account reads the judge's Dispatch bearer at call time. The file reader picks up a
+	// rotation within 30 seconds without a broker restart.
 	Account ciphertoken.Account
 	// HTTP is the client every call is made with; a nil client is http.DefaultClient.
 	HTTP *http.Client
@@ -53,6 +44,25 @@ type Dispatch struct {
 	// read names in its User-Agent, `envoy-broker-judge/<commit>`, so Dispatch's access log tells
 	// the judge's reads from other callers'; empty names `(devel)`, a build that holds none.
 	Commit string
+}
+
+type dispatchBearerFileError struct {
+	*ciphertoken.AccountTokenError
+}
+
+func (dispatchBearerFileError) Error() string {
+	return "BROKER_JUDGE_DISPATCH_TOKEN_FILE must name a readable file with a bearer token Dispatch admits for issue, spec and ask reads"
+}
+
+func (d Dispatch) readBearer() (string, error) {
+	token, err := d.Account.Read()
+	if err != nil {
+		var fileErr *ciphertoken.AccountTokenError
+		if errors.As(err, &fileErr) {
+			return "", dispatchBearerFileError{fileErr}
+		}
+	}
+	return token, err
 }
 
 // Issue is what the judge reads of one issue: enough to tell whether the reason's issue is open
@@ -76,7 +86,7 @@ type Issue struct {
 // deployment whose token cannot be read makes no call at all, and a token file that holds
 // nothing is that same refusal and never an empty bearer for Dispatch to turn down.
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
-	token, err := d.Account.Read()
+	token, err := d.readBearer()
 	if err != nil {
 		return Issue{}, err
 	}
@@ -120,7 +130,7 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 // token Account reads, decodes its assignee and nothing else, and answers ErrNoIssue and every
 // other failure as Issue does. A null assignee decodes as "".
 func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
-	token, err := d.Account.Read()
+	token, err := d.readBearer()
 	if err != nil {
 		return "", err
 	}
@@ -177,7 +187,7 @@ type Ask struct {
 // It carries the token Account reads, asked for before the call, so a deployment whose token
 // cannot be read makes no call at all.
 func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
-	token, err := d.Account.Read()
+	token, err := d.readBearer()
 	if err != nil {
 		return Ask{}, err
 	}

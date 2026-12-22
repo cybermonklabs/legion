@@ -22,11 +22,8 @@ import (
 // constraint, each written by a body that names one session, are project-visible, and each holds
 // its authored_by to that session, whose node the write states; the write answers that session
 // as each node's author, and so do the lens read and the constraint list, to the shared bearer
-// and to alice's cookie alike. Yet each made_by proves nobody, so none is that session's under the
-// one rule. A pod's project lens written on a session its body names holds its authored_by to that
-// session too, and answers it as its author, to the pod's read as well, while the one rule reads
-// it as the pod's workload and not as that session. A lens the pod reserves for itself is made by
-// the pod's token, which names only a workload, so it holds no authored_by and answers no author.
+// and to alice's cookie alike. Yet each made_by proves nobody. A service-account token cannot
+// author a node by naming a session in the request body.
 func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -157,41 +154,15 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 		}
 	})
 
-	t.Run("a pod names the session its body names and proves its workload", func(t *testing.T) {
+	t.Run("a pod cannot write as the session its body names", func(t *testing.T) {
+		for _, visibility := range []string{graphstore.VisibilityProject, graphstore.VisibilityAuthor} {
+			requireServiceTokenRefused(t, agentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+				"on": spec, "kind": "trade-off", "visibility": visibility,
+				"actor": map[string]any{"kind": "session", "id": podSession},
+			}, podToken))
+		}
 		if nodeHeld(t, database, graphstore.KindSession, podSession) {
-			t.Fatalf("the store holds the session %s before any write names it", podSession)
-		}
-		project := decodeBody[lensInvoked](t, post(podToken, podSession, "/lenses", map[string]any{
-			"on": spec, "kind": "trade-off",
-		}))
-		requireAuthor(t, "the pod's project lens", project.Author, podSession)
-		node := requireStored(t, graphstore.KindLens, project.ID, graphstore.VisibilityProject, podSession)
-		if !nodeHeld(t, database, graphstore.KindSession, podSession) {
-			t.Errorf("the pod's lens states authored_by to %s and the store holds no node of it", podSession)
-		}
-		// The one rule reads the pod's write as its workload's: the session beside it is not
-		// proven, so the pod's token is its author and the session the body named is not.
-		subject := workload
-		if !graphstore.SameAuthor(node.MadeBy, model.Actor{Service: &subject}) {
-			t.Errorf("the pod's project lens, made by %+v, is not the workload %s's under the one rule", node.MadeBy, workload)
-		}
-		if graphstore.SameAuthor(node.MadeBy, model.Actor{Kind: "session", ID: podSession, Proven: true}) {
-			t.Errorf("the pod's project lens, made by %+v, is the session %s's under the one rule, want the workload's", node.MadeBy, podSession)
-		}
-		requireAuthor(t, "the pod's read of its project lens", readLens(t, project.Address, asToken(podToken)).Author, podSession)
-
-		own := decodeBody[lensInvoked](t, post(podToken, podSession, "/lenses", map[string]any{
-			"on": spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
-		}))
-		requireAuthor(t, "the lens the pod reserved for itself", own.Author, "")
-		reserved := requireStored(t, graphstore.KindLens, own.ID, graphstore.VisibilityAuthor, "")
-		if reserved.MadeBy.ID != "" || reserved.MadeBy.Service == nil || *reserved.MadeBy.Service != workload {
-			t.Errorf("the lens the pod reserved for itself is made by %+v, want the pod's token alone", reserved.MadeBy)
-		}
-		read := readLens(t, own.Address, asToken(podToken))
-		requireAuthor(t, "the pod's read of the lens it reserved for itself", read.Author, "")
-		if read.Visibility != graphstore.VisibilityAuthor {
-			t.Errorf("the pod reads the lens it reserved for itself at visibility %q, want author", read.Visibility)
+			t.Errorf("the refused writes created the session %s", podSession)
 		}
 	})
 }

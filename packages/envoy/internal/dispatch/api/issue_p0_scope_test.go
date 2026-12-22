@@ -212,7 +212,7 @@ func (rig *legionStatusRig) requireP0Answer(t *testing.T, credential p0Credentia
 	t.Helper()
 	switch credential.p0 {
 	case p0RefusedFirst:
-		requireRefused(t, response, http.StatusForbidden, credential.code)
+		requireRefused(t, response, credential.status, credential.code)
 		requireP0IssueKept(t, rig.database, key, before)
 	case p0Refused:
 		requireP0Refusal(t, response)
@@ -246,7 +246,7 @@ func p0Create(prefix string) p0IssueWrite {
 		})
 		switch credential.p0 {
 		case p0RefusedFirst:
-			requireRefused(t, response, http.StatusForbidden, credential.code)
+			requireRefused(t, response, credential.status, credential.code)
 			requireNoIssueTitled(t, rig.brokerTokenRig, title)
 		case p0Refused:
 			requireP0Refusal(t, response)

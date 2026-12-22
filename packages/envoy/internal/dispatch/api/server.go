@@ -962,15 +962,18 @@ func (s *server) background() Background {
 		PostSystemMessage:         s.postSystemMessage,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		DecideServiceToken:        s.decideServiceToken,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
 	}
 }
 
-// Background is the work a registered server does beside answering its requests, for the process
-// that serves it to drive.
+// Background gives the host router access to the registered server's work and shared middleware.
 type Background struct {
+	// DecideServiceToken applies the registered server's service-account refusal to an API
+	// handler mounted outside its route table. It runs before that handler authenticates a caller.
+	DecideServiceToken func(http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
@@ -1997,15 +2000,9 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS or
-// DISPATCH_ACCESS_ACCOUNTS names any entry, a verified token resolves only as a listed subject of
-// its own issuer on the project repositories route, or as an entry of its own issuer that
-// DISPATCH_ACCESS_ACCOUNTS names on the access answers, and is otherwise the 401 UNAUTHORIZED of a
-// bearer Dispatch does not know (servesServiceToken, errServiceTokenOffItsRoute): no other
-// workload of a trusted cluster is an unscoped caller, a service account of a listed name in
-// another trusted cluster among them, and the broker's own credential reads nothing else. The
-// access-log line still names its subject, with its issuer's name where DISPATCH_OIDC_ISSUER names
-// its issuers (serviceCaller).
+// reads its token as refused. Only routes with their own account list may decide whether to
+// admit a verified token. The access log keeps the issuer and subject even when the request
+// is refused, so an operator can tell accounts with the same name in different clusters apart.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -2023,8 +2020,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.Note(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject))
-	lists := s.serviceSubjectLists()
-	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
+	if !servesServiceToken(r.Context()) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a

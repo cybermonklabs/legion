@@ -71,10 +71,7 @@ type commentAuthor struct {
 	Author model.Actor `json:"author"`
 }
 
-// A verified service-account token writes as the session it names, and the verified
-// Kubernetes subject rides along on every actor it persists — the comment read back
-// and the issue event both carry it, and no owner is invented for it.
-func TestServiceTokenActorCarriesVerifiedSubject(t *testing.T) {
+func TestAServiceTokenCannotWriteAsTheSessionItsBodyNames(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
@@ -85,70 +82,20 @@ func TestServiceTokenActorCarriesVerifiedSubject(t *testing.T) {
 		"body":  "the worker reports in",
 		"actor": map[string]any{"kind": "session", "id": "ses_x"},
 	}, token)
-	if created.Code != http.StatusCreated {
-		t.Fatalf("service-token comment: status=%d body=%s", created.Code, created.Body.String())
-	}
-	comment := decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created)
-
-	read := agentRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, token)
-	if read.Code != http.StatusOK {
-		t.Fatalf("read comment: status=%d body=%s", read.Code, read.Body.String())
-	}
-	author := decodeBody[struct {
-		Comment commentAuthor `json:"comment"`
-	}](t, read).Comment.Author
-	if author.Kind != "session" || author.ID != "ses_x" {
-		t.Fatalf("persisted author = %#v, want the session the body named", author)
-	}
-	if author.Owner != nil {
-		t.Fatalf("persisted author owner = %q, want none for a service token", *author.Owner)
-	}
-	if author.Service == nil || *author.Service != serviceTokenSubject {
-		t.Fatalf("persisted author service = %v, want %q", author.Service, serviceTokenSubject)
-	}
-
-	events := agentRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, token)
-	if events.Code != http.StatusOK {
-		t.Fatalf("read events: status=%d body=%s", events.Code, events.Body.String())
-	}
-	log := decodeBody[[]model.Event](t, events)
-	var found *model.Actor
-	for index, event := range log {
-		if event.Type == "comment.created" {
-			found = &log[index].Actor
-		}
-	}
-	if found == nil {
-		t.Fatalf("no comment.created event in %d events", len(log))
-	}
-	if found.Service == nil || *found.Service != serviceTokenSubject {
-		t.Fatalf("comment.created actor service = %v, want %q", found.Service, serviceTokenSubject)
-	}
+	requireServiceTokenRefused(t, created)
 }
 
-// GET /whoami is the surface an agent reads to learn its own identity: a verified
-// service token is an agent with no owner and the subject it authenticated as.
-func TestServiceTokenWhoamiNamesTheSubject(t *testing.T) {
+func TestAServiceTokenIsRefusedAtWhoami(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
+	requireServiceTokenRefused(t, agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.mint(t, serviceTokenAudience)))
+}
 
-	response := agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, issuer.mint(t, serviceTokenAudience))
-	if response.Code != http.StatusOK {
-		t.Fatalf("service-token whoami: status=%d body=%s", response.Code, response.Body.String())
-	}
-	got := decodeBody[struct {
-		Kind    string  `json:"kind"`
-		Owner   *string `json:"owner"`
-		Service *string `json:"service"`
-	}](t, response)
-	if got.Kind != "agent" || got.Owner != nil {
-		t.Fatalf("service-token whoami = %#v, want an agent with a null owner", got)
-	}
-	if got.Service == nil || *got.Service != serviceTokenSubject {
-		t.Fatalf("service-token whoami service = %v, want %q", got.Service, serviceTokenSubject)
+func requireServiceTokenRefused(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if response.Code != http.StatusUnauthorized || refusalCode(response.Body.Bytes()) != "UNAUTHORIZED" {
+		t.Errorf("verified service-account token answered %d %s, want 401 UNAUTHORIZED", response.Code, response.Body.String())
 	}
 }
 

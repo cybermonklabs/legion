@@ -22,8 +22,8 @@ const issuerDownAudience = "dispatch"
 // starts and serves: /healthz answers 200 with `signin` and `service_tokens` false, a shared agent
 // token is served, a pod's JWT is answered 503 OIDC_ISSUER_UNAVAILABLE (never 401: the token was
 // not judged), and /auth/start 503 SIGNIN_UNAVAILABLE. Once the issuers answer, the process
-// discovers both in the background with no restart: /healthz reports both true, the JWT is served,
-// and a person signs in. Then a Google outage at the token endpoint does not sign that person out:
+// discovers both in the background with no restart: /healthz reports both true, the JWT is
+// admitted at the configured access route, and a person signs in. Then a Google outage does not sign that person out:
 // past the hour their page and API requests are answered 503 with the same cookie, and 200 again
 // once the issuer answers. Before INFRA-555 the boot exited when either discovery failed.
 func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater(t *testing.T) {
@@ -35,6 +35,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 	podIssuer := oidctest.New(t)
 	podKey := podIssuer.PublishKey(t, "pod-key")
 	podIssuer.FailDiscovery(http.StatusServiceUnavailable)
+	const podSubject = "system:serviceaccount:legion:legion-worker"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		SigningKey: "issuer-down-signing-key",
 		Env: map[string]string{
@@ -46,6 +47,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 			"DISPATCH_INSECURE_COOKIE":      "1",
 			"DISPATCH_OIDC_ISSUER":          podIssuer.URL(),
 			"DISPATCH_OIDC_AUDIENCE":        issuerDownAudience,
+			"DISPATCH_ACCESS_ACCOUNTS":      podSubject,
 			// Retry promptly without continuously reading the stand-ins while they are down.
 			"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": "100ms",
 		},
@@ -60,7 +62,6 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 	if status, body := bearerWhoami(t, process, "shutdown-test-token"); status != http.StatusOK || !strings.Contains(body, `"kind":"agent"`) {
 		t.Fatalf("the shared agent token while both issuers are down: %d %s, want 200 as an agent", status, body)
 	}
-	const podSubject = "system:serviceaccount:legion:legion-worker"
 	podToken := podIssuer.Mint(t, podKey, podIssuer.Claims(podSubject, issuerDownAudience))
 	if status, body := bearerWhoami(t, process, podToken); status != http.StatusServiceUnavailable || errorCodeOf(body) != "OIDC_ISSUER_UNAVAILABLE" {
 		t.Fatalf("a pod's JWT while its issuer is down: %d %s, want 503 OIDC_ISSUER_UNAVAILABLE", status, body)
@@ -85,8 +86,12 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 		return fmt.Sprintf("%d %+v", status, health),
 			status == http.StatusOK && health.OK && health.SignIn != nil && *health.SignIn && health.ServiceTokens != nil && *health.ServiceTokens
 	})
-	if status, body := bearerWhoami(t, process, podToken); status != http.StatusOK || !strings.Contains(body, podSubject) {
-		t.Fatalf("a pod's JWT once its issuer answers: %d %s, want 200 naming %s", status, body, podSubject)
+	if status, body := bearerWhoami(t, process, podToken); status != http.StatusUnauthorized || errorCodeOf(body) != "UNAUTHORIZED" {
+		t.Fatalf("a pod's JWT at whoami once its issuer answers: %d %s, want 401 UNAUTHORIZED", status, body)
+	}
+	person := process.send(t, http.MethodGet, "/api/v1/access/person?person=ada@example.com", "", http.Header{"Authorization": {"Bearer " + podToken}})
+	if person.status != http.StatusOK {
+		t.Fatalf("a pod's JWT at its listed route once its issuer answers: %s, want 200", person)
 	}
 	session := signInThrough(t, process, signInIssuer)
 	if answer, status := whoami(t, process, session); status != http.StatusOK || !strings.Contains(answer, cookiePerson) {

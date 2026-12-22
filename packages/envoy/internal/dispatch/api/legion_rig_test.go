@@ -41,8 +41,9 @@ const (
 type legionCredential struct {
 	name    string
 	verdict legionVerdict
-	// code is the code of the check in front of the handler, for a legionRefusedFirst credential.
-	code string
+	// status and code describe the check in front of the handler for a refused credential.
+	status int
+	code   string
 	// send sends one request with the credential. A bearer that proves no session of its own
 	// must name one in the body's actor, so send adds the actor when the body names none.
 	send func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
@@ -71,12 +72,11 @@ func newLegionStatusRig(t *testing.T) *legionStatusRig {
 //     proves none; a personal token that holds no scope; a project's broker token, named and
 //     acting for a person; a job's broker token, named (of the rig's project) and public, each
 //     naming a service and no person and holding no scope, which the sign-in check lets write as
-//     its service; a pod's own Kubernetes token; a browser sign-in; a personal token that holds
+//     its service; a browser sign-in; a personal token that holds
 //     person; a broker token scoped to a person; the daemon's broker token, named, of the daemon's
 //     session, whose scope is legion-status.
-//   - A check in front of the handler refuses, each with its own code: a read-only broker token
-//     (403 READ_ONLY_TOKEN), and the broker token of a machine nobody signed in on, which names a
-//     service and no person under the project scope person (403 SIGN_IN_REQUIRED).
+//   - The pod token is refused with 401, and the read-only and service-only broker tokens
+//     are refused with their own 403 codes.
 func newLegionStatusRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
 	issuer := newServiceTokenIssuer(t)
@@ -106,16 +106,17 @@ func newLegionStatusRigOn(t *testing.T, serving testServerOptions) *legionStatus
 		{name: "a project's broker token", send: broker("a-project-token", liveNamedToken(caller.jkt))},
 		{name: "a job's named broker token", send: broker("a-job-named-token", liveJobNamedToken(caller.jkt))},
 		{name: "a job's public broker token", send: broker("a-job-public-token", liveJobPublicToken(caller.jkt))},
-		{name: "a pod's Kubernetes token", send: bearer(issuer.mint(t, serviceTokenAudience), sessionActor())},
+		{name: "a pod's Kubernetes token", verdict: legionRefusedFirst, status: http.StatusUnauthorized, code: "UNAUTHORIZED",
+			send: bearer(issuer.mint(t, serviceTokenAudience), sessionActor())},
 		{name: legionBrowserSignIn, send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, method, path, body, brokerTestPerson)
 		}},
 		{name: "a personal token holding person", send: bearer(personalTokenHolding(t, rig.database, model.ScopePerson), sessionActor())},
 		{name: legionPersonScopedToken, send: broker("a-person-scoped-token", personScoped)},
 		{name: legionDaemonToken, send: broker("the-daemon-token", liveDaemonToken(caller.jkt))},
-		{name: "a read-only broker token", verdict: legionRefusedFirst, code: contracts.DispatchReadOnlyToken,
+		{name: "a read-only broker token", verdict: legionRefusedFirst, status: http.StatusForbidden, code: contracts.DispatchReadOnlyToken,
 			send: broker("a-read-only-token", readOnlyToken(caller.jkt))},
-		{name: "the broker token of a machine nobody signed in on", verdict: legionRefusedFirst, code: contracts.DispatchSignInRequired,
+		{name: "the broker token of a machine nobody signed in on", verdict: legionRefusedFirst, status: http.StatusForbidden, code: contracts.DispatchSignInRequired,
 			send: broker("a-service-token", serviceOnlyToken(caller.jkt))},
 	}
 	return rig

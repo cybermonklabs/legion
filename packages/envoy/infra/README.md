@@ -2307,22 +2307,16 @@ ServiceAccount token: `DISPATCH_OIDC_AUDIENCE` is the audience such a token must
 (`https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster name>`,
 the `serviceAccountIssuer` output) unless `oidcIssuer` replaces it: one https issuer URL, another
 cluster's, or comma-separated `<name>=<https issuer URL>` entries, one for each cluster Dispatch
-trusts, which render as given. Beside named entries, each entry of Dispatch's
-`DISPATCH_PROJECT_REPOSITORY_READERS` names its issuer, `<subject>=<issuer name>`, so a service
-account of a listed name in another trusted cluster is refused. The resolver refuses an
-`oidcIssuer` Dispatch would refuse at boot (a name that is not lowercase letters, digits and
-hyphens, at most 64; two entries of one name or one URL; a bare URL beside named entries) and an
-issuer URL that is not https or holds a user, a query or a fragment. Dispatch refuses
-to boot holding one of the pair alone, so the component renders both or neither, and an
-`oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
-Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispatch to every
-workload that can get a token for that audience under that issuer — while no subject list names an
-entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
-among them (an issue's create and status, a message), and that actor holds no scope, so the
-audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
-of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
-kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
-behaves today: neither variable renders and no token is verified.
+trusts, which render as given.
+Beside named issuers, each entry of `DISPATCH_ACCESS_ACCOUNTS` and `DISPATCH_PROJECT_REPOSITORY_READERS` uses `<subject>=<issuer name>`, so a service account of the same name in another trusted cluster is refused.
+The resolver refuses uppercase or invalid names, names longer than 64 characters, duplicate names or URLs, a bare URL beside named entries, or an issuer URL that is not HTTPS or holds user info, a query or a fragment.
+Dispatch refuses to boot with one of `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` alone, so the component renders both or neither.
+The component refuses `oidcIssuer` without `oidcAudience`.
+These settings enable verification, not admission.
+Dispatch admits a verified token only at a route whose account list names it.
+The access answers and project repositories use separate lists.
+All other API routes and the live socket refuse the token, even with both lists empty.
+Leave `oidcAudience` unset where no caller needs it.
 
 `projectOwnerFallback` (plain) renders `DISPATCH_PROJECT_OWNER_FALLBACK`: the lowercase email of a
 full member, whom Dispatch makes, at boot, the owner of every project the migration left without
