@@ -5021,19 +5021,23 @@ theorem RefusedLater.same {s s' : State} {r : Report} (hs : SameOwed s s') (h : 
     RefusedLater s' r := by
   rw [hs]; exact h
 
-/-- A run `entryRun` reads, or none. -/
+/-- An ordinary run `entryRun` reads, or none. -/
 theorem entryRun_mem_or (runs : List Run) (T : String) (P : Int64) (R : String) :
-    entryRun runs T P R = (default, false) ∨ (entryRun runs T P R).1 ∈ runs := by
+    entryRun runs T P R = (default, false) ∨
+      ((entryRun runs T P R).1 ∈ runs ∧ (entryRun runs T P R).1.auxiliaryRead.isNone = true) := by
   rw [EntryZeroRuns.entryRun_top]
   rcases h : CaseRules.topOf (EntryZeroRuns.atStep T P R) (fun a b => decide (a.entry > b.entry)) runs with _ | v
   · exact Or.inl rfl
-  · exact Or.inr (EntryZeroRuns.topOf_spec h).1
+  · obtain ⟨hm, hq, -⟩ := EntryZeroRuns.topOf_spec h
+    simp only [EntryZeroRuns.atStep, Bool.and_eq_true] at hq
+    exact Or.inr ⟨hm, hq.1.1.1⟩
 
-/-- No run of a task, place and role is above the one `entryRun` reads there. -/
+/-- No ordinary run of a task, place and role is above the one `entryRun` reads there. -/
 theorem entryRun_ge {runs : List Run} {T : String} {P : Int64} {R : String} {q : Run} (hq : q ∈ runs)
-    (ht : q.task = T) (hp : q.place = P) (hr : q.role = R) : q.entry ≤ (entryRun runs T P R).1.entry := by
+    (ht : q.task = T) (hp : q.place = P) (hr : q.role = R) (ha : q.auxiliaryRead.isNone = true) :
+    q.entry ≤ (entryRun runs T P R).1.entry := by
   rw [EntryZeroRuns.entryRun_top]
-  have hqa : EntryZeroRuns.atStep T P R q = true := by simp [ht, hp, hr]
+  have hqa : EntryZeroRuns.atStep T P R q = true := by simp [ht, hp, hr, ha]
   have hsome := EntryZeroRuns.topOf_isSome (q := EntryZeroRuns.atStep T P R) CaseRules.weak_entry runs
   rw [List.any_eq_true.2 ⟨q, hq, hqa⟩] at hsome
   obtain ⟨v, hv⟩ := Option.isSome_iff_exists.1 hsome
@@ -5043,14 +5047,16 @@ theorem entryRun_ge {runs : List Run} {T : String} {P : Int64} {R : String} {q :
   simp only [decide_eq_false_iff_not, gt_iff_lt, Int64.not_lt] at h
   exact h
 
-/-- The run a report is read against is a run of the state, or no run (place 0). -/
-theorem caseEntry_mem (s : State) (r : Report) : (Case.entry s r).place = 0 ∨ Case.entry s r ∈ s.runs := by
+/-- The run a report is read against is an ordinary run of the state, or no run (place 0). -/
+theorem caseEntry_mem (s : State) (r : Report) :
+    (Case.entry s r).place = 0 ∨ (Case.entry s r ∈ s.runs ∧ (Case.entry s r).auxiliaryRead.isNone = true) := by
   simp only [Case.entry, Case.entryOf]
   split
   · rw [CaseRules.roleEntryRun_rule]
     rcases h : CaseRules.latestOfRole s.runs r.role with _ | v
     · exact Or.inl rfl
-    · exact Or.inr (List.mem_of_find?_eq_some (by unfold CaseRules.latestOfRole at h; exact h))
+    · unfold CaseRules.latestOfRole at h
+      exact Or.inr ⟨List.mem_of_find?_eq_some h, (of_decide_eq_true (List.find?_some h)).1.1⟩
   · rcases entryRun_mem_or s.runs (Case.task s r).id (Case.place s r) r.role with h | h
     · left; simp only [Case.entryAt, h]; try rfl
     · exact Or.inr h
@@ -5100,7 +5106,7 @@ theorem runsAt_owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx :
         have hk3 : (Case.entry s r).role = R := hx.2.2.1.symm.trans hr
         rw [hx.2.2.2, show (CaseRules.runThere s.runs u.id u.«at» R).getD default =
           (entryRun s.runs u.id u.«at» R).1 by rw [CaseRules.entryRun_rule]]
-        exact entryRun_ge hm hk1 hk2 hk3
+        exact entryRun_ge hm.1 hk1 hk2 hk3 hm.2
 
 /-- 8c's owe of the current entry keeps a stale report behind it: sent again, it is that case again. -/
 theorem StaleEntryBehind.owe {s : State} {r : Report} {L : Core.EffectID} {x : Owed} (hx : EntryOwed s r x)
