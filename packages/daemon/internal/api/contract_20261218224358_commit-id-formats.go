@@ -11,7 +11,7 @@ package api
 // entry) takes a merged head of either format too. A shim or a launcher below this entry still
 // refuses a whole frame that carries a 64-digit merged head, and reads a SHA-1 issue's frames,
 // whose merged heads stay 40 digits, as it did before. The daemon's own tables take either
-// (migration `20261221111237_commit_id_formats`, which is no part of this number). Why: a SHA-256
+// (migration `20261222010532_commit_id_formats`, which is no part of this number). Why: a SHA-256
 // repository's heads are 64 digits, and an architect or a reviewer working one could name none of
 // them. A caller below this entry may still refuse a 64-digit head before it sends: the contracts'
 // LegionReviewAssignRequest and LegionReviewSubmitRequest of a release below it hold `head` to 40
