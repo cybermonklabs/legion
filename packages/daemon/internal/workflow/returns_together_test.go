@@ -355,6 +355,7 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 	w.working("a", phase.Implementing, implementer)
 
 	const report, reason = "reviewer-failed-a", "The first change missed the malformed input."
+	const shared = "Task r failed task a at head head-a and shares the return already under way."
 	pr := w.pulls["r"]
 	reportR := func() { mustTake(t, "R reports failing A", w.report("r", reviewer, pr.HeadSHA, "", report, "a")) }
 	rejectR := func() {
@@ -379,6 +380,8 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 	}
 	if len(messages) != 1 {
 		t.Errorf("A's implementer got %d Envoy messages carrying R's report, want one: %v", len(messages), messages)
+	} else if !strings.HasPrefix(messages[0], shared) {
+		t.Errorf("A's implementer got %q, want the message to begin with %q", messages[0], shared)
 	}
 	var carried []string
 	seedRecord(t, w.pool, func(tx pgx.Tx) error {
@@ -386,8 +389,8 @@ func returnsShareRework(t *testing.T, reportFirst bool) {
 		carried, err = w.engine.store.SharedReturnReports(t.Context(), tx, implementer.Ref, "head-a")
 		return err
 	})
-	if len(carried) != 1 || !strings.Contains(carried[0], report) {
-		t.Fatalf("the original run's task text supplement = %q, want one carrying R's report", carried)
+	if len(carried) != 1 || !strings.HasPrefix(carried[0], shared) || !strings.Contains(carried[0], report) {
+		t.Fatalf("the original run's task text supplement = %q, want one beginning with %q and carrying R's report", carried, shared)
 	}
 	w.push("a", "a-reworked", false)
 	w.pass("a", implementer, "a-rework-passes")

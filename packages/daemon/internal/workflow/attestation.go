@@ -295,6 +295,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 					return err
 				}
 			}
+			// A done input stays done. An input already sent back keeps its existing return.
 			continue
 		}
 		// While the issue's merged work verifies, a failed passed input stays passed and waits

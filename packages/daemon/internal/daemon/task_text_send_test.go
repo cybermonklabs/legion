@@ -9,11 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -166,6 +168,45 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 		t.Fatalf("task text for the current return = %q (%v), want only the new report", resent, err)
 	}
 	holdsText(t, "resent implementer of b", resent, bNow, bWas)
+
+	t.Run("shared_report_keeps_working_copy_at_send", func(t *testing.T) {
+		sender.engine = workflow.New(records, workflow.Config{WorkspaceDir: func(key string, repo ghrepo.Repository) string {
+			return "/work/" + repo.String() + "/" + key
+		}}, quietLogger(), workflowtest.Core)
+		repo := ghrepo.MustParse("zeta/tools")
+		worker := got
+		worker.WorkingRepository = &repo
+		const opening = "Continue Workflow. Issue: LEGION-208. Phase: implementing."
+		const report = "Check the rework for malformed input.\n\n"
+		for _, tc := range []struct{ name, kept, want string }{
+			{"first_line",
+				"Working copy: branch legion/LEGION-208.b, directory /work/acme/widgets/LEGION-208.b.\n" + held,
+				"Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + report + sent},
+			{"earlier_inline_copy",
+				opening + " Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208." + strings.TrimPrefix(held, opening),
+				opening + " Working copy: branch legion/LEGION-208, directory /work/zeta/tools/LEGION-208.\n" + report + strings.TrimPrefix(sent, opening)},
+			{"no_working_copy", held, report + sent},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d := *got.Pending
+				d.Task = tc.kept
+				task, _, err := sender.taskText(ctx, worker, d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.Task = task
+				task, _, err = sender.workingCopy(ctx, worker, d)
+				if err != nil || task != tc.want {
+					t.Fatalf("task sent after the repository changed = %q (%v), want %q", task, err, tc.want)
+				}
+				d.Task = task
+				again, _, err := sender.taskText(ctx, worker, d)
+				if err != nil || again != task {
+					t.Fatalf("shared report was not kept exactly once: task = %q (%v), want %q", again, err, task)
+				}
+			})
+		}
+	})
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, "b", record.ReturnCounts{Pass: 3})

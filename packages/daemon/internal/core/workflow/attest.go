@@ -922,6 +922,9 @@ func (st *stepping) waitAttestation(ti int) {
 	}
 }
 
+// returnAttested returns true when the failure makes the attester wait for its inputs.
+// With no failed input for the step's entry, it returns false so the step returns as any other does.
+//
 // A verifying task holds new returns, not delivery of reports for rework already under way.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]

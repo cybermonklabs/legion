@@ -93,6 +93,7 @@ func (w *workflowRuntime) taskText(ctx context.Context, c supervise.Claim, d sup
 // plan task as the plan in force gives it now (record.PlanTask.BlockText) in its owners part
 // (workflow.SentTask): planTask is the plan task the task was made for, and "" for one that names
 // none, which reads as the plan's one task where the plan holds one.
+// A task with no owner's part (workflow.HoldsTaskText) is answered as it is, with no read of the record.
 //
 // generation is the generation of issue the caller holds the task to, as the caller read it: the
 // text is taken only while issue still stands at it. run is the run whose plan holds the task's
@@ -158,5 +159,5 @@ func withSharedReturnReports(ctx context.Context, tx pgx.Tx, records record.Stor
 			prefix.WriteString(line)
 		}
 	}
-	return prefix.String() + task, nil
+	return workflow.WithTaskPreface(task, issue.Key, prefix.String()), nil
 }

@@ -838,7 +838,7 @@ func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workf
 }
 
 func (c Core) queueSharedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, target workflow.LateReview, row record.PhaseRow, report string) error {
-	body := fmt.Sprintf("Task %s failed this work and shares the return already under way.%s", target.Reviewed, report)
+	body := fmt.Sprintf("Task %s failed task %s at head %s and shares the return already under way.%s", target.Reviewed, target.Task, target.ReworkHead, report)
 	added, err := c.store.AddSharedReturnReport(ctx, tx, issue.Key, issue.Generation, target.Task, target.ReworkHead, target.ReworkPlace, row.HandoffRecord, row.HandoffVersion, body)
 	if err != nil || !added {
 		return err
