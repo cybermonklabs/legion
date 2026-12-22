@@ -127,6 +127,10 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"pull_request: a row moved from A to B", &trees, []string{settledHead(1),
 			`update pull_request_settled_heads set number = 2 where number = 1`}, false},
 		{"pull_request: a row deleted from B", &trees, []string{`delete from pull_requests where number = 2`}, false},
+		{"base merge wait: dependent in A, prerequisite in B", &trees, []string{baseMergeWaitFor(2, 1)}, true},
+		{"base merge wait: dependent in B, prerequisite in A", &trees, []string{baseMergeWaitFor(1, 2)}, false},
+		{"base merge wait: dependent in A cascades the wait on delete", &trees,
+			[]string{baseMergeWaitFor(2, 1), `delete from pull_requests where number = 1`}, true},
 		{"exclusive: a row", &trees, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, false},
 		{"project release under a tree scope", &trees, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, false},
 		{"project release without a fence", nil, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, true},
@@ -386,6 +390,12 @@ func claimCapability(token string) string {
 func settledHead(number int) string {
 	return fmt.Sprintf(`insert into pull_request_settled_heads (kind, position, head, fence, repo, number)
 		values ('pull_request', 0, 'h', '{}', 'acme/widgets', %d)`, number)
+}
+
+func baseMergeWaitFor(source, dependent int) string {
+	return fmt.Sprintf(`insert into pull_request_base_merge_waits
+		(base_repo, base_number, base_branch, dependent_repo, dependent_number)
+		values ('acme/widgets', %d, 'base', 'acme/widgets', %d)`, source, dependent)
 }
 
 func outboxRow(kind, issue string) string {

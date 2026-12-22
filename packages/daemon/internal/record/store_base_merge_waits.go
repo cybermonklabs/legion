@@ -7,9 +7,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase, toBase string, at time.Time, fact string) ([]BaseMergeClockRead, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	// A candidate can retarget before any dependent has a wait. Keep that observation on
 	// the candidate, so a match created by its own retarget is not preferred over a rival.
 	rows, err := tx.Query(ctx, `with observed as (
@@ -63,6 +68,9 @@ func (s *Postgres) RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, p
 // TakeBaseMergedDependents stamps the recorded merge on its saved waits and finds the
 // open pull requests still on the branch. Only merges with saved waits need reconciliation.
 func (s *Postgres) TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merge PullRequest, partner string) ([]PullRequest, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, false, err
+	}
 	rows, err := tx.Query(ctx, `with ended as (
 		delete from pull_request_base_merge_waits where dependent_repo = $1 and dependent_number = $4
 	), pending as (
@@ -130,6 +138,9 @@ const fillPullRequestCreationClockSQL = `update pull_requests set created_at = $
 	where lower(repo) = lower($1) and number = $2 and created_at is null`
 
 func (s *Postgres) RecordBaseMergeClock(ctx context.Context, tx pgx.Tx, repo, partner string, number int, createdAt time.Time) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	// The ordinary row can be gone. The saved merge still needs the clock, and a
 	// repeated read cannot replace a creation time already recorded.
 	_, err := tx.Exec(ctx, `with filled as (`+fillPullRequestCreationClockSQL+`)
@@ -203,6 +214,9 @@ order by w.dependent_repo, w.dependent_number, w.base_branch, w.base_repo, w.bas
 // ReconcileBaseMergeWaits revisits only the waits that name the changed pull request. It
 // does not replay the direct lookup, including when a clock read finishes after the merge.
 func (s *Postgres) ReconcileBaseMergeWaits(ctx context.Context, tx pgx.Tx, signal BaseMergeSignal) (BaseMergeResolution, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return BaseMergeResolution{}, err
+	}
 	rows, err := tx.Query(ctx, affectedBaseMergePairs, signal.Repo, signal.Partner, signal.Number)
 	if err != nil {
 		return BaseMergeResolution{}, fmt.Errorf("read affected base merge waits of %s#%d: %w", signal.Repo, signal.Number, err)
@@ -237,7 +251,6 @@ func (s *Postgres) ReconcileBaseMergeWaits(ctx context.Context, tx pgx.Tx, signa
 		}
 	}
 	return result, nil
-
 }
 
 // A concurrent fact can settle the same pair. Only the transaction that actually deleted

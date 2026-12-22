@@ -43,3 +43,11 @@ create table pull_request_base_merge_waits (
   foreign key (dependent_repo, dependent_number) references pull_requests (repo, number) on update cascade on delete cascade
 );
 create index pull_request_base_merge_waits_dependent on pull_request_base_merge_waits (dependent_repo, dependent_number);
+
+-- The wait belongs to the dependent's tree, even after the prerequisite row is deleted.
+create trigger pull_request_base_merge_waits_tree_fence
+  after insert or update or delete on pull_request_base_merge_waits
+  for each row execute function legion_tree_fence('pull_request', 'dependent_repo', 'dependent_number');
+create trigger pull_request_base_merge_waits_truncate_fence
+  before truncate on pull_request_base_merge_waits
+  for each statement execute function legion_tree_fence();

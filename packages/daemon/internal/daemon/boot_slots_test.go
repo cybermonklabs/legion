@@ -239,11 +239,9 @@ func preReleaseStore(t *testing.T) *store.Store {
 // withholds, and Store.Migrate applies it after them, in version order.
 const treeFenceMigration = 20261222035058
 
-// storeWithholding is a database of the test's own, named after database, carrying every embedded
-// migration but versions, and but treeFenceMigration where it withholds any, each applied as
-// Store.Migrate applies it (applyMigrationsByHand), so a later Store.Migrate, the test's own or a
-// booting daemon's, applies the versions it withholds. It answers the store, for the test's seeds
-// and reads, and its URL, for a daemon's configuration.
+// storeWithholding applies every embedded migration except versions and the fences that
+// depend on them. The next Store.Migrate applies the withheld versions in order.
+// The returned store and URL belong to the test's own database.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -257,7 +255,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration)
+		versions = append(slices.Clone(versions), treeFenceMigration, baseMergeWaitsMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)
