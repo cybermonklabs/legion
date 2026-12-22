@@ -205,6 +205,7 @@ func TestTheMinuteLineCountsAppliedFactsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A kept fact writes its event mark now and will not count a second time when replayed.
 	r.publish(fmt.Sprintf("notifications.github.%s.pr.999.review", strings.ReplaceAll(liveRepo, "/", ".")), "github", "review-unrecorded", "", string(review))
 	// The wake consumer.
 	ready := r.publishWake("wake-ready", "", map[string]any{"kind": "listener_ready", "at": time.Now().UnixMilli()})
@@ -239,10 +240,13 @@ func TestTheMinuteLineCountsAppliedFactsOnly(t *testing.T) {
 	if r.applied("envoy", "wake-followed-nobody") {
 		t.Fatal("the followed-topic wake of a session never held kept its mark")
 	}
+	if got := keptOf(t, r.pool, 999); got != 1 || !r.applied("github", "review-unrecorded") {
+		t.Fatalf("the unrecorded review kept %d rows and mark=%t, want one row and its mark", got, r.applied("github", "review-unrecorded"))
+	}
 
 	first := r.nextMinuteLine(clock, time.Minute)
-	if got := r.appliedOf(first); got["dispatch"] != 1 || got["github"] != 1 || got["wake"] != 1 {
-		t.Fatalf("the minute of the messages counts applied %v, want 1 for each consumer", got)
+	if got := r.appliedOf(first); got["dispatch"] != 1 || got["github"] != 2 || got["wake"] != 1 {
+		t.Fatalf("the minute counts applied %v, want one Dispatch fact, one wake, and two GitHub facts (one kept)", got)
 	}
 	if got := r.appliedOf(r.nextMinuteLine(clock, time.Minute)); got["dispatch"] != 0 || got["github"] != 0 || got["wake"] != 0 {
 		t.Fatalf("a minute with no message counts applied %v, want 0 for each consumer", got)
