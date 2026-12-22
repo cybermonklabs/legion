@@ -33,6 +33,7 @@ type Program struct {
 	storedParams    map[string][]StoredParamOf
 	storedResults   map[string][]StoredResultOf
 	storedOpen      map[string]bool
+	storedMap       map[string]bool
 	storedInert     map[string]bool
 	storedRefs      map[string][]Ref
 	storedCopies    map[string][]string
@@ -198,6 +199,7 @@ func newProgram(packages []*Package) *Program {
 		storedParams:    map[string][]StoredParamOf{},
 		storedResults:   map[string][]StoredResultOf{},
 		storedOpen:      map[string]bool{},
+		storedMap:       map[string]bool{},
 		storedInert:     map[string]bool{},
 		storedRefs:      map[string][]Ref{},
 		storedCopies:    map[string][]string{},
@@ -279,6 +281,7 @@ func newProgram(packages []*Package) *Program {
 				p.storedPassed[key] = append(p.storedPassed[key], StoredPassedOf{Package: pkg, Read: read})
 			}
 			p.storedOpen[key] = p.storedOpen[key] || store.Open || store.Elem > 0 && p.openElements[pkg.Strings[store.Elem-1]]
+			p.storedMap[key] = p.storedMap[key] || store.Map
 		}
 	}
 	for _, fn := range p.Functions {
@@ -354,6 +357,11 @@ func (p *Program) StoredIn(key string) (funcs []*Func, params []StoredParamOf, o
 // of the module the summary keeps none of, or one outside the module, as ReadInert says.
 func (p *Program) StoredInert(key string) bool {
 	return p.storedInert[key]
+}
+
+// StoredMap reports whether the variable or field key is a map of func values (Store.Map).
+func (p *Program) StoredMap(key string) bool {
+	return p.storedMap[key]
 }
 
 // StoredRefs is each function a write of the closure stores in the variable or field key that the

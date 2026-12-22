@@ -420,7 +420,7 @@ func Gated(converted func(error)) {
 }
 
 // initStep is what initGated sets as the package initializes: a literal that runs what the
-// initializer passes, an element of initSteps, which the census cannot follow.
+// initializer passes, an element of initSteps, which no store writes, so it runs nothing.
 var initStep func() error
 
 var initSteps = map[string]func(){}
@@ -452,10 +452,12 @@ var quietStep = quietStepOf()
 
 func quietStepOf() func() error { return func() error { return nil } }
 
-// RunGated runs gatedStep, initStep, quietStep and resultStep, and Spent, Stopped and RunValve.
+// RunGated runs gatedStep, initStep, quietStep and resultStep, and Spent, Stopped, RunValve and
+// RunNamed.
 func RunGated() error {
 	Spent()
 	Stopped(context.Background())
+	RunNamed()
 	if err := RunValve(); err != nil {
 		return err
 	}

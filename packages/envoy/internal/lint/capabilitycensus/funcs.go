@@ -554,10 +554,12 @@ func (r *reader) handedParamFuncs(n, callee *node, handed, param int, seen map[a
 // copies there holds (program.StoredCopies), and what each argument of a call outside the module
 // whose result it writes there can run of the module (program.StoredPassed, passedFuncs); inert
 // where a write stores a value that calls nothing the census reads (program.StoredInert). With
-// hold, a key a parameter writes has every function it holds free: a walk follows each by its
-// name, as it follows what the parameter is passed (shapeOf). A key no non-test file writes, and
-// one only a setter no call of the program runs writes (its function's parameter), is a test seam:
-// one Census.Seams names calls nothing, and one it does not name is reported (funcs.seams). A key
+// hold, every function the key holds is free, every one any store of it names: a walk, a judge's
+// and a pin walk among them, follows each by its name (shapeOf); but a map's only where a parameter
+// writes it, since a read of an element finds the one a key names, which the census does not read
+// (program.Store.Map). A key no non-test file writes, and one only a setter no call of the program
+// runs writes (its function's parameter), is a test seam: one Census.Seams names calls nothing,
+// and one it does not name is reported (funcs.seams). A key
 // Census.Seams names that a non-test file writes anything else, or that a setter a call of the
 // program runs writes, is reported too (seamStored, seamSetters). A key Census.DepsFields names, a
 // field main wires in, calls nothing where no non-test file of the closure writes it, and
@@ -667,7 +669,7 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 		all.add(r.passedFuncs(nil, value{kind: program.ReadArgument, number: each.Read.Value, methods: methods, why: why},
 			"argument "+strconv.Itoa(each.Read.Value)+" of the call outside the module whose result "+name+" holds", true, hold, seen))
 	}
-	if hold && len(params) > 0 {
+	if hold && (len(params) > 0 || !r.prog.StoredMap(key)) {
 		all.add(funcs{free: slices.Clone(all.fns)})
 	}
 	return all

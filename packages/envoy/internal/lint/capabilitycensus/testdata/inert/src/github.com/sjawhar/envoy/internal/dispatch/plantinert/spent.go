@@ -50,3 +50,49 @@ func RunValve() error {
 	}
 	return valveStep()
 }
+
+// namedStep is what initNamed sets as the package initializes: a literal that runs the function
+// the initializer names, Step.
+var namedStep func()
+
+var _ = initNamed(Step)
+
+func initNamed(step func()) bool {
+	namedStep = func() { step() }
+	return true
+}
+
+// RunNamed runs namedStep and openStep where each is set, and namedHook, which holds a function by
+// its name.
+func RunNamed() {
+	if namedStep != nil {
+		namedStep()
+	}
+	if openStep != nil {
+		openStep()
+	}
+	namedHook()
+}
+
+var namedHook = stepHook
+
+func stepHook() { _ = Bounded(context.Background()) }
+
+// openSteps is a map fillOpen writes each value of a map it is handed into, a store the census
+// cannot follow, so the element the initializer passes initOpen is unread.
+var openSteps = map[string]func(){}
+
+func fillOpen(from map[string]func()) {
+	for key, step := range from {
+		openSteps[key] = step
+	}
+}
+
+var _ = initOpen(openSteps["closed"])
+
+var openStep func()
+
+func initOpen(step func()) bool {
+	openStep = func() { step() }
+	return true
+}

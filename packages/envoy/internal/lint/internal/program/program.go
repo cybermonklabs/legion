@@ -849,7 +849,8 @@ type Interface struct {
 // named type of the module with methods given to a call outside the module whose result a write
 // stores (ReadArgument), whose methods that code can run; an argument of a func type is stored as
 // the func value it is. Strings[Elem-1] is the func type of a slice's, an array's or a map's
-// elements, whose writes through any other slice OpenElements holds; 0 for a func.
+// elements, whose writes through any other slice OpenElements holds; 0 for a func. Map marks func
+// values a map holds at some depth, which a read finds by a key the summary does not read.
 type Store struct {
 	Var     int
 	Values  []Value
@@ -860,6 +861,7 @@ type Store struct {
 	Inert   bool
 	Open    bool
 	Elem    int
+	Map     bool
 }
 
 // StoredParam is parameter Param of Functions[Func-1], which a write stores in a Store.

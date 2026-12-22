@@ -269,7 +269,12 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	}
 	for _, n := range b.nodes {
 		b.collectCalls(n)
-		if n != b.initial {
+		if n == b.initial {
+			// The initialization has no effect of its own, but its calls' arguments are read as any
+			// body's are (recordCalls).
+			n.sink = NewSink(b.pass.TypesInfo, n.body, n.sig)
+			n.sink.ReadBodies(b.bodyOf)
+		} else {
 			b.readEffects(n)
 		}
 		n.uses = b.parameterUses(n)
@@ -1654,7 +1659,7 @@ func (b *builder) recordStores() {
 	slices.Sort(table.keys)
 	for _, key := range table.keys {
 		each := table.stores[key]
-		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Results: each.results, Passed: each.passed, Inert: each.inert, Open: each.open}
+		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Results: each.results, Passed: each.passed, Inert: each.inert, Open: each.open, Map: each.mapped}
 		for _, copied := range slices.Compact(slices.Sorted(slices.Values(each.copies))) {
 			store.Copies = append(store.Copies, b.str(copied))
 		}
@@ -1857,6 +1862,7 @@ type storeWrites struct {
 	inert   bool
 	open    bool
 	elem    string
+	mapped  bool
 }
 
 // storeTable is what recordStores reads the package's writes into: each variable's or field's, by
@@ -1899,7 +1905,7 @@ func (b *builder) readStores(root ast.Node, n *node, table *storeTable) {
 			switch {
 			case elem != nil:
 				each := writes(variable)
-				each.elem = types.TypeString(elem, nil)
+				each.elem, each.mapped = types.TypeString(elem, nil), isMap(variable.Type())
 				switch {
 				case value == nil:
 					each.open = true
@@ -1926,7 +1932,7 @@ func (b *builder) readStores(root ast.Node, n *node, table *storeTable) {
 			b.storeFunc(writes(variable), value, n)
 		case elem != nil:
 			each := writes(variable)
-			each.elem = types.TypeString(elem, nil)
+			each.elem, each.mapped = types.TypeString(elem, nil), isMap(variable.Type())
 			b.storeElements(each, variable, value, n, table)
 		case value != nil:
 			var values []Value
@@ -2066,7 +2072,7 @@ func (b *builder) writeField(field *types.Var, value ast.Expr, n *node, table *s
 		b.storeFunc(each(), value, n)
 	case elem != nil:
 		held := each()
-		held.elem = types.TypeString(elem, nil)
+		held.elem, held.mapped = types.TypeString(elem, nil), isMap(field.Type())
 		b.storeElements(held, field, value, n, table)
 	default:
 		var values []Value
@@ -2080,6 +2086,24 @@ func (b *builder) writeField(field *types.Var, value ast.Expr, n *node, table *s
 			held.values = append(held.values, values...)
 		}
 	}
+}
+
+// isMap reports whether a map holds t's func values at some depth (map[string][]func(),
+// []map[string]func()), so that a read of one finds it by a key.
+func isMap(t types.Type) bool {
+	for t != nil && !isFuncType(t) {
+		switch container := t.Underlying().(type) {
+		case *types.Map:
+			return true
+		case *types.Slice:
+			t = container.Elem()
+		case *types.Array:
+			t = container.Elem()
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // storedParamHolder is the function whose parameter n's own body writes into a variable or a
@@ -2420,7 +2444,7 @@ func (b *builder) storeElement(each *storeWrites, variable *types.Var, element a
 func (b *builder) alias(table *storeTable, variable, other *types.Var) {
 	for _, pair := range [2][2]*types.Var{{variable, other}, {other, variable}} {
 		each := table.of(b.varKey(pair[0].Origin()))
-		each.elem = types.TypeString(leafFunc(pair[0].Type()), nil)
+		each.elem, each.mapped = types.TypeString(leafFunc(pair[0].Type()), nil), isMap(pair[0].Type())
 		each.copies = append(each.copies, b.varKey(pair[1].Origin()))
 		if !pair[0].IsField() && !packageLevel(pair[0]) {
 			table.aliased[pair[0]] = true

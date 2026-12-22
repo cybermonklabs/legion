@@ -914,13 +914,17 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // forms route's queue runs no step the late route queues (refuseLateClosed). A parameter of a
 // function no run of the program reaches holds nothing (Gated's, which its stored literal runs),
 // while the calls package-level variables' values make are the package's initialization's, so a
-// parameter such a call passes is read there (initGated's, unread), and a result such a call
+// parameter such a call passes is read there (initGated's, an element of a map no store writes,
+// nothing; initOpen's, an element of a map a store the census cannot follow writes, unread;
+// initNamed's, the function Step, followed), and a result such a call
 // gives a variable is followed into the callee's returns (stepOf's literal, unread; quietStep's,
 // which runs nothing). A method another package takes as a value runs through the value, so its
 // parameter is unread (Valve.Open, which openValve takes). A captured variable the body gives a
 // call's result after the literal that captures it holds that result too (Stopped's stop, the
 // cancel of context.WithCancel), and a call of another package's function that holds no call or
-// effect but returns a literal is kept, so its result is followed (Spent's plantlimit.Take). A
+// effect but returns a literal is kept, so its result is followed (Spent's plantlimit.Take). The
+// judge's walk follows a named function a variable holds by its name, every one its stores name,
+// as it follows a literal (namedHook's stepHook); a map's stays strict. A
 // call through the func value a call gives is kept, and its result read: a test seam's, or
 // context.WithTimeout's (Attempt). A field that stores the result of a call through a field is
 // read through that call (heldCancel), and an interface's method value as its types' methods
@@ -941,7 +945,8 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // that writes it is unread (Board). A range over a func value is a call of it with the loop body
 // as its yield: the late route's range runs lateStates.States, whose refusal is a rule the route's
 // judge does not reach, and Toll's range over the method value Tones.Each runs Each, whose call of
-// an unstored tone reports.
+// an unstored tone reports. A named function stored in a map, at any depth (tieredChecks, a map in
+// a slice), is found by a key the census does not read, so a judge's walk does not follow it.
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -958,13 +963,13 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	census.Implementers = map[string][]string{"plantinert.Pinger": {"plantinert.ghost"}, "plantinert.Unmet": nil}
 	plant := "internal/dispatch/plantinert/inert.go"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree),
-		inertReports[0], inertReports[1], inertReports[2], inertReports[3], inertReports[4],
+		inertReports[0], inertReports[1], inertReports[2], inertReports[3], inertReports[4], inertReports[5],
 		reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
 			"plantinert.ghost, which package api's program does not hold"),
-		inertReports[5], inertReports[6],
+		inertReports[6], inertReports[7],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
-		inertReports[7], inertReports[8], inertReports[9], inertReports[10], inertReports[11], inertReports[12],
-		inertReports[13], inertReports[14], inertReports[15], inertReports[16], inertReports[17],
+		inertReports[8], inertReports[9], inertReports[10], inertReports[11], inertReports[12], inertReports[13],
+		inertReports[14], inertReports[15], inertReports[16], inertReports[17], inertReports[18],
 	)
 }
 
@@ -992,6 +997,8 @@ func inertCensus(t *testing.T) Census {
 
 // inertReports are the reports of the inert tree under its table (inertCensus).
 var inertReports = []string{
+	reported("internal/dispatch/api/inert.go", 189, checkUnread, "api.checkInertForms", "it calls tieredChecks[0][\"closed\"], a func value that is "+
+		"no function literal, which a judge's walk and a stop's pin walk follow only where they can name the literal it runs"),
 	reported("internal/dispatch/api/inert.go", 71, checkMatrix, "api.lateStates.States", "POST /api/v2/inert/late: api.lateStates.States has no state "+
 		"in a capabilityMatrixStates literal"),
 	reported("internal/dispatch/api/inert.go", 71, checkRule, "api.lateStates.States", "POST /api/v2/inert/late: api.lateStates.States "+
@@ -1005,15 +1012,13 @@ var inertReports = []string{
 	reported("internal/dispatch/plantinert/inert.go", 390, checkUnread, "plantinert.RunIndexed", "it calls step, a func value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 3, checkUnread, "plantinert.Gate.open", "Census.Seams names it a test seam, and "+
 		"plantinert.Gate.SetOpenForTest, which a function of the program calls, sets it"),
-	reported("internal/dispatch/plantinert/inert.go", 432, checkUnread, "plantinert.initGated", "it calls its parameter 0, which a call of "+
-		"plantinert.initGated passes a value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 444, checkUnread, "plantinert.stepOf", "it calls initSteps[state], a func value that names no function"),
-	reported("internal/dispatch/plantinert/inert.go", 562, checkUnread, "plantinert.boxContext.Value", "it calls b.step, plantinert.boxContext.step, "+
+	reported("internal/dispatch/plantinert/inert.go", 564, checkUnread, "plantinert.boxContext.Value", "it calls b.step, plantinert.boxContext.step, "+
 		"a func-typed variable or field that no non-test file of its package stores"),
-	reported("internal/dispatch/plantinert/inert.go", 603, checkUnread, "plantinert.holdSteps", "it calls its parameter 0, which a call of "+
+	reported("internal/dispatch/plantinert/inert.go", 605, checkUnread, "plantinert.holdSteps", "it calls its parameter 0, which a call of "+
 		"plantinert.holdSteps passes a value the census cannot follow"),
-	reported("internal/dispatch/plantinert/inert.go", 710, checkUnread, "plantinert.Board.Show", "it calls pin, a func value the census cannot follow"),
-	reported("internal/dispatch/plantinert/inert.go", 719, checkUnread, "plantinert.Tones.Each", "it calls t.ring, plantinert.Tones.ring, a func-typed "+
+	reported("internal/dispatch/plantinert/inert.go", 712, checkUnread, "plantinert.Board.Show", "it calls pin, a func value the census cannot follow"),
+	reported("internal/dispatch/plantinert/inert.go", 721, checkUnread, "plantinert.Tones.Each", "it calls t.ring, plantinert.Tones.ring, a func-typed "+
 		"variable or field that no non-test file of its package stores"),
 	reported("internal/dispatch/plantinert/outside.go", 20, checkUnread, "plantinert.releaseHeld", "it calls heldStep, plantinert.heldStep, a func-typed "+
 		"variable or field that no non-test file of its package stores"),
@@ -1025,4 +1030,6 @@ var inertReports = []string{
 		"(argument 0 of the call of hold.Keep that gives it is a any, an interface with no method, which can hold a type of the module with methods)"),
 	reported("internal/dispatch/plantinert/spent.go", 39, checkUnread, "plantinert.Valve.Open", "it calls its parameter 0, which a call of "+
 		"plantinert.Valve.Open passes a value the census cannot follow"),
+	reported("internal/dispatch/plantinert/spent.go", 96, checkUnread, "plantinert.initOpen", "it calls its parameter 0, which a call of "+
+		"plantinert.initOpen passes a value the census cannot follow"),
 }
