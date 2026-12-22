@@ -1335,7 +1335,15 @@ the route's `AnswerOf` reads (INFRA-6532 (c): it infers no answer from an empty 
 theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf s.applied r.key).2 = false)
     (hu : (appliedOf (report s t r).1.applied r.key).2 = false) :
     ∃ l f, (report s t r).2 = l ++ [f] ∧ f.kind = EffectRefuse := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he] at hu ⊢
+      rcases completeAuxiliary_applied { s, effects := [], «at» := t } run read r with
+        ⟨status, code, words, hr⟩ | hs
+      · rw [hr]; exact refuse_last _ _ _ _
+      · rw [hs, appliedOf_putApplied hA] at hu
+        simp at hu
+    · rw [he]; exact refuse_last _ _ _ _
   · rw [report_invalidReturnTo h]; exact refuse_last _ _ _ _
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=

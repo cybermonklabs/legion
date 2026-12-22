@@ -3383,6 +3383,75 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
   · exact Or.inl ⟨he, hT, Or.inr (Or.inr (Or.inl ⟨ha, hl, t0, ht0, hid0, hs0, Or.inl hw0, by rw [hat]⟩))⟩
   · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
 
+private theorem tellInputHead_applied (st : Stepping) (id source verdict head : String) :
+    (tellInputHead st id source verdict head).s.applied = st.s.applied := by
+  unfold tellInputHead
+  refine forIn_inv (fun p : Stepping => p.s.applied = st.s.applied) rfl ?_
+  intro _ _ p hp
+  dsimp only
+  repeat' split
+  all_goals exact hp
+
+private theorem returnInput_applied (st : Stepping) (id : String) (place : Int64)
+    (why : FailedInput) (carried : Handoff) :
+    (returnInput st id place why carried).s.applied = st.s.applied := by
+  unfold returnInput
+  simp only [Id.run_bind]
+  refine forIn_inv (fun p : Stepping => p.s.applied = st.s.applied) ?_ ?_
+  · change (enter _ _ true carried "" default).s.applied = st.s.applied
+    refine (enter_append _ _ true carried "" default).1.trans ?_
+    obtain ⟨_, _, _, he, -⟩ := leftFrom_eq st (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place
+    simp only [he]
+  · intro f _ p hp
+    dsimp only
+    split
+    · split
+      · exact (keeps_setAgentWaitFailure p f.id why).applied.trans hp
+      · exact hp
+    · exact hp
+
+/-- An extra-attestation callback either refuses before spending or records its key once. -/
+theorem completeAuxiliary_applied (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Report) :
+    (∃ status code words, completeAuxiliary st run read r = refuse st status code words) ∨
+      (completeAuxiliary st run read r).1.applied =
+        putApplied st.s.applied { key := r.key, report := r.body } := by
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · right
+    simp only [endAuxiliary, emit_eq, mootOwed_eq, spend]
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  split
+  · exact Or.inl ⟨_, _, _, rfl⟩
+  right
+  refine forIn_inv (fun p : Stepping => p.s.applied =
+    putApplied st.s.applied { key := r.key, report := r.body }) ?_ ?_
+  · simp only [endAuxiliary, emit_eq, closeOwed_eq, spend]
+  · intro input _ p hp
+    have told (xs : List Attestation) (verdict : String) :
+        (tellInputHead { p with s.evidence := xs } input.key input.head verdict read.head).s.applied =
+          putApplied st.s.applied { key := r.key, report := r.body } :=
+      (tellInputHead_applied _ _ _ _ _).trans hp
+    dsimp only
+    split
+    · split
+      · split
+        · split
+          · exact (Workflow.waitVerifying_frame _ _).2.1.trans (told _ _)
+          · exact (returnInput_applied _ _ _ _ _).trans (told _ _)
+        · exact told _ _
+      · exact hp
+    · exact hp
+
 theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.report).2 := by
   rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact good_refuse (ok_init _ he)
