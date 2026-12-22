@@ -516,7 +516,22 @@ func TestAStartAfterAReturnRecordsTheHeadTheFixPushed(t *testing.T) {
 }
 
 func TestACompletionWaitsWhenItsConfirmedHeadCouldNotBeRecorded(t *testing.T) {
+	t.Run("late webhook changes the record clock", func(t *testing.T) {
+		testCompletionWaitsForConfirmedHead(t, false)
+	})
+	t.Run("a prior delivery already reached the confirmed head", func(t *testing.T) {
+		testCompletionWaitsForConfirmedHead(t, true)
+	})
+}
+
+func testCompletionWaitsForConfirmedHead(t *testing.T, earlierWebhook bool) {
+	t.Helper()
 	const key = "LEGION-208"
+	const intermediate = "a0de0000000000000000000000000000000000dd"
+	heldHead := headSHA
+	if earlierWebhook {
+		heldHead = intermediate
+	}
 	github := newHandoffGitHub(t)
 	before := github.pullUpdatedAt
 	after := before.Add(time.Second)
@@ -534,15 +549,33 @@ func TestACompletionWaitsWhenItsConfirmedHeadCouldNotBeRecorded(t *testing.T) {
 			}, engine)
 			return intake.StreamPoint{}, err
 		}
+		if earlierWebhook {
+			opts.Dispatch = beforeHandoffWrite{Client: opts.Dispatch, before: func(ctx context.Context) error {
+				_, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "delayed-intermediate-head", intake.PullRequestSynchronized{
+					Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: headSHA, HeadSHA: intermediate, UpdatedAt: after,
+				}, engine)
+				return err
+			}}
+		}
 	})
 	seedIssueAt(t, h, key, phase.Implementing)
 	seedPullRequestAt(t, h, key, headSHA, before)
+	if earlierWebhook {
+		for _, observation := range []struct{ id, from, to string }{
+			{"earlier-confirmed-head", headSHA, pushedSHA},
+			{"move-after-the-earlier-read", pushedSHA, intermediate},
+		} {
+			applyEntryFact(t, h, engine, observation.id, intake.PullRequestSynchronized{
+				Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: observation.from, HeadSHA: observation.to, UpdatedAt: after,
+			})
+		}
+	}
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "fixed",
 		Commit: pushedSHA, Report: implementer.report("implement", 1)}))
 	at, row, pr := handoffRecord(t, h, key)
-	if pr == nil || pr.HeadSHA != headSHA || !pr.HeadUpdatedAt.Equal(after) {
+	if pr == nil || pr.HeadSHA != heldHead || !pr.HeadUpdatedAt.Equal(after) {
 		t.Fatalf("the stale read must leave the intervening webhook's head and clock, got %+v", pr)
 	}
 	if at != phase.Implementing || row == nil || row.HandoffCommit != pushedSHA {
@@ -571,8 +604,32 @@ func (d beforeHandoffWrite) WriteHandoff(ctx context.Context, write dispatch.Han
 }
 
 func TestTheWebhookReleasesACompletionAfterItsReadSawTheSameHead(t *testing.T) {
+	for _, tc := range []struct {
+		name, recordedHead string
+		webhookDelivered   bool
+		repeatsEdge        bool
+	}{
+		{name: "read synchronizes existing pull request", recordedHead: headSHA},
+		{name: "record already holds confirmed head", recordedHead: pushedSHA},
+		{name: "read records first open"},
+		{name: "confirmed head already delivered", recordedHead: headSHA, webhookDelivered: true},
+		{name: "two deliveries of the same move in one second", recordedHead: headSHA, webhookDelivered: true, repeatsEdge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testWebhookReleasesCompletionAfterRead(t, tc.recordedHead, tc.webhookDelivered, tc.repeatsEdge)
+		})
+	}
+}
+
+func testWebhookReleasesCompletionAfterRead(t *testing.T, recordedHead string, webhookDelivered, repeatsEdge bool) {
+	t.Helper()
 	const key = "LEGION-208"
-	const intermediate = "a0de0000000000000000000000000000000000dd"
+	intermediate := "a0de0000000000000000000000000000000000dd"
+	delayedFrom := headSHA
+	if repeatsEdge {
+		intermediate = headSHA
+		delayedFrom = pushedSHA
+	}
 	github := newHandoffGitHub(t)
 	before := github.pullUpdatedAt
 	after := before.Add(time.Second)
@@ -584,17 +641,29 @@ func TestTheWebhookReleasesACompletionAfterItsReadSawTheSameHead(t *testing.T) {
 	h = newWorkflowHandoffHarness(t, github, io.Discard, func(opts *Options) {
 		opts.Dispatch = beforeHandoffWrite{Client: opts.Dispatch, before: func(ctx context.Context) error {
 			if _, _, pr := handoffRecord(t, h, key); pr == nil || pr.HeadSHA != pushedSHA || !pr.HeadUpdatedAt.Equal(after) {
-				t.Fatalf("the completion read should have recorded the new head before the report, got %+v", pr)
+				t.Fatalf("before the report, want the confirmed head recorded at the time GitHub showed, got %+v", pr)
 			}
 			// The webhook for the preceding head arrives in the same GitHub second.
 			_, err := intake.ApplyFact(ctx, h.store.Pool(), "github", "intermediate-head", intake.PullRequestSynchronized{
-				Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: headSHA, HeadSHA: intermediate, UpdatedAt: after,
+				Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: delayedFrom, HeadSHA: intermediate, UpdatedAt: after,
 			}, engine)
 			return err
 		}}
 	})
 	seedIssueAt(t, h, key, phase.Implementing)
-	seedPullRequestAt(t, h, key, headSHA, before)
+	if recordedHead != "" {
+		recordedAt := before
+		if recordedHead == pushedSHA {
+			recordedAt = after
+		}
+		seedPullRequestAt(t, h, key, recordedHead, recordedAt)
+	}
+	confirmed := intake.PullRequestSynchronized{
+		Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: intermediate, HeadSHA: pushedSHA, UpdatedAt: after,
+	}
+	if webhookDelivered {
+		applyEntryFact(t, h, engine, "confirmed-head-webhook", confirmed)
+	}
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "fixed",
@@ -603,10 +672,24 @@ func TestTheWebhookReleasesACompletionAfterItsReadSawTheSameHead(t *testing.T) {
 		pr == nil || pr.HeadSHA != intermediate {
 		t.Fatalf("want the accepted completion held for its own head, got phase %s, report %+v, pull request %+v", at, row, pr)
 	}
+	if webhookDelivered {
+		result, err := intake.ApplyFact(t.Context(), h.store.Pool(), "test", "confirmed-head-webhook", confirmed, engine)
+		if err != nil || !result.Duplicate {
+			t.Fatalf("redelivering the original webhook = %+v, %v; want duplicate", result, err)
+		}
+		if at, _, pr := handoffRecord(t, h, key); at != phase.Implementing || pr == nil || pr.HeadSHA != intermediate {
+			t.Fatalf("redelivery moved the held completion or the pull request: phase %s, pull request %+v", at, pr)
+		}
+	}
 
-	applyEntryFact(t, h, engine, "corrected-head-webhook", intake.PullRequestSynchronized{
+	final := intake.PullRequestSynchronized{
 		Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Before: intermediate, HeadSHA: pushedSHA, UpdatedAt: after,
-	})
+	}
+	if webhookDelivered && !repeatsEdge {
+		// The daemon's per-issue read confirms GitHub's head after the delayed webhook moved it.
+		final.Before, final.ReadHeadSHA, final.ReadHeadUpdatedAt = "", intermediate, after
+	}
+	applyEntryFact(t, h, engine, "corrected-head-observation", final)
 	if at, _, pr := handoffRecord(t, h, key); pr == nil || pr.HeadSHA != pushedSHA || at != phase.Testing {
 		t.Fatalf("the webhook should release the held completion at %s, got phase %s and pull request %+v", pushedSHA, at, pr)
 	}
@@ -923,6 +1006,62 @@ func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) 
 	}
 	if told != 0 {
 		t.Fatalf("the architect was told pull-request-missing %d times, want none: the completion that moved the issue came in the request whose read applied #42's opened", told)
+	}
+}
+
+func TestACompletionsOwnSynchronizeTellsNothingOfTheCompletionItReplaces(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failWrite bool
+	}{
+		{name: "replacement succeeds"},
+		{name: "Dispatch fails then the worker retries", failWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key, noticeKind = "LEGION-208", "pull-request-missing"
+			const older = "0dd0000000000000000000000000000000000001"
+			github := newHandoffGitHub(t)
+			github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+			h := newWorkflowHandoffHarness(t, github, io.Discard)
+			seedIssueAt(t, h, key, phase.Implementing)
+			seedPullRequestAt(t, h, key, older, github.pullUpdatedAt)
+			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
+				Report: implementer.report("implement", 1)}))
+			if at, row, pr := handoffRecord(t, h, key); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA ||
+				pr == nil || pr.HeadSHA != older {
+				t.Fatalf("want earlier completion held on the older pull request head, got %s, %+v, %+v", at, row, pr)
+			}
+			if got := noticesOfKindOn(t, h, key, noticeKind); got != 1 {
+				t.Fatalf("original held report queued %d notices, want one", got)
+			}
+
+			github.set(func(g *handoffGitHub) {
+				delete(g.fail, "pulls")
+				g.pullHead = pushedSHA
+				g.pullUpdatedAt = g.pullUpdatedAt.Add(time.Second)
+			})
+			request := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented again", Commit: pushedSHA,
+				Report: implementer.report("implement", 2)}
+			if tc.failWrite {
+				h.handoffs.handoffErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "database unavailable"}
+				refused(t, h.complete(request), http.StatusBadGateway, "DISPATCH_WRITE_FAILED")
+				if at, row, pr := handoffRecord(t, h, key); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA ||
+					pr == nil || pr.HeadSHA != pushedSHA {
+					t.Fatalf("want only the new head recorded after the failed write, got %s, %+v, %+v", at, row, pr)
+				}
+				h.handoffs.handoffErr = nil
+			}
+			completion(t, h.complete(request))
+			assertIssuePhase(t, h, phase.Testing)
+			if run := entryRunOf(t, h, key, claim.RoleTester); run.StartCommit != pushedSHA {
+				t.Errorf("tester start commit = %q, want %q", run.StartCommit, pushedSHA)
+			}
+			if got := noticesOfKindOn(t, h, key, noticeKind); got != 1 {
+				t.Errorf("completion's own synchronize increased the missing-pull-request notices to %d, want one", got)
+			}
+		})
 	}
 }
 

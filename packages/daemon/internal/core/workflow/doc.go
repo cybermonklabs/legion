@@ -236,9 +236,9 @@
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Record and Version, the record written; Session, the claim's session it was
-//     written under; GitHubUnread, the route could not read GitHub's pull request of an
-//     implementer's completion; Rating and Reason, the plan's rating (0 none); MustRate, whether
-//     the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim of the issue
+//     written under; GitHubUnread, an open pull request must be recorded at an implementer's
+//     reported commit before the task moves; Rating and Reason, the plan's rating (0 none);
+//     MustRate, whether the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim of the issue
 //     (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no run), what the claim
 //     holds, as the route reads it (api's heldTaskNotCurrent); and Read, the route's ancestry read
 //     of the commit an attesting completion names (intake.AttestationRead: its Task, Position,

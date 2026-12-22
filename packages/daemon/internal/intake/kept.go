@@ -527,6 +527,26 @@ func withRecording(ctx context.Context, rec *recording) context.Context {
 	return context.WithValue(ctx, recordingKey{}, rec)
 }
 
+type synchronizationIdentityKey struct{}
+
+type synchronizationIdentity struct{ source, eventID string }
+
+func withSynchronizationIdentity(ctx context.Context, fact Fact, source, eventID string) context.Context {
+	switch fact.(type) {
+	case PullRequestSynchronized, PullRequestLinkReadDone:
+		return context.WithValue(ctx, synchronizationIdentityKey{}, synchronizationIdentity{source, eventID})
+	default:
+		return ctx
+	}
+}
+
+// SynchronizationIdentity gives the intake source and event ID of a pull request head observation.
+// Two distinct deliveries can name the same head in the same GitHub second.
+func SynchronizationIdentity(ctx context.Context) (source, eventID string, ok bool) {
+	id, ok := ctx.Value(synchronizationIdentityKey{}).(synchronizationIdentity)
+	return id.source, id.eventID, ok
+}
+
 // recording is what ApplyFact keeps of one fact's transaction for its recorders: the identity locks
 // it holds, the point at which it records each pull request, the kept reviews its reads resolved,
 // and the pull requests its handlers recorded (NoteRecorded), whose kept facts it applies after
@@ -741,7 +761,7 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 				}
 				fact = resolved
 			}
-			settleCtx, settle := OpenSettlers(ctx, handlers...)
+			settleCtx, settle := OpenSettlers(withSynchronizationIdentity(ctx, fact, row.Source, row.EventID), handlers...)
 			if _, err := ApplyHandlers(settleCtx, tx, fact, handlers); err != nil {
 				return fmt.Errorf("apply the kept %s fact %s/%s of %s#%d: %w", row.Kind, row.Source, row.EventID, row.Repo, row.Number, err)
 			}

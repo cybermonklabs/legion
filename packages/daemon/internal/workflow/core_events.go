@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -77,4 +78,14 @@ type CoreDoor func(store record.Store, e *Engine) CoreEvents
 // so a redelivery of the same observation applies once.
 func pullRequestEventKey(kind string, pr record.PullRequest, at time.Time) string {
 	return fmt.Sprintf("pull_request:%s:%s#%d:%s:%s", kind, pr.Repo, pr.Number, pr.HeadSHA, at.UTC().Format(time.RFC3339Nano))
+}
+
+// Synchronize can reach the same head twice in one GitHub second. Key the observation by its
+// intake identity, not GitHub's clock, so the later delivery can release a completion held since
+// the first. Intake still deduplicates a redelivery of the same observation.
+func synchronizeEventKey(ctx context.Context, pr record.PullRequest, at time.Time) string {
+	if source, eventID, ok := intake.SynchronizationIdentity(ctx); ok {
+		return fmt.Sprintf("pull_request:synchronize-fact:%q:%q", source, eventID)
+	}
+	return pullRequestEventKey("synchronize", pr, at)
 }

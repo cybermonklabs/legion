@@ -3138,17 +3138,19 @@ The same notice tells of a completion that waits on a pull request open at anoth
 legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
 daemon moves an issue on only on a pull request at the commit its implementer's completion
 reports, so a pull request that opens, reopens or is pushed at another head after that completion
-leaves the issue waiting, and so does one recorded at another head when the completion was
-applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
-pull request's head holds the completion's commit, the implementer stands on that head
+leaves a held completion waiting. A completion also waits if the record names another head when it
+applies, whether GitHub went unread or another fact changed the record after the read. If the pull
+request's head holds the completion's commit, the implementer stands on that head
 (`jj git fetch`, then, if it succeeds, `jj new 'exactly(remote_bookmarks(exact:"legion/<KEY>", exact:"origin"), 1)'`) and completes there with a report whose `head`
-names it; where the completion's commit is newer, GitHub did not move the pull request onto the
-push, and the implementer carries it with an empty commit of its own, pushes it and completes at
-that new commit. The daemon then moves the issue on. This notice comes each time the pull request
-opens or reopens, or its head moves, at a head other than the completion's commit, a head already
-told among them, and once when the daemon holds a completion applied without GitHub's answer on
-such a pull request. A pull request the daemon records from a completion's own read of GitHub
-tells nothing: that completion decides the issue.
+names it. If the completion's commit is newer and GitHub still shows the pull request at another
+head, the implementer carries it with an empty commit of its own, pushes it and completes at that
+new commit. If GitHub already shows the completion's commit, the daemon moves the issue on once
+its record reaches that head.
+
+The notice comes when the daemon holds the completion and each time the pull request opens,
+reopens or moves to another head while the completion is held. A pull request the daemon records
+from a completion's own read of GitHub tells nothing about the held report: the completion in the
+same request decides the issue.
 
 ## GitHub, NATS and the Secrets Broker
 

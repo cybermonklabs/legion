@@ -1373,12 +1373,11 @@ func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpene
 // an opened by beside it, the issue's generation and its pull request record as the read found it
 // (nil for none: its number, state and clock). It marks the opened for the completion
 // (PullRequestOpened.ForCompletion), which follows the read in the same request and decides the
-// issue. The id holds no read time and no boot, so the same observation applied twice against
-// the same record is one fact (ApplyFact answers the second Duplicate, and Applied finds it
-// before), as a completion sent again makes it, while a pull request that changed since, or a
-// record that changed since (a new generation removes a closed one the opened was declined
-// against), makes a new one. The daemon's per-issue read builds its own opened, under an id of
-// each read's own (daemon's issuePullRequest).
+// issue. For the same open pull request at a different head, the route uses a synchronize instead
+// and qualifies this id with the previous head. The id holds no read time and no boot, so the
+// same observation against the same record is one fact. A change to the pull request or its record
+// makes a new fact, as when a new generation removes a closed row the opened was declined against.
+// The daemon's per-issue read builds its own opened id (daemon's issuePullRequest).
 func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
 	fact := OpenedOn(repo, branch, pull)
 	fact.Reopened, fact.ForCompletion = recorded != nil && recorded.Number == pull.Number, true
@@ -1414,8 +1413,8 @@ type PullRequestSynchronized struct {
 	// Webhooks leave them empty and keep the lifecycle-clock rule alone.
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
-	// CompletionRead applies before the completion that prompted it. It uses a different workflow
-	// event key from the webhook, which may later release a held completion at that same head.
+	// CompletionRead tells the architect nothing about a held completion at another head.
+	// The completion in the same request decides, as with PullRequestOpened.ForCompletion.
 	CompletionRead bool `json:",omitempty"`
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
@@ -2101,10 +2100,8 @@ type HandoffComplete struct {
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
 	// GitHubUnread makes an implementation completion depend on the recorded pull request head.
-	// The route sets it when GitHub could not be read or when its read had to synchronize a
-	// different head. That synchronize can lose a race with another observation. The workflow
-	// core holds a completion at a different head from an open pull request until the record
-	// names its commit.
+	// The route sets it when it cannot read GitHub or reads an open pull request. Another fact may
+	// move the stored head before the completion applies, even if the read found the correct head.
 	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
@@ -4062,7 +4059,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			return err
 		}
 		fact := settled
-		ctx, settle := OpenSettlers(ctx, handlers...)
+		ctx, settle := OpenSettlers(withSynchronizationIdentity(ctx, fact, source, eventID), handlers...)
 		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
 		if err != nil {
 			return err

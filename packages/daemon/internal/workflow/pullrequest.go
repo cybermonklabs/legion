@@ -532,11 +532,15 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 // completion's commit, and tells the architect of another head where tells. Another pull request on
 // the branch, and a linked pull request, move nothing.
 func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
+	return e.ownPullRequestEvent(ctx, tx, s, pullRequestEventKey(kind, pr, at), pr, tells, at)
+}
+
+func (e *Engine) ownPullRequestEvent(ctx context.Context, tx pgx.Tx, s TaskScope, key string, pr record.PullRequest, tells bool, at time.Time) error {
 	own, err := e.ownOfTask(ctx, tx, s, pr)
 	if err != nil {
 		return err
 	}
-	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at))
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, key, s.taskID.String(), pr, own, tells, at))
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's
@@ -647,11 +651,8 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, nil
 	case s.at() == phase.Implementing:
-		kind := "synchronize"
-		if fact.CompletionRead {
-			kind = "synchronize-completion-read"
-		}
-		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, kind, *pr, moved, fact.UpdatedAt)
+		key := synchronizeEventKey(ctx, *pr, fact.UpdatedAt)
+		return intake.Result{}, e.ownPullRequestEvent(ctx, tx, s, key, *pr, moved && !fact.CompletionRead, fact.UpdatedAt)
 	}
 	return intake.Result{}, nil
 }

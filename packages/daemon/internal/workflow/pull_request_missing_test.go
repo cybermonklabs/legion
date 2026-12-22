@@ -102,9 +102,10 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 // and one the record held there when a completion the route applied with GitHub unread arrived.
 // The reason names both heads and what moves the issue on in a way the `legion` tool takes: where
 // the pull request's head holds the completion's commit, the implementer stands on that head and
-// completes there; where the commit is newer, it carries the pull request with an empty commit,
-// pushes it and completes there. A synchronize that moves no head tells nothing
-// again, and the push of the completion's commit moves the issue on and tells nothing.
+// completes there. If the commit is newer and GitHub still shows the pull request at another head,
+// it carries the pull request with an empty commit, pushes it and completes there. A synchronize
+// that moves no head tells nothing again, and the push of the completion's commit moves the issue
+// on and tells nothing.
 func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T) {
 	t.Parallel()
 	const handoff, pushed, later = "handoff", "pushed", "later"
@@ -117,7 +118,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		t.Helper()
 		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
 			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208\", exact:\"origin\"), 1)'`), and complete again with a report whose `head` is " + head,
-			"if " + handoff + " is newer, GitHub did not move the pull request onto the push", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
+			"if " + handoff + " is newer and GitHub still shows the pull request at another head", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
 			if !strings.Contains(reason, want) {
 				t.Fatalf("the pull-request-missing notice says %q, want it to say %q", reason, want)
 			}

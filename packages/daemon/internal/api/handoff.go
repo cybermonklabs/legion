@@ -579,8 +579,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
-		// A completion the route could not read GitHub for, or one whose read had to
-		// synchronize the head, relies on the record to match the report before moving.
+		// A successful GitHub read can race with a webhook. Check the recorded open
+		// pull request head again when the completion applies.
 		// The workflow core refuses a missing report, so the route reads nothing for it.
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
 			if goesOn, requireRecordedHead = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
@@ -927,10 +927,10 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
 //     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread),
-//     so the workflow moves the issue on it only on a pull request the record holds open at its
-//     commit, or merged, and holds it otherwise until a pull request event records one open at
-//     its commit (the workflow core's pull_request event).
+//     when it finds one. The fact requires the recorded head (intake.HandoffComplete.GitHubUnread).
+//     The workflow moves the issue only on a recorded pull request open at the completion's
+//     commit or merged. Otherwise it holds the completion until the record names an open pull
+//     request at that commit (the workflow core's pull_request event).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
@@ -1060,7 +1060,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	}
 	sameOpen := recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number
 	if sameOpen && recorded.HeadSHA == pull.Head.SHA {
-		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
+		return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), true
 	}
 	opened, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
 	var fact intake.Fact
@@ -1081,9 +1081,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err, "could not apply the open pull request read from GitHub", "this completion changed nothing"))
 		return false, false
 	}
-	// A synchronize can lose its fence while succeeding as a fact. Check the recorded head
-	// inside the completion's own transaction even if the previous apply returned no error.
-	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), sameOpen
+	// The read's apply can lose its fence or another fact can move the recorded head.
+	// Require the report's head in the completion transaction in either case.
+	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), true
 }
 
 // taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists
