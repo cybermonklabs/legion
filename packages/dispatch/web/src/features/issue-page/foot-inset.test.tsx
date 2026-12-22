@@ -3,17 +3,15 @@ import { render, screen } from "@testing-library/react";
 import { type CSSProperties, type ReactNode, useRef } from "react";
 
 import { nextFrame } from "../../__tests__/frames";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
-  FOOT_LAYERS,
   MARK_ATTRIBUTE,
   useFootInset,
 } from "../../hooks/useFootInset";
 
-/** The property the page layer publishes for the floats above it, which the update banner reads
- *  (`FOOT_LAYERS`). */
-const PAGE_INSET = FOOT_LAYERS[0].property;
+const INSET = "--foot-layer-inset";
 
 /** The height of the float each case shows, in pixels. */
 const FLOAT_HEIGHT = 40;
@@ -44,14 +42,15 @@ function FootBox({
         node.getBoundingClientRect = () =>
           new DOMRect(0, window.innerHeight - gap - height, 400, height);
       }}
+      data-testid="page-foot"
       style={style}
     />
   );
 }
 
 /** A float of the banner layer, fixed and with no floor, as the update banner is
- *  (`DeploymentResilience`). With no float the page layer publishes nothing, so each case shows
- *  this one and reads where the page layer puts it. */
+ *  (`DeploymentResilience`). Drawing the float lets the test read the hook's
+ *  `--foot-layer-inset` on the element it positions. */
 function Float(): ReactNode {
   const float = useRef<HTMLElement | null>(null);
   useFootInset(float, true, "banner");
@@ -69,9 +68,8 @@ function Float(): ReactNode {
   );
 }
 
-/** What the document element publishes for the floats above the page layer. */
-function published(): string {
-  return document.documentElement.style.getPropertyValue(PAGE_INSET);
+function bannerInset(): string {
+  return screen.getByTestId("float").style.getPropertyValue(INSET);
 }
 
 /** The issue page's box: `sticky bottom-0`, which holds it at the foot of its column. */
@@ -81,7 +79,8 @@ const HELD: CSSProperties = { bottom: 0, position: "sticky", top: "auto" };
 // the outline scrolls under it. Standing at the screen's bottom edge it is an obstacle the floats
 // keep clear of, so the float rides 1rem above its top edge; a box's edge landing on a fraction
 // of a pixel moves that by as much. Once the page has moved it up from that edge with room under
-// it for the float, the float sits on its floor and the page layer publishes nothing.
+// it for the float, the float has no inline `--foot-layer-inset` and stands 1rem above the
+// screen's edge.
 test("a box held at the screen's foot lifts the float above it, and one scrolled away with room under it lifts nothing", () => {
   const held = render(
     <>
@@ -89,9 +88,10 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
-  expect(published()).toBe("58px");
+  const heldFloat = screen.getByTestId("float");
+  expect(bannerInset()).toBe("58px");
   held.unmount();
-  expect(published()).toBe("");
+  expect(heldFloat.style.getPropertyValue(INSET)).toBe("");
 
   const nearlyHeld = render(
     <>
@@ -99,9 +99,10 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
-  expect(published()).toBe("58.5px");
+  const nearlyHeldFloat = screen.getByTestId("float");
+  expect(bannerInset()).toBe("58.5px");
   nearlyHeld.unmount();
-  expect(published()).toBe("");
+  expect(nearlyHeldFloat.style.getPropertyValue(INSET)).toBe("");
 
   const scrolledAway = render(
     <>
@@ -109,8 +110,30 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
-  expect(published()).toBe("");
+  expect(bannerInset()).toBe("");
   scrolledAway.unmount();
+});
+
+test("a growing foot box moves the banner without changing the document's style", () => {
+  const sizes = installResizeObserver();
+  const view = render(
+    <>
+      <FootBox gap={0} height={58} style={HELD} />
+      <Float />
+    </>
+  );
+  try {
+    const root = document.documentElement;
+    const before = root.style.cssText;
+    const foot = screen.getByTestId("page-foot");
+    foot.getBoundingClientRect = () => new DOMRect(0, window.innerHeight - 82, 400, 82);
+    sizes.resize(foot);
+    expect(root.style.cssText).toBe(before);
+    expect(bannerInset()).toBe("82px");
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
 });
 
 // Today's docked composer is sticky too, held at the top of its column from 640 px up, and keeps
@@ -124,7 +147,7 @@ test("a box sticky to the top lifts nothing, even where its bottom edge meets th
       <Float />
     </>
   );
-  expect(published()).toBe("");
+  expect(bannerInset()).toBe("");
   docked.unmount();
 });
 
