@@ -694,10 +694,13 @@ else
   verdict control-B HOLDS "B0 sent x-silent no task in the window (prompts $(prompts_of x-silent), receipts $(receipts_of "$x_silent")): the control did not fail"
 fi
 drop_now=$(session_of "$(claim_of "$issue_y" y-drop)")
-if [ "$(prompts_of y-drop)" -ge 1 ] && [ "$drop_now" = "$drop_session" ] && grep -qF "$drop_claim" "$evidence/captures/receipts.jsonl"; then
-  verdict case-A PASS "y-drop asked, B2 answered ($(grep -F "$drop_claim" "$evidence/captures/receipts.jsonl" | head -n1)), its session $drop_session took the task with no restart"
+# The answer that brought y-drop its task: a D3 (its held delivery) or D4 (its step's resume task)
+# receipt for its claim; a D6 receipt answered it nothing.
+drop_answered=$(grep -F "\"claim\":\"$drop_claim\"" "$evidence/captures/receipts.jsonl" | grep -E '"rule":"D[34]"' | head -n1 || true)
+if [ "$(prompts_of y-drop)" -ge 1 ] && [ "$drop_now" = "$drop_session" ] && [ -n "$drop_answered" ]; then
+  verdict case-A PASS "y-drop asked, B2 answered ($drop_answered), its session $drop_session took the task with no restart"
 else
-  verdict case-A FAIL "y-drop prompts $(prompts_of y-drop), session $drop_session -> $drop_now, receipts for $drop_claim: $(grep -cF "$drop_claim" "$evidence/captures/receipts.jsonl")"
+  verdict case-A FAIL "y-drop prompts $(prompts_of y-drop), session $drop_session -> $drop_now, receipts for $drop_claim: $(grep -F "\"claim\":\"$drop_claim\"" "$evidence/captures/receipts.jsonl" | grep -oE '"rule":"D[0-9]"' | sort | uniq -c | tr '\n' ' ')"
 fi
 [ "$(prompts_of y-noask)" -eq 0 ] && verdict control-A FAILS "as required: y-noask never asked and had no task $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline" ||
   verdict control-A HOLDS "y-noask got its task ($(prompts_of y-noask) prompts) though it never asked"
