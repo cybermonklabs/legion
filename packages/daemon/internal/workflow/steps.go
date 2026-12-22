@@ -741,20 +741,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return err
 	}
 	if agent == "" {
-		if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
-			return err
-		}
-		latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
-		if err != nil {
-			return err
-		}
-		row := pull.row
-		if !pull.decided || pull.first {
-			if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
-				return err
-			}
-		}
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
+		return e.startMadeMerge(ctx, tx, s, step, pull)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -765,6 +752,23 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
 }
 
+func (e *Engine) startMadeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
+	if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
+		return err
+	}
+	latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
+	if err != nil {
+		return err
+	}
+	row := pull.row
+	if !pull.decided || pull.first {
+		if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
+			return err
+		}
+	}
+	return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
+}
+
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
 // started (startAgent's ""), whole: its start and its end at once, role merger, no agent, passed,
 // the end with the start's id and moment, as an end of a run carries them (endRun), the start at
@@ -773,10 +777,8 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 // and nothing ends it later.
 // Dispatch's record is what a person reads as the step. Its count is the one the place's next
 // start would take: one past latest, the place's latest run (record.Store.LatestRun), where ran,
-// else 1. The move into merging writes it (startNamedStep), at the head of the task's own pull
-// request, which the merge merged, at its start and its end, as a start and the end of the run it
-// opened name a merge's commits; and so does the boot for such a merge the release before left in
-// merging (recordUpgradedMerge), whose start, as each run the boot opens, names no commit.
+// else 1. The move into merging records the head of the pull request that satisfied the merge
+// as its start and end. A merge the boot recovers (recordUpgradedMerge) names no start commit.
 // Only the end names the pull request, from the same row as its commit.
 func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool,
 	startCommit string, merged *record.PullRequest,
