@@ -213,6 +213,7 @@ func (state *startupState) prepareServer() {
 				Events:         textVersionsEventsWake,
 				Released:       textVersionsReleasedWake,
 				StandbyRetry:   boot.SearchFillStandbyRetry,
+				ShortTestHold:  boot.SearchFillShortHold,
 				ReleaseTimeout: boot.SearchFillReleaseTimeout,
 			}); err != nil {
 				slog.Error("dispatch: start the keyword fill", "error", err)

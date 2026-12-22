@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -9341,11 +9342,19 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 // main_test.go (keywordFillTookLine, keywordFillStandbyLine).
 const keywordFillLostHoldLine = `msg="dispatch: the keyword fill's hold is lost; it writes nothing more and stands by"`
 
-// keywordFillTakeOverWithin is what a standby gets to take the hold of a holder that renews it no
-// more, killed or frozen: the hold's whole 15 s TTL, since a holder stopped the moment after a
-// renewal leaves the hold its full life to lapse on the database's clock; one 10 s retry of the
-// standby's, which finds it lapsed; and a margin for the take and a first pass.
-const keywordFillTakeOverWithin = 15*time.Second + 10*time.Second + 5*time.Second
+// Keep the take-over deadline independent of the fixture's shorter hold and standby intervals.
+// A stopped process must still lose the actual PostgreSQL hold before its successor can take it.
+const keywordFillTakeOverWithin = 30 * time.Second
+
+func keywordFillFailoverOptions() dispatchOptions {
+	return dispatchOptions{
+		SigningKey: multiprocessSigningKey,
+		Env: map[string]string{
+			"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD":    "1",
+			"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": "1s",
+		},
+	}
+}
 
 // A killed holder does not release its hold, so its hold lapses and the process that stood by takes
 // it within keywordFillTakeOverWithin of the kill and writes the events written since, whose rows
@@ -9359,10 +9368,11 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
 	url := databaseURLOf(t, database)
-	first := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	options := keywordFillFailoverOptions()
+	first := startDispatchProcessWith(t, url, options)
 	first.waitHealthy(t)
 	firstHolder := keywordFillHolder(t, first, 30*time.Second)
-	second := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	second := startDispatchProcessWith(t, url, options)
 	second.waitHealthy(t)
 	second.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
 
@@ -9379,7 +9389,7 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(slices.Concat(before, after)...))
 }
 
-// A process killed while it catches up a log of 20,000 events leaves its cursor where its last
+// A process killed while it catches up a backlog leaves its cursor where its last
 // batch committed, and the process that starts after it continues from that cursor: its first batch
 // starts past it, the rows the killed process wrote are left as they are, and at the end every
 // event has exactly its row, none written twice and none missed.
@@ -9396,7 +9406,8 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
-	ids := writeKeywordFillComments(t, database, 20000)
+	// Keep several batches after the stop point so the successor must advance the cursor again.
+	ids := writeKeywordFillComments(t, database, 3501)
 	last := ids[len(ids)-1]
 	url := databaseURLOf(t, database)
 	// What a wait for a process to take the hold gets, read as it starts: the binary's deadline
@@ -9404,9 +9415,10 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
 
 	step := keywordFillStepper(t, database)
-	first := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	options := keywordFillFailoverOptions()
+	first := startDispatchProcessWith(t, url, options)
 	firstHolder := keywordFillHolder(t, first, patience())
-	// Four batches of 500 events, out of forty.
+	// Four batches of 500 events.
 	left := step.through(t, ids[1999])
 	first.kill(t)
 	step.release(t)
@@ -9415,7 +9427,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	}
 	kept := keywordRowsThrough(t, database, left)
 
-	second := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	second := startDispatchProcessWith(t, url, options)
 	secondHolder := keywordFillHolder(t, second, patience())
 	testwait.UntilPolling(t, 200*time.Millisecond, "the new process to write every event's rows", func() (int64, bool) {
 		cursor := textversionstest.Cursor(t, database)
@@ -9456,10 +9468,13 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	textversionstest.SeedIssue(t, database)
 	writes := recordKeywordFillWrites(t, database)
 	url := databaseURLOf(t, database)
-	frozen := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
+	options := keywordFillFailoverOptions()
+	frozenOptions := options
+	frozenOptions.OwnProcessGroup = true
+	frozen := startDispatchProcessWith(t, url, frozenOptions)
 	frozen.waitHealthy(t)
 	frozenHolder := keywordFillHolder(t, frozen, 30*time.Second)
-	standby := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})
+	standby := startDispatchProcessWith(t, url, options)
 	standby.waitHealthy(t)
 	standby.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
 
@@ -9494,7 +9509,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	var afterResume []int64
 	for range 6 {
 		afterResume = append(afterResume, writeKeywordFillComments(t, database, 5)...)
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(textversions.ShortTestHoldRenewal / 2)
 	}
 	textversionstest.AwaitRowsUntil(t, database, afterResume, nil)
 
