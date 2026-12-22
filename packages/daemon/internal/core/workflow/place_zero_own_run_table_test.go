@@ -43,12 +43,14 @@ func placeZeroReport(claim string, entry int64) Report {
 // of another task. t's late merger completion, of entry 0 (a start of no entry), leaves m's merge
 // row and step record alone whether m holds a pull request or not: under the merger's one claim,
 // which reportedRun reads as m's newer run, it is refused, nothing written; under a claim of t's own
-// it completes t's row. With its entry it names t's own run under the shared claim. The control: t's
-// own run as the merger's newest, which the read before took too, still completes t's row.
+// it completes t's row. The control: t's own run as the merger's newest, which the read before took
+// too, still completes t's row.
 //
-// The worker check reads the role's newest run of the issue, as main (#11248): where that run is
-// m's under another claim, t's report under its own claim is refused HANDOFF_NOT_THE_STEPS_WORKER,
-// naming m's claim, unspent and nothing written, though its own run is t's.
+// The worker and entry checks read the role's newest run of the issue: where that run is m's under
+// another claim, t's report under its own claim is refused HANDOFF_NOT_THE_STEPS_WORKER, naming m's
+// claim, unspent and nothing written, though its own run is t's; under the merger's one claim, a
+// report naming t's entry 1 against m's newest entry 2, with no merger running at t's phase, is
+// refused HANDOFF_NOT_CURRENT_PHASE, unspent and nothing written.
 //
 // The fault it catches is the place-0 report read on the role's newest run of the issue
 // (roleEntryRun): t's completion takes m's merge row and names m's step, so m stalls at its merge
@@ -72,7 +74,8 @@ func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 		{name: "t's run of its own claim, m's of none", start: placeZeroState("c", "", "", true),
 			report: placeZeroReport("c", 0), tRow: true},
 		{name: "the merger's one claim, the report names t's entry", start: placeZeroState("merger", "merger", "", true),
-			report: placeZeroReport("merger", 1), tRow: true},
+			report: placeZeroReport("merger", 1), refusal: "HANDOFF_NOT_CURRENT_PHASE",
+			words: notCurrentPhaseWords(Merger, Implementing, "L-7"), unspent: true},
 		{name: "t's run of its own claim, m's newest of the merger's", start: placeZeroState("c", "merger", "", true),
 			report: placeZeroReport("c", 0), refusal: "HANDOFF_NOT_THE_STEPS_WORKER",
 			words: notTheStepsWorkerWords("c", Merger, "L-7", "merger"), unspent: true},
@@ -119,6 +122,93 @@ func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 					row.Completed, row.Record, row.Claim, tc.report.Claim)
 			}
 			if want := (StepRecord{Task: "t", Place: 0, Role: Merger, Claim: tc.report.Claim, Entry: 1, Record: "rec-t"}); len(stepped) != 1 || stepped[0] != want {
+				t.Errorf("the step records = %+v, want t's own run's alone: %+v", stepped, want)
+			}
+		})
+	}
+}
+
+// placeZeroRaceState is t after a plan version took its test step off its line: t runs again at its
+// implementer step and holds its tester run of entry 1 under claim c at place 0, recorded at testing.
+// m stands at its test step, whose worker is c too; with mStarted its tester run of entry 2 under c
+// has started, given and not reported, as it can between the route's read of t's late pass and the
+// core's apply of it.
+func placeZeroRaceState(mStarted bool) State {
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
+	m := Task{ID: "m", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i2", Implements: true, Type: TypeImplementation},
+		{Phase: Testing, Role: Tester, Claim: "c"}}, At: 2, State: TaskRunning}
+	runs := []Run{
+		{Task: "t", Place: 0, Role: Tester, Claim: "c", Entry: 1, Given: true, Phase: Testing},
+		{Task: "t", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true, Phase: Implementing},
+	}
+	if mStarted {
+		runs = append(runs, Run{Task: "m", Place: 2, Role: Tester, Claim: "c", Entry: 2, Given: true, Phase: Testing})
+	}
+	return State{
+		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", MovedAt: 100,
+		Tasks: []Task{{ID: "t", Line: []LineStep{impl}, At: 1, State: TaskRunning}, m},
+		Runs:  runs,
+	}
+}
+
+// The route reads the runs before it writes the handoff record and the core applies the report
+// after, so the core judges a report whose role works no step of its task on the runs as they stand
+// at the apply. m's test step started under the tester's claim in between: t's late pass naming t's
+// entry 1, against the tester's newest entry 2 with no tester running at t's phase, is refused
+// HANDOFF_NOT_CURRENT_PHASE, unspent; naming no entry, its own run is m's, no run of t, so it is
+// refused HANDOFF_NOT_CURRENT_PHASE, spent. Neither writes a row or names a step of t or m. The
+// control: on the runs the route read, before m's test step started, the pass completes t's row.
+func TestAPlaceZeroReportIsJudgedOnTheRunsAtApply(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		mStarted bool
+		entry    int64
+		refusal  string
+		unspent  bool
+	}{
+		{name: "m's test step started, the pass names t's entry", mStarted: true, entry: 1, refusal: "HANDOFF_NOT_CURRENT_PHASE", unspent: true},
+		{name: "m's test step started, the pass names no entry", mStarted: true, entry: 0, refusal: "HANDOFF_NOT_CURRENT_PHASE"},
+		{name: "control: m's test step not started", entry: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			report := Report{Key: "late-tester", Claim: "c", Role: Tester, Task: "t", Generation: 3, Serving: 3, Entry: tc.entry,
+				Commit: "t1", Verdict: VerdictPass, Summary: "passed", Record: "rec-t", Version: 1, Session: "s-t", Body: "tested"}
+			next, effects := Step(placeZeroRaceState(tc.mStarted), NewReport(200, report))
+			if row := rowAt(next.Rows, "m", 2, Tester); row.Completed != 0 || row.Record != "" {
+				t.Errorf("m's test row = completed %d, record %q; want it untouched: t's pass is no report of m's run", row.Completed, row.Record)
+			}
+			refusal, words := "", ""
+			var stepped []StepRecord
+			for _, e := range effects {
+				switch e.Kind {
+				case EffectRefuse:
+					refusal, words = e.Refuse.Code, e.Refuse.Words
+				case EffectReportStep:
+					stepped = append(stepped, e.Step)
+				}
+			}
+			if refusal != tc.refusal {
+				t.Errorf("the pass was refused %q, want %q (effects %v)", refusal, tc.refusal, effectKindsOf(effects))
+			}
+			if want := notCurrentPhaseWords(Tester, Implementing, "L-7"); tc.refusal != "" && words != want {
+				t.Errorf("the refusal's words = %q, want %q", words, want)
+			}
+			if unspent := len(next.Applied) == 0; unspent != tc.unspent {
+				t.Errorf("the pass left applied %+v; want its key unspent: %t", next.Applied, tc.unspent)
+			}
+			if tc.refusal != "" {
+				if len(next.Rows) != 0 || len(stepped) != 0 {
+					t.Errorf("the refused pass wrote rows %+v and step records %+v, want none", next.Rows, stepped)
+				}
+				return
+			}
+			if row := rowAt(next.Rows, "t", 0, Tester); row.Completed != 200 || row.Record != "rec-t" || row.Verdict != VerdictPass {
+				t.Errorf("t's own row = completed %d, record %q, verdict %q; want the pass on it: completed 200, rec-t, pass",
+					row.Completed, row.Record, row.Verdict)
+			}
+			if want := (StepRecord{Task: "t", Place: 0, Role: Tester, Claim: "c", Entry: 1, Record: "rec-t"}); len(stepped) != 1 || stepped[0] != want {
 				t.Errorf("the step records = %+v, want t's own run's alone: %+v", stepped, want)
 			}
 		})
