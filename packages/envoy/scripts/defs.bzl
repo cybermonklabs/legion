@@ -300,6 +300,26 @@ DispatchReleaseSourceInfo = provider(
     fields = {"commit": "The full sha.", "dir": "The directory: source.tar, node_modules.tar and goproxy/."},
 )
 
+# What each release action reserves from Bazel's local resources, where Bazel reserves 250 MB and
+# one CPU for an action that names none, so that under CI's --local_resources=memory=9600
+# (.bazelrc) Bazel runs no more of them at once than that memory holds: at the default it runs one
+# per CPU, and four release builds at once overrun a 16 GB runner. Each is the largest peak of its
+# action's process tree alone, over the releases the two-build targets hold (builds Job run
+# 20261222T123650Z-2c8cf5c25845-364b, 4 CPUs), with a tenth more, and the cores it used on average,
+# rounded. dispatch_tree_build's copies held 9 MB and keep Bazel's default. A resource_set callback
+# must be a top-level function.
+def _release_source_resources(_os, _inputs_size):
+    # 579 MB, the rank-first release's fetch.
+    return {"cpu": 1, "memory": 700}
+
+def _release_build_resources(_os, _inputs_size):
+    # 6,477 MB, the previous release's build.
+    return {"cpu": 3, "memory": 7200}
+
+def _next_release_build_resources(_os, _inputs_size):
+    # 3,268 MB.
+    return {"cpu": 3, "memory": 3600}
+
 def _dispatch_release_source_impl(ctx):
     for field in ["commit", "floor"]:
         if not _is_commit(getattr(ctx.attr, field)):
@@ -319,6 +339,7 @@ def _dispatch_release_source_impl(ctx):
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"requires-network": "1"},
         mnemonic = "DispatchReleaseSource",
+        resource_set = _release_source_resources,
         progress_message = "Fetching Dispatch at %s, its install and its Go modules, for %%{label}" % ctx.attr.commit,
     )
     return [DefaultInfo(files = depset([out])), DispatchReleaseSourceInfo(commit = ctx.attr.commit, dir = out)]
@@ -386,6 +407,7 @@ def _dispatch_release_build_impl(ctx):
         # reads the commit, its install and its modules from source.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
+        resource_set = _release_build_resources,
         progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
@@ -467,6 +489,7 @@ def _dispatch_next_release_build_impl(ctx):
         # No requires-network: the modules come from the declared tree alone.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchNextReleaseBuild",
+        resource_set = _next_release_build_resources,
         progress_message = "Building release N+1 of this tree for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
