@@ -1872,6 +1872,13 @@ func TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand(t *testing.T)
 		}
 		return reads
 	}
+	// Each request records its caller in people (identity's recordPerson), and the sight gate
+	// scans people to decide what the caller sees, so every caller is recorded before the first
+	// read: each read then meets the same people rows, and the equality below holds for every
+	// relation, the gate's included.
+	for _, person := range corpus.People {
+		seedExec(t, database, "the person "+person.Login, `insert into people (email) values ($1) on conflict (email) do nothing`, person.Login)
+	}
 	few := readAgentMarks(corpus.People[2].Login, "kind=agent", 50)
 	many := readAgentMarks(corpus.People[0].Login, "kind=agent", 50)
 	for _, plan := range []struct {
