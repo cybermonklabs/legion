@@ -1,12 +1,21 @@
 package ghreqtype
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestVendoredPermissionTableMatchesRecordedDigest(t *testing.T) {
+	digest := fmt.Sprintf("%x", sha256.Sum256(permissionsJSON))
+	if !slices.Contains(strings.Split(source, "\n"), "SHA-256: `"+digest+"`.") {
+		t.Fatalf("embedded GitHub permission table has SHA-256 %s, which does not match SOURCE.md", digest)
+	}
+}
 
 func TestRequestType(t *testing.T) {
 	for _, tt := range []struct {
