@@ -1,8 +1,13 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The check across keys runs once every key it judges is set, so a name that is no issue role is
@@ -69,7 +74,8 @@ func TestALegionRoleKeyRefusesANameThatIsNoLegionRole(t *testing.T) {
 // itself among them, listing those roles; a name outside the role grammar is refused by its place
 // (roleEntryAt). A project's `default_steps` is judged once the whole file is read, in the order of
 // the projects' keys, so a refusal of an earlier key comes first, and of two projects the one whose
-// key sorts first is told.
+// key sorts first is told. A role at two default steps is taken, and each of its steps is named a
+// fresh agent of its own, as the engine names a default plan's agents (record.NameAgents).
 func TestAHooksRolesAndDefaultStepsAreJudgedOnceTheFileIsRead(t *testing.T) {
 	hook := func(role string) string {
 		return writeConfigFile(t, minimalFile+"hooks: [{name: nudge, on: work_back, every: 1, roles: ["+role+"], prompt: Look again.}]\n")
@@ -87,10 +93,6 @@ func TestAHooksRolesAndDefaultStepsAreJudgedOnceTheFileIsRead(t *testing.T) {
 			`hooks[0].roles names "launcher", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`},
 		{"a hook of a name outside the grammar", hook("Checker"),
 			"hooks[0].roles entry 1 is outside the role grammar: a role's name is " + roleGrammarWords},
-		// A role runs at most one step of a task.
-		{"default_steps that name a role at two steps",
-			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, tester, reviewer, tester]}\n")),
-			"projects.DEMO.default_steps: task default names the role tester at steps 2 and 4. This release of Legion does not carry it out yet."},
 		{"a refusal of an earlier key first", writeConfigFile(t, steps("  DEMO: {default_steps: [tester]}\n")+"admission_cap: 0\n"),
 			"admission_cap must be a positive integer"},
 	} {
@@ -107,6 +109,28 @@ func TestAHooksRolesAndDefaultStepsAreJudgedOnceTheFileIsRead(t *testing.T) {
 			if _, err := Load(path, noEnv); err == nil || !strings.HasPrefix(err.Error(), "projects.ACME.default_steps: ") {
 				t.Fatalf("Load = %v, want the refusal of projects.ACME.default_steps", err)
 			}
+		}
+	})
+
+	t.Run("default_steps that name a role at two steps", func(t *testing.T) {
+		cfg, err := Load(writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, tester, reviewer, tester]}\n")), noEnv)
+		if err != nil {
+			t.Fatalf("Load = %v, want the default steps taken", err)
+		}
+		taken := cfg.Projects["DEMO"].DefaultSteps
+		if want := []plan.Step{{Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "tester"}}; !slices.Equal(taken, want) {
+			t.Fatalf("DefaultSteps = %+v, want %+v", taken, want)
+		}
+		rows := make([]record.PlanStep, len(taken))
+		for i, step := range taken {
+			rows[i] = record.PlanStep{Task: plan.DefaultTask, Position: i + 1, Role: step.Role, AgentKey: step.Key}
+		}
+		var agents []claim.Agent
+		for _, row := range record.NameAgents(nil, nil, nil, rows) {
+			agents = append(agents, row.Agent)
+		}
+		if want := []claim.Agent{"implementer", "tester", "reviewer", "tester-2"}; !slices.Equal(agents, want) {
+			t.Fatalf("the agents of the default steps = %q, want %q: each tester step a fresh agent", agents, want)
 		}
 	})
 }
