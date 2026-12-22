@@ -371,6 +371,10 @@ func sameReadUnread(t *testing.T) {
 			case "failed", "nil_answer":
 				// workflow/close_wait.go's failedRead: the first failed read in a row after a counted
 				// read keeps that read's terms in place of Unread, and a later failed read shows Unread.
+				// The read that started the change is of the generation before it, which no longer
+				// counts (CL-20), so the change's own read of its generation comes first.
+				rig.now = rig.now.Add(time.Minute)
+				rig.runQueuedRead(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 				before := rig.issue(waitRoot)
 				counted := rig.stored(waitRoot)
 				if counted.Unread != nil || len(counted.Checks) == 0 {

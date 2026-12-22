@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodRelease is one release of an issue pod: which roles were in it and when their claims were
@@ -90,8 +91,9 @@ type PodResume struct {
 // which would otherwise be 1,440 rows a day saying the same thing.
 //
 // A streak ends when the pod is released (RecordPodRelease), when the rule reads another reason
-// for that pod, and when a pass of the rule holds it for no reason worth a row
-// (EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
+// for that pod, when a pass of the rule holds it for no reason worth a row (EndPodHoldStreaks), and
+// when a project release deletes the pod (internal/daemon's stopAndDelete, through
+// EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
 // FirstAt and Passes. That is what makes the rows of a window the holds of that window, rather
 // than one row per pod and reason carrying every hold there has ever been.
 type PodHold struct {
@@ -613,6 +615,9 @@ func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project s
 // its resume starts the clock again.
 // A queued launch has not been let out, so its clock is not running either.
 func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time, unmarked bool) ([]PodResume, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, podResumesWithoutAFirstTurnQuery(unmarked), project, before)
 	if err != nil {
 		return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
@@ -682,7 +687,8 @@ func RecordPodHoldTx(ctx context.Context, tx pgx.Tx, hold PodHold) error {
 // idle rule that held the pod for no reason worth a row — it was released, it is not idle yet,
 // or it has no pod at all — after which the next pass that does read a reason opens a streak of
 // its own. A pass that reads a reason records it instead (RecordPodHold), which ends the
-// streaks of every other reason in the same transaction.
+// streaks of every other reason in the same transaction. The project release calls it too, for each
+// pod it deletes (internal/daemon's stopAndDelete).
 func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) error {
 	if project == "" || issue == "" {
 		return errors.New("ending a pod's hold streaks needs its project and issue")
@@ -738,6 +744,9 @@ func scanPodHold(row pgx.Row, hold *PodHold) error {
 // the newest pass, which is the reason the rule read last. A row's detail is answered whole:
 // what of it a reader is shown is that reader's to cut.
 func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
 		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
 	if err != nil {
@@ -791,6 +800,9 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 }
 
 func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since time.Time) (PodReleaseRecords, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return PodReleaseRecords{}, err
+	}
 	var out PodReleaseRecords
 	releases, err := tx.Query(ctx, `select id, project, issue, generation, roles, claims, at, bundle_bytes, coalesce(issue_release_id, 0)
 		from pod_releases where project = $1 and at >= $2 order by id`, project, since)

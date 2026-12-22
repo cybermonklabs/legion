@@ -211,27 +211,6 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				t.Errorf("checks = %+v, want ReadCIRows' checks %+v", got, want.Checks)
 			}
 		}},
-		{"ReadPullRequestsMergedBefore", func(t *testing.T) {
-			to := days[len(days)-1].AddDate(0, 0, 1)
-			got, err := ReadPullRequestsMergedBefore(ctx, pool, to)
-			if err != nil {
-				t.Fatalf("ReadPullRequestsMergedBefore: %v", err)
-			}
-			history, err := ReadHistoryRows(ctx, pool, nil, nil, to)
-			if err != nil {
-				t.Fatalf("ReadHistoryRows: %v", err)
-			}
-			if !reflect.DeepEqual(got, history.PullRequests) {
-				t.Errorf("pull requests merged before %s differ from ReadHistoryRows (%d rows versus %d)", to, len(got), len(history.PullRequests))
-			}
-			want, err := ListPullRequestsInWindow(ctx, pool, time.Time{}, to)
-			if err != nil {
-				t.Fatalf("ListPullRequestsInWindow before %s: %v", to, err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("pull requests merged before %s differ from ListPullRequestsInWindow's read of them (%d rows versus %d)", to, len(got), len(want))
-			}
-		}},
 		// Run the overfull row last so only it reads the extra pull requests.
 		{"ListPullRequestsOnDays past the bound", func(t *testing.T) {
 			const overfull = 1

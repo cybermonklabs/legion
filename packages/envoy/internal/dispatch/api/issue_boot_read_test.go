@@ -24,7 +24,8 @@ import (
 // last_seq by one when an event is appended, refuses the same credentials with the same status and
 // code, and answers 404 ISSUE_NOT_FOUND for an unknown key. Its database work is the issue row
 // statement and the external links statement with no children count (issueProgressLateral /
-// issues_parent_key).
+// issues_parent_key), beside the sight gate's one resolve of the caller's viewer, sent before the
+// handler (withoutViewerResolve), which the count requires once and leaves out.
 func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -201,6 +202,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		counter.takeBatched()
 		resp := countedGet(t, rig.handler, issueRowReadPath(child.Key))
 		trips, batched := counter.takeBatched()
+		trips = withoutViewerResolve(t, trips)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("boot read %s: status=%d body=%s", child.Key, resp.Code, resp.Body.String())
 		}

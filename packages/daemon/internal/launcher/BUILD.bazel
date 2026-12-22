@@ -151,6 +151,7 @@ go_test(
     # runs without, it is writable).
     env_inherit = ["HOME"],  # keep
     race = "on",  # keep
+    services = ["postgres"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -227,6 +228,7 @@ go_test_part(
     deadline = 900,
     tags = [
         "no-sandbox",
+        "no-test-services",
         "requires-network",
         "requires-userns",
         "resources:memory:3500",

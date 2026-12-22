@@ -566,7 +566,7 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 			if tc.credential.File == "" {
 				return
 			}
-			run := exec.Command("/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
+			run := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
 			run.Env = []string{"PATH=/usr/bin:/bin"}
 			if out, err := run.Output(); err != nil || string(out) != fileKey+"\n" {
 				t.Errorf("the key command under /bin/sh printed %q (%v); want the file's key", out, err)
