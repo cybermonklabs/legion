@@ -274,9 +274,10 @@ func TestTheApprovalCheckIsKeyedOnItsSettings(t *testing.T) {
 }
 
 // Each gap reason the record gives reads as words of its own in a name's detail, never as the bare
-// reason nor as the words of a reason with no case, and a gap of a status context names the context
-// rather than a check suite. Mutant: a reason with no case (repair_gave_up or
-// status_before_lane_gap read as "the record lacks a fact of ...").
+// reason nor as the words of a reason with no case; a gap of a status context names the context
+// rather than a check suite, and a gap of the whole lane or head names no check suite. Mutant: a
+// reason with no case (repair_gave_up, status_before_lane_gap or lane_not_active read as "the
+// record lacks a fact of ...").
 func TestEachGapReasonIsWorded(t *testing.T) {
 	t.Parallel()
 	for _, gap := range []Gap{
@@ -285,13 +286,19 @@ func TestEachGapReasonIsWorded(t *testing.T) {
 		{SuiteID: 9001, Reason: GapNoWorkflowRun}, {SuiteID: 9001, Reason: GapAttemptMissing},
 		{SuiteID: 9001, Reason: GapSuiteShort}, {SuiteID: 9001, Reason: GapRepairGaveUp},
 		{Name: "ci/lint", Reason: GapStatusBeforeLaneGap}, {Name: "ci/lint", Reason: GapBodyOmitted},
+		{Reason: GapLaneNotActive}, {Reason: GapLaneSuspended}, {Reason: GapHeadBeforeActivation},
+		{SuiteID: 9001, Reason: GapBeforeActivation}, {SuiteID: 9001, Name: "lint", Reason: GapBeforeActivation},
+		{Name: "ci/lint", Reason: GapBeforeActivation},
 	} {
 		words := gap.words()
 		if strings.Contains(words, gap.Reason) || strings.Contains(words, "the record lacks a fact of") {
 			t.Errorf("gap %+v reads %q: want words of its own, not the reason %q nor the words of a reason with no case", gap, words, gap.Reason)
 		}
-		if gap.SuiteID == 0 && (!strings.Contains(words, `"ci/lint"`) || strings.Contains(words, "check suite")) {
+		if gap.SuiteID == 0 && gap.Name != "" && (!strings.Contains(words, `"ci/lint"`) || strings.Contains(words, "check suite")) {
 			t.Errorf("the status gap %+v reads %q: want it to name the context \"ci/lint\" and no check suite", gap, words)
+		}
+		if gap.SuiteID == 0 && gap.Name == "" && strings.Contains(words, "check suite") {
+			t.Errorf("the gap %+v of the whole lane or head reads %q: want it to name no check suite", gap, words)
 		}
 	}
 	if words := (Gap{Name: "ci/lint", Reason: GapRepairGaveUp}).words(); !strings.Contains(words, `"ci/lint"`) || strings.Contains(words, GapRepairGaveUp) {

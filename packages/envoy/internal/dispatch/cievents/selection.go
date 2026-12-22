@@ -110,8 +110,16 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 
 // words says what g lacks, as a detail names it. A gap with no suite and a name is a status
 // context's (record_statuses.go), or, for a repair that gave up, a status's or a run's whose suite
-// the need did not name, and names it.
+// the need did not name, and names it; a gap with neither is of the whole lane or head.
 func (g Gap) words() string {
+	switch g.Reason {
+	case GapLaneNotActive:
+		return "no activation of the CI lane is recorded, so Dispatch's CI record is not known to hold every delivery"
+	case GapLaneSuspended:
+		return "the CI lane is suspended, so Dispatch's CI record is not known to hold every delivery"
+	case GapHeadBeforeActivation:
+		return "the head held a fact made before the CI lane's latest activation, so a delivery of it may have been lost, and no backfill read since has covered it"
+	}
 	if g.SuiteID == 0 && g.Name != "" {
 		switch g.Reason {
 		case GapStatusBeforeLaneGap:
@@ -120,6 +128,8 @@ func (g Gap) words() string {
 			return fmt.Sprintf("the CI lane carried a status of the context %q without its body, and no read of GitHub has filled it", g.Name)
 		case GapRepairGaveUp:
 			return fmt.Sprintf("the CI repair gave up its read of %q a day after it fell due", g.Name)
+		case GapBeforeActivation:
+			return fmt.Sprintf("the newest status of the context %q the record holds was made before the CI lane's latest activation, so a newer one may have been lost", g.Name)
 		}
 		return fmt.Sprintf("the record lacks a fact of %q", g.Name)
 	}
@@ -146,6 +156,8 @@ func (g Gap) words() string {
 		return fmt.Sprintf("%s counts more runs of its newest attempt than the record holds", suite)
 	case GapRepairGaveUp:
 		return fmt.Sprintf("the CI repair gave up its read of %s or of one of its runs a day after it fell due", suite)
+	case GapBeforeActivation:
+		return fmt.Sprintf("the record's newest fact of %s or of one of its runs was made before the CI lane's latest activation, so a newer one may have been lost", suite)
 	}
 	return fmt.Sprintf("the record lacks a fact of %s", suite)
 }
