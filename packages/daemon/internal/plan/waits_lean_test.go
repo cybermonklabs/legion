@@ -106,7 +106,7 @@ func assertWaitsAgreeWithLean(t *testing.T, p Plan) {
 	if err := r.Done(); err != nil {
 		t.Fatal(err)
 	}
-	wantAcyclic := len(SelectedWaitRefusals(p.Tasks, steps)) == 0
+	wantAcyclic := len(SelectedWaitRefusals(p.Tasks, steps, nil)) == 0
 	if acyclic != wantAcyclic {
 		t.Fatalf("Lean says acyclic=%t, Go admission says acyclic=%t", acyclic, wantAcyclic)
 	}

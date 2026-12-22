@@ -683,7 +683,10 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // mergesOfRunWithOwn is mergesOfRun over owns, the own pull requests of the tasks that merge as the
-// caller read them (record.Store.MergePullRequestRows), nil where the caller knows none counts.
+// caller read them (record.Store.MergePullRequestRows), nil where the caller knows none counts. A
+// merged pull request of the set that is no own row counts only where a run of the plan named it,
+// when it is linked under an owner plan, or when it is a row of a task whose own row owns holds, so
+// a row a task's run did not select opens no check (ReviewSMQuality's Q1).
 func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, owns []record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
@@ -716,21 +719,37 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 	}
 	var named []record.RunPullRequest
 	var readPlan, planned, unnamedSnapshot bool
+	namedByRun := func(pr *record.PullRequest) (bool, error) {
+		if !readPlan {
+			var err error
+			if named, planned, err = e.store.PlanRunPullRequests(ctx, tx, issue.Key); err != nil {
+				return false, err
+			}
+			readPlan = true
+		}
+		return runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number), nil
+	}
 	for at := range set {
 		pr := &set[at]
 		if pr.State != record.PullRequestMerged || isOwn(*pr) {
 			continue
 		}
-		if pr.Linked {
-			if !readPlan {
-				named, planned, err = e.store.PlanRunPullRequests(ctx, tx, issue.Key)
-				if err != nil {
-					return nil, nil, err
-				}
-				readPlan = true
+		switch {
+		case pr.Linked:
+			ok, err := namedByRun(pr)
+			if err != nil {
+				return nil, nil, err
 			}
-			if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number) {
+			if planned && !ok {
 				unnamedSnapshot = unnamedSnapshot || pr == snapshot
+				continue
+			}
+		case !pr.Linked && pr.Task != "" && ownTask(pr.Task):
+			ok, err := namedByRun(pr)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !ok {
 				continue
 			}
 		}

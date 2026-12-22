@@ -393,10 +393,62 @@ func mergeLands(t *testing.T, m mergingIssue) bool {
 // no longer works its merging there.
 func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
 	t.Helper()
+	at := mergingAtOf(t, m, 45, "head-b")
+	return at.PullRequest, at.Left
+}
+
+// mergingAtOf is what MergingAt reads for LEGION-209's pull request number at head, repositories
+// compared without case.
+func mergingAtOf(t *testing.T, m mergingIssue, number int, head string) MergeAt {
+	t.Helper()
 	var at MergeAt
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) (err error) {
-		at, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
+		at, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, strings.EqualFold, number, head)
 		return err
 	})
-	return at.PullRequest, at.Left
+	return at
+}
+
+// The merge queue's removal of the pull request of a run with no plan rows is left, with its
+// reason, and never waited for: such a run stands where its issue's own states put it, never at its
+// merge (noPlanScope), whatever phase its record's copy names, so no merger start is owed for it
+// to wait on. LEGION-209's record names merging, its run holds no plan rows, and its own pull
+// request #43 is open at head-43. The fault it catches is a read that took such a run as merging,
+// under which the removal finds no merge run (scopeWithRun attaches none to a scope with no task
+// row) and waits, answering no merger and no reason, for good.
+func TestAMergeQueueRemovalOfARunWithNoPlanRowsIsLeftNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
+	child := stepChildOn(t, pool, "LEGION-209", phase.Merging, func() {})
+	seedChildPR(t, pool, record.PullRequestOpen)
+	m := mergingIssue{pool: pool, engine: returnEngine()}
+	if at := mergingAtOf(t, m, 43, "head-43"); !strings.Contains(at.Left, "not merging") || at.Merger != "" {
+		t.Fatalf("the removal of #43 of %s, a run with no plan rows, reads left %q and merger %q; want it left as not merging, with no merger",
+			child.Key, at.Left, at.Merger)
+	}
+}
+
+// Under an owner's plan a linked pull request is the issue's only where a run of that plan names
+// it (record.Store.PlanRunPullRequests), as for the holds of its close (setHolds): a linked pull
+// request that no run names leaving the merge queue reaches no merger. LEGION-209's owner's plan
+// merges task b (mergingTasks), and the issue links #47, open at head-47 on a branch no task holds,
+// which no run names. The fault it catches is a read that took any linked pull request as the
+// merging task's, under which #47's removal reaches b's merger.
+func TestALinkedPullRequestNoRunNamesLeavingTheQueueReachesNoMerger(t *testing.T) {
+	t.Parallel()
+	m := mergingTasks(t)
+	seedPR(t, m.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 47,
+		Branch: "feature/elsewhere", HeadSHA: "head-47", Failing: []string{}})
+	seedRecord(t, m.pool, func(tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, "LEGION-209", []record.PullRequestLink{{Repo: "sjawhar/legion", Number: 47}})
+	})
+	at := mergingAtOf(t, m, 47, "head-47")
+	if at.PullRequest == nil || !at.PullRequest.Linked {
+		t.Fatalf("#47 reads %+v, want the issue's linked pull request: the case is not reached", at.PullRequest)
+	}
+	if !strings.Contains(at.Left, "no run of its owner's plan names") || at.Merger != "" {
+		t.Fatalf("the removal of linked #47, which no run names, reads left %q and merger %q; want it left for no run naming it, and no merger",
+			at.Left, at.Merger)
+	}
 }

@@ -1482,7 +1482,7 @@ func bootMoveLines(journal, issue string) []string {
 	var moves []string
 	for _, line := range strings.Split(journal, "\n") {
 		if strings.Contains(line, `msg="workflow: the recheck of a task's merge in hand took it" issue=`+issue+" ") &&
-			strings.Contains(line, `why="daemon boot"`) {
+			strings.Contains(line, `why="the boot"`) {
 			moves = append(moves, line)
 		}
 	}

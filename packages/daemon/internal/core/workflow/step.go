@@ -316,7 +316,10 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // and ends its run where the task was not already waiting for attestation (passAttested, the
 // engine's waitAttestation). A task that moves on, or finishes, leaves its place: each start still
 // owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
-// outlives its task's standing.
+// outlives its task's standing. A task the move makes done (doneState: on a plan whose tasks are
+// not attested, or a task that merges) may be the last that kept the issue running, and no settle
+// pass makes it done, so the move judges the issue's final move (issueFinalDecision) once its own
+// step ended.
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
@@ -346,6 +349,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		st.forgetRunningAgent(t.ID)
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
+		if t.State == TaskDone {
+			st.emit(Effect{Kind: EffectEndStep, Step: worked})
+			st.issueFinalDecision()
+			return
+		}
 	} else {
 		t.At = next
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
