@@ -21,19 +21,20 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
-// project's starting point (EarlierLegionIntake). Four registration tables hold
-// facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
-// records whether the process reads an issue version that stores its spec's vector once whole
-// (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
-// one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
-// server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
-// from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
-// records whether it takes the owner locks of an issue write before it tries the board rank keys
-// (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder); and server_process_fence_protocols records
-// whether it checks the Legion fence (FenceProtocol, migration 20261202165325), which a raise of a
-// fence reads first (EarlierFenceBuilds, legion.RaiseFence).
+// project's starting point (EarlierLegionIntake). Four registration tables record how the process's
+// build behaves, and their migrations take no lock on server_processes:
+// server_process_keyword_spec_vectors records whether the process reads an issue version that
+// stores its spec's vector once whole (KeywordSpecVectors, migration 20261202072449), which the
+// keyword pass reads before it narrows one (EarlierKeywordSpecVectors) or restores one whole
+// (NarrowingKeywordVersions); server_process_excerpts_owed_by_document records whether it reads the
+// excerpts a document owes from the document's owed row (Process.ExcerptsOwedByDocument, migration
+// 20261205112557), which a version write that owes its document reads (ExcerptsOwedByRow);
+// server_process_rank_lock_order records whether it takes the owner locks of an issue write before
+// it tries the board rank keys (RankLockOrder, migration 20261217112819), which a board move
+// between equal neighbours reads before it takes any lock (EarlierRankLockOrder); and
+// server_process_fence_protocols records whether it checks the Legion fence (FenceProtocol,
+// migration 20261202165325), which a raise of a fence reads before it takes the fence's gate
+// (EarlierFenceBuilds, legion.RaiseFence).
 package processes
 
 import (
@@ -139,8 +140,8 @@ type Instance struct {
 	// (api's TestACheckingBuildReadmissionSurvivesConcurrentPrune); cmd/dispatch never does.
 	AfterFenceRow func()
 	// HeartbeatTimeout, when non-zero, replaces heartbeatTimeout as each beat's bound. Only a
-	// test sets it so a held beat outlasts the test binary's run
-	// (api's TestACheckingBuildReadmissionSurvivesConcurrentPrune); cmd/dispatch never does.
+	// test sets it so a held beat outlasts the test binary's run (api's fence tests of a
+	// checking build's registration); cmd/dispatch never does.
 	HeartbeatTimeout time.Duration
 	// AfterBeatBegin, when not nil, runs once a beat's transaction has begun and before its
 	// first statement, with the backend process id of that transaction's connection. Only a
@@ -962,8 +963,8 @@ const pruneStatement = `
 // Prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
 // holds, and answers how many processes it pruned. RunPrune is its one caller outside tests; a test
 // of another package calls it to prune at a moment of its own beside a registration's heartbeat, in
-// a transaction it holds open as a barrier where it needs one
-// (api's TestACheckingBuildReadmissionSurvivesConcurrentPrune).
+// a transaction it holds open as a barrier where it needs one (api's fence tests of a checking
+// build's registration).
 func Prune(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {

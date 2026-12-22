@@ -253,7 +253,8 @@ go_test(
         "//packages/contracts:testdata/approval-readers.json",  # keep
         # The raise test (TestARaiseRefusesEachDaemonRouteBeforeItCommits) reads the daemon's
         # client, every non-test Go file under its directory, for the write routes it calls
-        # (fencewrite.ReadClient, daemonClientWriteRoutes): its go_tree.
+        # (fencewrite.ReadClient, daemonClientWriteRoutes): its go_tree, which also holds the
+        # sources of the packages the client imports.
         "//packages/daemon/internal/dispatch:go_tree",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep

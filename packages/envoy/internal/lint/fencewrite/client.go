@@ -424,8 +424,9 @@ func pathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
 // pathPattern is the pattern a path expression of the client builds: for a + chain, its string
 // literals as written and each other operand as one wildcard ({}); for a fmt.Sprintf call of a
 // literal format, the format with each verb as one wildcard and %% as %; up to a query's ?. It is
-// false for any other path, and for a chain whose first operand is no string literal, a format
-// whose verbs are not one for each argument, or a pattern that does not start with /.
+// false for any other path, and for a chain whose first operand is no string literal, a fmt.Sprintf
+// with no format or whose arguments are spread (args...), a format whose verbs are not one for each
+// argument, or a pattern that does not start with /.
 func pathPattern(expression ast.Expr) (string, bool) {
 	if built, ok, sprintf := sprintfPattern(expression); sprintf {
 		built, _, _ = strings.Cut(built, "?")
@@ -467,8 +468,9 @@ func pathPattern(expression ast.Expr) (string, bool) {
 var formatVerb = regexp.MustCompile(`%%|%[-+# 0]*[0-9]*(?:\.[0-9]+)?[a-zA-Z]`)
 
 // sprintfPattern reads expression where it is a call of fmt.Sprintf (sprintf true): its literal
-// format with each verb written {} and %% written %, and ok false where the format is no string
-// literal or its verbs are not one for each argument after it.
+// format with each verb written {} and %% written %, and ok false where the call has no format or
+// spreads its arguments (args...), the format is no string literal, or its verbs are not one for
+// each argument after it.
 func sprintfPattern(expression ast.Expr) (pattern string, ok, sprintf bool) {
 	call, isCall := ast.Unparen(expression).(*ast.CallExpr)
 	if !isCall {
