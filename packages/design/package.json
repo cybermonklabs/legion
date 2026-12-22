@@ -6,6 +6,8 @@
   "type": "module",
   "exports": {
     "./checks": "./checks/index.ts",
+    "./checks/built-css-tokens": "./checks/built-css-tokens.ts",
+    "./checks/contrast": "./checks/contrast.ts",
     "./compositions": "./src/compositions/index.ts",
     "./compositions/row": "./src/compositions/Row.tsx",
     "./forms": "./src/forms/index.ts",
