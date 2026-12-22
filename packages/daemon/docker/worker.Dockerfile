@@ -507,7 +507,24 @@ COPY scripts/package.json scripts/package.json
 # package here with an install script (Bun's bundler builds the plugins). Bun still applies the
 # patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
 # workspace with the same flag.
-RUN bun install --frozen-lockfile --ignore-scripts
+# Each frozen install in this stage runs at most twice, each attempt under a bound of its own
+# (`timeout`: 180 s here, 60 s for the two small installs below). The bound wraps the install alone,
+# the step that fetches from the registry, and not the stage or the build. Bun puts no bound of its
+# own on a registry request that never answers: it waits 360 s on such a request before it asks
+# again. Only an attempt the bound cut runs again (exit 124, or 137 after the 5 s kill grace), and
+# each cut prints a line naming its install and the stall, so a registry outage longer than both
+# attempts fails the build by name; any other failure, such as a lockfile its manifests no longer
+# match, ends the RUN at once. Each bound is at least ten times the slowest cold install measured on
+# a builder, and both attempts of all three installs fit within the build job's 30 minutes beside
+# the rest of the build (worker-image.yaml).
+RUN for attempt in 1 2; do \
+      status=0; \
+      timeout --kill-after=5s 180s bun install --frozen-lockfile --ignore-scripts || status=$?; \
+      if [ "$status" -ne 124 ] && [ "$status" -ne 137 ]; then break; fi; \
+      if [ "$attempt" -eq 1 ]; then next="trying once more"; else next="the registry did not answer, so the build fails here"; fi; \
+      echo "worker image, root workspace install: bun install attempt $attempt of 2 stalled past its 180 s bound; $next" >&2; \
+    done; \
+    exit "$status"
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated
 # linker, so playwright-core is not hoisted at /repo/node_modules, and
@@ -532,7 +549,14 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+RUN for attempt in 1 2; do \
+      status=0; \
+      timeout --kill-after=5s 60s bun install --frozen-lockfile --ignore-scripts || status=$?; \
+      if [ "$status" -ne 124 ] && [ "$status" -ne 137 ]; then break; fi; \
+      if [ "$attempt" -eq 1 ]; then next="trying once more"; else next="the registry did not answer, so the build fails here"; fi; \
+      echo "worker image, Oh My Pi plugins install: bun install attempt $attempt of 2 stalled past its 60 s bound; $next" >&2; \
+    done; \
+    exit "$status"
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
@@ -550,7 +574,14 @@ RUN bun install --frozen-lockfile --ignore-scripts
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
 RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+    && for attempt in 1 2; do \
+         status=0; \
+         timeout --kill-after=5s 60s bun install --frozen-lockfile --ignore-scripts || status=$?; \
+         if [ "$status" -ne 124 ] && [ "$status" -ne 137 ]; then break; fi; \
+         if [ "$attempt" -eq 1 ]; then next="trying once more"; else next="the registry did not answer, so the build fails here"; fi; \
+         echo "worker image, CodeGraph CLI install: bun install attempt $attempt of 2 stalled past its 60 s bound; $next" >&2; \
+       done \
+    && { [ "$status" -eq 0 ] || exit "$status"; } \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version

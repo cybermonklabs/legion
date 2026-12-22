@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The worker image's build no longer waits on a registry request that never answers until its job's
+    limit ends it. Each of the three frozen `bun install`s of its plugin-deps stage runs under a bound
+    of its own (180 s for the workspace, 60 s for the Oh My Pi plugins and the CodeGraph CLI), and an
+    attempt the bound cut runs once more; any other failure ends the step at once.
+time: 2026-12-22T17:35:00Z
+custom:
+    Issue: INFRA-8091
