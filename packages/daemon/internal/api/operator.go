@@ -44,7 +44,15 @@ type SpawnRequest struct {
 	Role     claim.Role `json:"role"`
 	Task     string     `json:"task,omitempty"`
 	PlanTask string     `json:"planTask,omitempty"`
+	// OldPrompt is the `prompt` a client from before contract 20261221132812 sends, the role
+	// prompt it asked the claim to launch on. The daemon reads nothing from it: the claim launches
+	// on the composed prompt, and the answer's PromptNotRead says so.
+	OldPrompt string `json:"prompt,omitempty"`
 }
+
+// promptNotRead is OperatorClaim.PromptNotRead's one text.
+const promptNotRead = "the daemon composes every claim's role prompt, from Legion's role parts, the issue's plan " +
+	"and the repository's .legion/roles, and read nothing from this request's prompt"
 
 // DeliverRequest gives a claim a task.
 type DeliverRequest struct {
@@ -198,7 +206,11 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	s.operatorDone(r, token)
-	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
+	answer := s.operatorAnswer(ctx, m.Claim())
+	if req.OldPrompt != "" {
+		answer.PromptNotRead = promptNotRead
+	}
+	s.writeUnparsedAnswer(w, r, status, answer)
 }
 
 // waitsForPodRound reports whether the runtime deferred the operator's spawn

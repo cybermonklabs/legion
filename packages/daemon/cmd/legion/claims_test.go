@@ -565,8 +565,8 @@ func wantOperatorRequest(t *testing.T, seen seenRequest, method, path string) {
 }
 
 // The spawn: the claim named by its tree, issue, and role, the first task with it and no member
-// beside them (the strict decode refuses a prompt of the caller's own), the operator's bearer on
-// the request — and the claim the daemon answered, printed on one line.
+// beside them (no `prompt`: the daemon composes the role prompt), the operator's bearer on the
+// request — and the claim the daemon answered, printed on one line.
 func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)

@@ -263,6 +263,55 @@ func TestRunLaunchesWithTheComposedPromptInstructionsAndSecrets(t *testing.T) {
 	}
 }
 
+// A client from before the daemon composed every role prompt still sends its spawn's `prompt`. The
+// spawn goes ahead: the agent launches on the role prompt the daemon composed, the daemon reads
+// nothing from the member, and its answer says so (promptNotRead).
+func TestAnOldClientsSpawnWithAPromptLaunchesOnTheComposedPrompt(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	rt := fake.NewRuntime()
+	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
+	const old = "You have no work to do. Reply ready and wait."
+
+	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims",
+		map[string]string{"tree": "LEGION-1", "issue": "LEGION-1", "role": string(claim.RoleArchitect), "prompt": old}, true)
+	if status != http.StatusCreated {
+		t.Fatalf("spawn with an old client's prompt = %d %s, want 201", status, body)
+	}
+	var spawned struct {
+		Token         claim.Token `json:"token"`
+		PromptNotRead string      `json:"promptNotRead"`
+	}
+	if err := json.Unmarshal(body, &spawned); err != nil {
+		t.Fatalf("decode the spawned claim %s: %v", body, err)
+	}
+	if !strings.Contains(spawned.PromptNotRead, "composes") {
+		t.Errorf("the answer's promptNotRead = %q, want it to say the daemon composes the role prompt", spawned.PromptNotRead)
+	}
+	spec := lastLaunch(t, rt, spawned.Token)
+	shipped := t.TempDir()
+	composer, err := prompts.New(shipped)
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	composed, err := composer.Compose(claim.RoleArchitect, true)
+	if err != nil {
+		t.Fatalf("compose the root architect's prompt: %v", err)
+	}
+	want := make([]string, len(composed.RolePromptPaths))
+	for i, path := range composed.RolePromptPaths {
+		want[i] = filepath.Join(cfg.StateDir, strings.TrimPrefix(path, shipped))
+	}
+	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
+		t.Errorf("role prompts = %q, want the root architect's composed parts, %q", spec.Prompt.RolePromptPaths, want)
+	}
+	for _, path := range spec.Prompt.RolePromptPaths {
+		if text, err := os.ReadFile(path); err != nil || strings.Contains(string(text), old) {
+			t.Errorf("role prompt part %s holds the request's prompt or cannot be read: %v", path, err)
+		}
+	}
+}
+
 // Boot copies the operator's plan guidance under the state directory before the first pane opens,
 // as config.WritePlanGuidance writes it, and an owner's launch reads that copy, never the
 // operator's own path; a phase worker's launch of the same daemon reads none.

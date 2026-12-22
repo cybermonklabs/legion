@@ -154,23 +154,6 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	}
 }
 
-// The daemon composes every claim's role prompt, so a spawn that carries one of its own is refused
-// whole: the route takes no prompt member, and the request stores and launches nothing.
-func TestSpawnRefusesARolePromptOfItsOwn(t *testing.T) {
-	h := newHarness(t)
-	body := map[string]string{"tree": "LEGION-208", "issue": "LEGION-208", "role": "architect", "prompt": "Reply ready and wait."}
-
-	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
-
-	wantRefusal(t, recorder, http.StatusBadRequest, `invalid request body: json: unknown field "prompt"`)
-	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 0 {
-		t.Fatalf("spawns = %+v, want none", spawns)
-	}
-	if _, ok := h.supervisor.Machine(architectToken); ok {
-		t.Fatalf("the refused spawn stored %s, want no claim", architectToken)
-	}
-}
-
 func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	h := newHarness(t)
 	for _, testCase := range []struct {

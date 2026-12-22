@@ -3,10 +3,11 @@ body: |-
   `legion claims spawn` no longer takes `--prompt-file`: the command refuses it as a usage error
   (exit 2) that says the daemon composes every claim's role prompt, and reaches no daemon. The
   operator's spawn route (`POST /legion/v1/operator/claims`, daemon API entry 20261221132812
-  `spawn-prompt-removed`) refuses a body that carries `prompt` with `400`, and a launch no longer
-  reads a role prompt file under the state directory (`prompts/<claim>.md`) in place of the
-  composition. A claim's role prompt comes only from Legion's role parts, the issue's plan and the
-  repository's `.legion/roles`.
+  `spawn-prompt-removed`) reads nothing from a body's `prompt`: an older client's spawn that
+  carries one launches on the composed prompt, and its answer's `promptNotRead` says the member was
+  not read. A launch no longer reads a role prompt file under the state directory
+  (`prompts/<claim>.md`) in place of the composition. A claim's role prompt comes only from
+  Legion's role parts, the issue's plan and the repository's `.legion/roles`.
 time: 2026-12-21T13:28:39Z
 custom:
   Issue: pr11922
