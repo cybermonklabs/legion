@@ -641,7 +641,7 @@ func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 func TestTakeInPostsToTheIssueCollectionUnderItsOperationKey(t *testing.T) {
 	t.Parallel()
 	const operation = "86e32792-d707-44ae-a45d-43e70623207a"
-	input := TakeInRequest{Parent: "ACME-1", Tree: "ACME-1", Session: "ses-architect", Operation: operation, BlockID: "plan-block"}
+	input := TakeInRequest{Parent: new("ACME-1"), Tree: "ACME-1", Session: "ses-architect", Operation: operation, BlockID: "plan-block"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/ACME-2/take-ins" {
 			t.Errorf("request = %s %s, want POST /api/v2/issues/ACME-2/take-ins", r.Method, r.URL.Path)
@@ -653,7 +653,7 @@ func TestTakeInPostsToTheIssueCollectionUnderItsOperationKey(t *testing.T) {
 		}
 		var body TakeInRequest
 		decodeJSON(t, r, &body)
-		if body != input {
+		if !reflect.DeepEqual(body, input) {
 			t.Errorf("request body = %+v, want %+v", body, input)
 		}
 		w.Header().Set(IdempotencyKeyHeader, operation)
@@ -666,7 +666,7 @@ func TestTakeInPostsToTheIssueCollectionUnderItsOperationKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := TakeInReceipt{Operation: operation, Session: input.Session, BlockID: input.BlockID, Tree: input.Tree}
-	if answer.Issue.Key != "ACME-2" || answer.Issue.Parent == nil || *answer.Issue.Parent != "ACME-1" || answer.TakenIn != want {
+	if answer.Issue.Key != "ACME-2" || answer.Issue.Parent == nil || *answer.Issue.Parent != "ACME-1" || !reflect.DeepEqual(answer.TakenIn, want) {
 		t.Fatalf("take-in = %+v, want ACME-2 under ACME-1 with receipt %+v", answer, want)
 	}
 }
