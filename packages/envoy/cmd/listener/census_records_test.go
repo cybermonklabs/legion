@@ -3,15 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -87,57 +84,6 @@ func censusRecordSeqs(records []map[string]any) []uint64 {
 	return seqs
 }
 
-// censusRecordRead is one read of a process's census record series: the highest record sequence
-// number it issued, and the lifetime id and start (Unix seconds) served in the same cut.
-type censusRecordRead struct {
-	sequence uint64
-	lifetime string
-	start    float64
-}
-
-// censusRecordSeriesNames are the census records' sequence (registerCensusRecordSequence) and the
-// process lifetime it is read with (metrics.RegisterProcessLifetime).
-var censusRecordSeriesNames = []string{censusRecordSequenceMetric, metrics.LifetimeIDMetric, metrics.LifetimeStartMetric}
-
-// censusRecordReadOf reads the census record series of one /metrics text, which must serve them.
-func censusRecordReadOf(t *testing.T, text string) censusRecordRead {
-	t.Helper()
-	read, ok := parseCensusRecordRead(text)
-	if !ok {
-		t.Fatalf("the metrics do not serve the census record series whole:\n%s", text)
-	}
-	return read
-}
-
-// parseCensusRecordRead reads the census record series of one /metrics text, and reports whether
-// it serves the sequence, the lifetime's start and each part of its id.
-func parseCensusRecordRead(text string) (censusRecordRead, bool) {
-	samples := map[string]string{}
-	for line := range strings.Lines(text) {
-		if series, value, ok := strings.Cut(strings.TrimSpace(line), " "); ok && !strings.HasPrefix(series, "#") {
-			samples[series] = value
-		}
-	}
-	var read censusRecordRead
-	sequence, err := strconv.ParseUint(samples[censusRecordSequenceMetric], 10, 64)
-	if err != nil {
-		return read, false
-	}
-	start, err := strconv.ParseFloat(samples[metrics.LifetimeStartMetric], 64)
-	if err != nil {
-		return read, false
-	}
-	var lifetime strings.Builder
-	for _, part := range metrics.LifetimeParts {
-		value, err := strconv.ParseUint(samples[metrics.LifetimeIDMetric+`{part="`+part+`"}`], 10, 32)
-		if err != nil {
-			return read, false
-		}
-		fmt.Fprintf(&lifetime, "%08x", value)
-	}
-	return censusRecordRead{sequence: sequence, lifetime: lifetime.String(), start: start}, true
-}
-
 // heldSink is a log sink that holds the next census record's write, once holdNext arms it, until
 // release, closing blocked once that write waits.
 type heldSink struct {
@@ -182,32 +128,23 @@ func (s *heldSink) String() string {
 }
 
 // The record sequence is issued before the record is written: while a record's write is held in
-// the log sink, the process's served number already equals that record's number, one above the
-// last record written, read with no lock the writer holds; the record then carries it. A panic
-// that unwinds through the registration wrapper is not recovered there, is recorded uncommitted
-// with no status, and leaves the pending count it joined first.
+// the log sink, the process identity has already issued that record's number, one above the last
+// record written, read with no lock the writer holds; the record then carries it. A panic that
+// unwinds through the registration wrapper is not recovered there, and is recorded uncommitted
+// with no status.
 func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 	t.Parallel()
-	t.Run("a held record's number is served before it is written", func(t *testing.T) {
+	t.Run("a held record's number is issued before it is written", func(t *testing.T) {
 		t.Parallel()
 		sink := &heldSink{}
 		c := newTestCensusRecords(t, sink)
-		met := metrics.New()
-		metrics.RegisterProcessLifetime(met, c.process)
-		registerCensusRecordSequence(met, c.process)
-		served := func() float64 {
-			read := censusRecordReadOf(t, string(met.Text(censusRecordSeriesNames...)))
-			if stamp := c.process.Snapshot(); read.lifetime != stamp.Lifetime() || math.Abs(read.start-float64(stamp.Start().UnixNano())/1e9) > 1e-6 {
-				t.Fatalf("the registry serves the lifetime %s started at %v, want the process's %s started %s", read.lifetime, read.start, stamp.Lifetime(), stamp.Start())
-			}
-			return float64(read.sequence)
-		}
-		if got := served(); got != 0 {
-			t.Fatalf("before any record the served number is %v, want 0", got)
+		issued := func() uint64 { return c.process.Snapshot().Sequence() }
+		if got := issued(); got != 0 {
+			t.Fatalf("before any record the issued number is %d, want 0", got)
 		}
 		c.write(censusRecordProcess, false)
-		if got := served(); got != 1 {
-			t.Fatalf("after the first record the served number is %v, want 1", got)
+		if got := issued(); got != 1 {
+			t.Fatalf("after the first record the issued number is %d, want 1", got)
 		}
 		blocked, release := sink.holdNext()
 		written := make(chan struct{})
@@ -216,8 +153,8 @@ func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 			c.write(censusRecordProcess, false)
 		}()
 		testwait.Receive(t, "the second record's write to wait in the sink", blocked)
-		if got := served(); got != 2 {
-			t.Fatalf("while the second record's write is held the served number is %v, want its number 2", got)
+		if got := issued(); got != 2 {
+			t.Fatalf("while the second record's write is held the issued number is %d, want its number 2", got)
 		}
 		if kept := censusRecordSeqs(censusRecordsOf(t, sink.String())); len(kept) != 1 || kept[0] != 1 {
 			t.Fatalf("while the second record's write is held the sink holds the records %v, want only 1", kept)
@@ -227,17 +164,15 @@ func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 		if kept := censusRecordSeqs(censusRecordsOf(t, sink.String())); len(kept) != 2 || kept[1] != 2 {
 			t.Fatalf("after the release the sink holds the records %v, want 1 and 2", kept)
 		}
-		if got := served(); got != 2 {
-			t.Fatalf("at the quiet cut after both records the served number is %v, want the last record's 2", got)
+		if got := issued(); got != 2 {
+			t.Fatalf("at the quiet cut after both records the issued number is %d, want the last record's 2", got)
 		}
 	})
-	t.Run("a panic unwinding through the wrapper leaves the pending count", func(t *testing.T) {
+	t.Run("a panic unwinding through the wrapper is recorded uncommitted", func(t *testing.T) {
 		t.Parallel()
 		logs := &cmdtest.LockedBuffer{}
 		c := newTestCensusRecords(t, logs)
-		var during int64
 		handler := c.registrationRoute(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-			during = c.pending.Load()
 			panic("a handler's own panic")
 		}))
 		var recovered any
@@ -247,12 +182,6 @@ func TestTheRecordSequenceIsIssuedBeforeTheRecordIsWritten(t *testing.T) {
 		}()
 		if recovered != "a handler's own panic" {
 			t.Fatalf("the panic that unwound through the wrapper is %v, want the handler's own", recovered)
-		}
-		if during != 1 {
-			t.Fatalf("while the handler ran the pending count was %d, want 1: the wrapper joins before the handler", during)
-		}
-		if got := c.pending.Load(); got != 0 {
-			t.Fatalf("after the panic unwound the pending count is %d, want 0", got)
 		}
 		records := censusRecordsOf(t, logs.String())
 		if len(records) != 1 || records[0]["kind"] != censusRecordRegistration || records[0]["committed"] != false || records[0]["status"] != nil {
@@ -398,9 +327,6 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 					c.hooks = panicHooks{at: row.panicAt}
 				}
 				outcomes[wrapped] = startRegistrationChain(t, c, wrapped, answer).send(t, row.request)
-				if got := c.pending.Load(); got != 0 {
-					t.Fatalf("wrapped %t: after the request the pending count is %d, want 0", wrapped, got)
-				}
 				written := censusRecordsOf(t, logs.String())
 				if wrapped {
 					records = written

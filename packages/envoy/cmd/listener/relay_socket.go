@@ -221,9 +221,8 @@ type relaySockets struct {
 	// sets the relay's, one reader for the whole listener, and it is nil until then and on every
 	// other listener.
 	repositories *edgeRepositories
-	// records writes each socket's opened and closed census records and counts it pending from
-	// its admission (census_records.go); main sets it, and it is nil, which writes none, in a test
-	// that builds the sockets without it.
+	// records writes each socket's opened and closed census records (census_records.go); main
+	// sets it, and it is nil, which writes none, in a test that builds the sockets without it.
 	records  *censusRecords
 	upgrader websocket.Upgrader
 	// relaySocketCheckEvery is how often an open socket pings its client and asks the broker
@@ -359,15 +358,9 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, refusal)
 		return
 	}
-	// The socket is a pending producer of census records from its admission, before its upgrade,
-	// until it has written its records or ended with none; the deferred leave runs once read has
-	// returned, after end's closed record, and the observation build then says so
-	// (censusRecordHooks.socketLeft).
-	s.records.join()
-	defer func() {
-		s.records.leave()
-		s.records.testHooks().socketLeft(socket.pairing)
-	}()
+	// The deferred hook runs once read has returned, after end's closed record, and the
+	// observation build then says so (censusRecordHooks.socketLeft).
+	defer func() { s.records.testHooks().socketLeft(socket.pairing) }()
 	defer s.release(socket)
 	conn, err := s.upgrader.Upgrade(s.records.testHooks().socketUpgrade(w), r, nil)
 	if err != nil {

@@ -47,7 +47,7 @@ var Barriers = []string{
 // census-record-hooks routes name them (cmd/listener's census_record_hooks_control.go says where
 // each is): holds, which wait from a reach until their release, the two panics of a registration,
 // one registration served without the record wrapper, and the line each relay socket writes once
-// it has left the pending count, which no test arms.
+// its handler has returned, which no test arms.
 const (
 	CensusHookBeforeWrapper         = "registration-before-wrapper"
 	CensusHookPanicBeforeStatus     = "registration-panic-before-status"
@@ -64,8 +64,8 @@ const (
 )
 
 // CensusHookLine is the message of the log line a census records' hook writes when a hold catches
-// a reach and when it releases it (step held, released) and when a relay socket has left the
-// pending count (step signalled, with the socket's pairing), its hook and step in their fields.
+// a reach and when it releases it (step held, released) and when a relay socket's handler has
+// returned (step signalled, with the socket's pairing), its hook and step in their fields.
 const CensusHookLine = "census record hook"
 
 // The kinds of the control stream's events (Event.Kind).

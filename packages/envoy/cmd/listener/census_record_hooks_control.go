@@ -34,7 +34,7 @@ const (
 	// censusHookPanicAfterCommit panics in a registration after its 200 is written.
 	censusHookPanicAfterCommit censusRecordHook = "registration-panic-after-commit"
 	// censusHookWithoutWrapper serves one registration by the route's handler alone, without the
-	// record wrapper, which then neither joins the pending count nor writes a record.
+	// record wrapper, which then writes no record.
 	censusHookWithoutWrapper censusRecordHook = "registration-without-wrapper"
 	// censusHookBeforeIssue holds a registration's record before its number is issued.
 	censusHookBeforeIssue censusRecordHook = "registration-before-issue"
@@ -50,10 +50,10 @@ const (
 	// censusHookSocketBeforeAttach holds a relay socket after its upgrade and before attach.
 	censusHookSocketBeforeAttach censusRecordHook = "socket-before-attach"
 	// censusHookSocketLeft is no hold and is never armed: each relay socket writes its line, with
-	// the socket's pairing, once its deferred leave of the pending count has run.
+	// the socket's pairing, once its handler has returned, after its closed record.
 	censusHookSocketLeft censusRecordHook = "socket-left"
 	// censusHookStoppingBeforePending holds the stopping record once the process-record ticker
-	// has ended, before it reads the pending count.
+	// has ended, before the record is written.
 	censusHookStoppingBeforePending censusRecordHook = "stopping-before-pending"
 	// censusHookExit holds the process's exit after its stopping record.
 	censusHookExit censusRecordHook = "exit"

@@ -4,11 +4,10 @@ package main
 // "Census records") of edge listener processes of the census records' test build, on a NATS server
 // of the test's own, with every listener line kept: registrations of each body and refusal, the
 // two panics each with the record wrapper and without it, five relay sockets of two sessions, a
-// graceful shutdown, a restart under the same replica, the held record read at /metrics, four
-// short-budget runs each with the exit hold, and the docs' reading rule applied to the kept lines
-// and the reads. The build is an observation build, which holds a step at each of the census
-// records' hooks once the test arms it through the build's control server
-// (census_record_hooks_control.go).
+// graceful shutdown, a restart under the same replica, the held record, four short-budget runs
+// each with the exit hold, and the docs' reading rule applied to the kept lines. The build is an
+// observation build, which holds a step at each of the census records' hooks once the test arms it
+// through the build's control server (census_record_hooks_control.go).
 
 import (
 	"cmp"
@@ -36,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -109,27 +107,15 @@ func (r *recordsRig) token(session string) string {
 	return token
 }
 
-// recordsListener is a listener process of the build: its replica, and every read of its /metrics
-// the scrape and the steps made.
+// recordsListener is a listener process of the build and its replica.
 type recordsListener struct {
 	*listenertest.Listener
 	name    string
 	replica string
-	mu      sync.Mutex
-	reads   []recordsRead
-	stop    chan struct{}
-	scraped chan struct{}
-}
-
-// recordsRead is one read of a listener's census record series, with how many of its lines the
-// log held just before the read.
-type recordsRead struct {
-	censusRecordRead
-	before int
 }
 
 // startEdge starts an edge listener of the build as machine, replica replica, with its control
-// server, and its scrape.
+// server.
 func (r *recordsRig) startEdge(t *testing.T, machine, replica string) *recordsListener {
 	t.Helper()
 	started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: r.uri, MachineID: machine, Observe: true, Env: []string{
@@ -144,119 +130,17 @@ func (r *recordsRig) startEdge(t *testing.T, machine, replica string) *recordsLi
 	return startRecordsListener(t, started, machine, replica)
 }
 
-// startRecordsListener waits for started to answer healthy and starts its scrape.
+// startRecordsListener waits for started to answer healthy.
 func startRecordsListener(t *testing.T, started *listenertest.Listener, name, replica string) *recordsListener {
 	t.Helper()
-	l := &recordsListener{Listener: started, name: name, replica: replica, stop: make(chan struct{}), scraped: make(chan struct{})}
+	l := &recordsListener{Listener: started, name: name, replica: replica}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener %s:\n%s", name, started.Output.String())
 		}
 	})
 	(&listenerProcess{Process: started.Process, port: started.Port}).waitHealthy(t)
-	go func() {
-		defer close(l.scraped)
-		ticker := time.NewTicker(recordsInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-l.stop:
-				return
-			case <-started.Exited:
-				return
-			case <-ticker.C:
-				l.tryRead()
-			}
-		}
-	}()
-	t.Cleanup(l.endScrape)
 	return l
-}
-
-// endScrape ends the scrape, once.
-func (l *recordsListener) endScrape() {
-	select {
-	case <-l.stop:
-	default:
-		close(l.stop)
-	}
-	<-l.scraped
-}
-
-// tryRead reads the listener's /metrics as a scrape does, keeping the read when it was answered.
-func (l *recordsListener) tryRead() (recordsRead, bool) {
-	before := strings.Count(l.Output.String(), "\n")
-	client := http.Client{Timeout: 2 * time.Second}
-	response, err := client.Get(l.URL + "/metrics")
-	if err != nil {
-		return recordsRead{}, false
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK {
-		return recordsRead{}, false
-	}
-	read, ok := parseCensusRecordRead(string(body))
-	if !ok {
-		return recordsRead{}, false
-	}
-	kept := recordsRead{censusRecordRead: read, before: before}
-	l.mu.Lock()
-	l.reads = append(l.reads, kept)
-	l.mu.Unlock()
-	return kept, true
-}
-
-// scrape reads the listener's /metrics after a step, failing the test when it is not answered,
-// and requires the read to serve no number below a record the log held before it.
-func (l *recordsListener) scrape(t *testing.T, step string) recordsRead {
-	t.Helper()
-	read, ok := l.tryRead()
-	if !ok {
-		t.Fatalf("%s: the /metrics of %s was not answered with the census record series", step, l.name)
-	}
-	lines := strings.SplitAfter(l.Output.String(), "\n")
-	for _, record := range censusRecordsOf(t, strings.Join(lines[:min(read.before, len(lines))], "")) {
-		if seq := recordSeq(record); seq > read.sequence {
-			t.Fatalf("%s: %s served the sequence %d, below the record %d its log held before the read", step, l.name, read.sequence, seq)
-		}
-	}
-	return read
-}
-
-// requireLifetimeServedOnce fails unless the listener's /metrics serves each part of
-// envoy_jetstream_api_lifetime_id and envoy_jetstream_api_lifetime_start_seconds once, the parts
-// giving back lifetime, the id its census records name.
-func requireLifetimeServedOnce(t *testing.T, l *recordsListener, lifetime string) {
-	t.Helper()
-	response, err := http.Get(l.URL + "/metrics")
-	if err != nil {
-		t.Fatalf("read the /metrics of %s: %v", l.name, err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	series := []string{metrics.LifetimeStartMetric + " "}
-	for _, part := range metrics.LifetimeParts {
-		series = append(series, metrics.LifetimeIDMetric+`{part="`+part+`"} `)
-	}
-	for _, one := range series {
-		if n := strings.Count(string(body), "\n"+one); n != 1 {
-			t.Fatalf("%s serves %q %d times, want once", l.name, one, n)
-		}
-	}
-	if read := censusRecordReadOf(t, string(body)); read.lifetime != lifetime {
-		t.Fatalf("%s serves the lifetime %s, want the %s its census records name", l.name, read.lifetime, lifetime)
-	}
-}
-
-// readsOf is every read of the listener's /metrics so far.
-func (l *recordsListener) readsOf() []recordsRead {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.reads)
 }
 
 // records is every census record the listener's log holds.
@@ -297,11 +181,11 @@ func (l *recordsListener) release(t *testing.T, hook string) {
 	l.Control.ReleaseCensusHook(t, hook)
 }
 
-// awaitSocketLeft waits for the line the build writes once the relay socket opened under pairing
-// has left the pending count (listenertest.CensusHookSocketLeft).
+// awaitSocketLeft waits for the line the build writes once the handler of the relay socket opened
+// under pairing has returned (listenertest.CensusHookSocketLeft).
 func (l *recordsListener) awaitSocketLeft(t *testing.T, pairing any) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to say the socket of pairing %v left the pending count", l.name, pairing), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("%s to say the socket of pairing %v returned", l.name, pairing), func() (string, bool) {
 		lines := l.Output.Lines(`"hook":"` + listenertest.CensusHookSocketLeft + `","step":"signalled"`)
 		for line := range strings.Lines(lines) {
 			var signal map[string]any
@@ -614,37 +498,6 @@ func requireRecordsOfProcess(t *testing.T, l *recordsListener) []map[string]any 
 	return records
 }
 
-// requireReadsOfProcess fails unless every read of the listener's /metrics served its lifetime and
-// start, and a number no record it then held was above.
-func requireReadsOfProcess(t *testing.T, l *recordsListener, records []map[string]any) {
-	t.Helper()
-	lifetime := records[0]["lifetime_id"]
-	start, err := time.Parse(time.RFC3339Nano, fmt.Sprint(records[0]["lifetime_start"]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, read := range l.readsOf() {
-		if read.lifetime != lifetime || read.start-float64(start.UnixNano())/1e9 > 1e-6 || float64(start.UnixNano())/1e9-read.start > 1e-6 {
-			t.Fatalf("%s served the lifetime %s started at %v, want its records' %s started %s", l.name, read.lifetime, read.start, lifetime, start)
-		}
-		if read.sequence > uint64(len(records)) {
-			t.Fatalf("%s served the sequence %d, above its last record %d", l.name, read.sequence, len(records))
-		}
-	}
-}
-
-// requireQuietCut waits for a read of the listener's /metrics that serves the number of the last
-// record its log holds, read before and after.
-func requireQuietCut(t *testing.T, l *recordsListener, step string) {
-	t.Helper()
-	testwait.Until(t, step+": a quiet cut of "+l.name, func() (string, bool) {
-		before := len(l.records(t))
-		read := l.scrape(t, step)
-		after := len(l.records(t))
-		return fmt.Sprintf("records %d then %d, served %d", before, after, read.sequence), before == after && read.sequence == uint64(after)
-	})
-}
-
 // requireNoSecret fails when a census record of the listener holds any token the rig issued, a
 // DPoP proof, an Authorization header, a registration's body or a frame.
 func requireNoSecret(t *testing.T, r *recordsRig, l *recordsListener) {
@@ -661,18 +514,10 @@ func requireNoSecret(t *testing.T, r *recordsRig, l *recordsListener) {
 	}
 }
 
-// censusReading is the docs' reading rule over kept records and scraped reads: each lifetime's
-// gaps, the numbers missing between its first and its last kept record, from 1; its lost tail,
-// the numbers a read served above its last kept record; and the lifetimes the reads show that no
-// kept record names.
-type censusReading struct {
-	gaps    map[string][]uint64
-	tails   map[string][2]uint64
-	missing []string
-}
-
-func readCensus(kept []map[string]any, reads []censusRecordRead) censusReading {
-	reading := censusReading{gaps: map[string][]uint64{}, tails: map[string][2]uint64{}}
+// readCensus is the docs' reading rule over kept records alone: each lifetime's gaps, the numbers
+// missing between its first and its last kept record, from 1.
+func readCensus(kept []map[string]any) map[string][]uint64 {
+	gaps := map[string][]uint64{}
 	seqs := map[string]map[uint64]bool{}
 	last := map[string]uint64{}
 	for _, record := range kept {
@@ -687,23 +532,11 @@ func readCensus(kept []map[string]any, reads []censusRecordRead) censusReading {
 	for lifetime, held := range seqs {
 		for seq := uint64(1); seq < last[lifetime]; seq++ {
 			if !held[seq] {
-				reading.gaps[lifetime] = append(reading.gaps[lifetime], seq)
+				gaps[lifetime] = append(gaps[lifetime], seq)
 			}
 		}
 	}
-	for _, read := range reads {
-		if seqs[read.lifetime] == nil {
-			if !slices.Contains(reading.missing, read.lifetime) {
-				reading.missing = append(reading.missing, read.lifetime)
-			}
-			continue
-		}
-		if read.sequence > last[read.lifetime] {
-			tail := reading.tails[read.lifetime]
-			reading.tails[read.lifetime] = [2]uint64{last[read.lifetime], max(tail[1], read.sequence)}
-		}
-	}
-	return reading
+	return gaps
 }
 
 // shortRun is one short-budget run's listener and the moments it reports.
@@ -722,13 +555,9 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 	r := newRecordsRig(t)
 	var restarted *recordsListener
 	var first []map[string]any
-	var firstReads []recordsRead
-	var firstListener *recordsListener
 
 	graceful := t.Run("the graceful run and its restart", func(t *testing.T) {
 		l := r.startEdge(t, "records-edge", recordsReplica)
-		firstListener = l
-		l.scrape(t, "the start")
 		type registration struct {
 			what    string
 			session string
@@ -763,9 +592,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				t.Fatalf("%s: answered %d %s (%v), want %d naming %q", row.what, status, body, err, row.status, row.text)
 			}
 			wanted = append(wanted, row.want)
-			l.scrape(t, row.what)
 		}
-		requireLifetimeServedOnce(t, l, fmt.Sprint(l.records(t)[0]["lifetime_id"]))
 
 		// The two panics: one after its 200 is written, one before any status, each sent through
 		// the record wrapper and then to the same handler without it (CensusHookWithoutWrapper), on
@@ -796,7 +623,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 					t.Fatalf("the registration that panics at %s, wrapped %t, logged %d panic lines, want one", row.hook, wrapped, n)
 				}
 				outcomes[wrapped] = outcome
-				l.scrape(t, fmt.Sprintf("the panic at %s, wrapped %t", row.hook, wrapped))
 			}
 			native := strings.Split(outcomes[false].frames, "\n")
 			if len(native) < 3 || !strings.HasPrefix(native[0], "net/http.(*conn).serve") || native[1] != "panic" || native[2] != "main.(*censusRecordHolds).panicAt" {
@@ -812,11 +638,10 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			wanted = append(wanted, want)
 		}
 
-		// The held record, read at /metrics, in a fixed order: the process-record ticker is held
-		// once it has written a process record, so no other record takes a number until the step
-		// ends; a registration's record is then held after its number is issued, the served
-		// number is that number, one above the last record written, and after the release the
-		// record carries it.
+		// The held record, in a fixed order: the process-record ticker is held once it has
+		// written a process record, so no other record takes a number until the step ends; a
+		// registration's record is then held after its number is issued, and after the release
+		// the record carries the number one above the records written while it was held.
 		processRecords := func() int {
 			return len(slices.DeleteFunc(l.records(t), func(record map[string]any) bool { return record["kind"] != censusRecordProcess }))
 		}
@@ -852,22 +677,20 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}()
 		l.awaitHeld(t, listenertest.CensusHookRecordHeld, 1)
 		written := len(l.records(t))
-		held := l.scrape(t, "the held record")
-		if held.sequence != uint64(written)+1 || len(l.records(t)) != written {
-			t.Fatalf("while the registration record is held, %s serves %d with %d records written, want one above them", l.name, held.sequence, written)
+		if slices.ContainsFunc(l.records(t), kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_held"})) {
+			t.Fatalf("while its record is held, %s wrote the held registration's record", l.name)
 		}
 		l.release(t, listenertest.CensusHookRecordHeld)
 		if status := testwait.Receive(t, "the held registration's answer", answered); status != http.StatusOK {
 			t.Fatalf("the registration whose record was held was answered %d, want 200", status)
 		}
 		heldRecord := l.awaitRecord(t, "the held registration's record", kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_held"}))
-		if recordSeq(heldRecord) != held.sequence {
-			t.Fatalf("the held registration's record is numbered %d, want the %d served while it was held", recordSeq(heldRecord), held.sequence)
+		if recordSeq(heldRecord) != uint64(written)+1 {
+			t.Fatalf("the held registration's record is numbered %d, want %d, one above the %d records written while it was held", recordSeq(heldRecord), written+1, written)
 		}
 		l.release(t, listenertest.CensusHookProcessTicker)
 		tickerReleased := time.Now()
 		wanted = append(wanted, map[string]any{"committed": true, "status": float64(200), "session_id": "ses_records_held"})
-		requireQuietCut(t, l, "after the held record")
 
 		// Five sockets of two sessions: the listener closes the first, the client closes the
 		// second, the run drops the third's connection, and the client closes the fourth, of
@@ -910,7 +733,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			pairing := socket.opened["pairing"]
 			l.awaitRecordAfter(t, fmt.Sprintf("closed record of socket %d", i+1), kindIs(censusRecordSocketClosed, map[string]any{"pairing": pairing}))
 		}
-		l.scrape(t, "the four sockets")
 
 		l.arm(t, listenertest.CensusHookSocketBeforeAttach)
 		fifthConn := make(chan *websocket.Conn, 1)
@@ -929,15 +751,12 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			return record["kind"] == censusRecordSocketOpened && record["session_id"] == sessionB && recordSeq(record) > recordSeq(sockets[3].opened)
 		})
 		sockets = append(sockets, socketWant{fifthOpened, censusSocketEndedByListener, websocket.CloseServiceRestart})
-		l.scrape(t, "the fifth socket held")
-		// Several process records, each read at its interval by the scrape, before the shutdown.
+		// Several process records before the shutdown.
 		awaitProcessRecords(5)
-		requireQuietCut(t, l, "before the shutdown")
 
 		// The graceful shutdown, with the fifth socket released once the sockets' stop has begun.
-		// The stopping record is held before it reads the pending count until every socket has
-		// left it: a socket's closed record is written before its deferred leave, so the hold is
-		// released only on the line that leave writes.
+		// The stopping record is held until every socket's handler has returned, after its closed
+		// record, so it is the process's last record.
 		l.arm(t, listenertest.CensusHookStoppingBeforePending)
 		l.Terminate(t)
 		l.WaitForOutput(t, "connection closed name=envoy-relay-sockets")
@@ -954,10 +773,8 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		l.awaitHeld(t, listenertest.CensusHookStoppingBeforePending, 1)
 		l.release(t, listenertest.CensusHookStoppingBeforePending)
 		l.WaitExit(t, "SIGTERM")
-		l.endScrape()
 
 		records := requireRecordsOfProcess(t, l)
-		requireReadsOfProcess(t, l, records)
 		requireNoSecret(t, r, l)
 		// The relay log's records and the census records name the one lifetime of the process.
 		relayRecords := 0
@@ -1077,10 +894,10 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}
 
 		last := records[len(records)-1]
-		if last["kind"] != censusRecordStopping || last["pending"] != float64(0) || last["shutdown_completed"] != true || last["final"] != true {
-			t.Fatalf("%s's last record is %v, want a final stopping record with nothing pending and Shutdown completed", l.name, last)
+		if last["kind"] != censusRecordStopping || last["shutdown_completed"] != true || last["pending"] != nil || last["final"] != nil {
+			t.Fatalf("%s's last record is %v, want a stopping record with Shutdown completed that names no pending count and no final", l.name, last)
 		}
-		first, firstReads = records, l.readsOf()
+		first = records
 
 		// The restart under the same replica: a new lifetime, started later, numbered from 1.
 		again := r.startEdge(t, "records-edge", recordsReplica)
@@ -1088,12 +905,9 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if status, body, err := r.register(t, again, "ses_records_restart", recordsRegistration("ses_records_restart", value, nil)); err != nil || status != http.StatusOK {
 			t.Fatalf("the registration after the restart answered %d %s (%v), want 200", status, body, err)
 		}
-		requireQuietCut(t, again, "after the restart")
 		again.Terminate(t)
 		again.WaitExit(t, "SIGTERM")
-		again.endScrape()
 		restartRecords := requireRecordsOfProcess(t, again)
-		requireReadsOfProcess(t, again, restartRecords)
 		requireNoSecret(t, r, again)
 		restartStart, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(restartRecords[0]["lifetime_start"]))
 		if restartRecords[0]["replica"] != recordsReplica || restartRecords[0]["lifetime_id"] == records[0]["lifetime_id"] || !restartStart.After(startAt) || recordSeq(restartRecords[0]) != 1 {
@@ -1107,52 +921,17 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if !graceful {
 			t.Fatal("the graceful run failed, so there are no records of it to read")
 		}
-		allReads := func(listeners ...*recordsListener) []censusRecordRead {
-			var reads []censusRecordRead
-			for _, l := range listeners {
-				for _, read := range l.readsOf() {
-					reads = append(reads, read.censusRecordRead)
-				}
-			}
-			return reads
-		}
 		restartRecords := restarted.records(t)
-		kept := slices.Concat(first, restartRecords)
-		whole := readCensus(kept, allReads(firstListener, restarted))
-		if len(whole.gaps) != 0 || len(whole.missing) != 0 {
-			t.Fatalf("over every kept record the reading finds the gaps %v and the missing lifetimes %v, want none", whole.gaps, whole.missing)
+		if gaps := readCensus(slices.Concat(first, restartRecords)); len(gaps) != 0 {
+			t.Fatalf("over every kept record the reading finds the gaps %v, want none", gaps)
 		}
 		lifetime := fmt.Sprint(first[0]["lifetime_id"])
 
 		// One registration record taken out: a gap at its number.
 		at := slices.IndexFunc(first, func(record map[string]any) bool { return record["kind"] == censusRecordRegistration })
 		withoutOne := slices.Concat(slices.Delete(slices.Clone(first), at, at+1), restartRecords)
-		if gaps := readCensus(withoutOne, allReads(firstListener, restarted)).gaps[lifetime]; !slices.Equal(gaps, []uint64{recordSeq(first[at])}) {
+		if gaps := readCensus(withoutOne)[lifetime]; !slices.Equal(gaps, []uint64{recordSeq(first[at])}) {
 			t.Fatalf("with registration record %d taken out the reading finds the gaps %v, want that number alone", recordSeq(first[at]), gaps)
-		}
-
-		// The first process's last several process records, and every record between and after
-		// them, taken out: the last read serves a number above the last kept record.
-		lastRead := firstReads[len(firstReads)-1]
-		var processBelowRead []int
-		for i, record := range first {
-			if record["kind"] == censusRecordProcess && recordSeq(record) <= lastRead.sequence {
-				processBelowRead = append(processBelowRead, i)
-			}
-		}
-		if len(processBelowRead) < 3 {
-			t.Fatalf("the first process wrote %d process records up to its last read %d, want several", len(processBelowRead), lastRead.sequence)
-		}
-		cut := processBelowRead[len(processBelowRead)-3]
-		tail := readCensus(slices.Concat(first[:cut], restartRecords), allReads(firstListener, restarted)).tails[lifetime]
-		if tail[0] != recordSeq(first[cut-1]) || tail[1] < lastRead.sequence || tail[1] <= tail[0] {
-			t.Fatalf("with the records from %d on taken out the reading finds the tail %v, want the last kept %d below the last read %d", recordSeq(first[cut]), tail, recordSeq(first[cut-1]), lastRead.sequence)
-		}
-
-		// Every kept record of the restarted process taken out: its reads name a missing lifetime.
-		missing := readCensus(first, allReads(firstListener, restarted)).missing
-		if len(missing) != 1 || missing[0] != restartRecords[0]["lifetime_id"] {
-			t.Fatalf("with the restarted process's records taken out the reading names the missing lifetimes %v, want %v", missing, restartRecords[0]["lifetime_id"])
 		}
 	})
 
@@ -1198,9 +977,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		}
 		l.release(t, listenertest.CensusHookExit)
 		l.WaitExit(t, "the exit hold's release")
-		l.endScrape()
 		records := requireRecordsOfProcess(t, l)
-		requireReadsOfProcess(t, l, records)
 		requireNoSecret(t, r, l)
 		run := shortRun{l: l, stopping: stopping, drained: drainOutcome(l)}
 		for _, record := range records {
@@ -1265,14 +1042,14 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 		if held.drained != none.drained {
 			t.Fatalf("the delivery drain ended %q with a socket held and %q with none, want the same", held.drained, none.drained)
 		}
-		if held.stopping["pending"] != float64(1) || held.stopping["final"] != false || held.stopping["shutdown_completed"] != true {
-			t.Fatalf("with a socket held the stopping record is %v, want one pending, Shutdown completed and final false", held.stopping)
+		if held.stopping["shutdown_completed"] != true {
+			t.Fatalf("with a socket held the stopping record is %v, want Shutdown completed", held.stopping)
 		}
 		if len(held.afterStop) != 1 || held.afterStop[0]["kind"] != censusRecordSocketClosed {
 			t.Fatalf("with a socket held the records after the stopping record are %v, want the socket's closed record alone", held.afterStop)
 		}
-		if none.stopping["pending"] != float64(0) || none.stopping["final"] != true || len(none.afterStop) != 0 {
-			t.Fatalf("with no socket held the stopping record is %v and %v follow it, want a final one with nothing after it", none.stopping, none.afterStop)
+		if none.stopping["shutdown_completed"] != true || len(none.afterStop) != 0 {
+			t.Fatalf("with no socket held the stopping record is %v and %v follow it, want Shutdown completed and nothing after it", none.stopping, none.afterStop)
 		}
 	})
 
@@ -1296,9 +1073,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			}
 			l.awaitRecordAfter(t, "closed record of the socket held in its upgrade", kindIs(censusRecordSocketClosed, map[string]any{"session_id": "ses_records_upgrading"}))
 		})
-		if run.stopping["pending"] == float64(0) || run.stopping["final"] != false {
-			t.Fatalf("with a socket held in its upgrade the stopping record is %v, want a count that is not zero and final false", run.stopping)
-		}
 		var kinds []any
 		for _, record := range run.afterStop {
 			kinds = append(kinds, record["kind"])
@@ -1322,9 +1096,6 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			l.awaitRecord(t, "the held registration's record", kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_unissued"}))
 			testwait.Receive(t, "the held registration's answer", answered)
 		})
-		if run.stopping["pending"] == float64(0) || run.stopping["final"] != false {
-			t.Fatalf("with a registration held before its number the stopping record is %v, want a count that is not zero and final false", run.stopping)
-		}
 		if len(run.afterStop) != 1 || run.afterStop[0]["session_id"] != "ses_records_unissued" {
 			t.Fatalf("after the stopping record come %v, want the held registration's record", run.afterStop)
 		}
@@ -1344,10 +1115,9 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 			l.awaitRecord(t, "the held request's record", kindIs(censusRecordRegistration, map[string]any{"session_id": "ses_records_unwrapped"}))
 			testwait.Receive(t, "the held request's answer", answered)
 		})
-		// The request is held outside the wrapper, so nothing is pending, and final is false only
-		// because the held request kept Shutdown from completing.
-		if run.stopping["pending"] != float64(0) || run.stopping["shutdown_completed"] != false || run.stopping["final"] != false {
-			t.Fatalf("with a request held before the wrapper the stopping record is %v, want nothing pending, Shutdown not completed and final false", run.stopping)
+		// The request is held outside the wrapper and keeps Shutdown from completing.
+		if run.stopping["shutdown_completed"] != false {
+			t.Fatalf("with a request held before the wrapper the stopping record is %v, want Shutdown not completed", run.stopping)
 		}
 		if len(run.afterStop) != 1 || run.afterStop[0]["session_id"] != "ses_records_unwrapped" {
 			t.Fatalf("after the stopping record come %v, want the held request's record", run.afterStop)

@@ -1,10 +1,9 @@
 // The census records (docs/architecture.md, "Census records"): INFO lines for the count of
 // registrations that name no client instance, always written, apart from the relay log's records
 // in message and keys. Each record takes the next number of the process's one record sequence
-// (metrics.ProcessIdentity.Issue) before it is written, so the served sequence
-// (envoy_census_record_sequence_issued) is never below a record a reader can see. No record carries
-// a payload, a body, a frame, a token or a proof, and none changes an answer, a wait, a close
-// frame or the panic handling of net/http.
+// (metrics.ProcessIdentity.Issue) before it is written. No record carries a payload, a body, a
+// frame, a token or a proof, and none changes an answer, a wait, a close frame or the panic
+// handling of net/http.
 
 package main
 
@@ -47,11 +46,6 @@ const (
 	censusBodyUndecoded = "undecoded"
 )
 
-// censusRecordSequenceMetric serves the highest census record sequence number the process issued.
-// The process's lifetime, which the records name, is served beside it from the same identity
-// (metrics.RegisterProcessLifetime).
-const censusRecordSequenceMetric = "envoy_census_record_sequence_issued"
-
 // censusProcessRecordInterval is how often a process record is written while the process runs.
 const censusProcessRecordInterval = 60 * time.Second
 
@@ -68,16 +62,12 @@ func listenerCensusProcessRecordInterval() time.Duration {
 
 // censusRecords writes the census records of one process: the registrations, the relay sockets'
 // opens and ends, a process record each interval and the stopping record of a graceful shutdown.
-// pending counts the producers of records still under way, registrations from the wrapper's start
-// and relay sockets from their admission, each until its records are written or it ended with
-// none; it counts nothing else, and the stopping record reads it without a wait. pairings is the
-// relay sockets' pairing counter, one for the process and apart from the record sequence. A nil
-// censusRecords writes nothing: a handler a test builds with no writer.
+// pairings is the relay sockets' pairing counter, one for the process and apart from the record
+// sequence. A nil censusRecords writes nothing: a handler a test builds with no writer.
 type censusRecords struct {
 	logger   *logging.Logger
 	process  *metrics.ProcessIdentity
 	replica  string
-	pending  atomic.Int64
 	pairings atomic.Uint64
 	// hooks are where the observation build holds, panics or signals (censusRecordHooks).
 	hooks censusRecordHooks
@@ -92,18 +82,6 @@ func newCensusRecords(logger *logging.Logger, process *metrics.ProcessIdentity, 
 		stop: make(chan struct{}), ticked: make(chan struct{})}
 	go c.tick(interval)
 	return c
-}
-
-// registerCensusRecordSequence registers on met the highest record sequence number process issued
-// (envoy_census_record_sequence_issued), read with one atomic load and no lock
-// (metrics.ProcessIdentity.Snapshot). The lifetime it is read with is the same identity's, which
-// main registers once (metrics.RegisterProcessLifetime): its id and start never change, so any
-// scrape reads this number with the lifetime that issued it.
-func registerCensusRecordSequence(met *metrics.Registry, process *metrics.ProcessIdentity) {
-	issued := metrics.NewSnapshotGauge(censusRecordSequenceMetric, "The highest census record sequence number this process issued; a number is issued before its record is written")
-	met.NewSnapshotCollector(func(samples *metrics.SnapshotSamples) {
-		samples.Uint(issued, process.Snapshot().Sequence())
-	}, issued)
 }
 
 // write issues the next record sequence number and only then writes the record of kind with
@@ -143,10 +121,9 @@ func (c *censusRecords) tick(interval time.Duration) {
 
 // stopping writes the stopping record of a graceful shutdown, once its existing steps are done:
 // it stops the process-record ticker and waits for its goroutine, so a write in progress has
-// finished, then names the pending producers, whether the HTTP server's Shutdown returned with no
-// error (shutdownErr), and final, true only when Shutdown completed and nothing is pending, the
-// one case in which this record is the process's last. The observation build may hold it after
-// the ticker's end, before it reads the count (censusRecordHooks.stoppingBeforePending).
+// finished, then names whether the HTTP server's Shutdown returned with no error (shutdownErr).
+// The observation build may hold it after the ticker's end, before the record is written
+// (censusRecordHooks.stoppingBeforePending).
 func (c *censusRecords) stopping(shutdownErr error) {
 	if c == nil {
 		return
@@ -154,23 +131,7 @@ func (c *censusRecords) stopping(shutdownErr error) {
 	close(c.stop)
 	<-c.ticked
 	c.hooks.stoppingBeforePending()
-	pending := c.pending.Load()
-	completed := shutdownErr == nil
-	c.write(censusRecordStopping, false, slog.Int64("pending", pending), slog.Bool("shutdown_completed", completed), slog.Bool("final", completed && pending == 0))
-}
-
-// join counts one producer pending until leave.
-func (c *censusRecords) join() {
-	if c != nil {
-		c.pending.Add(1)
-	}
-}
-
-// leave ends one producer join counted.
-func (c *censusRecords) leave() {
-	if c != nil {
-		c.pending.Add(-1)
-	}
+	c.write(censusRecordStopping, false, slog.Bool("shutdown_completed", shutdownErr == nil))
 }
 
 // testHooks is c's hooks (censusRecordHooks), and none for a nil writer.
@@ -209,23 +170,20 @@ func (c *censusRecords) socketClosed(pairing uint64, sessionID string, code int,
 }
 
 // registrationRoute is the registration route's handler next behind the record wrapper: the
-// wrapper joins the pending count before any other work, and its deferred function writes one
-// registration record on a return and while a panic unwinds, with no recover and no status of its
-// own. The observation build's hold of a request before it enters the wrapper stands outside it,
-// and so does its one registration served by next alone, which a test compares the wrapper with
-// (censusRecordHooks.registrationRoute).
+// wrapper's deferred function writes one registration record on a return and while a panic
+// unwinds, with no recover and no status of its own. The observation build's hold of a request
+// before it enters the wrapper stands outside it, and so does its one registration served by next
+// alone, which a test compares the wrapper with (censusRecordHooks.registrationRoute).
 func (c *censusRecords) registrationRoute(next http.Handler) http.Handler {
 	if c == nil {
 		return next
 	}
 	return c.hooks.registrationRoute(func(w http.ResponseWriter, r *http.Request) {
-		c.join()
 		note := &registrationNote{}
 		returned := false
 		defer func() {
 			c.hooks.recordBeforeIssue()
 			c.registration(note, returned)
-			c.leave()
 		}()
 		next.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)
 		returned = true

@@ -9,10 +9,8 @@
 // histograms that write every series of their lists from their registration
 // on. A float gauge holds seconds and timestamps (float.go), and a histogram
 // can carry the gauge of its largest observation over a sliding window
-// (max.go). A snapshot collector writes several fixed-label families from one
-// read of one immutable committed state per scrape (counter_snapshot.go).
-// Registry.Series lists every metric a registry serves, with its labels and
-// their fixed values.
+// (max.go). Registry.Series lists every metric a registry serves, with its
+// labels and their fixed values.
 package metrics
 
 import (
@@ -66,9 +64,6 @@ type Registry struct {
 	gaugeGroups []*gaugeGroup
 	// metrics holds the kinds of fixed.go, float.go and max.go, in the order they were registered.
 	metrics []metric
-	// snapshots holds the snapshot collectors (counter_snapshot.go), in the order they were
-	// registered; each writes all its families from one call of its function.
-	snapshots []*SnapshotCollector
 }
 
 // metric is a metric of the kinds fixed.go, float.go and max.go define, as the registry serves and
@@ -453,13 +448,11 @@ func (r *Registry) Text(names ...string) []byte {
 
 // render is the exposition text of the registry's metrics whose name keep takes. It holds the
 // registry's lock only to copy the list of metrics, and each metric's only while it reads that
-// metric's series into the text, and writes to no client. A snapshot collector's function runs
-// with no lock of the registry's held.
+// metric's series into the text, and writes to no client.
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
 	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
-	snapshots := slices.Clone(r.snapshots)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -545,9 +538,6 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 		}
 		m.write(&w)
 	}
-	for _, c := range snapshots {
-		c.write(&w, keep)
-	}
 	return w.Bytes()
 }
 
@@ -583,23 +573,20 @@ type Series struct {
 	// label names its samples carry at the read: none for a metric with no sample yet.
 	Labels []Label
 	// Fixed reports that the metric writes no label but Labels, and no label value outside its
-	// list: a metric of fixed.go or max.go, a family of a snapshot collector
-	// (counter_snapshot.go), or one that writes no label at all, a FloatGauge, a Gauge or a gauge
-	// function. A Counter, a Histogram, a gauge set and a gauge group write whatever labels their
-	// callers pass them, so they are not fixed.
+	// list: a metric of fixed.go or max.go, or one that writes no label at all, a FloatGauge, a
+	// Gauge or a gauge function. A Counter, a Histogram, a gauge set and a gauge group write
+	// whatever labels their callers pass them, so they are not fixed.
 	Fixed bool
 }
 
 // Series lists every metric the registry serves, in the order its scrape writes them, for a
 // reader such as a label inventory that walks every series a program registers. The list is a
 // copy, which shares nothing with the registry. It asks each gauge set's and gauge group's
-// function for its samples, as a scrape does, to name the labels they carry. It lists each family
-// of a snapshot collector with its fixed labels and calls no collector's function.
+// function for its samples, as a scrape does, to name the labels they carry.
 func (r *Registry) Series() []Series {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
 	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups, ms := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups), slices.Clone(r.metrics)
-	snapshots := slices.Clone(r.snapshots)
 	r.mu.RUnlock()
 
 	list := make([]Series, 0, len(counters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(floatFuncs)+len(gaugeSets)+len(gaugeGroups)+len(ms))
@@ -641,13 +628,6 @@ func (r *Registry) Series() []Series {
 		s := m.series()
 		s.Labels = cloneLabels(s.Labels)
 		list = append(list, s)
-	}
-	for _, c := range snapshots {
-		for _, f := range c.families {
-			s := f.series()
-			s.Labels = cloneLabels(s.Labels)
-			list = append(list, s)
-		}
 	}
 	return list
 }
