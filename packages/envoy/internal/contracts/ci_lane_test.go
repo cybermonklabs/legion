@@ -77,9 +77,9 @@ func TestTheCISubjectKeepsEachNameOneToken(t *testing.T) {
 }
 
 // A marker stands for a delivery whose envelope is past the hub's max payload: on the delivery's
-// own subject and key, its payload names the event, the action, the delivery, the repository, the
-// job, its run's attempt and its head commit, how many bytes the body held and why it is left out,
-// and holds no byte of the body.
+// own subject and key, its payload names the event, the action, the delivery, the repository with
+// its ids, the job, its run's attempt and its head commit, how many bytes the body held and why it
+// is left out, and holds no byte of the body.
 func TestTheMarkerNamesTheDeliveryAndLeavesTheBodyOut(t *testing.T) {
 	t.Parallel()
 	raw, body := recordedWorkflowJob(t, "completed")
@@ -97,15 +97,17 @@ func TestTheMarkerNamesTheDeliveryAndLeavesTheBodyOut(t *testing.T) {
 		t.Fatalf("the marker's payload is no JSON object: %v", err)
 	}
 	want := map[string]any{
-		"body_omitted": "past the hub's max payload of 1048576 bytes",
-		"body_bytes":   float64(len(raw)),
-		"event":        "workflow_job",
-		"action":       "completed",
-		"delivery":     ciTestDelivery,
-		"repository":   "scrubbed-login-2/Hello-World",
-		"object_id":    "1000001",
-		"run_attempt":  "1",
-		"head_sha":     "3484a3fb816e0859fd6e1cea078d76385ff50625",
+		"body_omitted":       "past the hub's max payload of 1048576 bytes",
+		"body_bytes":         float64(len(raw)),
+		"event":              "workflow_job",
+		"action":             "completed",
+		"delivery":           ciTestDelivery,
+		"repository":         "scrubbed-login-2/Hello-World",
+		"repository_id":      "1000005",
+		"repository_node_id": "SCRUBBED_NODE_ID_2",
+		"object_id":          "1000001",
+		"run_attempt":        "1",
+		"head_sha":           "3484a3fb816e0859fd6e1cea078d76385ff50625",
 	}
 	if !maps.Equal(marker, want) {
 		t.Errorf("marker = %v, want %v", marker, want)
@@ -207,21 +209,24 @@ func TestARunMarkerNamesTheRunAndLeavesTheBodyOut(t *testing.T) {
 		t.Fatalf("the marker's payload is no JSON object: %v", err)
 	}
 	want := map[string]any{
-		"body_omitted": "past the hub's max payload of 1048576 bytes",
-		"body_bytes":   float64(len(raw)),
-		"event":        "workflow_run",
-		"action":       "completed",
-		"delivery":     ciTestDelivery,
-		"repository":   "scrubbed-login-1/octo-repo",
-		"object_id":    "1000006",
-		"run_attempt":  "3",
-		"head_sha":     "3484a3fb816e0859fd6e1cea078d76385ff50625",
+		"body_omitted":       "past the hub's max payload of 1048576 bytes",
+		"body_bytes":         float64(len(raw)),
+		"event":              "workflow_run",
+		"action":             "completed",
+		"delivery":           ciTestDelivery,
+		"repository":         "scrubbed-login-1/octo-repo",
+		"repository_id":      "1000002",
+		"repository_node_id": "SCRUBBED_NODE_ID_3",
+		"object_id":          "1000006",
+		"run_attempt":        "3",
+		"head_sha":           "3484a3fb816e0859fd6e1cea078d76385ff50625",
 	}
 	if !maps.Equal(marker, want) {
 		t.Errorf("marker = %v, want %v", marker, want)
 	}
-	if !strings.HasPrefix(item.PayloadSummary, "workflow_run completed scrubbed-login-1/octo-repo: body left out") {
-		t.Errorf("summary = %q, want it to begin with the event, the action and the repository and say the body is left out", item.PayloadSummary)
+	if summary := item.PayloadSummary; !strings.HasPrefix(summary, "workflow_run completed scrubbed-login-1/octo-repo: ") ||
+		!strings.Contains(summary, " run 1000006 attempt 3 ") || !strings.Contains(summary, "; body left out, ") {
+		t.Errorf("summary = %q, want it to begin with the event, the action and the repository, name the run and its attempt, and say the body is left out", summary)
 	}
 }
 

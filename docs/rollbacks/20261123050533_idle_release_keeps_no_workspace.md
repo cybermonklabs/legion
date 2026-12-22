@@ -4,7 +4,7 @@ Migration `20261123050533_idle_release_keeps_no_workspace.up.sql` drops `workspa
 Before the upgrade, drain the releases in flight, and copy out every saved bundle worth keeping:
 a release that the earlier daemon marked and whose save ran, but whose teardown had not run, would take its pod after the upgrade with its bundle dropped.
 With the earlier daemon still running, wait until `select issue from issue_releases` prints no row, then stop it.
-For each row of `select issue, release_id, size_bytes from workspace_bundles`, write the bundle out with `PGPASSFILE=<pgpass file> psql '<postgres_url>' -XAt -c "select encode(bundle, 'base64') from workspace_bundles where issue = '<KEY>'" | base64 -d > <dir>/<KEY>.bundle` ([Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand)), with `<dir>` the directory that command writes it to, check it with `git bundle list-heads <dir>/<KEY>.bundle`, and fetch it with git's object check into a clone of the repository fetched from GitHub first, as step 3 of [Carrying unpushed work out of an issue's pod](../kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod) fetches its bundle, with git 2.46 or later: `git -c fetch.fsckObjects=true fetch <dir>/<KEY>.bundle 'refs/legion-bundle/*:refs/remotes/bundle-<KEY>/*'`; the row's `head` is the working copy's commit and `bookmarks` maps each bookmark to its commit.
+For each row of `select issue, release_id, size_bytes from workspace_bundles`, write the bundle out with `PGPASSFILE=<pgpass file> psql '<postgres_url>' -XAt -c "select encode(bundle, 'base64') from workspace_bundles where issue = '<KEY>'" | base64 -d > <dir>/<KEY>.bundle` ([Reaching the daemon's database by hand](../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand)), with `<dir>` the directory that command writes it to, check it with `git bundle list-heads <dir>/<KEY>.bundle`, and fetch it with git's object check into a clone of the repository fetched from GitHub first, as step 3 of [Carrying unpushed work out of an issue's pod](../kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) fetches its bundle, with git 2.46 or later: `git -c fetch.fsckObjects=true fetch <dir>/<KEY>.bundle 'refs/legion-bundle/*:refs/remotes/bundle-<KEY>/*'`; the row's `head` is the working copy's commit and `bookmarks` maps each bookmark to its commit.
 Then tell the roles of each such issue, through Dispatch, where their copied work is: a role the earlier daemon released wakes on this release with no bundle restored, and its wake task and its plugin's notice say only that an idle release made by a release before this one lost the work it had not pushed.
 
 The release before reads and writes `workspace_bundles` at every idle pass and every role start, so a rollback to it runs the needed ways back from their migration headers with every daemon of the database stopped, before the earlier image is pinned.
@@ -32,7 +32,7 @@ For a rollback past all four migrations, take the blocks from their own headers 
 
 4. `20261123050533_idle_release_keeps_no_workspace.up.sql`
 
-Use only recorded migrations absent from the target release, as [The ways back a rollback runs](../kubernetes.md#the-ways-back-a-rollback-runs) selects them.
+Use only recorded migrations absent from the target release, as [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) selects them.
 Apply each block's inner condition before including it.
 Complete any prerequisite ways back before this group, as their headers require.
 Keep every daemon of the database stopped, before the earlier image is pinned.
@@ -68,4 +68,4 @@ A pod this release started still runs a launcher with no restore: the earlier da
 An earlier daemon's `bundle-workspace` frame reaches this release's shim as an unknown command and is refused, so that daemon cancels the release and keeps the pod.
 
 A rollback past `20261207034849_workspace_no_reader` first takes the audit-table export steps in [Rolling back the release that keeps a pod no path can read until a person confirms](20261207034849_workspace_no_reader.md#rolling-back-the-release-that-keeps-a-pod-no-path-can-read-until-a-person-confirms).
-Its way back is in the last paragraph of its migration's header and runs in [the printed order](../kubernetes.md#the-ways-back-a-rollback-runs), before the grouped transaction above drops `idle_release_declines`.
+Its way back is in the last paragraph of its migration's header and runs in [the printed order](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the grouped transaction above drops `idle_release_declines`.

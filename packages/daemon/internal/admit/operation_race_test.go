@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestConcurrentFactsKeepAdmissionPassStateSeparate bypasses the fact serializer
@@ -23,7 +25,7 @@ import (
 func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := countedFixturePool(pool)
+	counted := testpg.ForProject(pool)
 	seedNoRankRoute(t, pool)
 	admission := newAdmission(t, 2, nil)
 	timer := timed(admission)
@@ -59,7 +61,7 @@ func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the three workers' transactions to end", wg.Wait)
 	close(errs)
 	for err := range errs {
 		t.Error(err)
@@ -87,7 +89,7 @@ func TestConcurrentUnclassifiedLogsAreDeduplicated(t *testing.T) {
 	for range 50 {
 		wg.Go(func() { admission.logUnclassified([]record.HeldIssue{row}, []record.Issue{stored}) })
 	}
-	wg.Wait()
+	testwait.Returns(t, "the 50 unclassified-issue logs to end", wg.Wait)
 	lines := loggedLines(t, &logs, "admission: the record holds an issue no held word is true of")
 	if len(lines) != 1 {
 		t.Fatalf("logged %d lines for one generation, want one", len(lines))

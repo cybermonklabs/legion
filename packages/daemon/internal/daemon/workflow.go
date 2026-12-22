@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -62,7 +64,7 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -72,6 +74,9 @@ type workflowRuntime struct {
 	// `run` of every state message this daemon run publishes, which the state route serves as
 	// `daemon.stateRun` (source.stateRun). The boot writes it once, before the API serves.
 	stateRun string
+	// bootSchemaVersion is the schema version this boot's boot event carries, read in the boot's
+	// record (recordBoot), which run's line that turns the state events on names.
+	bootSchemaVersion int64
 	// issueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), shared by the API's sign_off and close_root, the outbox's status rows and
 	// the engine's status repair: one daemon process serves the project, so a lock of the process
@@ -102,10 +107,6 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
-	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
-	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
-	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -258,6 +259,14 @@ type workflowRuntime struct {
 	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
 	// reads as no drift.
 	idleRepositoryDrifted func(ctx context.Context, issue string) bool
+	// releaseMark is the daemon's project release mark, set by attach: while it holds, the idle and
+	// unowned ticks decide no pod (idlePass) and the wakes fire nothing (wakePass). Nil, in a test
+	// that builds the runtime by hand, holds nothing.
+	releaseMark *projectRelease
+	// releaseStopped is the claims a boot found stopped by a project release whose sessions do not
+	// hold their roles yet, the set attach also gives the outbox: a claim's turn or failure takes
+	// it out (claimDurableState). Nil, in a test that builds the runtime by hand, holds no claim.
+	releaseStopped *releaseStoppedClaims
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -565,9 +574,12 @@ type workflowRuntime struct {
 // acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
 // its workspace acts through and through which the backfill reads the shared clones.
 //
+// run is the id of this daemon run (run's runID), which the boot event the boot's record queues
+// carries (recordBoot).
+//
 // coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
 // the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -655,10 +667,18 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		return nil, err
 	}
 	w.oneApp = cfg.GitHubApps.OneAppForBothRoles
+	implementCredential := "private_key_command"
+	if cfg.GitHubApps.Implement.TokenCommand != "" {
+		implementCredential = "token_command"
+	}
 	log.Info("legion daemon: github apps", "project", cfg.Project, "one_app_for_both_roles", w.oneApp,
 		"implement_app_id", strings.TrimSpace(cfg.GitHubApps.Implement.AppID), "review_app_id", strings.TrimSpace(cfg.GitHubApps.Review.AppID),
-		"review_login", reviewAppLogin)
-	if err := proveAppKeys(ctx, tokens, installed, w.oneApp, waits, log); err != nil {
+		"review_login", reviewAppLogin, "implement_credential", implementCredential)
+	readOwners := tokens.InstalledOwners
+	if owned != nil {
+		readOwners = owned.BootInstalledOwners
+	}
+	if err := proveAppKeys(ctx, readOwners, installed, w.oneApp, waits, log); err != nil {
 		return nil, err
 	}
 	// The database is shared by every project's daemon: the workflow reads this project's issues.
@@ -746,11 +766,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
-	// The boot records itself, with the reset after an earlier release's boot, before its first
-	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
-	// it recorded, as the runtime's stop does on a failure after openWorkflow returns
-	// (stampRecordedBoot).
-	if err := w.recordBoot(ctx, st); err != nil {
+	// The boot records itself, with the reset after an earlier release's boot and the run's boot
+	// event, before its first write of a record and before any fact (recordBoot). A step after it
+	// that fails stamps the row it recorded, as the runtime's stop does on a failure after
+	// openWorkflow returns (stampRecordedBoot).
+	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -1050,27 +1070,20 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
-	// takes the lock every fact applies under: a read of the live records for the repository
-	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
-	// writes end as a fact does (intake.OpenSettlers), before it commits.
-	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
-	// another fact takes its turn.
-	turn, err := w.pool.FactTurn(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
-	}
-	defer turn()
+	// runs under the project barrier held exclusive, as every fact does: a read of the live records
+	// for the repository caches (refreshLive) never publishes over an issue it is recording. It
+	// settles the runs its writes end as a fact does (intake.OpenSettlers), before it commits. The
+	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
+	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the reconcile with every fact: %w", err)
-		}
 		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues
 		// where the project's mark asks for it (record.Store.TakeDispatchRefill): the first boot
 		// of a project on the release of 20261120055717_dispatch_issue_value_sequences empties
 		// the project's rows here, and the mirror below fills them from this listing, so the
-		// empty, the fill and the mark's stamp commit together, under the fact lock and before
+		// empty, the fill and the mark's stamp commit together, under the barrier and before
 		// admission's pass, the boot's first decision. A transaction that fails leaves the mark,
 		// and the next attempt refills. A recovery's listing is a part of the project, and it
 		// never refills. Dispatch deletes no issue and moves none to another project, and the

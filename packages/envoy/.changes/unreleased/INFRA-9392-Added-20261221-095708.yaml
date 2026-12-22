@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  `GET /api/v2/projects/{key}/exclusion-roster` returns a project's key, name and explicitly listed member email addresses. `DISPATCH_EXCLUSION_ROSTER_READERS` authorizes an exact broker read-only service and session per project. An authenticated caller outside that grant receives 403 before Dispatch looks up any project. With the setting unset, no caller can read a roster.
+time: 2026-12-21T09:57:08Z
+custom:
+  Issue: INFRA-9392

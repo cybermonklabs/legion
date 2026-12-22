@@ -1,15 +1,18 @@
 // Package containerhelper is the lifecycle an image helper command serves: Go's net/rpc, in JSON
 // (net/rpc/jsonrpc), over the process's standard input and output, which are the test binary's
-// pipes to it. Its one service, Helper, has two methods:
+// pipes to it. Its one service, Helper, has three methods:
 //
 //	Helper.Start(args) reply
+//	Helper.Act(args) reply
 //	Helper.Stop(id) bool
 //
-// Start runs args with the Starter Run was given, and Stop removes what one start ran. When the
-// process's standard input ends, because the test binary closed it or ended, or when the process
-// is signalled, Run removes everything a start ran, that of starts still running then among it
-// once they end, and answers a non-zero exit code if a removal failed. A reply it can no longer
-// write, its test binary gone, does not stop that.
+// Start runs args with the Starter Run was given, Act does args' action to what a start ran and
+// still runs, with the Actor RunActing was given (a server of it stopped, killed or started
+// again), and Stop removes what one start ran. When the process's standard input ends, because
+// the test binary closed it or ended, or when the process is signalled, Run removes everything a
+// start ran, that of starts still running then among it once they end, and answers a non-zero
+// exit code if a removal failed. A reply it can no longer write, its test binary gone, does not
+// stop that.
 //
 // A test binary that starts itself again cannot link testcontainers-go, whose package init each
 // start would pay (.github/scripts/testcontainers_links.py), so an image helper command links it
@@ -49,23 +52,32 @@ type Reply interface {
 // reply and the removal of what it ran; on an error it has removed whatever it started.
 type Starter[A Args, R Reply] func(ctx context.Context, args A, log *os.File) (R, func() error, error)
 
+// Actor does args' action to what a start ran and still runs, and answers the reply. It starts
+// nothing Stop or the end of the process would have to remove beyond what that start ran.
+type Actor[A Args, R Reply] func(ctx context.Context, args A) (R, error)
+
 // Run serves Helper, starting with start, over this process's standard input and output until the
 // input ends or the process is signalled, then removes everything a start ran, and answers the
-// exit code. command names the command in what it writes to standard error.
+// exit code. command names the command in what it writes to standard error. Its Act refuses.
 func Run[A Args, R Reply](command string, start Starter[A, R]) int {
-	return run(command, start, nil)
+	return run(command, start, nil, nil)
 }
 
-// run is Run, calling closed, when it is not nil, once the removal has begun: Start refuses from
-// then on.
-func run[A Args, R Reply](command string, start Starter[A, R], closed func()) int {
+// RunActing is Run whose Act does its args' action with act.
+func RunActing[A Args, R Reply](command string, start Starter[A, R], act Actor[A, R]) int {
+	return run(command, start, act, nil)
+}
+
+// run is Run, acting with act where it is not nil, and calling closed, when it is not nil, once
+// the removal has begun: Start and Act refuse from then on.
+func run[A Args, R Reply](command string, start Starter[A, R], act Actor[A, R], closed func()) int {
 	// A reply written after the test binary died goes to a pipe with no reader. Unignored, that
 	// write kills this process with SIGPIPE before removeAll runs, and with no reaper nothing
 	// removes its containers; ignored, the write fails with EPIPE and removeAll still runs.
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	h := &Helper[A, R]{ctx: ctx, start: start, closedHook: closed, running: map[string]*running{}}
+	h := &Helper[A, R]{ctx: ctx, start: start, act: act, closedHook: closed, running: map[string]*running{}}
 	server := rpc.NewServer()
 	// The service's name is Helper whatever its arguments' types: RegisterName, since Register
 	// would name it after the instantiated type.
@@ -101,11 +113,12 @@ var _ io.ReadWriteCloser = stdio{}
 // Helper is the service: what this process's starts ran, which removeAll ends. A start's run stays
 // in running until its removal succeeds, so one whose removal failed at Stop is removed again by
 // removeAll when the process ends: with no reaper, nothing else would remove it. Once removeAll has
-// begun (closed), a Start refuses, and one already running puts its run in running when it ends;
-// removeAll waits for those (starting) before it removes what running holds.
+// begun (closed), a Start and an Act refuse, and one already running puts its run in running, or
+// ends its action, before removeAll, which waits for those (starting), removes what running holds.
 type Helper[A Args, R Reply] struct {
 	ctx        context.Context
 	start      Starter[A, R]
+	act        Actor[A, R]
 	closedHook func()
 
 	mu       sync.Mutex
@@ -159,6 +172,28 @@ func (h *Helper[A, R]) Start(args A, reply *R) error {
 		return fmt.Errorf("the helper ended while %s %s started, so it removes it as it ends", args.What(), id)
 	}
 	*reply = started
+	return nil
+}
+
+// Act does args' action to what a start ran and still runs, and answers once it is done. A helper
+// Run serves, given no Actor, refuses every action.
+func (h *Helper[A, R]) Act(args A, reply *R) error {
+	if h.act == nil {
+		return fmt.Errorf("this helper does no action, so it does not act on %s", args.What())
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return errors.New("the helper is ending, so it acts on nothing")
+	}
+	h.starting.Add(1)
+	h.mu.Unlock()
+	defer h.starting.Done()
+	acted, err := h.act(h.ctx, args)
+	if err != nil {
+		return err
+	}
+	*reply = acted
 	return nil
 }
 

@@ -36,11 +36,9 @@ const forcedMetaParked = 10 * time.Second
 // KV_envoy_session_consumers (... err_code=10059 stream not found)". The control in the row: the
 // meta leader still led the meta group, with its meta layer parked, when the sentinel's write was
 // applied.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in startForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the meta leader and the API workers at that hook's hold points (Hooks.Hold at MetaApply, StreamApply and APIWorker).
 func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in startForcedRig), a process-wide CompareAndSwap that refuses a second test
-	// hooking the server at once, and holds the meta leader and the API workers at that hook's hold
-	// points (Hooks.Hold at MetaApply, StreamApply and APIWorker).
 	skipOnARefusedServer(t)
 	r := startForcedRig(t, forcedorder.Topologies[2])
 	leader := r.Cluster.MetaLeader()

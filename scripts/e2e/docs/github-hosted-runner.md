@@ -12,7 +12,7 @@ request_id=$(uuidgen)
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch-or-tag> \
   -f expected_sha=<commit-sha> \
   -f "request_id=$request_id" \
-  -f go_test='packages/daemon:./internal/execfile:TestAScriptWrittenBesideForksAlwaysRuns'
+  -f go_test='packages/daemon:./internal/backoff:TestSleepEndsWithItsContext'
 ```
 
 Give one module directory relative to the checkout, one package relative to that module (`.` or `./path`), and a comma-separated list of exact top-level Go test names.
@@ -56,7 +56,7 @@ Use [the daemon Go build Job](daemon-go-job.md) for private inputs, unpushed com
 The workflow runs one hosted proof per job, against a PostgreSQL service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `test-x86_64` job of `ci.yaml` also runs `stage1-skeleton.sh`, as the Bazel test `//scripts:stage1_skeleton_test`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh`, `message-refused-rig.sh` and each `first-message-*.sh` proof but `first-message-pod-kind.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 `shared-review-kind.sh` also uses that pinned build for its reviewer sessions.
 `plan-guidance.sh` needs that installed build for the startup tool probe that `legion config check` runs.
 None of them needs a secret, and none there may:
@@ -127,13 +127,43 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `EXPERIMENT_EVIDENCE_DIR`
 
+- `FIRST_MESSAGE_COMPLETION_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_FAILED_KEEP_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_LIFECYCLE_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_PHASE_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_POD_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_RECEIPT_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_REMOVED_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_REVALIDATE_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_REVIEWER_WAIT_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_SCOPE_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_STOPPED_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_SUSPENSION_EVIDENCE_DIR`
+
+- `FIRST_MESSAGE_UNKEPT_EVIDENCE_DIR`
+
 - `FORWARD_COUNT_CONTROL_EVIDENCE_DIR`
 
 - `GATEWAY_CLASS_EVIDENCE_DIR`
 
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
+- `HELD_MERGE_CLOSE_EVIDENCE_DIR`
+
 - `ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR`
+
+- `ISSUE_CREATE_CLIENTS_EVIDENCE_DIR`
 
 - `ISSUE_CREATE_EVIDENCE_DIR`
 
@@ -151,11 +181,17 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `MERGE_WAIT_READABLE_EVIDENCE_DIR`
 
+- `MESSAGE_REFUSED_RIG_EVIDENCE_DIR`
+
+- `MISSED_TURN_END_EVIDENCE_DIR`
+
 - `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`
 
 - `OWNER_STEPS_CLIENT_EVIDENCE_DIR`
 
 - `OWNER_STEPS_EVIDENCE_DIR`
+
+- `PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR`
 
 - `PARENT_WAITS_EVIDENCE_DIR`
 
@@ -191,6 +227,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
+- `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR`
+
 - `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
@@ -211,3 +249,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `dispatch-broker.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
+`dispatch-openapi-document.sh` takes no evidence variable either.
+If it fails after it creates a work directory, `output.log` names that directory on the runner; the workflow does not upload it.
+`consumer-lag-judge-fixtures.sh` and `trees-in-flight-judge-fixtures.sh` take no evidence variable and keep nothing else: `output.log` is their whole result.

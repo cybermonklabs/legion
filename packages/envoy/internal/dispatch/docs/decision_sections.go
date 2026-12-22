@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The section reader of an issue's decisions document, which the decisions step's third phase
@@ -287,28 +288,41 @@ func tiesOf(section decisionSection, ties map[string][]string) []string {
 // (decisions_documents()), how many sections they hold still - each one a section no rule has
 // converted yet, read off the newest version of each through the section reader - and each spec
 // whose answered asks left it (graphcensus.ReadRestoreWork), with those asks. A newest version
-// outside the Proof schema is counted as one unconverted section, since the step cannot read it.
+// outside the Proof schema, or one that declares a schema version this build does not read
+// (versions.Stored.Tree), is counted as one unconverted section, since the step cannot read it.
+//
+// The census of `census --store` reads it only where the store census found the store present
+// (graphcensus.StoreReport.Absent false), which graphcensus' storeAbsence allows only over a
+// database that records every migration this build embeds. So the newest version's text
+// (versions.TextOf) and the schema version it declares (versions.SchemaVersionOf, 0 for none) are
+// read as this build's schema stores them.
 //
 // kept for one release: decisions-documents-fn
 func ReadDecisionsCensus(ctx context.Context, q store.Queryer) (graphcensus.DecisionsCensus, error) {
 	var census graphcensus.DecisionsCensus
 	rows, err := q.Query(ctx, `
-		select coalesce((
-			select v.markdown from artifact_versions v where v.artifact_id = d.id order by v.number desc limit 1
-		), '')
+		select coalesce(newest.text, ''), coalesce(newest.declared, 0)
 		from decisions_documents() d
+		left join lateral (
+			select `+versions.TextOf("v")+` as text, `+versions.SchemaVersionOf("v")+` as declared
+			from artifact_versions v where v.artifact_id = d.id order by v.number desc limit 1
+		) newest on true
 		order by d.issue_key, d.id
 	`)
 	if err != nil {
 		return census, fmt.Errorf("read the decisions documents: %w", err)
 	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	newest, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (versions.Stored, error) {
+		var stored versions.Stored
+		err := row.Scan(&stored.Text, &stored.SchemaVersion)
+		return stored, err
+	})
 	if err != nil {
 		return census, fmt.Errorf("read the decisions documents: %w", err)
 	}
-	census.Documents = int64(len(texts))
-	for _, markdown := range texts {
-		tree, err := pmdoc.ParseRendering(markdown)
+	census.Documents = int64(len(newest))
+	for _, stored := range newest {
+		tree, err := stored.Tree()
 		if err != nil {
 			census.UnconvertedSections++
 			continue

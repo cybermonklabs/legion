@@ -5,11 +5,13 @@ import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import {
   agentSubject,
   dispatchIssueSubject,
+  dispatchRecordSubject,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
   legionStateSubject,
   legionWakeSubject,
+  mergeBotRunSubject,
   NO_PROJECT,
   roleSubject,
   uncapturedTopicWarning,
@@ -40,11 +42,14 @@ interface BuilderCase {
 const builders: Record<string, (...args: string[]) => string> = {
   dispatchIssueSubject: (project = "", key = "", type = "") =>
     dispatchIssueSubject(project, key, type),
+  dispatchRecordSubject: (project = "", key = "", type = "") =>
+    dispatchRecordSubject(project, key, type),
   agentSubject: (project = "", session = "") => agentSubject(project, session),
   legacyAgentSubject: (session = "") => legacyAgentSubject(session),
   roleSubject: (project = "", role = "") => roleSubject(project, role),
   legionWakeSubject: (token = "") => legionWakeSubject(token),
   legionStateSubject: (token = "") => legionStateSubject(token),
+  mergeBotRunSubject: (token = "", event = "") => mergeBotRunSubject(token, event),
 };
 
 const fixture = JSON.parse(

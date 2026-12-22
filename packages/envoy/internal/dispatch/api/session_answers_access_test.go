@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -44,7 +45,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 				t.Helper()
 				return dispatchRequest(t, f.handler, http.MethodGet, path, nil, reader.login)
 			}
-			checkAnswerAccessReads(t, answersSession, cursor, read, reader.want, func(t *testing.T, items []model.SessionAnswer) {
+			checkAnswerAccessReads(t, answersSession, cursor, read, reader.want, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 				got := make(map[string]bool)
 				for _, item := range items {
 					got[item.ID] = true
@@ -99,7 +100,7 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	makeAnswersProjectPrivate(t, f)
 	checkAnswerAccessReads(t, answersSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
-	}, 1, func(t *testing.T, items []model.SessionAnswer) {
+	}, 1, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		if item := items[0]; item.ID != message || item.Text != words || item.Owner != nil {
 			t.Errorf("read %+v, want the direct message %s without a project owner", item, message)
 		}
@@ -133,7 +134,7 @@ func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 		if absent := nonmember.Header().Get(contracts.DispatchAsOfAbsentHeader); nonmember.Code != http.StatusOK || absent != "" {
 			t.Fatalf("nonmember at %s: status=%d absent=%q body=%s, want an empty list", at, nonmember.Code, absent, nonmember.Body)
 		}
-		list := decodeBody[model.SessionAnswersResponse](t, nonmember)
+		list := decodeBody[displaymodel.SessionAnswersResponse](t, nonmember)
 		if list.Items == nil || len(list.Items) != 0 || list.Total != 0 {
 			t.Fatalf("nonmember at %s: %s, want an empty list", at, nonmember.Body)
 		}
@@ -174,7 +175,7 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 
 	checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
 		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
-	}, 3, func(t *testing.T, items []model.SessionAnswer) {
+	}, 3, func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		want := map[string]string{
 			model.SessionAnswerKindAnswer: "In the shed.", model.SessionAnswerKindDeclined: "Keep it there.",
 			model.SessionAnswerKindComment: "Zebraquill wording here.",
@@ -204,7 +205,7 @@ func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *te
 		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
 		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(conversationSession))
 
-	requireComment := func(t *testing.T, items []model.SessionAnswer) {
+	requireComment := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
 		t.Helper()
 		if item := items[0]; item.ID != comment || item.Ask != nil || item.Text != "Zebraquill wording here." {
 			t.Errorf("read %+v, want the conversation file's standalone comment %s", item, comment)
@@ -226,7 +227,7 @@ func makeAnswersProjectPrivate(t *testing.T, f *answersFixture) {
 	})
 }
 
-func checkAnswerAccessReads(t *testing.T, session, cursor string, read func(*testing.T, string) *httptest.ResponseRecorder, want int, check func(*testing.T, []model.SessionAnswer)) {
+func checkAnswerAccessReads(t *testing.T, session, cursor string, read func(*testing.T, string) *httptest.ResponseRecorder, want int, check func(*testing.T, []displaymodel.SessionAnswerWithTrees)) {
 	t.Helper()
 	if cursor == "" {
 		t.Fatal("the first read must provide the cursor for the changes read")
@@ -245,16 +246,16 @@ func checkAnswerAccessReads(t *testing.T, session, cursor string, read func(*tes
 			if response.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}
-			var items []model.SessionAnswer
+			var items []displaymodel.SessionAnswerWithTrees
 			switch kind {
 			case "v1 full":
-				full := decodeBody[model.SessionAnswersResponse](t, response)
+				full := decodeBody[displaymodel.SessionAnswersResponse](t, response)
 				items = full.Items
 				if full.Total != want {
 					t.Errorf("total=%d, want %d", full.Total, want)
 				}
 			case "v1 changes":
-				changes := decodeBody[model.SessionAnswersChanges](t, response)
+				changes := decodeBody[displaymodel.SessionAnswersChanges](t, response)
 				items = changes.Changed
 				if changes.Removed == nil || len(changes.Removed) != 0 {
 					t.Errorf("removed=%+v, want []", changes.Removed)

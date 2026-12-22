@@ -26,37 +26,55 @@ const (
 // comes, goes or changes its state, and as close-wait.md renders it (CloseWaitDocument). Since
 // when the issue waits is the row's own column (Issue.CloseWaitSince), so it is not kept here
 // twice. Each item says since when it stands. Entered is the time of the issue's newest entry
-// into verifying, after which alone a read of the checks counts. Ended is the change that ended
-// last: like Withdrawn, the wait keeps it until a version Dispatch took has said it. Withdrawn is
-// each reported defect or request the owning architect withdrew, with the reason, that no version
-// Dispatch took has said yet: the one builder of a wait carries both (workflow's waitOf), so every
-// writer of the wait keeps them, the entry into verifying included, and the row that uploads a
-// version holding them takes exactly those out after the upload (Store.ClearWaitShown), which is
-// what says each once.
+// into verifying or into its generation (the start or the end of a next change, the store
+// migration's one stamp at the upgrade), after which alone a read of the checks
+// counts, and EnteredGeneration the generation it was stamped in: a read counts only where both are
+// the issue's own (record.CloseFacts' freshAnswer). The migration stamps each issue whose close or
+// next change waited before this release, which named no generation.
+// UnlistedTold is each approved check Dispatch's answer did not list that the owner was told of
+// (record.CloseWait.Told), so each is told once while it stays missing. Ended is the change that
+// ended last: like Withdrawn, the wait keeps it until a version Dispatch took has said it.
+// Withdrawn is each reported defect or request the owning architect withdrew, with the reason, that
+// no version Dispatch took has said yet: the one builder of a wait carries both (workflow's
+// waitOf), so every writer of the wait keeps them, the entry into verifying included, and the row
+// that uploads a version holding them takes exactly those out after the upload
+// (Store.ClearWaitShown), which is what says each once.
 // Closed is when the issue closed, set in the last version only.
 //
 // A report of a defect in retro or merging (workflow's defectReport) stores the wait as well, so
 // close-wait.md names the defect before the merge: there the wait holds the reported defects, and
 // whatever an earlier entry into verifying left.
 type StoredWait struct {
-	Entered          time.Time         `json:"entered"`
-	Checks           []WaitCheck       `json:"checks,omitempty"`
-	Production       *WaitProduction   `json:"production,omitempty"`
-	ProductionChecks []WaitProduction  `json:"productionChecks,omitempty"`
-	Beneath          []WaitIssue       `json:"beneath,omitempty"`
-	OpenChildren     []WaitIssue       `json:"openChildren,omitempty"`
-	PullRequests     []WaitPullRequest `json:"pullRequests,omitempty"`
-	Defects          []WaitReason      `json:"defects,omitempty"`
-	NextChange       *WaitChange       `json:"nextChange,omitempty"`
-	Unread           *WaitUnread       `json:"unread,omitempty"`
-	Unapproved       *WaitUnapproved   `json:"unapproved,omitempty"`
-	Ended            *WaitChangeEnd    `json:"ended,omitempty"`
-	Withdrawn        []WaitWithdrawal  `json:"withdrawn,omitempty"`
-	Closed           *time.Time        `json:"closed,omitempty"`
+	Entered           time.Time         `json:"entered"`
+	EnteredGeneration uint64            `json:"enteredGeneration,omitempty"`
+	UnlistedTold      []string          `json:"unlistedTold,omitempty"`
+	Checks            []WaitCheck       `json:"checks,omitempty"`
+	Production        *WaitProduction   `json:"production,omitempty"`
+	ProductionChecks  []WaitProduction  `json:"productionChecks,omitempty"`
+	Beneath           []WaitIssue       `json:"beneath,omitempty"`
+	OpenChildren      []WaitIssue       `json:"openChildren,omitempty"`
+	PullRequests      []WaitPullRequest `json:"pullRequests,omitempty"`
+	Defects           []WaitReason      `json:"defects,omitempty"`
+	NextChange        *WaitChange       `json:"nextChange,omitempty"`
+	Unread            *WaitUnread       `json:"unread,omitempty"`
+	Unapproved        *WaitUnapproved   `json:"unapproved,omitempty"`
+	// Unlisted names each check of the approved Verification document that Dispatch's answer lists
+	// no check of (record.CloseWait.Unlisted). close-wait.md writes it under the Checks heading, so
+	// a reader of an earlier release meets no section it does not know.
+	Unlisted  *WaitUnapproved  `json:"unlisted,omitempty"`
+	Ended     *WaitChangeEnd   `json:"ended,omitempty"`
+	Withdrawn []WaitWithdrawal `json:"withdrawn,omitempty"`
+	Closed    *time.Time       `json:"closed,omitempty"`
 	// Failed keeps, from the first failed read in a row, when that read began, whether the read it
 	// replaced counted, and the terms only a read gives as the wait showed them, each with its
 	// since. close-wait.md does not render it.
 	Failed *WaitFailed `json:"failed,omitempty"`
+	// VerificationArtifactID is the issue's Verification document while its newest read failed: the
+	// one a failed read learned from Dispatch's results, else the one the answered read it replaced
+	// named. A failed read stores no answer to name it, and a version or an approval of that
+	// document asks a read only where the document is known (workflow's verificationChanged); a
+	// read that answers names it itself, and the wait drops it. close-wait.md does not render it.
+	VerificationArtifactID string `json:"verificationArtifactId,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -157,16 +175,16 @@ type WaitUnapproved struct {
 
 // WaitFailed is what the first failed read in a row keeps (StoredWait.Failed): when it began
 // (ReadAt), and the terms only a read gives as the wait before it showed them (its checks, open
-// children, unapproved set and Unread), so each term keeps its since across failed reads. Counted
-// says that the read the first failure replaced counted as CloseWaitOf counts a read: it answered,
-// it began after the wait's entry (StoredWait.Entered) and its answer decodes, whether or not each
-// check's basis names the newest merge. Only then does that one failed read show the kept terms
-// whole.
+// children, unapproved set, unlisted checks and Unread), so each term keeps its since across failed
+// reads. Counted says that the read the first failure replaced counted as CloseWaitOf counts a read
+// (CloseFacts.ReadCounts), whether or not each check's basis names the newest merge. Only then does
+// that one failed read show the kept terms whole.
 type WaitFailed struct {
 	ReadAt       time.Time       `json:"readAt"`
 	Checks       []WaitCheck     `json:"checks,omitempty"`
 	OpenChildren []WaitIssue     `json:"openChildren,omitempty"`
 	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
+	Unlisted     *WaitUnapproved `json:"unlisted,omitempty"`
 	Unread       *WaitUnread     `json:"unread,omitempty"`
 	Counted      bool            `json:"counted,omitempty"`
 }
@@ -298,7 +316,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			fmt.Fprintf(&doc, itemMark+"%s\n", codeSpan(check))
 		}
 	}
-	if len(wait.Checks) > 0 {
+	if len(wait.Checks) > 0 || wait.Unlisted != nil {
 		section(checksHeading)
 		for _, check := range wait.Checks {
 			// The when, the answer and the reason are Dispatch's words, each a code span.
@@ -307,6 +325,11 @@ func CloseWaitDocument(issue Issue) (string, error) {
 				state += ", " + codeSpan(check.Reason)
 			}
 			fmt.Fprintf(&doc, itemMark+"%s (%s): %s, since %s\n", codeSpan(check.ID), codeSpan(check.When), state, waitTime(check.Since))
+		}
+		if wait.Unlisted != nil {
+			for _, check := range wait.Unlisted.Checks {
+				fmt.Fprintf(&doc, itemMark+"%s: approved, and Dispatch's answer lists no check of it, since %s\n", codeSpan(check), waitTime(wait.Unlisted.Since))
+			}
 		}
 	}
 	if holds := wait.ProductionHolds(); len(holds) > 0 {

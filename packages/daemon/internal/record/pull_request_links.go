@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The links of each issue to pull requests (PullRequestLink) are the table pull_request_links
@@ -72,6 +75,9 @@ func (s *Postgres) PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue stri
 }
 
 func (s *Postgres) PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]LinkWithRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	const describe = "read the links of every issue to pull requests, with the rows of their pull requests"
 	rows, err := tx.Query(ctx, `select l.issue, l.repo, l.number, l.refused, l.told_at, l.cleared_read, coalesce(p.repo, ''), coalesce(p.branch, '')
 		from pull_request_links l left join pull_requests p on lower(p.repo) = lower(l.repo) and p.number = l.number and p.issue = l.issue
@@ -88,6 +94,51 @@ func (s *Postgres) PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]L
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return links, nil
+}
+
+type LinkedPullRequestRow struct {
+	LinkIssue, Issue, Repo string
+	Number                 int
+	State                  PullRequestState
+	HeadUpdatedAt          time.Time
+}
+
+// LinkedPullRequestRows reads the recorded PRs of accepted links in one statement. Prefer the
+// link's named repository before its configured partner, even when that row is closed or belongs
+// to another issue: the workflow judges whether the selected row holds the close.
+func LinkedPullRequestRows(ctx context.Context, tx pgx.Tx, issues []string, renames ghrepo.Renames) ([]LinkedPullRequestRow, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	pairs := renames.Pairs()
+	names, partners := make([]string, 0, 2*len(pairs)), make([]string, 0, 2*len(pairs))
+	for _, pair := range pairs {
+		from, to := pair.From.String(), pair.To.String()
+		names, partners = append(names, from, to), append(partners, to, from)
+	}
+	const describe = "read the pull requests named by the issues' accepted links"
+	rows, err := tx.Query(ctx, `select l.issue, pr.issue, pr.repo, l.number, pr.state, pr.head_updated_at
+		from pull_request_links l
+		left join unnest($2::text[], $3::text[]) as alias (repo, partner) on lower(alias.repo) = lower(l.repo)
+		join lateral (
+			select issue, repo, state, head_updated_at from pull_requests
+			where number = l.number and lower(repo) in (lower(l.repo), lower(alias.partner))
+			order by lower(repo) = lower(l.repo) desc limit 1
+		) pr on true
+		where l.issue = any($1) and l.refused = $4
+		order by l.issue, lower(l.repo), l.number`, issues, names, partners, string(LinkRefusedNone))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (LinkedPullRequestRow, error) {
+		var pr LinkedPullRequestRow
+		err := row.Scan(&pr.LinkIssue, &pr.Issue, &pr.Repo, &pr.Number, &pr.State, &pr.HeadUpdatedAt)
+		return pr, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return found, nil
 }
 
 func (s *Postgres) PullRequestLinkOf(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequestLink, error) {

@@ -215,8 +215,10 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 }
 
 // startWriter starts a server as start does, but at Go's default GOGC, stated as GOGC=100 so its
-// start line logs gogc=100, for a writer that only brings a template to its state and opens no
-// measured window. A measured window refuses such a server (refuseWriter).
+// start line logs gogc=100, for a server that opens no measured window: a writer that only brings
+// a template to its state, or the server of a test that reads no memory
+// (TestVersionsPastTheDecodeCapRebuildTheDocument). A measured window refuses such a server
+// (refuseWriter).
 func (h *memoryHarness) startWriter(t *testing.T) *memoryServer {
 	t.Helper()
 	server := h.launch(t, "GOGC=100")

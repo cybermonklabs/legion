@@ -44,9 +44,16 @@ type HTTPClient struct {
 	// log takes the Warn line IssueRow and IssueChildren log before each read of an issue's
 	// detail (Logs).
 	log *slog.Logger
+	// contract is the daemon API contract every request states in DaemonContractHeader (New).
+	contract string
 }
 
 type Option func(*HTTPClient)
+
+// DaemonContractHeader is the header in which a party states the daemon API contract it speaks: the
+// daemon on each answer of its own API and on each request of its Dispatch client (New), and a
+// plugin on each request to the daemon.
+const DaemonContractHeader = "Legion-Daemon-Contract"
 
 // WritesAs makes every write of the client name session as its actor, on an issue of any project.
 // Under dispatch_token_broker the daemon passes the session its broker token proves, because
@@ -78,7 +85,12 @@ func Logs(log *slog.Logger) Option {
 	}
 }
 
-func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
+// New is a client of the Dispatch at baseURL whose every request states contract, the daemon API
+// contract of the build that sends it (api.DaemonAPIVersion), in DaemonContractHeader. Dispatch
+// reads an authenticated daemon request that states no contract as one from a daemon below the
+// contract that reads a typed block holding a list whole, and stops serving such blocks, so the
+// contract is an argument every client is made with rather than an option it can lack.
+func New(baseURL string, contract int, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		userAgent:  unstampedUserAgent,
@@ -87,7 +99,8 @@ func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPCl
 		readBack: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		log: slog.Default(),
+		log:      slog.Default(),
+		contract: strconv.Itoa(contract),
 	}
 	for _, option := range options {
 		option(c)
@@ -419,7 +432,11 @@ func deref(value *string) string {
 // write a status for a caller). It returns the issue as Dispatch answers the write: as the write
 // left it, at the sequence of the last event the write made on the issue (issue.updated, or
 // issue.closed for done, and the release of a claim the close ends). Dispatch appends that event
-// for every status it is sent, the issue's own status included.
+// for every status it is sent, the issue's own status included, but one: an undo of the daemon's
+// own acceptance close that a person's later close of an ancestor supersedes, which Dispatch takes
+// and answers with the issue as it stands, writing nothing. That answer names another status than
+// the write's at the very sequence the write was fenced on, since no event was appended, and
+// returns, beside the issue, a *StatusKept.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	return c.setStatus(ctx, issue, status, "")
 }
@@ -442,7 +459,11 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	}, &response); err != nil {
 		return Issue{}, err
 	}
-	return response.issue(), nil
+	answered := response.issue()
+	if answered.Status != "" && answered.Status != status && answered.LastSeq == issue.LastSeq {
+		return answered, &StatusKept{Asked: status, Issue: answered}
+	}
+	return answered, nil
 }
 
 // SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off
@@ -521,23 +542,28 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
-// ProjectControllerRecord is the binding and revision Dispatch retained.
-type ProjectControllerRecord struct {
-	Session   *string    `json:"session"`
-	WrittenAt *time.Time `json:"written_at"`
-	Revision  *int64     `json:"revision"`
+// ProjectControllerPublication sends the status and P0 grants at one durable revision.
+type ProjectControllerPublication struct {
+	Session       *string `json:"session"`
+	StatusSession *string `json:"status_session"`
+	Revision      int64   `json:"revision"`
 }
 
-// PutProjectController sends the daemon's current binding and its durable revision.
-// A nil session revokes the binding. Only a workflow with a broker credential calls this method.
-// Dispatch can retain a different binding or revision when it ignores a stale publication.
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+// ProjectControllerRecord is the binding and revision Dispatch retained.
+type ProjectControllerRecord struct {
+	Session       *string    `json:"session"`
+	StatusSession *string    `json:"status_session"`
+	WrittenAt     *time.Time `json:"written_at"`
+	Revision      *int64     `json:"revision"`
+}
+
+// PutProjectController reports the binding Dispatch retained, which can differ after a stale write.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, publication ProjectControllerPublication) (ProjectControllerRecord, error) {
 	var stored ProjectControllerRecord
 	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session  *string `json:"session"`
-		Revision int64   `json:"revision"`
-		Actor    actor   `json:"actor"`
-	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+		ProjectControllerPublication
+		Actor actor `json:"actor"`
+	}{publication, c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil
@@ -682,6 +708,12 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite
 		PlanWrite: plan,
 		Actor:     c.actor(key),
 	}, nil)
+}
+
+func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error {
+	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
+		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
+	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
 }
 
 // HandOver writes issue's status for its hand-over to Legion, on the issue's sequence as the client
@@ -1210,46 +1242,59 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 	return *response.Markdown, nil
 }
 
-// PlanDocument reads one version of a document with its typed blocks: GET
+// VersionBlocks reads one version of a document with its typed blocks, in one request: GET
 // /api/v1/artifacts/{id}/versions/{version}?blocks=true, whose blocks Dispatch reads from that
-// version's own text, then GET /api/v1/artifacts/{id} for the issue carrying it. Each block's
-// text is its body, cut from the markdown of the same answer at the block's byte range, without
-// its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
-// and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
-// block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
-// A stored file's version answers ErrStoredFile, never a plan with no blocks.
-func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
+// version's own text, each under the id Dispatch's read gives it, the id it mints for a block whose
+// stored text names none included. Each block's text is its body, cut from the markdown of the same
+// answer at the block's byte range, without its opening line and its closing fence. A Dispatch that
+// answers no blocks key predates that read and gives ErrNoBlocks. An answer for another version, or
+// a block whose range is not a fenced block of its markdown, is an error naming it; a refusal of
+// Dispatch's passes through (Missing). A stored file's version answers ErrStoredFile, never a
+// version with no blocks.
+func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error) {
 	if version < 1 {
-		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
+		return nil, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
 	}
 	var response versionBlocksResponse
 	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?blocks=true"
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return DocumentVersion{}, err
+		return nil, err
 	}
 	if response.Blocks == nil {
-		return DocumentVersion{}, ErrNoBlocks
+		return nil, ErrNoBlocks
 	}
 	if response.Number != version {
-		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: Dispatch answered version %d", artifactID, version, response.Number)
+		return nil, fmt.Errorf("read Dispatch document %s at version %d: Dispatch answered version %d", artifactID, version, response.Number)
 	}
-	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: make([]DocumentBlock, 0, len(*response.Blocks))}
+	blocks := make([]DocumentBlock, 0, len(*response.Blocks))
 	for _, block := range *response.Blocks {
 		if block.From < 0 || block.To < block.From || block.To > len(response.Markdown) {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown))
+			return nil, fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown))
 		}
 		rendering := response.Markdown[block.From:block.To]
 		_, rest, opened := strings.Cut(rendering, "\n")
 		closing := strings.LastIndexByte(rest, '\n')
 		if !opened || closing < 0 {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering)
+			return nil, fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering)
 		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = string(attribute.Value)
 		}
-		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+		blocks = append(blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
 	}
+	return blocks, nil
+}
+
+// PlanDocument reads one version of a document with its typed blocks (VersionBlocks), then GET
+// /api/v1/artifacts/{id} for the issue carrying it. It answers each error VersionBlocks answers,
+// ErrNoBlocks and ErrStoredFile among them, never a plan with no blocks.
+func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
+	blocks, err := c.VersionBlocks(ctx, artifactID, version)
+	if err != nil {
+		return DocumentVersion{}, err
+	}
+	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: blocks}
 	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
 	// plan read: the plan reads no approval.
 	var artifact struct {
@@ -1490,6 +1535,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
+	request.Header.Set(DaemonContractHeader, c.contract)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -1636,10 +1682,12 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		if json.Unmarshal(response.Issues, &holding) != nil {
 			return refusal
 		}
-		// The rule names the parent too where it holds the rule, which holds no child: only the
-		// child entries are the children that hold the write.
+		// A close is refused for the open issues below it: each open child, and the nearest open
+		// issue below each closed child (relation descendant). A create or a move names the closed
+		// parent instead, which holds no issue below the write: only the entries below are the
+		// issues that hold the close.
 		for _, issue := range holding {
-			if issue.Relation == "child" {
+			if issue.Relation == "child" || issue.Relation == "descendant" {
 				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
 			}
 		}

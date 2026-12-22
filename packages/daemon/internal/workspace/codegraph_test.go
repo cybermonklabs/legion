@@ -88,8 +88,8 @@ func codegraphEnvironments(t *testing.T, callLog string) []map[string]string {
 	return envs
 }
 
+//nolint:paralleltest // stubCodegraph changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexBuildsAnIndexWhenTheCliIsOnPath(t *testing.T) {
-	// Not parallel: stubCodegraph changes the process PATH with t.Setenv.
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	stubCodegraph(t, callLog)
 	dir := t.TempDir()
@@ -544,8 +544,9 @@ func stubCalls(t *testing.T, callLog string) []string {
 // running `status`, and leaves the file to its holder; one older than warmLeaseStale is a dead
 // holder's, taken over and built behind, with nothing of the takeover left in the directory; and a
 // warm-up that ran leaves no lease behind for the next to find.
+//
+//nolint:paralleltest // stubCodegraph changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
-	// Not parallel: stubCodegraph changes the process PATH with t.Setenv.
 	leaseOf := func(t *testing.T, dir string, age time.Duration) string {
 		t.Helper()
 		lease := filepath.Join(dir, ".codegraph", warmLeaseName)
@@ -629,8 +630,9 @@ func TestWarmCodegraphIndexHoldsACrossProcessLease(t *testing.T) {
 // marker and leaves the takeover to B. A dead contender's marker, older than warmLeaseStale, is
 // removed and the takeover proceeds; a lease released between the stat and the takeover gives the
 // contender its retry rather than a skip.
+//
+//nolint:paralleltest // replaces the package's warmLeaseStep hook.
 func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
-	// Not parallel: replaces the package's warmLeaseStep hook.
 	staleLease := func(t *testing.T) (dir, lease string) {
 		t.Helper()
 		dir = t.TempDir()
@@ -754,8 +756,9 @@ func TestTwoContendersThatJudgedOneLeaseStaleCannotBothHoldIt(t *testing.T) {
 // lease at the path is never the stale one, whatever its inode: the takeover leaves it and B
 // skips. The inode is pinned here with a hard link, so the case runs the same on every filesystem
 // rather than only where the allocator happens to hand the number back.
+//
+//nolint:paralleltest // replaces the package's warmLeaseStep hook.
 func TestATakeoverLeavesAFreshLeaseThatReusedTheStaleOnesInode(t *testing.T) {
-	// Not parallel: replaces the package's warmLeaseStep hook.
 	dir := t.TempDir()
 	lease := filepath.Join(dir, ".codegraph", warmLeaseName)
 	if err := os.Mkdir(filepath.Dir(lease), 0o700); err != nil {
@@ -1113,7 +1116,7 @@ func captureStderr(t *testing.T) func() string {
 			restored = true
 			os.Stderr = saved
 			_ = w.Close()
-			<-drained
+			testwait.Receive(t, "the captured stderr to drain", drained)
 		}
 		return buf.String()
 	}
@@ -1200,8 +1203,9 @@ esac
 // exited non-zero: on a workspace whose `.codegraph/` was there, `index`. A build so ended logs the
 // signal and what it printed; one the warm-up's own bound ended logs that it timed out, since the
 // same build would time out again. Read as a status, each was `exit -1`.
+//
+//nolint:paralleltest // changes the process PATH and captures os.Stderr.
 func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t *testing.T) {
-	// Not parallel: changes the process PATH and captures os.Stderr.
 	fake := func(t *testing.T, callLog, cases string) {
 		t.Helper()
 		binDir := t.TempDir()
@@ -1259,8 +1263,8 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 	// until "release", and kills its own shell, and the child marks "gone" once the shell is
 	// reaped. Only then does the test end the bound, and only after that does it write "release".
 	// codegraphStopGrace, the real WaitDelay that would close the held pipes on its own, is
-	// lengthened to what is left of the test binary's deadline, so it is the release that ends the
-	// run, at the moment the test sets.
+	// lengthened to testwait.Remaining, so it is the release that ends the run, at the moment the
+	// test sets.
 	t.Run("a build a signal ended before its bound, its pipes held past it: the signal named", func(t *testing.T) {
 		grace := codegraphStopGrace
 		codegraphStopGrace = testwait.Remaining(t)

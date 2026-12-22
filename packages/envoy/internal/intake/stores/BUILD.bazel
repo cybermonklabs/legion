@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "stores",
@@ -7,9 +6,20 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/intake/stores",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# testdata/provision: the provisioning command provision_test.go runs, built from its main.go and
+# this package, which cmdtest takes from ENVOY_TEST_BINARIES.
+# keep
+go_binary(
+    name = "stores_test_provision",
+    srcs = ["testdata/provision/main.go"],
+    deps = [
+        ":stores",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -22,15 +32,17 @@ go_test(
         "main_test.go",
         "provision_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        ":provision_go_srcs",  # keep
-        "//:go_work",  # keep
-    ],
-    # These tests build the provisioning command with the host Go tool.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    data = [":stores_test_provision"],  # keep
+    # Its tests run the provisioning command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host
+    # go build, against NATS servers they start in the process, so they run in the sandbox and Bazel
+    # can reuse their result.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "intake-provision",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :stores_test_provision)",
+        }],
+    })},  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             ":stores",
@@ -42,6 +54,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -55,6 +68,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -68,6 +82,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -81,6 +96,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -94,6 +110,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -107,6 +124,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -120,6 +138,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -133,6 +152,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -146,6 +166,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -159,6 +180,7 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
@@ -172,16 +194,10 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
             "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],
     }),
-)
-
-# testdata/provision imports stores; its main.go is already in the testdata glob.
-# keep
-go_srcs(
-    name = "provision_go_srcs",
-    deps = [":stores"],
 )

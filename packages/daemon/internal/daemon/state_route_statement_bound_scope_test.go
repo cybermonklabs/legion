@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // settingState is a state projection that reads, through the route's own transaction, the
@@ -62,7 +62,7 @@ func TestTheStateRoutesStatementBoundEndsWithItsTransaction(t *testing.T) {
 	const bound = 2 * time.Second
 	watcher := isolatedOutboxPool(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
-	st, err := store.Open(context.Background(), daemonDSN(t, watcher, application))
+	st, err := testpg.OpenStore(context.Background(), daemonDSN(t, watcher, application))
 	if err != nil {
 		t.Fatalf("open the daemon's store: %v", err)
 	}

@@ -30,11 +30,12 @@ import (
 )
 
 // publishedLine is the github published line of a push of sharedDelivery on topic, from the App
-// targetID, with the stream's answer result to a publish that was not sent again. The delivery,
-// the key and the hook target's id are logged quoted (%q).
-func publishedLine(topic, targetID, result string) string {
-	return fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=%s resent=false",
-		sharedDelivery, topic, "github."+sharedDelivery, targetID, result)
+// targetID, with the stream's answer result to a publish that was not sent again, of a route with
+// no bodies (body=none) whose delivery's body is bodyBytes long. The delivery, the key and the hook
+// target's id are logged quoted (%q).
+func publishedLine(topic, targetID, result string, bodyBytes int) string {
+	return fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=%s resent=false body=none body_bytes=%d",
+		sharedDelivery, topic, "github."+sharedDelivery, targetID, result, bodyBytes)
 }
 
 // A publish whose connection closes under it after its first send reached the stream is sent
@@ -89,8 +90,8 @@ func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	if code := testwait.Receive(t, "the delivery whose publish was sent again to answer", answered); code != http.StatusOK {
 		t.Fatalf("the delivery answered %d, want 200", code)
 	}
-	want := []string{fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=stored resent=true",
-		sharedDelivery, topic, "github."+sharedDelivery, "5341240")}
+	want := []string{fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=stored resent=true body=none body_bytes=%d",
+		sharedDelivery, topic, "github."+sharedDelivery, "5341240", len(body))}
 	if got := linesStarting(logged.String(), "github published "); !slices.Equal(got, want) {
 		t.Fatalf("the resent publish logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -115,7 +116,7 @@ func TestGitHubPublishedLineNamesEachTopicTheRenamePublisherPublishes(t *testing
 
 	plain := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, ghrename.Renames{}, logging.New("test")), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	postDelivery(t, plain, "push", sharedDelivery, body, appDelivery("5341240"))
-	if got, want := linesStarting(logged.String(), "github published "), []string{publishedLine(current, "5341240", "stored")}; !slices.Equal(got, want) {
+	if got, want := linesStarting(logged.String(), "github published "), []string{publishedLine(current, "5341240", "stored", len(body))}; !slices.Equal(got, want) {
 		t.Fatalf("the delivery before the rename logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
@@ -126,7 +127,7 @@ func TestGitHubPublishedLineNamesEachTopicTheRenamePublisherPublishes(t *testing
 	renamed := GitHubHandler("s", "@legion", "", ghrename.Publishing(client, renames, logging.New("test")), &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	logged.Reset()
 	postDelivery(t, renamed, "push", sharedDelivery, body, appDelivery("5341240"))
-	want := []string{publishedLine(current, "5341240", "duplicate"), publishedLine(former, "5341240", "stored")}
+	want := []string{publishedLine(current, "5341240", "duplicate", len(body)), publishedLine(former, "5341240", "stored", len(body))}
 	if got := linesStarting(logged.String(), "github published "); !slices.Equal(got, want) {
 		t.Fatalf("the delivery after the rename logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -142,9 +143,10 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	logged := captureLog(t)
 	client := githubStream(t)
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-	postDelivery(t, handler, "push", sharedDelivery, withInstallation(t, githubFixture(t, "push"), 1001), nil)
+	body := withInstallation(t, githubFixture(t, "push"), 1001)
+	postDelivery(t, handler, "push", sharedDelivery, body, nil)
 	const topic = "notifications.github.example-org.example-repo.push.branch.main"
-	if got, want := linesStarting(logged.String(), "github published "), []string{publishedLine(topic, "", "stored")}; !slices.Equal(got, want) {
+	if got, want := linesStarting(logged.String(), "github published "), []string{publishedLine(topic, "", "stored", len(body))}; !slices.Equal(got, want) {
 		t.Fatalf("the delivery logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if got := envelopeTopics(githubStreamEnvelopes(t, client)); !slices.Equal(got, []string{topic}) {
@@ -361,23 +363,24 @@ func TestGitHubPublishedLineNamesKeyTargetAndResult(t *testing.T) {
 				t.Fatalf("the listener publishes nothing for this %s body; the row needs an event it publishes", row.event)
 			}
 			action, _ := row.body["action"].(string)
-			want := func(targetID, result string) []string {
+			want := func(targetID, result string, bodyBytes int) []string {
 				var lines []string
 				for _, topic := range topics {
-					lines = append(lines, fmt.Sprintf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=false",
-						sharedDelivery, row.event, action, topic, "github."+sharedDelivery, targetID, result))
+					lines = append(lines, fmt.Sprintf("github published delivery=%q event=%s action=%s topic=%s key=%q target_id=%q result=%s resent=false body=none body_bytes=%d",
+						sharedDelivery, row.event, action, topic, "github."+sharedDelivery, targetID, result, bodyBytes))
 				}
 				return lines
 			}
 
 			postDelivery(t, handler, row.event, sharedDelivery, first, appDelivery("5341240"))
-			if got := linesStarting(logged.String(), "github published "); !slices.Equal(got, want("5341240", "stored")) {
-				t.Fatalf("the first App's delivery logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want("5341240", "stored"), "\n"))
+			if got := linesStarting(logged.String(), "github published "); !slices.Equal(got, want("5341240", "stored", len(first))) {
+				t.Fatalf("the first App's delivery logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want("5341240", "stored", len(first)), "\n"))
 			}
 			logged.Reset()
-			postDelivery(t, handler, row.event, sharedDelivery, withInstallation(t, row.body, 2002), appDelivery("5341305"))
-			if got := linesStarting(logged.String(), "github published "); !slices.Equal(got, want("5341305", "duplicate")) {
-				t.Fatalf("the second App's copy logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want("5341305", "duplicate"), "\n"))
+			second := withInstallation(t, row.body, 2002)
+			postDelivery(t, handler, row.event, sharedDelivery, second, appDelivery("5341305"))
+			if got := linesStarting(logged.String(), "github published "); !slices.Equal(got, want("5341305", "duplicate", len(second))) {
+				t.Fatalf("the second App's copy logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want("5341305", "duplicate", len(second)), "\n"))
 			}
 		})
 	}
@@ -942,6 +945,10 @@ func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObser
 	return r.Record(ctx, o)
 }
 
+func (r *failNthCIRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, nil
+}
+
 func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -991,17 +998,23 @@ func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {
 	}
 }
 
+// A delivery's outcome line follows what the route did with it. A failed delivery logs no outcome,
+// which agent-infra's webhook overlap reader (legion/checks/webhook-overlap.py) takes as an attempt
+// that failed; its failure line names the delivery, its event and, for a publish, the topic that
+// failed instead.
 func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 	for _, tc := range []struct {
-		name, event, fixture, effect                    string
+		name, event, fixture, effect, failure           string
 		publisherError, recorderError, untrustedVerdict bool
 	}{
 		{name: "published", event: "push", fixture: "push", effect: "published"},
 		{name: "CI recorded", event: "check_run", fixture: "check-run-first", effect: "ci-recorded"},
 		{name: "ignored", event: "unknown", fixture: "push", effect: "ignored"},
 		{name: "CI ignored", event: "check_run", fixture: "check-run-first", effect: "ignored", untrustedVerdict: true},
-		{name: "publish failed", event: "push", fixture: "push", publisherError: true},
-		{name: "CI failed", event: "check_run", fixture: "check-run-first", recorderError: true},
+		{name: "publish failed", event: "push", fixture: "push", publisherError: true,
+			failure: `github publish failed: refused delivery="outcome-delivery" event="push" topic=notifications.github.example-org.example-repo.push.branch.main`},
+		{name: "CI failed", event: "check_run", fixture: "check-run-first", recorderError: true,
+			failure: `github ci record failed: refused delivery="outcome-delivery" event="check_run"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := captureLog(t)
@@ -1039,6 +1052,9 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 			if tc.effect == "" {
 				if len(lines) != 0 {
 					t.Fatalf("failed delivery logged outcome %q", lines)
+				}
+				if got := linesStarting(logged.String(), "github "); !slices.Contains(got, tc.failure) {
+					t.Fatalf("failed delivery logged %q, want the failure line %q", got, tc.failure)
 				}
 				return
 			}
