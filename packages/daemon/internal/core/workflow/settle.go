@@ -50,10 +50,12 @@ func settle(s State, at core.Time) (State, []Effect) {
 // carries a task's reruns into a new generation, while the end of the old generation's runs and of
 // its held and owed starts (endOverRuns, the agent wait's withdrawal) leaves none of the rerun's own
 // starts standing, so without this the task stays idle at its merge with its merger told to hold
-// (CHECK's S3OnMain finding of 2026-12-20 18:16Z). It owes the start as the merge's entry does
-// (oweRerun), told why the task's reruns are owed (Task.RerunWhy). A task whose merge stood on a
-// pull request a replacement since took the place of (ReplacedAtMerge) owes what the replacement
-// owes instead (resetForReplacement), whether or not something starts its old first rerun.
+// (CHECK's S3OnMain finding of 2026-12-20 18:16Z); and in the issue's own generation a stale step
+// whose start nothing owes or holds, and whose run is not open, is started again the same way. It
+// owes the start as the merge's entry does (oweRerun), told why the task's reruns are owed
+// (Task.RerunWhy). A task whose merge stood on a pull request a replacement since
+// took the place of (ReplacedAtMerge) owes what the replacement owes instead (resetForReplacement),
+// whether or not something starts its old first rerun.
 func (st *stepping) oweCarriedReruns() {
 	for ti, t := range st.s.Tasks {
 		if ReplacedAtMerge(t) {
@@ -68,15 +70,15 @@ func (st *stepping) oweCarriedReruns() {
 }
 
 // rerunStarted says whether something starts or runs t's stale step at place in s's generation: a
-// start the core owes there, a start held there for its agent in the generation, an open run there
-// of the generation, or a run raised there.
+// start the core owes there, a start held there for its agent in the generation, or an open run
+// there of the generation. A run raised there that is no longer open runs nothing: the step's pass
+// before the merge, or a rerun's run a settle ended, as one of a task whose step waits (runOver).
 func rerunStarted(s State, t Task, place int64) bool {
 	return slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == place }) ||
 		slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool {
 			return w.Generation == s.Generation && w.Task == t.ID && w.Place == place
 		}) ||
-		slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool { return r.Generation == s.Generation && r.Task == t.ID && r.Place == place }) ||
-		slices.ContainsFunc(s.Runs, func(r Run) bool { return r.Task == t.ID && r.Place == place })
+		slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool { return r.Generation == s.Generation && r.Task == t.ID && r.Place == place })
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree

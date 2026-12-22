@@ -7,10 +7,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// rerunWaits keeps the agent wait on the stale step, not on the merge that the task stands at.
+// rerunWaits keeps the agent wait on the stale step, not on the merge that the task stands at, while
+// the task runs there or is held there: a hold keeps the rerun's held start as it keeps a step's
+// (invalidAgentWait), and agentWaitReady starts it only once the task runs again.
 func rerunWaits(t Task, place int64) bool {
 	step, _ := stepAt(t, t.At)
-	return t.State == TaskRunning && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
+	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
 }
 
 // placesFrom is the places of line whose step keep takes, in line order.
