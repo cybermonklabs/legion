@@ -30,9 +30,7 @@ func (s lockSite) String() string {
 // call whose name is its scope.
 var barrierCalls = map[string]int{
 	"store.TransactScoped":   3,
-	"TransactScoped":         3,
 	"store.ReadScoped":       3,
-	"ReadScoped":             3,
 	"treelock.Take":          2,
 	"treelock.Ensure":        -1,
 	"treelock.RequireTrees":  -1,
@@ -96,6 +94,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 	var wrapped []string
 	for _, name := range bytes.Split(bytes.TrimSuffix(files, []byte{0}), []byte{0}) {
 		path := string(name)
+		inStore := filepath.Dir(path) == "internal/store"
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, filepath.Join(module, path), nil, parser.SkipObjectResolution)
 		if err != nil {
@@ -153,7 +152,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 						path, fset.Position(call.Pos()).Line, function))
 				}
 				index, takes := barrierCalls[callee]
-				if callee == "transactScoped" && filepath.Dir(path) == "internal/store" {
+				if inStore && (callee == "ReadScoped" || callee == "TransactScoped" || callee == "transactScoped") {
 					index, takes = 3, true
 				}
 				if takes {
