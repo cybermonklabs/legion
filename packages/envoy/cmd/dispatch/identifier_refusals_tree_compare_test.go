@@ -1098,7 +1098,7 @@ var identifierTreeOwnerReferences = map[string]string{
 
 // identifierTreeOwnerRequestTimes are the times the owner tests' stand-ins mint in a body: the
 // token mints' expiry, an hour after the stand-in's clock (delivery/github_prs_test.go:153-161,
-// mergebot/stack_land_test.go:96).
+// mergebot/stack_land_test.go:113).
 var identifierTreeOwnerRequestTimes = []identifierTreeGenerated{
 	{Column: "expires_at", Kind: identifierTreeGeneratedTime, Offsets: []time.Duration{time.Hour}, Source: "a stand-in's token mint: its clock's moment plus an hour"},
 }
@@ -1344,7 +1344,7 @@ func identifierTreeRefusalGuardRow(bCalls, hCalls []identifierTreeRefusalCall, l
 
 // The window head repair rows whose stored cause differs from GitHub's new one only in a lone CR
 // against a line feed, where the window's guard compares the stored cause with
-// windowStoredCause(new) (delivery/window_reconcile.go:2012), which converts on H alone. In the
+// windowStoredCause(new) (delivery/window_reconcile.go:2036), which converts on H alone. In the
 // (e) row H writes #44's stored cause again with its lone CR a line feed, where B finds GitHub's
 // text equal to what it stored and writes nothing. In the guard row B writes GitHub's lone CR over
 // the line feed stored, notifies and starts a judgement, where H finds the two equal once
