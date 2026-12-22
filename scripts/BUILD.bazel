@@ -96,7 +96,7 @@ harness_test(
 # The first Go run builds the standard library into the test's own cache.
 tool_harness_test(
     name = "red_at_base_test",
-    size = "large",
+    size = "medium",
     src = "red-at-base.test.sh",
     data = [
         "red-at-base.sh",
