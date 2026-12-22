@@ -3,6 +3,7 @@ package mergebot
 import (
 	"slices"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -18,7 +19,7 @@ const MergeBotApp int64 = 5341240
 // mode posts no merge-bot check and merges nothing, whatever the order of the mode change and the
 // write. Rules no read recorded are not cut over.
 func rulesetCutOver(s mergewindow.Snapshot) bool {
-	return s.Rules.Read && !s.Rules.MergeQueue && slices.Contains(s.Rules.CheckApps[mergewindow.BotCheckRunName], MergeBotApp)
+	return s.Rules.Read && !s.Rules.MergeQueue && slices.Contains(s.Rules.CheckApps[checknames.MergeBotCheck], MergeBotApp)
 }
 
 // landingAllowed is whether land mode may post a merge-bot check or merge in repo now: the rules of
