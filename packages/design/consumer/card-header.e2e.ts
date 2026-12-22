@@ -10,6 +10,14 @@ async function open(page: Page, width: number, surface = "") {
   return card;
 }
 
+async function pointerMedia(page: Page) {
+  return page.evaluate(() => ({
+    fine: matchMedia("(pointer: fine)").matches,
+    coarse: matchMedia("(pointer: coarse)").matches,
+    anyCoarse: matchMedia("(any-pointer: coarse)").matches,
+  }));
+}
+
 async function box(locator: Locator) {
   const rect = await locator.boundingBox();
   if (!rect) throw new Error(`No visible box for ${locator}`);
@@ -146,6 +154,8 @@ test("phone strip owns the issue and navigation; actions and attribution keep th
   const stripBox = await box(strip);
   const body = await box(card.locator("[data-card-body-start]"));
   expect(stripBox.height).toBe(44);
+  expect(await pointerMedia(page)).toEqual({ fine: true, coarse: false, anyCoarse: false });
+  await expect(place(card, "actions")).toHaveCSS("column-gap", "4px");
   await expectPhoneHeadLine(card);
   await expect(place(card, "kind").getByText("Question")).toHaveCSS("position", "static");
   expect(line.y - stripBox.bottom).toBe(1);
@@ -353,6 +363,55 @@ test("an approval without an issue still measures whether its kind word fits", a
   );
 });
 
+for (const [screenWidth, faceHeight, sidePadding] of [
+  [767, 36, 12],
+  [768, 28, 16],
+] as const) {
+  for (const surface of ["outside", "item"] as const) {
+    test(`kind-room boundary: ${surface} approval above ${faceHeight} px controls`, async ({
+      page,
+    }) => {
+      const card = await open(page, screenWidth, `${surface}&kind=approval&cardWidth=600`);
+      await page.evaluate(() => document.fonts.ready);
+      const kind = place(card, "kind");
+      const word = kind.getByText("Approval request", { exact: true });
+      await expect(word).toHaveCSS("position", "static");
+      const approvalWidth = (await box(kind)).width;
+      // Calibrate with the painted label's width so font metrics cannot hide the boundary.
+      // The keyed title keeps half the outer line, both insets, the key and an 8 px gutter.
+      // A title without a key shares the inner line with the approval; neither shares row two.
+      const minimum = Math.ceil(
+        surface === "outside"
+          ? 2 * (approvalWidth + (await box(card.locator("[data-card-issue-key]"))).width + 8) +
+              4 * sidePadding
+          : 2 * approvalWidth + 2 * sidePadding
+      );
+      const line = card.locator("[data-card-head-line]");
+      const issue = place(card, "issue");
+      const action = place(card, "actions").getByRole("button", { name: "More" });
+      await expect(action).toHaveCSS("height", `${faceHeight}px`);
+      for (const [offset, position] of [
+        [-4, "absolute"],
+        [4, "static"],
+      ] as const) {
+        const width = minimum + offset;
+        await card.evaluate((node, width) => {
+          node.style.width = `${width}px`;
+        }, width);
+        expect((await box(line)).width).toBe(width);
+        const title = await box(issue);
+        expect((await box(action)).y, "controls are on the second row").toBeGreaterThanOrEqual(
+          title.bottom
+        );
+        expect((await box(kind)).y, "kind is on the title row").toBe(title.y);
+        await expect
+          .soft(word, `kind word at ${width} px (boundary ${minimum} px)`)
+          .toHaveCSS("position", position);
+      }
+    });
+  }
+}
+
 test("an absent kind draws no empty mark frame", async ({ page }) => {
   const card = await open(page, 1440, "no-issue&kind=none");
   await expect(card.getByRole("combobox")).toBeVisible();
@@ -363,7 +422,7 @@ test.describe("coarse pointer", () => {
   test.use({ hasTouch: true });
   test("the byline uses the 44 px touch floor", async ({ page }) => {
     const card = await open(page, 390);
-    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    expect(await pointerMedia(page)).toEqual({ fine: false, coarse: true, anyCoarse: true });
     await expectPhoneHeadLine(card);
     const hits = await place(card, "actions")
       .getByRole("button")

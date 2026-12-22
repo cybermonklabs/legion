@@ -644,26 +644,35 @@ export function CardHeader({
     const glyph = label?.querySelector("[data-kind-mark]");
     if (line === null || parts === null || label === null || word == null || glyph == null) return;
     const measure = () => {
-      if (line.clientWidth === 0) return;
+      const outerWidth = line.clientWidth;
+      if (outerWidth === 0) return;
       const style = getComputedStyle(line);
       const width =
-        line.clientWidth -
-        Number.parseFloat(style.paddingLeft) -
-        Number.parseFloat(style.paddingRight);
+        outerWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
       const range = document.createRange();
       range.selectNodeContents(word);
       const wordWidth = range.getBoundingClientRect().width;
-      const key = line.querySelector("[data-card-issue-key]")?.getBoundingClientRect();
-      const sameLine = key !== undefined && parts.getBoundingClientRect().top < key.bottom;
+      const issueElement = line.querySelector('[data-place="issue"]');
+      const key = issueElement?.querySelector("[data-card-issue-key]")?.getBoundingClientRect();
+      const issueBox = issueElement?.getBoundingClientRect();
+      const controlsBox = parts.getBoundingClientRect();
+      const sameLine =
+        issueBox !== undefined &&
+        issueBox.top < controlsBox.bottom &&
+        controlsBox.top < issueBox.bottom;
+      const headGap = Number.parseFloat(style.columnGap) || 0;
       const gap = Number.parseFloat(getComputedStyle(parts).columnGap) || 0;
       let controlsWidth = 0;
       for (const place of parts.children)
         controlsWidth += place.getBoundingClientRect().width + gap;
       controlsWidth = Math.max(0, controlsWidth - gap);
+      // Reserve half the outer line for a keyed title. Only shared rows spend room on controls.
       const remaining =
-        key === undefined
-          ? width - controlsWidth - 8
-          : width / 2 - key.width - 8 - (sameLine ? controlsWidth + 8 : 0);
+        key !== undefined
+          ? width - outerWidth / 2 - key.width - headGap - (sameLine ? controlsWidth + headGap : 0)
+          : showIssue
+            ? width / 2
+            : width - controlsWidth - headGap;
       setCompactKind(glyph.getBoundingClientRect().width + 8 + wordWidth > remaining + 0.5);
     };
     measure();
@@ -747,7 +756,7 @@ export function CardHeader({
             {actions?.length ? (
               <div
                 className={`${CONTROL_ROW} ml-auto shrink-0 ${
-                  reading ? "@max-[26rem]/cardhead:pointer-fine:gap-x-1" : ""
+                  reading ? "@max-[26rem]/cardhead:not-any-pointer-coarse:gap-x-1" : ""
                 }`}
                 data-place="actions"
               >
