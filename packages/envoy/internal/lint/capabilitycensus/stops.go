@@ -1486,11 +1486,6 @@ var unreadOrigins = map[string]string{
 	"built time.ParseError": githubappReason,
 	"call apply": "the apply queueAskDetails or queueAskReadDetails returns: backlinkCountStatement's refusal of a node kind with no counting arms " +
 		"and missingAskOpenedEvent's, fmt.Errorf texts that writeHandlerError maps none of",
-	"call build": "the build a function literal calls. In docs.Service.anchorRefreshEvent it is the function a PendingAnchor's Event answers, " +
-		"which api's registerCommentAnchor alone writes (docs copies it on), as commentAnchorRefreshEvent's literal, whose error is nil. In " +
-		"store.WriteBatch.Send it is a QueueBuilt build, each of which graphstore queues: queueRefusal's answers the refusal of checkBaseValues, " +
-		"checkHeldValues or planPointerCheck, which QueueWrite, QueueNodes and QueueCaused call themselves, " + countedWhereMade + ", and the " +
-		"others answer nodeParams' and tupleParams' encode errors, which writeHandlerError maps none of",
 	"call context.Context.Err": "context.Canceled or context.DeadlineExceeded: no context of the standard library answers another, nor does the " +
 		"one context type of the module with an Err of its own, clocktest's deadlineContext, a test package no production package imports, and " +
 		"writeHandlerError maps neither",
@@ -1564,8 +1559,6 @@ var unreadOrigins = map[string]string{
 		"which readUpload formats with %v into its INVALID_BODY refusal and writeHandlerError maps none of",
 	"call refused": "refused, the parameter of applySuggestion's write literal, which applySuggestion calls with nil and with the literal at " +
 		"marks.go:535, whose one error is the *docs.ErrInvalidOp it builds there, a literal applySuggestion holds: " + countedWhereMade,
-	"call step": "a step restoreWordings collects, planReplaceCounted's literal or its own SettlingForms literal, both of which queue statements " +
-		"and answer nil",
 	"field docs.askedRead.err": "the error of the read askedFrom's callers, askedText and askedTexts, run themselves before they call it: " +
 		"storedText's (ask_text.go:207), coldRead's (:128) or coldReadAt's (:166): " + countedWhereMade,
 	"field docs.batchTree.err": "pmdoc.ValidateDocument's refusal of the batch's tree, ErrSchema refusals and unknownElementError: " + pmdocMapped,
@@ -1610,6 +1603,10 @@ var unreadOrigins = map[string]string{
 		"writeHandlerError maps, so documentErrorCode's earlier tests find nothing in it",
 	"local refused pmdoc.nestingError": "nestingRefusal's type assertion of the parser context's nestingRefusalKey to a nestingError, " +
 		"whose Unwrap is pmdoc.ErrSchema alone and whose fields are data: " + pmdocMapped,
+	"parameter a function literal captures": "the error graphstore.queueRefusal's build literal answers once store.WriteBatch.Send reaches the " +
+		"statement it queued: QueueWrite, QueueNodes and QueueCaused, its only callers, hand it only the refusal of checkBaseValues, checkHeldValues " +
+		"or planPointerCheck, which they make themselves as the write is queued, so the census counts each where that entry is called, or a route " +
+		"stop of that entry holds it with its reason; the origin pins hold the holders this names alone",
 	"row the census cannot follow": "the Scan of a pgx.Rows of a Query, or of the pgx.CollectableRow pgx.CollectRows hands its callback, that each " +
 		"holder passes as the row: it answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in and model " +
 		"types, of which the module declares no Scan method",
