@@ -7,7 +7,7 @@
 //	natsfloor VERSION...  one line per version: "taken\tVERSION" or "refused\tVERSION\tREASON"
 //
 // It exits 0 once it has answered, whatever the answers, so a caller reads the answer and not the
-// exit, and 2 when it is given nothing to answer.
+// exit, 1 when stdout did not take the whole answer, and 2 when it is given nothing to answer.
 package main
 
 import (
@@ -24,15 +24,26 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: natsfloor VERSION...")
+		// Exit 2 says the call named nothing, whether or not stderr takes the usage line.
+		_, _ = fmt.Fprintln(stderr, "usage: natsfloor VERSION...")
 		return 2
 	}
 	for _, version := range args {
-		if err := natsversion.Refusal(version); err != nil {
-			fmt.Fprintf(stdout, "refused\t%s\t%s\n", version, err)
-			continue
+		var err error
+		if refusal := natsversion.Refusal(version); refusal != nil {
+			_, err = fmt.Fprintf(stdout, "refused\t%s\t%s\n", version, refusal)
+		} else {
+			_, err = fmt.Fprintf(stdout, "taken\t%s\n", version)
 		}
-		fmt.Fprintf(stdout, "taken\t%s\n", version)
+		if err != nil {
+			return writeFailed(stderr, err)
+		}
 	}
 	return 0
+}
+
+func writeFailed(stderr io.Writer, err error) int {
+	// The failure exit does not depend on whether stderr accepts the diagnostic.
+	_, _ = fmt.Fprintf(stderr, "natsfloor: could not write the answer: %v\n", err)
+	return 1
 }

@@ -103,10 +103,10 @@ func (b *rankBuilds) fullHistory(t *testing.T) {
 	}
 	fetch := []string{"env", "GIT_ALLOW_PROTOCOL=https:file", "git", "fetch", "--quiet", "--no-tags", "--filter=blob:none"}
 	if rankRun(t, b.root, "git", "rev-parse", "--is-shallow-repository") == "true" {
-		rankRun(t, b.root, append(fetch, "--unshallow", "origin", rankRun(t, b.root, "git", "rev-parse", "HEAD"))...)
+		rankRunLong(t, b.root, append(fetch, "--unshallow", "origin", rankRun(t, b.root, "git", "rev-parse", "HEAD"))...)
 	}
 	if exec.Command("git", "-C", b.root, "rev-parse", "--verify", "--quiet", "refs/tags/"+rankFloorTag).Run() != nil {
-		rankRun(t, b.root, append(fetch, "origin", "refs/tags/"+rankFloorTag+":refs/tags/"+rankFloorTag)...)
+		rankRunLong(t, b.root, append(fetch, "origin", "refs/tags/"+rankFloorTag+":refs/tags/"+rankFloorTag)...)
 	}
 	b.history = true
 }
@@ -163,7 +163,7 @@ func (p *deliveryRankProof) earlierBuild() string {
 		if dir == "" {
 			dir = filepath.Join(b.work, "dispatch-earlier")
 		}
-		rankRun(t, b.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
+		rankRunLong(t, b.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
 		if built, err := os.ReadFile(filepath.Join(dir, "COMMIT")); err != nil || strings.TrimSpace(string(built)) != commit {
 			t.Fatalf("%s holds no complete build of %s: COMMIT %q (%v)", dir, commit, built, err)
 		}

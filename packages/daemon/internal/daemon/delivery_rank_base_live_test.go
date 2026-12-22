@@ -35,9 +35,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// rankFixtureSpan is the span of a command of rankRunLong, one that builds a fixture or fetches
+// history (a go build, a Dispatch build, a git fetch): a cold build or an unshallow fetch on a
+// loaded machine takes minutes. Every other command, `legion state` against a rank daemon among
+// them, runs under rankRun and ends at the default span.
+const rankFixtureSpan = testwait.Span(30 * time.Minute)
+
+// rankRun runs argv in dir and answers its trimmed output, failing t where it fails or has not
+// ended by the end of the default span (testwait.Context).
 func rankRun(t *testing.T, dir string, argv ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
+	return rankRunWithin(t, nil, dir, argv)
+}
+
+// rankRunLong is rankRun at rankFixtureSpan.
+func rankRunLong(t *testing.T, dir string, argv ...string) string {
+	t.Helper()
+	return rankRunWithin(t, []testwait.Span{rankFixtureSpan}, dir, argv)
+}
+
+// rankRunWithin is rankRun under testwait.Context of spans, which begins as argv starts. A child
+// argv leaves holding the output, such as a build that a script the span killed had started, has
+// a second after argv exits or the span ends; then its pipe is closed and t fails.
+func rankRunWithin(t *testing.T, spans []testwait.Span, dir string, argv []string) string {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t, spans...), argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -46,9 +69,14 @@ func rankRun(t *testing.T, dir string, argv ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// rankGo runs go with args in dir, with env added to the test's own, at rankFixtureSpan as
+// rankRunLong runs a build, through testgo.Output, which streams go's standard error to the test's
+// as go writes it. A child go leaves holding the output has a second after go exits or the span
+// ends; then its pipe is closed and t fails.
 func rankGo(t *testing.T, dir string, env []string, args ...string) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd := exec.CommandContext(testwait.Context(t, rankFixtureSpan), "go", args...)
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	if len(env) != 0 {
 		cmd.Env = append(os.Environ(), env...)
@@ -88,7 +116,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 			} else {
 				fetch = append(fetch, "origin")
 			}
-			rankRun(t, p.root, append(fetch, "refs/heads/main:"+main)...)
+			rankRunLong(t, p.root, append(fetch, "refs/heads/main:"+main)...)
 		}
 		rev = rankRun(t, p.root, "git", "merge-base", "HEAD", main)
 		const reader = "packages/envoy/internal/dispatch/deliveryrank"
@@ -245,7 +273,7 @@ github_apps:
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
-			stopLegion(cmd, exited)
+			stopLegion(t, cmd, exited)
 			cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
@@ -327,14 +355,16 @@ func archivedRefusesTheSharedBearer(t *testing.T, path string) bool {
 }
 
 // stopLegion ends a started `legion` with SIGTERM, as a deployment's restart does, kills it after
-// 25 s, and returns once it has exited (exited closes when its Wait returns).
-func stopLegion(cmd *exec.Cmd, exited <-chan struct{}) {
+// 25 s, and returns once it has exited (exited closes when its Wait returns), failing t where it
+// has not by the end of testwait.Receive's span after the kill.
+func stopLegion(t *testing.T, cmd *exec.Cmd, exited <-chan struct{}) {
+	t.Helper()
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-exited:
 	case <-time.After(25 * time.Second):
 		_ = cmd.Process.Kill()
-		<-exited
+		testwait.Receive(t, "the legion to exit after its kill", exited)
 	}
 }
 

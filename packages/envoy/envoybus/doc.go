@@ -1,4 +1,5 @@
-// Package envoybus provides Envoy's public bus operations for document rooms.
+// Package envoybus provides Envoy's public bus operations: the document rooms below (Rooms), and
+// the writer of the private-projects bucket (PrivateProjects).
 //
 // Rooms seals every message under the caller's keys. The first key seals, and
 // any key can open, so callers can rotate keys without stopping room traffic.
