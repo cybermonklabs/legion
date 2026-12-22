@@ -269,7 +269,9 @@ func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.T
 // (worksOpenChange): that wait then names a withdrawn defect among its withdrawals, no longer among
 // the defects it waits for.
 func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if issue.Phase == phase.Verifying {
+	// An issue in verifying that Dispatch stops in backlog is not judged (stoppedForBacklog), so
+	// its stored wait takes the withdrawal below, as a parked issue's does.
+	if issue.Phase == phase.Verifying && !stoppedForBacklog(issue) {
 		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
 	}
 	// An open next change ends with no pull request once each reason it carries is resolved, a

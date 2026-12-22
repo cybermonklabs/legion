@@ -394,20 +394,28 @@ func unreadCause(issue record.Issue, view closeView) string {
 // change until a request starts the next one (R1). A read queued before the park still lands and
 // judges nothing (judgeOpenChange), so the park stands as the person left it (R2). Unlike
 // runsNextChange, a held issue still works its change: only done stops its judge, and a stop for
-// Dispatch backlog, owed or ended, until the issue returns (R36 of dispatch://INFRA-3570/spec):
-// the stopped issue keeps its change and each task where it stood, so no read is asked and none
-// that lands ends or moves the change while it is stopped.
+// Dispatch backlog (stoppedForBacklog).
 func worksOpenChange(issue record.Issue) bool {
-	return record.OnNextChange(issue) && issue.Phase != phase.Done && !issue.WantsBacklogStop() && issue.BacklogAt == nil
+	return record.OnNextChange(issue) && issue.Phase != phase.Done && !stoppedForBacklog(issue)
+}
+
+// stoppedForBacklog says whether Dispatch stops issue in backlog, itself or through an ancestor,
+// or its stop, owed or ended, has not yet returned it (R36 of dispatch://INFRA-3570/spec). The
+// stopped issue keeps its run where it stood, so no judge reads its checks: no read is asked for
+// its close in verifying or for the next change it works, and a read that lands then ends or
+// moves neither (judgeCloseNoting, judgeOpenChange). The return from backlog asks the read again
+// (Engine.ReturnFromBacklog).
+func stoppedForBacklog(issue record.Issue) bool {
+	return issue.WantsBacklogStop() || issue.BacklogAt != nil
 }
 
 // checksJudged says whether a read of issue's checks lands on a judge: the close of an issue in
 // verifying (judgeClose), or the next change it works (worksOpenChange, judgeOpenChange). The
 // events that only a fresh read lets a judge decide on, a withdrawal and a new version or approval
 // of the Verification document, ask for that read where this holds, and a parked change asks for
-// none.
+// none, nor does an issue stopped for Dispatch backlog (stoppedForBacklog).
 func checksJudged(issue record.Issue) bool {
-	return issue.Phase == phase.Verifying || worksOpenChange(issue)
+	return !stoppedForBacklog(issue) && (issue.Phase == phase.Verifying || worksOpenChange(issue))
 }
 
 // ChecksReadUsed says whether anything will read issue's next read of its checks: a judge of its
@@ -1294,7 +1302,7 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // An older publication row therefore reads that wait, not an empty non-closed one. The boot's own
 // sweep judges the close again over the links the boot took (judgeEachOnChecks).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if issue.Phase != phase.Verifying {
+	if issue.Phase != phase.Verifying || stoppedForBacklog(issue) {
 		return nil
 	}
 	view, err := e.closeWait(ctx, tx, issue)

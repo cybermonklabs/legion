@@ -145,6 +145,13 @@ func (e *Engine) ReturnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	issue.BacklogAt, issue.BacklogStopped = nil, false
+	// No judge read the issue's checks while it was stopped (checksJudged): the close of an issue in
+	// verifying, or the next change it works, is judged again on a read the return asks for.
+	if checksJudged(issue) {
+		if err := e.askCloseRead(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
 	if !beforeItsWork(issue) {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,57 @@ func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	if got := rig.rows(waitChild, "close_read"); got != 1 {
 		t.Fatalf("close_read rows of the member = %d, want one", got)
 	}
+}
+
+// A close in verifying waits out a person's backlog (R36 of dispatch://INFRA-3570/spec): Dispatch
+// stops the issue, so no judge reads its checks (checksJudged, stoppedForBacklog). A passing read
+// that lands during the stop, and the controller's tick after it, close nothing: the issue stands
+// in verifying, no done is queued, and no read is asked. Once the stop has ended, the person's todo
+// returns the issue (Engine.ReturnFromBacklog), which asks one read, and that read, passing, closes
+// the issue once.
+//
+// The fault it catches is a close judged over the stop (its control: checksJudged and
+// judgeCloseNoting without stoppedForBacklog, agents-b-red-p1r-backlog-close.patch), under which
+// the read during the backlog closes the issue and queues a done over the person's backlog.
+func TestACloseInVerifyingWaitsOutABacklogStopAndClosesOnceAfterTheTodo(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.ranOut(waitRoot, "close_read")
+	open := rig.issue(waitRoot)
+	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: open.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog", Title: open.Title,
+		Rank: open.Rank, ResolvedRepo: waitRepo, ClaimKnown: true, PersonActor: "a-person"})
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	rig.fact(intake.ControllerTick{})
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.DispatchStatus != "backlog" || got.BacklogAt == nil {
+		t.Fatalf("%s after a passing read during the backlog stands in %s with Dispatch status %s, backlog stop at %v; want it stopped in verifying",
+			waitRoot, got.Phase, got.DispatchStatus, got.BacklogAt)
+	}
+	if got := rig.statusWrites(waitRoot, "done"); got != 0 {
+		t.Fatalf("done status writes of %s during the backlog = %d, want none: a stopped issue's close is not judged", waitRoot, got)
+	}
+	readsQueued(t, rig, 0)
+
+	// The daemon's backlog stop has ended the issue's processes, and the person moves it back to
+	// todo; admission then returns it.
+	if _, err := rig.pool.Exec(t.Context(), `update issues set backlog_stopped = true where key = $1`, waitRoot); err != nil {
+		t.Fatalf("record the end of the backlog stop: %v", err)
+	}
+	stopped := rig.issue(waitRoot)
+	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: stopped.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: stopped.Title,
+		Rank: stopped.Rank, ResolvedRepo: waitRepo, ClaimKnown: true, PersonActor: "a-person"})
+	returning := rig.issue(waitRoot)
+	if !returning.ReturnsFromBacklog() {
+		t.Fatalf("after the person's todo %s stands %+v, want it to return from backlog through admission", waitRoot, returning)
+	}
+	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.ReturnFromBacklog(ctx, tx, returning)
+	})
+	readsQueued(t, rig, 1)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
 }
 
 // A person's done closes an issue that waits in verifying, as a person's close does. The close's
