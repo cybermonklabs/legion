@@ -70,6 +70,12 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
+			if failure.stalled != nil {
+				select {
+				case failure.stalled <- struct{}{}:
+				default:
+				}
+			}
 			breakOff(w, r, failure.cut)
 		case failure.code == "":
 			http.Error(w, http.StatusText(failure.status), failure.status)
