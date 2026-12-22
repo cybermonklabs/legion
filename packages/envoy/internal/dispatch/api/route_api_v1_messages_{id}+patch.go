@@ -20,5 +20,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.NotFound},
 	HidesRow:   missingRowV1,
+	Reread:     (*server).rereadMessage,
 	Shape:      routeShape{Status: http.StatusOK, Response: model.Message{}, Request: editMessageInput{}},
 })

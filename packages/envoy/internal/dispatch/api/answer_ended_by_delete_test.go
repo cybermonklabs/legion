@@ -66,7 +66,7 @@ func keyedSend(t *testing.T, handler http.Handler, method, target string, body m
 }
 
 // The census: every keyed route whose kept answer can carry the text of a comment or of an issue
-// message and is not answered by a reread of the post (keyedRereads, whose rows are
+// message and is not answered by a reread of the post (the routes that state a Reread, whose rows are
 // TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow), one row each. A row's write is sent
 // under a key and answers the deleted text - a post's snippet in a related-item check, in its own
 // route or in a write's advice; a document version an accept named after a suggestion's body; a

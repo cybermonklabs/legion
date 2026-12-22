@@ -657,7 +657,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.RefusesClosedOwner = name == issueUploadRoute
 	keyed := replays[name]
 	row.Replay, row.Resumes, row.RefuseKey = keyed.replay, keyed.resumes, keyed.refuse
-	row.Reread = keyedRereads[name]
+	row.Reread = declaration.Reread
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}

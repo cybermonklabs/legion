@@ -2240,14 +2240,22 @@ walk api.server.keyedWrites	api.missingMessageV2 404 MESSAGE_NOT_FOUND	1
 walk api.server.keyedWrites	api.missingResultV2 404 RESULT_NOT_FOUND	1
 walk api.server.keyedWrites	api.missingRowV1 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.requestKeyHeader 400 KEY_INVALID	1
+walk api.server.keyedWrites	api.scanComment 404 NOT_FOUND	1
+walk api.server.keyedWrites	api.scanMessage 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.server.answerFromKeyAlone a code it cannot read	1
 walk api.server.keyedWrites	api.server.answerHeldKey 422 KEY_REUSED	1
 walk api.server.keyedWrites	api.server.claimRequestKey 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.server.refuseAnswerNotKept ANSWER_NOT_KEPT (status from its call)	2
+walk api.server.keyedWrites	api.server.replayAnswer a code it cannot read	1
 walk api.server.keyedWrites	api.server.replayStoredAnswer a code it cannot read	1
+walk api.server.keyedWrites	api.server.rereadComment a code it cannot read	1
+walk api.server.keyedWrites	api.server.rereadDeletedComment a code it cannot read	1
+walk api.server.keyedWrites	api.server.rereadMessage a code it cannot read	1
+walk api.server.keyedWrites	api.server.rereadMessageReply a code it cannot read	1
 walk api.server.keyedWrites	api.server.writeKeyCommitted 409 KEY_COMMITTED	1
 walk api.server.keyedWrites	api.server.writeKeyFreed 409 KEY_IN_FLIGHT	1
 walk api.server.keyedWrites	api.server.writeKeyInFlight 409 KEY_IN_FLIGHT	1
+walk api.server.keyedWrites	api.server.writeRefreshed a code it cannot read	1
 walk api.server.keyedWrites	api.writeGoingRequestNotFound 404 GOING_REQUEST_NOT_FOUND	1
 walk api.server.keyedWrites	caller api.server.routeLayers	1
 walk api.server.missingDocumentAnswer	api.server.missingDocumentAnswer 404 ARTIFACT_NOT_FOUND	2

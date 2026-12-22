@@ -79,6 +79,7 @@ var Unmodelled = map[string]map[string]string{
 		"WriteClass":          "the write class the project check reads",
 		"ID":                  "what the {id} of its pattern names",
 		"HidesRow":            "its answer to an id no row has, which its handler gives a row its caller may not read",
+		"Reread":              "how a repeat of its keyed write is read again",
 		"Read":                "the read class of a GET route",
 		"ResultsScope":        "that a results token may call it",
 		"CreatesCredential":   "that a box sign-in with approve cannot call it",

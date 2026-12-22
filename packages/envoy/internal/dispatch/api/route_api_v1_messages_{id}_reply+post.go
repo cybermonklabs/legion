@@ -18,6 +18,7 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeSession,
 	Delegation: delegationMessageReply,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	Reread:     (*server).rereadMessageReply,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: replyRead{}, Request: messageReplyInput{}, Params: messageReplyQuery{},
 		// An attempt already answered is answered the stored reply, 200, marked duplicate

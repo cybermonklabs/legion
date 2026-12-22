@@ -18,5 +18,6 @@ var _ = declareRoute(routeDecl{
 	DelegationState: "resolved",
 	ID:              &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:        missingRowV1,
+	Reread:          (*server).rereadComment,
 	Shape:           routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: actorInput{}, OptionalRequest: true},
 })
