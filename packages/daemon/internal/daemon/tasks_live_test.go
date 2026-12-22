@@ -7,9 +7,9 @@
 // state of each task; and refuses a plan whose needs form a cycle. A person reads each task, its
 // needs and the state of each planned step with the real `dispatch steps`, while two tasks run and
 // once the issue is done. The joined case (tasks_joined_live_test.go) runs two implementation
-// tasks at one time and a third that tests and reviews their joined work, whose attestation of
-// that work gates the merge, across restarts of the daemon, beside an issue of one task the
-// release before left. scripts/e2e/tasks.sh builds this driver with `-tags e2e` and owns the
+// tasks at one time and a third that tests and reviews their joined work. Its merge waits for its
+// own steps and approved-head read, across daemon restarts, beside a one-task issue left by the
+// previous release. scripts/e2e/tasks.sh builds this driver with `-tags e2e` and owns the
 // nats-server and the PostgreSQL it runs against.
 //
 // The rig is the package's rig of a plan of several tasks (tasksRig, tasks_rig_test.go), booted
@@ -752,11 +752,8 @@ func (l *liveTasksRun) nothingRead(format string, args ...any) {
 	l.t.Fatal("UNKNOWN: " + l.unknown)
 }
 
-// failAs ends the run at the check name, whose judgment the walk makes before that check's own
-// turn, where what it judges happens (the joined case's restarts, the stale deliveries while a's fix
-// is pending, and the start of c's review): it prints that check's `== <name>` line, what it saw
-// and its `FAIL <name>` line, and fails the test. The check running now prints no line of its own
-// (check), so the run's last check line is the one that failed.
+// failAs reports a check's failure where the walk judges it, before the named check's turn.
+// The current check prints no result of its own, so the last check line names the failure.
 func (l *liveTasksRun) failAs(name, format string, args ...any) {
 	l.t.Helper()
 	l.failedAs = name

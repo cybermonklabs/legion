@@ -103,8 +103,8 @@ Beside the joined issue, an issue of one task from the release before walks to d
 | `joined-merge-gated` | `c`'s retro and merge do not start before review or while GitHub holds an answer about the approved head's ancestry |
 | `joined-merge-ready` | after the answer, `c`'s gate opens at the approved head, with its own test pass, review approval and read of both needs recorded there, and no cross-task attestation or duplicate merger start |
 | `joined-retro-start` | `c`'s retro goes to the architect's pane at the approved head |
-| `joined-merger-start` | a merger launched after the approval merges `c`, the gate's opening having made exactly one start of `c`'s merge, one merger launch and one merger claim, and the issue is done |
-| `joined-restart-replay` | each of the four restarts keeps every task's state and place, every count of starts and every launch |
+| `joined-merger-start` | exactly one merger starts at the approved head while the retro is still open; both complete and the issue is done |
+| `joined-restart-replay` | each restart keeps every task's state, place and start counts, and does not relaunch any worker already launched |
 | `joined-old-one-task` | the old issue walks to done under the rules before task attestations, with its branch, working copy, claims and sessions unchanged |
 
 ## The merge gate

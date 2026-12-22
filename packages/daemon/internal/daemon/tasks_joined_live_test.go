@@ -78,6 +78,9 @@ type joinedRun struct {
 	// gateRead holds the fake GitHub's answer to c's last-step ancestry read
 	// until mergeGated has observed that the merge has not started.
 	gateRead *atomic.Pointer[joinedGateRead]
+	// Keep the retro's turn open until we also see the merger start.
+	retro     *stepClaimant
+	retroStep taskStep
 	// merger and mergeStep are c's merge, held where it was given before c's retro.
 	merger    *stepClaimant
 	mergeStep taskStep
@@ -85,7 +88,7 @@ type joinedRun struct {
 
 type joinedGateRead struct {
 	path    string
-	seen    chan struct{}
+	seen    chan context.Context
 	release chan struct{}
 }
 
@@ -94,7 +97,7 @@ func (g *joinedGateRead) hold(req *http.Request) {
 		return
 	}
 	select {
-	case g.seen <- struct{}{}:
+	case g.seen <- req.Context():
 	default:
 	}
 	select {
@@ -286,7 +289,7 @@ func (j *joinedRun) startAfterOwnPass() {
 // initialAncestry checks the Git history of c's working copy at its first step.
 func (j *joinedRun) initialAncestry() {
 	j.t.Helper()
-	head := j.copyAt(j.testStep)
+	head := j.inPod(j.testStep.dir, "rev-parse", "HEAD")
 	if j.finalA == "" || j.finalB == "" || head == "" {
 		j.nothingRead("a's final commit %q, b's %q and c's first joined head %q: the walk recorded no such commit", j.finalA, j.finalB, head)
 	}
@@ -339,7 +342,7 @@ func (j *joinedRun) mergeGated() {
 	}
 	read := &joinedGateRead{
 		path: "/repos/" + liveRepo + "/compare/" + j.finalB + "..." + j.firstJoined,
-		seen: make(chan struct{}, 1), release: make(chan struct{}),
+		seen: make(chan context.Context, 1), release: make(chan struct{}),
 	}
 	j.gateRead.Store(read)
 	defer func() {
@@ -351,20 +354,31 @@ func (j *joinedRun) mergeGated() {
 	j.reviewed = j.firstJoined
 
 	deadline := time.Now().Add(stepRecordsWait)
+	var held context.Context
+	var heldAt time.Time
 	for {
 		j.assertGateClosed("while the read of c's approved head has no answer")
-		select {
-		case <-read.seen:
-			j.assertGateClosed("with c's approved-head compare held at GitHub")
-			j.note("c's review at %s passed, but its merge and retro did not start while GitHub held the compare to b's final commit %s",
-				j.reviewed, j.finalB)
-			return
-		default:
-			if time.Now().After(deadline) {
-				j.t.Fatalf("the merge gate never asked GitHub to compare b's final commit %s to c's approved head %s", j.finalB, j.reviewed)
+		if held == nil {
+			select {
+			case held = <-read.seen:
+				heldAt = time.Now()
+			default:
+				if time.Now().After(deadline) {
+					j.t.Fatalf("the merge gate never asked GitHub to compare b's final commit %s to c's approved head %s", j.finalB, j.reviewed)
+				}
 			}
-			time.Sleep(100 * time.Millisecond)
 		}
+		if held != nil {
+			if err := held.Err(); err != nil {
+				j.t.Fatalf("GitHub's compare request ended before the driver released it: %v", err)
+			}
+			if time.Since(heldAt) >= liveSettle {
+				j.note("c's review at %s passed, but its merge and retro did not start while GitHub held the compare to b's final commit %s",
+					j.reviewed, j.finalB)
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
@@ -430,10 +444,8 @@ func (j *joinedRun) mergeReady() {
 	j.note("c's merge gate opened at %s after its test, review and read of both needs at that head, with no cross-task attestation", j.reviewed)
 }
 
-// retroStart is the check joined-retro-start: the walk drains the daemon's work until c's retro is
-// given, holding c's merge where it comes first. c has no implementation step, so its owner, the
-// issue's architect, does the retro: the step goes to the architect's pane, on c's branch at the
-// approved head, and its completion rating the plan is taken (retroOf).
+// retroStart takes the owner's retro prompt but does not complete it.
+// If the merge prompt arrives first, hold it too.
 func (j *joinedRun) retroStart() {
 	j.t.Helper()
 	isRetro := func(s taskStep) bool { return s.task == "c" && s.phase == string(phase.Retro) }
@@ -456,24 +468,23 @@ func (j *joinedRun) retroStart() {
 	if head := j.repo.Head(j.t, step.branch); step.branch != j.testStep.branch || head != j.reviewed {
 		j.t.Fatalf("c's retro was given on %s at %s, want c's branch %s at the approved head %s", step.branch, head, j.testStep.branch, j.reviewed)
 	}
-	j.retroOf(c, step)
-	if j.retroBy != owner {
-		j.t.Fatalf("the daemon took the retro's completion from %s, want c's owner %s", j.retroBy, owner)
+	if starts := j.placeStarts("c", string(record.PlaceRetro), 0); starts != 1 {
+		j.t.Fatalf("once c's retro was given, it has %d starts; want exactly one", starts)
 	}
-	j.note("c's retro was given to its owner %s on %s at the approved head %s, and its completion rating the plan was taken", c.token, step.branch, j.reviewed)
+	j.retro, j.retroStep = c, step
+	j.note("c's retro was given to its owner %s on %s at the approved head %s; the walk holds it open", c.token, step.branch, j.reviewed)
 }
 
-// mergerStart is the check joined-merger-start: c's merge, held where it came before the retro or
-// else drained to, was given to a merger the daemon launched after the review's approval, on c's
-// branch at the approved head, and the gate's opening made exactly one start of c's merge, one
-// launch of the merger and one merger claim; the merge then lands and the issue is done (mergeOf).
+// mergerStart requires the merge to start at the approved head while c's
+// retro is still open, with exactly one merger start, launch and claim.
+// Only then does the walk complete both steps.
 func (j *joinedRun) mergerStart() {
 	j.t.Helper()
 	if j.merger == nil {
-		c, step, given := j.drainUntil("c's merge", func(s taskStep) bool { return s.task == "c" && s.phase == string(phase.Merging) })
+		c, step, given := j.drainUntil("c's merge before completing its retro", func(s taskStep) bool { return s.task == "c" && s.phase == string(phase.Merging) })
 		if !given {
-			j.tasksNow("once c's retro was taken and the walk drained the daemon's work")
-			j.t.Fatalf("c's merge was not given once the daemon had no more work for %s (merger launched %v, merge starts %d)",
+			j.tasksNow("with c's retro open after the merge gate opened")
+			j.t.Fatalf("c's merge was not given while its retro was open and the daemon had no more work for %s (merger launched %v, merge starts %d)",
 				j.key, j.roleLaunches(claim.RoleMerger), j.placeStarts("c", string(record.PlaceMerge), 0))
 		}
 		j.merger, j.mergeStep = c, step
@@ -495,6 +506,7 @@ func (j *joinedRun) mergerStart() {
 		j.t.Fatalf("once c's merge was given, %s holds %d starts of it, %d launches of the merger and %d merger claims: want exactly one of each",
 			j.key, starts, launches, claims)
 	}
+	j.retroOf(j.retro, j.retroStep)
 	j.mergeOf(j.mergeStep)
 	j.note("the merger %s, launched at call %d after the review's approval at call %d, merged c's branch at %s, and %s is done",
 		j.merger.token, launched, j.reviewedAt, j.reviewed, j.key)
@@ -781,16 +793,6 @@ func (j *joinedRun) placeStarts(task, kind string, place int) int {
 		j.t.Fatalf("count the starts of task %s's %s %d of %s: %v", task, kind, place, j.key, err)
 	}
 	return starts
-}
-
-// copyAt brings the working copy up to its branch and returns its head.
-func (j *joinedRun) copyAt(step taskStep) string {
-	j.t.Helper()
-	j.inPod(step.dir, "fetch", "--quiet", "origin")
-	if _, err := j.git.Try(j.local(j.key, step.dir), "git", "merge-base", "--is-ancestor", "HEAD", "origin/"+step.branch); err == nil {
-		j.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
-	}
-	return j.inPod(step.dir, "rev-parse", "HEAD")
 }
 
 // joinedRecord is what the store holds of an issue's run as the engine reads it (record.Store): its

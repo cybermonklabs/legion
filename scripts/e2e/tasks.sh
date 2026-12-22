@@ -65,10 +65,10 @@
 #     head, with its test pass, review approval and read of both needs recorded there.
 #     C has no cross-task attestation and no duplicate merger start, launch or claim;
 #   - joined-retro-start: c's retro, which its owner, the issue's architect, does (c has no
-#     implementation step), is given to the architect's pane on c's branch at the approved head,
-#     and its completion is taken;
-#   - joined-merger-start: c's merge goes to a merger launched after the review at that head,
-#     with exactly one start, launch and claim, and the merge ends the issue at done;
+#     implementation step), is given to the architect's pane on c's branch at the approved head;
+#   - joined-merger-start: c's merge is given at that head while the retro is still open, with
+#     exactly one start, launch and claim. Then the retro's completion is taken, the pull request
+#     merges and the issue is done;
 #   - joined-restart-replay: the daemon restarts while a and b run, while c tests, after the
 #     test pass and after review approval. Each restart keeps every task's state, place and
 #     start counts, and repeats none of the issue's worker launches;
@@ -237,10 +237,10 @@ apply_control_edit() {
     echo "FAIL prerequisites: TASKS_CONTROL=$control edits $edit_file and puts it back with git, and $root is no git checkout" >&2
     exit 2
   }
-  git -C "$root" diff --quiet -- "$edit_file" || {
+  if ! git -C "$root" diff --cached --quiet -- "$edit_file" || ! git -C "$root" diff --quiet -- "$edit_file"; then
     echo "FAIL prerequisites: TASKS_CONTROL=$control edits $edit_file, which holds changes of the checkout's own; commit them or set them aside first" >&2
     exit 2
-  }
+  fi
   trap restore_control_edit EXIT
   count=$(EDIT_OLD=$edit_old EDIT_NEW=$edit_new python3 - "$root/$edit_file" <<'PY'
 import os
