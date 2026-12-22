@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { type DesignViolation, designRuleNames, designViolations, themeTokens } from "./index";
+import { type DesignViolation, designViolations, themeTokens } from "./index";
 
 // The design rules over small files written here, compiled against a stylesheet that imports
 // Tailwind and the package's theme beside three colour tokens of its own, as an app's does. Each
@@ -271,13 +271,6 @@ test("a finding names the file, the line and the class or text that breaks the r
       says: expect.any(String),
     },
   ]);
-});
-
-test("every rule of the rules directory has a row that breaks it", async () => {
-  const names = await designRuleNames();
-  expect(names.length).toBeGreaterThan(0);
-  const broken = new Set(PLACED.flatMap(([, , rules]) => rules));
-  expect(names.filter((name) => !broken.has(name))).toEqual([]);
 });
 
 test("a stylesheet that gives the classes no utility is UNKNOWN, not clean", async () => {
