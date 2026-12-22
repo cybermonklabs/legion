@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -139,6 +140,117 @@ func TestPassedTaskRerunAcceptsRewrittenOwnHead(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		carries bool
+	}{
+		{name: "only_merges_of_main", carries: true},
+		{name: "comparison_finds_new_work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const work, original, readHead, moved = "work", "head-work", "implementation-two", "head-moved"
+			w := newReturnWalk(t,
+				planTask{id: work, steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-work", "review-work"},
+					state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "integration", steps: []string{"tester"}, agents: []claim.Agent{"test-integration"},
+					needs: []string{work}, attests: []string{work}, state: record.TaskWaiting},
+			)
+			pr := w.pulls[work]
+			move := func(from, to string, newWork bool) {
+				t.Helper()
+				mustTake(t, "synchronize "+to, w.apply("sync-"+to, intake.PullRequestSynchronized{
+					Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: "main", Before: from, HeadSHA: to,
+					Commits: &intake.HeadCommits{From: from, To: to, NewWork: newWork},
+				}))
+			}
+			clean := func(head string) {
+				t.Helper()
+				w.check(head)
+				mustTake(t, "record clean merge state for "+head, w.apply("clean-"+head, intake.PullRequestMergeability{
+					Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Base: "main",
+					Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+				}))
+			}
+			w.check(original)
+			w.pass(work, w.take(work, claim.RoleImplementer, 1), "implementation")
+			first := w.take(work, claim.RoleReviewer, 2)
+			clean(original)
+			mustTake(t, "initial review", w.apply("initial-review", reviewCompletionOfRun(w.issue.Key, first, original, "pass")))
+			before := w.tasks()[work]
+			if before.State != record.TaskPassed || before.Merges || before.MergePull != 0 {
+				t.Fatalf("work = %+v, want a passed task without its own merge", before)
+			}
+
+			move(original, readHead, true)
+			w.check(readHead)
+			rerun := w.take(work, claim.RoleReviewer, 2)
+			if rerun.StartCommit != readHead || rerun.Entry.Entry == first.Entry.Entry {
+				t.Fatalf("review rerun = %+v, want a new entry reading %s", rerun, readHead)
+			}
+			// The head event does not carry a saved answer to the rerun's exact comparison.
+			move(readHead, moved, false)
+			clean(moved)
+			mark := lastOutboxID(t, w.pool)
+			report := reviewCompletionOfRun(w.issue.Key, rerun, readHead, "pass")
+			report.HandoffRecord = "review-rerun"
+			got := w.apply("review-rerun", report)
+			if got.Refusal == nil || got.Refusal.Code != "REVIEW_HEAD_CHECK_PENDING" || got.Duplicate || !got.Unspent {
+				t.Fatalf("review with no comparison = %+v (refusal %+v), want pending and unspent", got, got.Refusal)
+			}
+			if kept := w.run(work, 2); kept.Ref != rerun.Ref || kept.Mark != record.RunOpen {
+				t.Fatalf("requesting the comparison replaced the active rerun: %+v", kept)
+			}
+			var queued record.ForwardMergeRead
+			for _, payload := range payloadsSince(t, w.pool, mark) {
+				if read, ok := payload.(record.ForwardMergeRead); ok && read.Carry && read.Task == work &&
+					read.Repo == pr.Repo && read.Number == pr.Number && read.From == readHead && read.Head == moved {
+					if queued.ID != "" {
+						t.Fatalf("the same comparison was queued twice: %+v and %+v", queued, read)
+					}
+					queued = read
+				}
+			}
+			if queued.ID == "" {
+				t.Fatalf("refused review did not queue a comparison from %s to %s", readHead, moved)
+			}
+			mustTake(t, "answer the comparison asked by the review", w.apply("review-forward-"+queued.ID, intake.ForwardMergeComputed{
+				Issue: w.issue.Key, Read: queued, Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "main-head",
+					From: readHead, To: moved, BaseMergesOnly: &tc.carries, ConflictMerges: []string{}},
+			}))
+
+			mark = lastOutboxID(t, w.pool)
+			got = w.apply("review-rerun", report)
+			if !tc.carries {
+				if got.Refusal == nil || got.Refusal.Code != "REVIEW_HEAD_MOVED" || !got.Unspent {
+					t.Fatalf("review across new work = %+v (refusal %+v), want an unspent moved-head refusal", got, got.Refusal)
+				}
+				if kept := w.run(work, 2); kept.Ref != rerun.Ref || kept.Mark != record.RunOpen {
+					t.Fatalf("refused review ended the current rerun: %+v", kept)
+				}
+				return
+			}
+			mustTake(t, "retry the same review after the forward answer", got)
+			kept := w.run(work, 2)
+			after := w.tasks()[work]
+			pull := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number]
+			if kept.Ref != rerun.Ref || kept.Mark != record.RunEnded || kept.EndCommit != readHead ||
+				after.State != record.TaskPassed || after.Place != before.Place || after.Counts.Pass != before.Counts.Pass ||
+				after.PassedHead != readHead || after.JoinedHead != moved || len(after.Reruns) != 0 ||
+				pull.HeadSHA != moved || pull.Approval == nil || !pull.Approval.Yes || pull.Approval.Head != readHead {
+				t.Fatalf("the retry did not end the original review at %s and keep the task passed: run %+v, task %+v, approval %+v",
+					readHead, kept, after, pull.Approval)
+			}
+			for _, payload := range payloadsSince(t, w.pool, mark) {
+				if start, ok := payload.(record.SuperviseRequest); ok && start.Op == "start" && start.PlanTask == work && start.Role == claim.RoleReviewer {
+					t.Fatalf("the forward merge queued another review: %+v", start)
+				}
+			}
+		})
+	}
 }
 
 func TestOlderIntegrationFailureReturnsWhileNewHeadRerunIsActive(t *testing.T) {

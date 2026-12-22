@@ -196,7 +196,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	decides := reviews && current && !lateReview
 	pr := s.PullRequest
 	pendingPush := (decides || rerun && r.Verdict == VerdictPass) && pr.State == PullRequestOpen && codeOnItsWay(pr)
-	carryReview := decides && rerun && stands == Merging && pr.Task == t.ID &&
+	carryReview := decides && rerun && pr.Task == t.ID &&
 		pr.State == PullRequestOpen && pr.Head != r.Commit && pr.Head == t.PullHead && !pendingPush
 	if rerun && r.Verdict == VerdictPass && readsCleanupOnly(s, t, place) {
 		head := t.JoinedHead
@@ -335,10 +335,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		phase, view.At = step.Phase, place
 	}
 	ended, worked := endingOf(s, view, phase, row, entry)
-	// A step that runs again in place at the merge records its pass and moves nothing, at every
-	// phase (LEGION 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the
-	// task as R24 says"): its pass is rerunPassed, never moveOn, so the task does not leave its merge
-	// while a rerun is owed (16:27Z).
+	// A rerun records its result at the step's original place. A pass clears the
+	// debt without moving the task; a failure can return work.
 	var answeredRound int64
 	switch phase {
 	case Planning, Retro:

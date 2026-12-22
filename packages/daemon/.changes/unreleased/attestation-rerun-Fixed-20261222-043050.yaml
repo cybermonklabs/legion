@@ -8,6 +8,7 @@ body: >-
   require fresh results for ordinary commits. Forward merges of the default branch keep
   every pass, even if they resolve conflicts. A review or renewed acceptance already
   in progress may still report the head it read after a forward merge.
+  This also applies to review reruns on passed tasks without their own merge.
 time: 2026-12-22T04:30:50Z
 custom:
     Issue: INFRA-3570

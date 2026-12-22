@@ -416,8 +416,8 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	t.Reruns = slices.Clone(t.Reruns[1:])
 	if len(t.Reruns) == 0 {
 		t = withoutReruns(t)
-		if t.State == TaskPassed && worked.Commit != "" && worked.Commit == t.PullHead {
-			t.JoinedHead = worked.Commit
+		if t.State == TaskPassed && worked.Commit != "" && carriedTo(t, worked.Commit) {
+			t.JoinedHead = t.PullHead
 		}
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)

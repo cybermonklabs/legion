@@ -327,14 +327,12 @@ func approvalSetAside(pr PullRequest, own bool, reviewed string) bool {
 	return reviewed != "" && !approvalStands(pr, own, reviewed) && !codeOnItsWay(pr)
 }
 
-// reviewRerun says whether the review step of t runs again in place at its merge (S3; LEGION,
-// 2026-12-17 23:31Z, point 2): t stands at its merge and the first of its stale places is its review
-// step's.
+// A task can owe a review again at its merge or after passing without its own merge.
 func reviewRerun(t Task) bool {
 	return rerunStanding(t) && rerunWaits(t, rolePlace(t, Reviewer))
 }
 
-// Verification holds both an ordinary review round and a review rerun at the merge.
+// Verification holds both an ordinary review round and an in-place review rerun.
 func roundStands(t Task) bool {
 	return t.Wait != WaitVerifying && (standing(t) == Reviewing || reviewRerun(t))
 }
