@@ -282,10 +282,9 @@ func recordedContractAtOrBelow(n int) int {
 // (entryNumber(repositoryRoleContract)). They follow strip too, and placedByPod places the caller
 // of a registration that carries any of these keys by its pod.
 //
-// The agent actions' row takes off `phaseNotRestarted`, the one key the claim start entry
-// (contract_20261127094305_claim-start.go) added to the controller's agent actions' answer, below
-// that entry's number (entryNumber(claimStartContract)). It follows strip, and placedByPod places
-// the caller of an answer that carries the key by its pod.
+// The agent actions' row takes off `phaseNotRestarted` below the claim start entry and `claim`
+// below the claim-identities entry. It follows strip, and placedByPod places a caller of an
+// answer that carries either key by its pod.
 //
 // The owed answer's row takes off `wait`, the one key the step-run waits entry
 // (contract_20261209015059_step-run-waits.go) added to the owed answer, below that entry's number
@@ -421,6 +420,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			if action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease) {
 				action.SuspensionHeldBy = ""
 			}
+		}
+		if strip < entryNumber(claimIdentitiesContract) {
+			action.Claim = ""
 		}
 		return action, took
 	case answerUnparsed:
@@ -2865,20 +2867,11 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and the PauseFailure's moved again at the project release entry's number
-// (entryNumber(projectReleaseContract)), when that entry added `heldPods` (withoutHeldPods); their
-// writers answer from no snapshot of their own, so writeAnswer reads the claims for them
-// (placingClaims). A registration that carries no such key is the same body at every contract, so
-// it reads none. Every other answer writeAnswer writes is the identity at every contract but
-// register_plan's (AnswerPlanRegister), whose row takes `running` off below the running-step
-// entry's number; this answers false for it, so a caller of that route that states no contract
-// reads `running`. A plain refusal (a claim.Refusal or a Failure) is the identity at every contract
-// too, so a read of the claims for one of them would decide nothing. A serving-down added to one of
-// them reaches the caller of a pod only once this answers true for it. The state and the record are
-// no question for it: their routes hand in their own snapshot's claims (writeAnswerFrom).
+// `repositorySkills`, and for an agent action carrying `phaseNotRestarted`, `claim`, or
+// a project-release suspension source. These fields need contract shaping even on a request
+// that states no contract, so writeAnswer reads the caller's claims (placingClaims).
+// For other answers there is no claim read here: state and record provide their own snapshot,
+// and plan registration shapes `running` only for a caller that states its contract.
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
 	case AnswerReleaseRecords, AnswerOwed:
@@ -2898,7 +2891,8 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && (action.PhaseNotRestarted != "" || action.SuspendedBy == string(supervise.SuspendedByProjectRelease) ||
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "" ||
+			action.SuspendedBy == string(supervise.SuspendedByProjectRelease) ||
 			action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease))
 	default:
 		return false

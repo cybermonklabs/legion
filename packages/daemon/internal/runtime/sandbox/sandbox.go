@@ -84,6 +84,8 @@ type Runtime struct {
 	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
 	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
 	dispatchProject string
+
+	retireProjectRulesConfigMap string
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -401,6 +403,7 @@ func configure(opts Options) (*Runtime, error) {
 	if err := checkSupervision(opts); err != nil {
 		return nil, err
 	}
+	r.retireProjectRulesConfigMap = opts.RetireProjectRulesConfigMap
 	return r, nil
 }
 
@@ -1429,34 +1432,9 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that working
-// copy on the issue's volume), over the claim's connection. The recorded process must still be the
-// claim's running pod: the connection is its. That is the one rule for a request a role's shim
-// answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
-// "adopt <claim>'s working copy".
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	conn, err := r.runningProcessConn(loc)
-	if err != nil {
-		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
-	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
-		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
-	}
-	return nil
-}
-
-// ReadUnpushed has token's shim read whether the issue workspace every role of read.Issue shares
-// holds the issue's unpushed work, over that claim's connection, for a project release about to
-// delete the pod and its disk. It makes WorkspaceWork's checks on that claim (runningClaimConn):
-// its shim reads the workspace it already works in, so a claim with no locator, one whose pod is
-// not the recorded one, and one with no connection are each a refusal rather than a workspace with
-// nothing unpushed. The budget is runtime.UnpushedReadTimeout.
-//
-// The reviewer works in the issue workspace as every other role does, but a reviewer an earlier
-// own-clone deployment started may still work in its private clone of the issue (WorkspaceWork's paragraph on
-// the reviewer), where its answer would leave out every other role's unpushed work. So a read
-// through any reviewer is refused before any connection is made.
+// ReadUnpushed uses the same live connection checks as WorkspaceWork. A reviewer from
+// an earlier deployment may still use a private clone, so never count its workspace
+// as the issue's shared workspace.
 func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
 	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: a reviewer an earlier own-clone deployment started may still work in its private clone of the issue, not the issue workspace", read.Issue)
@@ -1473,24 +1451,6 @@ func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, t
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work over %s: %w", read.Issue, token, err)
 	}
 	return work, nil
-}
-
-// StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
-// issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
-// claim's connection, within SlowCommandTimeout, the adoption's budget. The recorded process must
-// still be the claim's running pod, by the one rule for a request a role's shim answers in the
-// issue's workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s
-// working copy".
-func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	conn, err := r.runningProcessConn(loc)
-	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
-	}
-	started, err := conn.StartAtBranch(ctx, at, r.slowCommandTimeout)
-	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
-	}
-	return started, nil
 }
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
@@ -1669,12 +1629,8 @@ func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token clai
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, StartAtBranch, WorkspaceWork and ReadUnpushed through runningClaimConn, and
-// WorkspaceWork through podRoleConns): the process loc records must run in the issue's own running
-// pod, since the shim of loc's claim works in that workspace. It answers the connection to that
-// claim's shim. A locator this runtime did not mint, a pod that is not the recorded one or not
-// running, and a claim with no connection are each a refusal, which names what failed and, for the
-// last two, loc's claim. Each caller opens the refusal with its own prefix.
+// (WorkspaceWork and ReadUnpushed through runningClaimConn, and WorkspaceWork through podRoleConns).
+// It refuses an invalid locator, a different or non-running pod, or a claim without a connection.
 func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return nil, err
@@ -1763,18 +1719,25 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located = append(located, *k.Locator)
 	}
 	r.adopt(located)
+	var retirementCandidates []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
 			continue
 		}
 		r.warnPodDrift(u)
-		if age := r.now().Sub(u.GetCreationTimestamp().Time); age < grace {
-			continue
+		if age := r.now().Sub(u.GetCreationTimestamp().Time); age >= grace {
+			if err := r.sweep(ctx, u, controllers); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
-		if err := r.sweep(ctx, u, controllers); err != nil {
-			errs = append(errs, err)
+		if target := r.retireProjectRulesConfigMap; target != "" && projectRulesCandidate(u, target) {
+			retirementCandidates = append(retirementCandidates, u)
 		}
+	}
+	if len(retirementCandidates) != 0 {
+		r.retireProjectRulesTemplates(ctx, retirementCandidates)
 	}
 	return errors.Join(errs...)
 }
