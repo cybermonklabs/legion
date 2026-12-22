@@ -351,12 +351,14 @@ func pinnedHoldings(held string) (holdings, []finding) {
 
 // heldBy is what stop holds: each refusal made in the functions it names and in every function the
 // walk reaches beneath them under every other stop, where the walk admits each type some route
-// admits (run.routeTypes), by function and code; each call that enters it, by caller; each test of
-// an error its testers make (callerTests) whose sentinel or type maps to a code one of those
-// refusals carries, or each where one of them has a code the census cannot read, by function, form
-// and sentinel or type; and for a Drops stop, each panic and send of its function's own body
-// (leaves). The returns of a Holds stop's function hold each unread origin of an error it returns
-// (stopReturns), and nothing else.
+// admits (run.routeTypes), by function and code, a read's not-found only where it reaches a writer
+// through the stop: a function the walk reached beneath it hands the writer the read's error, or
+// the stop's own function returns it (returnedNotFounds); each call that enters it, by caller;
+// each test of an error its testers make (callerTests) whose sentinel or type maps to a code one of
+// those refusals carries, or each where one of them has a code the census cannot read, by
+// function, form and sentinel or type; and for a Drops stop, each panic and send of its function's
+// own body (leaves). The returns of a Holds stop's function hold each unread origin of an error it
+// returns (stopReturns), and nothing else.
 func (r *run) heldBy(stop heldStop) map[string]int {
 	items := map[string]int{}
 	if stop.returns {
@@ -375,9 +377,19 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 			w.enter(n)
 		}
 	}
+	var reaches func(*node, made) bool
+	if stop.reads {
+		returned := map[readPlace]bool{}
+		for _, n := range stop.nodes {
+			maps.Copy(returned, r.c.returnedNotFounds(n))
+		}
+		reaches = func(n *node, read made) bool {
+			return read.by == nil || w.visited[read.by] || w.dropped[read.by] || returned[readPlace{n, read.at}]
+		}
+	}
 	carried := map[string]bool{}
 	for n := range w.visited {
-		for _, each := range w.refusalsOf(n, slices.Contains(stop.nodes, n)) {
+		for _, each := range w.refusalsOf(n, slices.Contains(stop.nodes, n), reaches) {
 			carried[each.code.key()] = true
 			if each.read && stop.reads || !each.read && !stop.notFound {
 				items[heldName(n)+" "+each.code.String()]++
@@ -492,32 +504,44 @@ type heldRefusal struct {
 	read bool
 }
 
+// readPlace is where a read of one row is made: its function, and its place there (NoPos for a
+// function read from its summary alone, which keeps none).
+type readPlace struct {
+	in *node
+	at token.Pos
+}
+
 // refusalsOf is each code of each refusal n's own body makes, once per place and code, as the
 // inventory counts a rule's: w.made for a function of package api, and for one of another package
 // its refusals less the site stops. A constructor's or a writer's are its caller's, so they count
 // only where n is the stopped function itself, or the walk reached it through a call that does not
-// name it (dispatchedTo).
-func (w *walk) refusalsOf(n *node, stopped bool) []heldRefusal {
+// name it (dispatchedTo). Where reaches is given, a read's not-found counts only where reaches
+// holds for it, once for each place it is read: a function read from its summary alone keeps no
+// place of its reads, so its not-founds of one code count once.
+func (w *walk) refusalsOf(n *node, stopped bool, reaches func(n *node, read made) bool) []heldRefusal {
 	type place struct {
 		at   token.Pos
 		code code
 	}
 	var refusals []heldRefusal
 	seen := map[place]bool{}
-	add := func(at token.Pos, each code, read bool) {
-		if at.IsValid() {
-			if seen[place{at, each}] {
+	add := func(refusal made, each code) {
+		if refusal.read && reaches != nil && !reaches(n, refusal) {
+			return
+		}
+		if refusal.at.IsValid() || refusal.read && reaches != nil {
+			if seen[place{refusal.at, each}] {
 				return
 			}
-			seen[place{at, each}] = true
+			seen[place{refusal.at, each}] = true
 		}
-		refusals = append(refusals, heldRefusal{code: each, read: read})
+		refusals = append(refusals, heldRefusal{code: each, read: refusal.read})
 	}
 	if !n.api {
 		for _, refusal := range n.refusals {
 			for _, each := range refusal.codes {
 				if _, stop := w.run.stops.site[n.name][each.key()]; !stop {
-					add(refusal.at, each, refusal.read)
+					add(refusal, each)
 				}
 			}
 		}
@@ -528,7 +552,7 @@ func (w *walk) refusalsOf(n *node, stopped bool) []heldRefusal {
 	}
 	for _, refusal := range w.made(n) {
 		for _, each := range refusal.codes {
-			add(refusal.at, each, refusal.read)
+			add(refusal, each)
 		}
 	}
 	return refusals

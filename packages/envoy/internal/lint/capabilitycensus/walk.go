@@ -633,7 +633,7 @@ func (w *walk) made(n *node) []made {
 			}
 		}
 		if len(kept) > 0 {
-			refusals = append(refusals, made{at: refusal.at, codes: kept, param: -1, sink: refusal.sink, read: refusal.read})
+			refusals = append(refusals, made{at: refusal.at, codes: kept, param: -1, sink: refusal.sink, read: refusal.read, by: refusal.by})
 		}
 	}
 	return append(refusals, w.passed(n)...)

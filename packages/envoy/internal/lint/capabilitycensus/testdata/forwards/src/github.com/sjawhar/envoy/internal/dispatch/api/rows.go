@@ -71,3 +71,10 @@ func (s *server) handleUncut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeUncut(input string) (*ruleAtCall, error) { return nil, nil }
+
+// peek is a walk stop that reads the title and the count of key and returns the count's error
+// alone: the title's not-found reaches a writer only through handleAnswered, never through peek.
+func peek(ctx context.Context, key string) error {
+	_ = readTitle(ctx, key)
+	return readCount(ctx, key)
+}

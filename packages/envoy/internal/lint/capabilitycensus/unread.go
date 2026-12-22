@@ -167,11 +167,14 @@ func (w *walk) dispatchedTo(n *node) bool {
 // walk what the call runs itself, the function literals its value names, and what each parameter
 // it runs through is passed at the calls w came through, but nothing for a go statement's call,
 // whose result reaches no caller; on any other walk what run.callees enters, and those
-// parameters' functions besides. A judge's walk and a pin walk enter as well what a variable or a
-// field that a parameter stored can hold (shape.stored). Any other walk walks a literal where its
-// declaring function runs and a function where a call it took hands it on, so it enters such a
-// stored function only once it has walked it (walk.storedFor), and reads there what the call
-// passes it: what the whole program stores holds functions this walk never makes.
+// parameters' functions besides. A judge's walk enters as well what a variable or a field that a
+// parameter stored can hold (shape.stored). Any other walk, a stop's pin walk among them, enters
+// at every call through the variable or the field what a store no route walks makes (run.callees:
+// call.startup, a store at construction, in an init or in main's wiring), and walks a literal
+// where its declaring function runs and a function where a call it took hands it on, so it enters
+// any other stored function only once it has walked it (walk.storedFor), and reads there what the
+// call passes it: what a request's own path stores holds functions this walk never makes, such as
+// the closures every other request queued on a ledger or a batch.
 func (w *walk) callees(n *node, c *call) []*node {
 	r := w.run
 	s := r.shapeOf(n, c)
@@ -210,7 +213,7 @@ func (w *walk) callees(n *node, c *call) []*node {
 	for _, fn := range s.stored {
 		switch {
 		case slices.Contains(callees, fn):
-		case w.judging || w.pinning || w.visited[fn]:
+		case w.judging || w.visited[fn]:
 			callees = append(callees, fn)
 		default:
 			w.storedFor[fn] = append(w.storedFor[fn], edge{caller: n, call: c, callee: fn})
@@ -978,6 +981,12 @@ func (r *run) unreadFaults() []finding {
 		case !r.c.seamsMet[name]:
 			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.Seams names it a test seam, and no call a walk enters runs through it as a variable or a "+
 				"field that only test code sets: take the entry off, or point it at the seam"))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.c.batchCallbacks)) {
+		if !r.c.batchMet[name] {
+			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.BatchCallbacks names it, and no call of the program runs through it as a "+
+				"variable or a field: take the entry off, or point it at the field that holds a batch's statement callbacks"))
 		}
 	}
 	depsPrefix := r.c.pass.Pkg.Name() + "." + depsType + "."

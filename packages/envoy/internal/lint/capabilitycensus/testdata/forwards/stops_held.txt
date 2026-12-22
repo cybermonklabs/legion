@@ -1,5 +1,6 @@
 route POST /api/v2/forwards/cut api.keep	caller api.server.answerKept	1
 unread call encoding/json.Marshal	api.server.handleEncoded call encoding/json.Marshal error	1
+walk api.peek	api.readCount 404 NOT_FOUND	1
 walk api.stoppedStep	caller api.server.handleStoppedLiteral	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
 writer api.server.writeHandlerError	api.server.retiredRefusal 409 ISSUE_CLOSED	1

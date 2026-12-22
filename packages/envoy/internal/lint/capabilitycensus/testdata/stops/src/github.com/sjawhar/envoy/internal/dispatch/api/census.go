@@ -120,7 +120,7 @@ func (s *server) handleA(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	for _, err := range []error{s.retryWrite(r.Method), s.settleKey(r.Method), s.store.Hold(r.Method)} {
+	for _, err := range []error{s.retryWrite(r.Method), s.settleKey(r.Method), s.store.Hold(r.Method), s.store.Note(r.Method)} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -131,6 +131,7 @@ func (s *server) handleA(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleB(w http.ResponseWriter, r *http.Request) {
 	for _, err := range []error{
 		s.store.Stamp(r.Method),
+		s.store.Lock(r.Method),
 		s.createProject(r.Method),
 		refuseForeignProject(r.Method),
 		s.limitName(r.Method),
@@ -152,3 +153,7 @@ func (s *server) judgeA(input string) (*ruleAtCall, error) {
 }
 
 func (s *server) judgeB(input string) (*ruleAtCall, error) { return nil, nil }
+
+// newServer builds the server at construction, which no route walks: the check it hands
+// plantstore.NewStore runs beneath plantstore.Store.Lock on every walk that calls it.
+func newServer() *server { return &server{store: plantstore.NewStore(plantstore.LockedName)} }

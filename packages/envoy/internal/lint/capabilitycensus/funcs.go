@@ -574,6 +574,14 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	seen[storedKey(key)] = true
 	defer delete(seen, storedKey(key))
 	name := r.storedName(key)
+	if _, batch := r.batchCallbacks[name]; batch {
+		r.batchMet[name] = true
+		if hold {
+			// A walk meets each callback of its own batch where the queue call that stores it runs;
+			// what every other batch stores there runs in no batch this call closes.
+			return funcs{inert: true}
+		}
+	}
 	_, seam := r.seams[name]
 	if seam {
 		r.seamsMet[name] = true

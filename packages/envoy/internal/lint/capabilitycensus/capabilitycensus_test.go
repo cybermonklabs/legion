@@ -202,6 +202,7 @@ var forwarded = Census{
 	ResultOnly:      map[string]string{"strings": "its functions compute their result from their arguments"},
 	Walk: map[string]WalkStop{
 		"api.stoppedStep": {Kind: Holds, Reason: "the literal it returns runs a step the forwards module stops"},
+		"api.peek":        {Kind: Holds, Reason: "it reads the title and the count of a key, and its caller drops what it returns"},
 	},
 	Routes: map[string]map[string]RouteStop{
 		"POST /api/v2/forwards/cut": {"api.keep": {Kind: Holds, Reason: "it returns the error it is given, which the route's step never meets"}},
@@ -313,7 +314,9 @@ var noRowsMapping = Mapping{In: handlerErrorName, Err: notFoundName, Code: "NOT_
 // value the census cannot follow reports. The cancel function a context.WithTimeout call given a
 // context answers runs the Value of each type of the module that implements context.Context, so
 // the refusal answeringContext's Value writes is a rule of the route whose handler defers that
-// cancel (POST /api/v2/forwards/cancel).
+// cancel (POST /api/v2/forwards/cancel). A stop holds a read's not-found only where it reaches a
+// writer through the stop: walk stop api.peek holds readCount's, which it returns, and not
+// readTitle's, which it drops and which handleAnswered alone hands a writer.
 func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	t.Parallel()
 	rows, decides, onerow := "internal/dispatch/api/rows.go", "internal/dispatch/api/decides.go", "internal/dispatch/api/onerow.go"
@@ -750,11 +753,13 @@ var counted = Census{
 	Routes: map[string]map[string]RouteStop{
 		"POST /api/v2/stops/b": {
 			"plantstore.Store.Stamp":    {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
+			"plantstore.Store.Lock":     {Kind: Holds, Reason: "it sends a batch of its own statement, which nothing refuses"},
 			"plantstore.Store.Sweep":    {Kind: Drops, Reason: "a sweep that drops the lock refusal of each name it meets"},
 			"plantstore.Store.SweepAll": {Kind: Drops, Reason: "a sweep that answers the first lock refusal it met"},
 		},
 	},
-	AtCalls: map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Hold"}},
+	AtCalls:        map[SiteKey][]string{{Function: "api.server.judgeA", Form: atCallForm, Ordinal: 1}: {"plantstore.Store.Hold", "plantstore.Store.Note"}},
+	BatchCallbacks: map[string]string{"plantstore.statement.fn": "Send copies it from the batch it sends, so Close runs that batch's own callbacks"},
 }
 
 // Each stop holds only what it counts or Census.Held pins for it (testdata/stops), so each refusal,
@@ -774,7 +779,12 @@ var counted = Census{
 // read from its summary. A test against a type whose code no refusal beneath the stop carries is
 // not, nor a Drops stop that takes a context, a slice of structs that hold any value and a pointer
 // to a struct with a callback, and answers nothing, nor one on a function of another package whose
-// summary shows it answers a count alone.
+// summary shows it answers a count alone, nor the refusal of a callback another batch queues, or of
+// a step another ledger queues, beneath a route-stopped entry that closes a batch and commits a
+// ledger of its own (plantstore.Store.Lock; Census.BatchCallbacks names the batch's callback
+// field, and the pin walk enters a stored step only where it ran the call that stores it). The
+// check plantstore.NewStore stores at construction, which no route walks (api's newServer), still
+// runs beneath Store.Lock, so its refusal is pinned there.
 func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	t.Parallel()
 	const (

@@ -361,7 +361,8 @@ type reader struct {
 	// stored value of;
 	// implementers is Census.Implementers, and implementersMet each entry a call a walk met names;
 	// callbacks is Census.Callbacks; storedNames each variable's or field's key as the census names
-	// it (storedName).
+	// it (storedName); batchCallbacks is Census.BatchCallbacks, and batchMet each entry a call of
+	// the program runs through (storedFuncs).
 	seams           map[string]string
 	seamsMet        map[string]bool
 	seamStored      map[string]bool
@@ -372,6 +373,8 @@ type reader struct {
 	implementersMet map[string]bool
 	callbacks       map[string]Callback
 	storedNames     map[string]string
+	batchCallbacks  map[string]string
+	batchMet        map[string]bool
 	// mappingReads is each 4xx mapping readMappings reads of an error declared outside the module,
 	// and mappingUnread each branch it reads that maps by a test it cannot read (mappings.go).
 	mappingReads  []mappingRead
@@ -401,6 +404,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		attributed: map[paramKey]bool{}, converted: map[*program.Func][]string{}, declared: map[string][]string{},
 		seams: table.Seams, seamsMet: map[string]bool{}, seamStored: map[string]bool{}, seamSetters: map[string]map[*node]bool{},
 		mainWired: table.DepsFields, mainMet: map[string]bool{}, storedNames: map[string]string{},
+		batchCallbacks: table.BatchCallbacks, batchMet: map[string]bool{},
 		implementers: table.Implementers, implementersMet: map[string]bool{}, callbacks: table.Callbacks,
 		notFoundReads: table.NotFoundReads, noRowsRead: map[*node]bool{}, noRowsHeld: map[string]bool{},
 	}

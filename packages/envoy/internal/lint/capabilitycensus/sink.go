@@ -2092,6 +2092,32 @@ func (r *reader) madeCodes(leaf value) []code {
 // returns <origin>" by the function whose own body holds it. The stop's list holds the refusals
 // built beneath it, and not an error loaded there, which another route's path can build.
 func (r *reader) stopReturns(n *node) map[string]int {
+	items := map[string]int{}
+	for _, leaf := range r.returnedLeaves(n) {
+		if !leaf.forwarding() && len(r.errorCodes(leaf)) > 0 {
+			items[heldName(leaf.in)+" returns "+unreadText(leaf)] = 1
+		}
+	}
+	return items
+}
+
+// returnedNotFounds is each read of one row whose not-found the follow reaches from an error n
+// returns, by where it is read: the not-founds that reach a writer through n, whatever function
+// hands the writer n's error. A Scan of a row n is given is such a read too: the read keeps the
+// place of its Scan wherever a call of n gives the row (rowAt).
+func (r *reader) returnedNotFounds(n *node) map[readPlace]bool {
+	places := map[readPlace]bool{}
+	for _, leaf := range r.returnedLeaves(n) {
+		if leaf.kind == program.ReadNotFound || leaf.kind == program.ReadRowParam {
+			places[readPlace{leaf.in, leaf.at}] = true
+		}
+	}
+	return places
+}
+
+// returnedLeaves is each origin the follow reaches from each error or code result n returns:
+// package api's results of an error type, another package's results its summary keeps.
+func (r *reader) returnedLeaves(n *node) []value {
 	var results []int
 	switch {
 	case n.api:
@@ -2113,17 +2139,13 @@ func (r *reader) stopReturns(n *node) map[string]int {
 			results = append(results, returned.Result)
 		}
 	}
-	items := map[string]int{}
+	var leaves []value
 	for _, index := range results {
 		for _, from := range r.returnsOf(n, index) {
-			for _, leaf := range r.follow(n, from, map[followKey]bool{}) {
-				if !leaf.forwarding() && len(r.errorCodes(leaf)) > 0 {
-					items[heldName(leaf.in)+" returns "+unreadText(leaf)] = 1
-				}
-			}
+			leaves = append(leaves, r.follow(n, from, map[followKey]bool{})...)
 		}
 	}
-	return items
+	return leaves
 }
 
 // staleServeHTTP is the fault of each call Census.ServeHTTP names that the program does not hold:

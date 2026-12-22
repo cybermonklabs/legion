@@ -84,26 +84,35 @@ type Census struct {
 	// reads (UnreadDelete). While Stops limits a delete, any other such statement fails its
 	// package's pass (unreadDeleteFaults).
 	UnreadDeletes map[string]UnreadDelete
-	// Held pins what each walk, route, writer and at-call stop holds, one line per item:
-	// "<stop>\t<item>\t<count>", where the stop is "walk <name>", "route <METHOD pattern> <name>",
-	// "writer <name>" or "atcall <rule>" (a rule a judge names with ruleAtCallOf, which counts as
-	// reached). The item is "<function> <code>", the refusals of that code the function makes in
-	// or beneath the stop, a status it writes (sink.go) among them; "caller <function>", the calls
-	// of the stopped function a function makes: anywhere in the program for a walk stop, in the
-	// route's walk for a route stop, and none for a writer, which is called wherever a refusal is
-	// written, or for an at-call rule; "<function> tests <form> <sentinel or type>", the tests of
-	// an error a function makes against a package-level error or a type an error writer maps to a
-	// refusal (errors.Is, errors.As, ==, !=, a type switch's case, a type assertion), for each walk
-	// or route stop that a route's walk or routeLayers' reaches from the function, where what it
-	// tests maps to a code a refusal the stop holds carries, or the stop holds a refusal whose code
-	// the census cannot read; or, for a Drops stop alone, "<function> leaves <how> <type>
-	// <target>", each panic and each channel send of a value that can hold an error in the stopped
-	// function's own body (leaves). An origin pin is "unread <kind>\t<holder> <origin>\t<stops>":
-	// each origin the census reads as an unread code that a function of a site stop of that code
-	// (Sites[f][""]) hands a writer, by the function whose own body holds it, pinned once under its
-	// kind (Origins) with the number of such site stops it reaches. A read-first line is
-	// "readfirst <route>\t<checks>\t1": the read checks the READ-FIRST rule finds first on a route
-	// that sets HidesRow ("<function> <check>", " or " between two), and on api.server.answerHeldKey.
+	// Held pins what each stop holds, one line per item: "<stop>\t<item>\t<count>", where the stop
+	// is "walk <name>", "route <METHOD pattern> <name>", "writer <name>", "atcall <rule>" (a rule a
+	// judge names with ruleAtCallOf, which counts as reached), "notfound <name>" or "returns
+	// <name>". The item is "<function> <code>", the refusals of that code the function makes in or
+	// beneath the stop, a status it writes (sink.go) among them. A route stop and an at-call rule
+	// hold no read's not-found: the not-found stop of their function ("notfound <name>") holds the
+	// reads' not-founds beneath it, once for it whatever routes stop at it or name it at-call, and
+	// nothing else. A walk, a writer and a not-found stop hold a read's not-found only where it
+	// reaches a writer through the stop (a function beneath the stop hands the writer the read's
+	// error, or the stop's own function returns it), once for each place it is read. Other items
+	// are "caller <function>", the calls of the stopped function a function makes: anywhere in the
+	// program for a walk stop, in the route's walk for a route stop, and none for a writer, which is
+	// called wherever a refusal is written, or for an at-call rule; "<function> tests <form>
+	// <sentinel or type>", the tests of an error a function makes against a package-level error or
+	// a type an error writer maps to a refusal (errors.Is, errors.As, ==, !=, a type switch's case,
+	// a type assertion), for each walk or route stop that a route's walk or routeLayers' reaches
+	// from the function, where what it tests maps to a code a refusal the stop holds carries, or the
+	// stop holds a refusal whose code the census cannot read; or, for a Drops stop alone,
+	// "<function> leaves <how> <type> <target>", each panic and each channel send of a value that
+	// can hold an error in the stopped function's own body (leaves). The returns of the function of
+	// a Holds walk or route stop ("returns <name>") hold "<holder> returns <origin>", each origin
+	// the follow reaches from an error the function returns that the census reads as a code, by the
+	// function whose own body holds it, once whatever routes stop at it (stopReturns). An origin pin
+	// is "unread <kind>\t<holder> <origin>\t<stops>": each origin the census reads as an unread code
+	// that a function of a site stop of that code (Sites[f][""]) hands a writer, by the function
+	// whose own body holds it, pinned once under its kind (Origins) with the number of such site
+	// stops it reaches. A read-first line is "readfirst <route>\t<checks>\t1": the read checks the
+	// READ-FIRST rule finds first on a route that sets HidesRow ("<function> <check>", " or "
+	// between two), and on api.server.answerHeldKey.
 	Held string
 	// Origins are the kinds of the unread origins the origin pins hold (originKind), each with why
 	// an origin of the kind carries no error a writer maps, or the refusal the judge reaches for
@@ -175,6 +184,14 @@ type Census struct {
 	// reason: a call through one calls nothing on every walk, and a call through any other such
 	// variable or field the walks cannot follow (unread.go).
 	Seams map[string]string
+	// BatchCallbacks are the func-typed fields that hold the callbacks of a batch's queued
+	// statements, by the census's name ("store.cutStatement.fn"), each with why a callback stored
+	// there runs only in the batch whose own queue call stored it. A walk follows such a callback
+	// where the queue call that passes it runs, as an argument and as a literal of the function
+	// that declares it, so a call through the field runs nothing more on any walk; the follow of an
+	// error still reads every function stored there. An entry that names no field a call of the
+	// program runs through is a fault.
+	BatchCallbacks map[string]string
 	// DepsFields are the func-typed fields whose functions main wires in, by the census's name: a
 	// field of package api's Deps that only the copy from DepsInput stores
 	// ("api.Deps.ResolveWriteDestinations"), and an exported field of another package of api's
@@ -464,17 +481,18 @@ var Stops = Census{
 		"api.server.gateCredentialCreationStates", "api.server.gateApproveOnlyStates", "api.server.gateV2Authorities",
 		"api.server.readV2UploadLayer", "api.server.withinSeenDocument", "api.server.reportsContextEndLayer",
 	},
-	Seams:         testSeams,
-	NotFoundReads: notFoundReads,
-	Mappings:      mappings,
-	CarryHelpers:  carryHelpers,
-	Translations:  carryTranslations,
-	Results:       carryResults,
-	Rewrites:      carryRewrites,
-	Contexts:      carryContexts,
-	DepsFields:    depsFields,
-	MainHashes:    mainHashes,
-	Implementers:  implementers,
+	Seams:          testSeams,
+	BatchCallbacks: batchCallbacks,
+	NotFoundReads:  notFoundReads,
+	Mappings:       mappings,
+	CarryHelpers:   carryHelpers,
+	Translations:   carryTranslations,
+	Results:        carryResults,
+	Rewrites:       carryRewrites,
+	Contexts:       carryContexts,
+	DepsFields:     depsFields,
+	MainHashes:     mainHashes,
+	Implementers:   implementers,
 }
 
 // depsFields are the func-typed fields whose functions main wires in (Census.DepsFields), each
@@ -659,12 +677,21 @@ var testSeams = map[string]string{
 	"refs.countStatementKey{}":                     "only WithCountStatement stores it, and only tests call that",
 }
 
+// batchCallbacks are the fields that hold a batch's statement callbacks (Census.BatchCallbacks).
+var batchCallbacks = map[string]string{
+	"store.cutStatement.fn": "bindBatch copies it from the queued query of the batch that SendBatch sends under a cut, so cutBatchResults.Close " +
+		"runs the callbacks that batch's own queue calls stored (pgx.QueuedQuery.Fn: store.Queued.Exec's and Query's literals, store.QueueExec's) " +
+		"and no other batch's",
+}
+
 // undeletedTables are the tables no statement of the module deletes a row of, with the stops and
 // the verdict-matrix states that lean on it (Census.Undeleted).
 var undeletedTables = map[string][]string{
 	"asks": {"route PATCH /api/v2/issues/{key} api.artifactMetadata", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
-		"state api.server.loadAskOwnerAndScope"},
+		"route PUT /api/v2/asks/{id}/state docs.Ledger.CommitReading", "route POST /api/v2/artifacts/{id}/approval-requests docs.Ledger.CommitReading",
+		"route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions", "state api.server.loadAskOwnerAndScope"},
 	"comments": {"state api.scanComment"},
+	"events":   {"route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions"},
 	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route POST /api/v2/issues/{key}/lenses api.lockIssueOwner",
 		"route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
 		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:232 in api.pooledOwnerRead",
@@ -867,7 +894,7 @@ var atCalls = map[SiteKey][]string{
 	// A block ask's reword commits its block's text, and that version's carry (specFormCarry).
 	{Function: "api.server.judgeAskReword", Form: atCallForm, Ordinal: 1}: append([]string{"docs.Service.SetAskBlockText", "docs.Ledger.Commit",
 		"docs.Ledger.CommitReading"}, specFormCarry...),
-	// A transition commits a block ask's block.
+	// A transition commits a block ask's block, whose version's carry runs beneath KeepAskBlockInStep.
 	{Function: "api.blockStateAtCall", Form: atCallForm, Ordinal: 1}:            {"docs.Service.KeepAskBlockInStep", "docs.Ledger.Commit", "docs.Ledger.CommitReading"},
 	{Function: "api.server.judgeAskSetterAtCall", Form: atCallForm, Ordinal: 1}: {"api.askStateRefusal"},
 	{Function: "api.askOwnerAtCall", Form: atCallForm, Ordinal: 1}:              {"api.refuseClosed"},
@@ -950,16 +977,17 @@ var atCalls = map[SiteKey][]string{
 // specFormCarry are the work of the carry of a standing approval that a version write makes
 // (docs.writeCarriedReview): its form gate (SpecForm.carryBreaksForm) judges that version, the one
 // the write itself queues, by the form of The Spec, reading the approved texts and the issues under
-// its root and each document's row (readSpecForm's artifactMetadata). No read before the write
-// holds that version, so only the write decides them, at-call.
+// its root (whose read answers one row, issueDescendantsRow) and each document's row (readSpecForm's
+// artifactMetadata). No read before the write holds that version, so only the write decides them,
+// at-call.
 var specFormCarry = []string{"api.SpecForm.approvedSpecTexts", "api.specFormMarkdown", "api.specFormResult.refusal", "specform.ExtractDocument",
 	"refs.IssueDescendants", "docs.ScanArtifact"}
 
 // afterUploadText are a document's work, which an upload reaches only after docs.WriteDocumentText:
 // the commit of the text and its block index, the move and the carry of a replaced document's
 // approval, the form of The Spec it is judged by (specFormCarry), with the read of the issues under
-// its root, and the read of the written document's row its answer makes (artifactMetadata's
-// docs.ScanArtifact).
+// its root, and the read of the written document's row its answer makes on the commit's
+// transaction (loadArtifactRowByID).
 var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.QueueCaused", "docs.MoveApprovalAsk", "docs.CarryUploadedApproval"},
 	specFormCarry...)
 
@@ -1658,17 +1686,22 @@ var unreadOrigins = map[string]string{
 	"call github.com/reearth/ygo/crdt.DiffUpdateV1":             ygoMergeReason,
 	"call github.com/reearth/ygo/crdt.Doc.ApplyGuardedUpdateV1": ygoApplyReason,
 	"call github.com/reearth/ygo/crdt.MergeUpdatesV1":           ygoMergeReason,
-	"call github.com/reearth/ygo/persistence.VersionedPersistence.Load": "the module's one implementation, docs.PgVersioned.Load: rebuildFork " +
-		"hands its error on only under docs.ErrServiceUnavailable, which writeHandlerError answers 503 before any branch that reads the cause " +
-		"(only api's own types and refs.ErrPrefixAmbiguous, which no docs error carries, come before it), and coldFork hands it on as it stands " +
-		"only where it is a context's end or ErrDocumentUnloadable, whose refusal the census counts at coldFork itself, and otherwise under " +
-		"ErrServiceUnavailable",
+	"call github.com/reearth/ygo/persistence.VersionedPersistence.Load": "the error of the module's one implementation, docs.PgVersioned.Load, " +
+		"whose fold refuses a history it cannot merge or decode with ErrDocumentUnloadable, made in mergedThrough or documentThrough, which the walk " +
+		"runs beneath the call as it runs the interface's implementation, so the census counts that refusal there. Its holders hand it on so: " +
+		"rebuildFork only under docs.ErrServiceUnavailable, which writeHandlerError answers 503 before any branch that reads the cause (only api's " +
+		"own types and refs.ErrPrefixAmbiguous, which no docs error carries, come before it); coldFork as it stands only where it is a context's end " +
+		"or ErrDocumentUnloadable, and otherwise under ErrServiceUnavailable; loadRoomHistory as it stands, to loadTree, which hands on a context's " +
+		"end as it stands and any other error under ErrServiceUnavailable, and to the persistence adapter's LoadDoc, whose error ygo's Apply wraps " +
+		"back to its callers (docTree, VerifyMark, captureLiveTextAndAuthors, warmLiveDocument), where it is ErrDocumentUnloadable or carries no " +
+		"error a writer maps",
 	"call github.com/reearth/ygo/provider/websocket.Server.Apply": "ygo's own errors of the inject (inject.go:305): ctx.Err's context errors, " +
 		"ErrServerShutdown, ErrInvalidRoomName, ErrTooManyRooms, ErrNoChanges, ErrUpdateTooLarge, a merge error, and its wraps of a room load's " +
 		"failure; package api imports no ygo package, so no writer tests for them, and the errors of the module's functions it runs and wraps " +
 		"(its OnInject and OnLoadDocument fields, its persistence adapter's LoadDoc) are followed into those functions (program.ReadHook)",
-	"call github.com/yuin/goldmark/ast.Walk": "the error of browserListSpacing's walker, which ast.Walk returns as it is, an ErrSchema-wrapped " +
-		"fmt.Errorf text: " + pmdocMapped,
+	"call github.com/yuin/goldmark/ast.Walk": "the error of the walker ast.Walk runs, which it returns as it is: browserListSpacing's and " +
+		"refuseBlocks's (blockRefusal's), ErrSchema-wrapped fmt.Errorf texts, ErrBlockHTML, itself ErrSchema-wrapped, and a wide table row " +
+		"wrapped beside ErrSchema, whose type has no Unwrap or Is; CountTasksMarkdown's walker answers no error: " + pmdocMapped,
 	"call internal/dispatch/graphstore.attributeShape.decode": "the error of the one implementation of the unexported interface, " +
 		"attributeShapeOf.decode, decodeAttributes's: its fmt.Errorf text, refuseNullAttributes's (jsontextReason's errors and a fmt.Errorf text) " +
 		"and json/v2.Unmarshal's of a byte slice, none of which writeHandlerError maps",
@@ -1714,10 +1747,10 @@ var unreadOrigins = map[string]string{
 	"field githubapp.restAnswer.limited *githubapp.RateLimitError": githubappReason,
 	"field githubapp.restCall.readErr":                             githubappReason,
 	"field githubapp.restReadError.error":                          githubappReason,
-	"field pmdoc.BlockReadBack.Read": "written only by pmdoc.ReadBackBlock (parse.go:977), with readBlockAlone's refusal, which each holder " +
-		"calls itself (docs' blockReadBacks.of, pmdoc's refusedAlone): " + countedWhereMade,
-	"field pmdoc.BlockReadBack.Shape": "written only by pmdoc.ReadBackBlock (parse.go:977, :984), with readBlockAlone's refusal or " +
-		"readsBackAs's ErrSchema text, which each holder calls itself (docs' blockReadBacks.of): " + countedWhereMade,
+	"field pmdoc.BlockReadBack.Read": "written only by pmdoc.ReadBackBlock, with readBlockAlone's refusal, which each holder runs itself: " +
+		"docs' blockReadBacks.read through blockReadBacks.of, which calls ReadBackBlock, and pmdoc's refusedAlone: " + countedWhereMade,
+	"field pmdoc.BlockReadBack.Shape": "written only by pmdoc.ReadBackBlock, with readBlockAlone's refusal or readsBackAs's ErrSchema text, " +
+		"which its one holder, docs' blockReadBacks.shape, runs itself through blockReadBacks.of, which calls ReadBackBlock: " + countedWhereMade,
 	"field pmdoc.MarkWriter.err": "the one value Mark gives it, yTextRanges's error: ErrSchema-wrapped fmt.Errorf texts of its own, of " +
 		"yFragmentLocations, treeDepthError and yTextDeltaInTransaction: " + pmdocMapped,
 	"field pmdoc.QuoteFinder.err": "the finder's document's Validate refusal, the one value prepare gives it: " + pmdocMapped,
@@ -1866,7 +1899,11 @@ var oneRowStops = map[string]map[string]OneRowStop{
 		"that insert returns no row only where a row of the id exists and its update's WHERE refused, and no statement deletes a near_copy_checks row"}},
 	"api.threadRootDelivery": {"f7325e21a1fb6fd1": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
 		"so it answers one row, a missing thread reading as null"}},
-	"asks.PlanFollowAuthor": {"64547c5c638ba776": {Reason: "it selects from (select 1) with only a left join, so it answers that one row"}},
+	"asks.PlanFollowAuthor":                   {"64547c5c638ba776": {Reason: "it selects from (select 1) with only a left join, so it answers that one row"}},
+	"api.server.insertMessageDeliveryAttempt": {"1f99403242075852": {Reason: oneValuesRow, Insert: "message_deliveries"}},
+	"docs.Service.admitConditionalEdit": {"9f887d903c9da826": {Reason: "its WITH only deletes, and its select over the queue is " +
+		"coalesce(sum(queued), 0) with no GROUP BY, an aggregate, which answers one row over no rows too"}},
+	"docs.readRoomQueryMembers": {"2e6c745f0f3b7df9": {Reason: roomMembersRow}},
 	"graphstore.CommentScopeOf": {"8adbf49fe3e78e9f": {Reason: "it selects from (select 1) with only a left join, beside scalar subselects, " +
 		"so it answers that one row, a missing comment or artifact reading as null"}},
 	"graphstore.ScopeOf": {"aa6d7cac1d3eba27": {Reason: "it selects from (select 1) with only a left join, beside a scalar subselect, " +
@@ -1877,6 +1914,10 @@ var oneRowStops = map[string]map[string]OneRowStop{
 // row: it inserts that row and returns it, or fails with its own error.
 const oneValuesRow = "an INSERT ... RETURNING of one VALUES row with no ON CONFLICT inserts the row and returns it, or fails with its own error; " +
 	"no trigger or rule of its table drops a row"
+
+// roomMembersRow is why roomQueryMembersStatement answers one row.
+const roomMembersRow = "its select list is coalesce(array_agg(…), '{}') and a boolean that reads no column of its FROM, over " +
+	"pg_stat_activity with no GROUP BY: an aggregate, which answers one row over no rows too"
 
 // builtStops are the reads whose statement a function's QueryRow builds at run time and which
 // answer one row (Census.Built), by that function and the hash of the code that builds the
@@ -2152,7 +2193,8 @@ var routeStops = map[string]map[string]RouteStop{
 		"docs.WriteAskResolution":   {Kind: Holds, Reason: askTransitionReason},
 		"docs.WriteAskResolutionAt": {Kind: Holds, Reason: askTransitionReason},
 		"docs.Ledger.Commit":        {Kind: Holds, Reason: askTransitionCommitReason},
-		"docs.Ledger.CommitReading": {Kind: Holds, Reason: askTransitionCommitReason},
+		"docs.Ledger.CommitReading": {Kind: Holds, Reason: askTransitionCommitReason + "; the read it runs before the commit is the route's read " +
+			"back of the ask the transition wrote in that transaction (askReadBack), and no statement deletes an ask (Census.Undeleted)"},
 		"specform.ExtractDocument": {Kind: Holds, Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
 			specFormParseReason},
 		"docs.Service.SettleCopiesOf": {Kind: Holds, Reason: "the answer's marking of the copies of a block ask owed a settlement: it reads, by the ask's " +
@@ -2224,11 +2266,12 @@ var approvalRequestStops = map[string]RouteStop{
 		"a read of it that fails is logged there and answers read false, and the request is recorded all the same, so no refusal beneath it is the call's answer"},
 	"specform.ExtractDocument": {Kind: Holds, Reason: "the form of The Spec's parse of the stored version texts the request names, which the judge reaches through refuseSpecForm: " +
 		specFormParseReason},
-	"graphstore.QueueNodes":     {Kind: Holds, Reason: approvalNodesReason},
-	"graphstore.QueueCaused":    {Kind: Holds, Reason: approvalNodesReason},
-	"asks.PlannedFollow.Queue":  {Kind: Holds, Reason: approvalNodesReason},
-	"docs.Ledger.Commit":        {Kind: Holds, Reason: approvalLedgerReason},
-	"docs.Ledger.CommitReading": {Kind: Holds, Reason: approvalLedgerReason},
+	"graphstore.QueueNodes":    {Kind: Holds, Reason: approvalNodesReason},
+	"graphstore.QueueCaused":   {Kind: Holds, Reason: approvalNodesReason},
+	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: approvalNodesReason},
+	"docs.Ledger.Commit":       {Kind: Holds, Reason: approvalLedgerReason},
+	"docs.Ledger.CommitReading": {Kind: Holds, Reason: approvalLedgerReason + "; the read it runs before the commit is the request's read back of " +
+		"the approval ask it opened in that transaction (askReadBack), and no statement deletes an ask (Census.Undeleted)"},
 }
 
 const (
@@ -2262,7 +2305,9 @@ var commentCreateStops = map[string]RouteStop{
 var commentEditStops = map[string]RouteStop{
 	"api.commentBodyPrecondition": {Kind: Holds, Reason: ifMatchReason},
 	"api.readCommentBody":         {Kind: Holds, Reason: ifMatchReason},
-	"docs.Ledger.CommitReading":   {Kind: Holds, Reason: ifMatchReason + "; every PATCH commits through docs.Ledger.Commit, CommitReading with no read"},
+	"docs.Ledger.CommitReading": {Kind: Holds, Reason: ifMatchReason + "; every PATCH commits through docs.Ledger.Commit, which is CommitReading " +
+		"with no read, and the document writes that commit applies are the margin projection of an anchored thread's record, which the judge " +
+		"answers at-call with this commit (judgeCommentEdit's threadMarkAtCall, projectMarkAtCall); an edit in no anchored thread projects none"},
 }
 
 // commentDeleteStops are the entries of DELETE /api/v2/comments/{id} that no input of a step and
@@ -2323,7 +2368,14 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 	"docs.WriteRestoredAsks":  {Kind: Holds, Reason: askTransitionReason},
 	"asks.Settled.Queue":      {Kind: Holds, Reason: askTransitionReason},
 	"docs.Service.FollowClosedIssueVersions": {Kind: Holds, Reason: "a reopen's follow of the versions a settlement wrote while the issue was closed (recordRestoredAsksTx), " +
-		"which moves each open approval request and carries an approval as a version's own write does: graph writes over nodes and words the server builds from stored versions"},
+		"which moves each open approval request and carries an approval as a version's own write does: graph writes over nodes and words the server builds " +
+		"from stored versions, and the reads of the stored state they are made of: each listed document's row and its approved version, which the reopen " +
+		"lists under the issue's owner lock and only the document's removal deletes, taking that lock first (removeArtifact, artifactRemovalClears); the " +
+		"asks and the ask events a restored ask's state is read from, none of which a statement deletes (Census.Undeleted); and " + issueDescendantsRow,
+		Facts: Facts{
+			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
+			Callers:  map[string][]string{"api.artifactRemovalClears": {"api.server.removeArtifact"}},
+		}},
 	"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger's commit of the reopen's follow of stored versions (docs.Service.FollowClosedIssueVersions), graph writes over " +
 		"nodes and words the server builds from stored versions"},
 	"api.SpecForm.approvedSpecTexts": {Kind: Holds, Reason: reopenSpecFormReadsReason},
@@ -2380,7 +2432,13 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 // reopenSpecFormReadsReason is why the census does not count the reads of the versions a reopen
 // judges each withdrawn approval request it restores by (openRestoredRequests).
 const reopenSpecFormReadsReason = "the reads of the versions a reopen's judgment of each withdrawn approval request it restores names, whose errors the reopen " +
-	"returns: they refuse only a version a request names that no row holds, stored state no write of this server produces"
+	"returns: they refuse only a version a request names that no row holds, stored state no write of this server produces; and " + issueDescendantsRow
+
+// issueDescendantsRow is why the read of the issues under a spec's root (refs.IssueDescendants)
+// has no not-found, though no stop table can pin its statement.
+const issueDescendantsRow = "the read of the issues under the spec's root (refs.IssueDescendants) answers one row: its select over the recursive WITH is " +
+	"coalesce(array_agg(key order by key), '{}') with no GROUP BY, an aggregate, which answers one row over no rows too; its text takes the visibility " +
+	"terms VisibleKind builds from stored kinds, which no hash of code holds, so Census.Built cannot pin it, and its not-found stays pinned here"
 
 // specFormParseReason is why the census does not count the parse of The Spec's stored texts
 // (specform.ExtractDocument) on a route that judges them by the form of The Spec.
@@ -2432,7 +2490,8 @@ var messageCreateStops = map[string]RouteStop{
 		"message's transaction has committed, bound to attempt 1 (deliverMessageResuming): only an unbound Retry meets its 409 POST_DELETED; " +
 		"a keyed repeat's send (sendHeldMessageOn) carries no reply thread, so the claim re-reads the stored message's parent (loadMessageReplyThread), " +
 		"whose 400 MESSAGE_INPUT refuses only a parent the message's own insert validated, and no write of this server deletes a message or changes its " +
-		"issue_key, target or in_reply_to"},
+		"issue_key, target or in_reply_to; bound to attempt 1, it updates and returns the attempt row it locked for update in the same transaction " +
+		"under the same predicate, or, where that attempt has no row, inserts it (Census.OneRow)"},
 }
 
 // messageReplyStops are the entries and rules of a delivery reply that no input of a step and no
@@ -2492,8 +2551,10 @@ const (
 var uploadStops = map[string]RouteStop{
 	"docs.QueueNewArtifact": {Kind: Holds, Reason: "the new artifact's node, which the server builds from the owner the path names, the slug it mints and the writer it resolves: " +
 		"dispatch_artifact sets no visibility"},
-	"graphstore.QueueCaused":        {Kind: Holds, Reason: "the new artifact's node the server builds (docs.QueueNewArtifact)"},
-	"docs.Ledger.CommitReading":     {Kind: Holds, Reason: "it commits an empty document's seed, which it cannot refuse, and nothing for a file"},
+	"graphstore.QueueCaused": {Kind: Holds, Reason: "the new artifact's node the server builds (docs.QueueNewArtifact)"},
+	"docs.Ledger.CommitReading": {Kind: Holds, Reason: "it commits an empty document's seed, which it cannot refuse, and nothing for a file; the " +
+		"read it runs before the commit is the answer's read of the artifact's row (loadArtifactRowByID), which the upload inserted in that " +
+		"transaction or updated there under the document owner's lock, which removeArtifact, the one statement that deletes the row, takes first"},
 	"docs.Service.Blocks":           {Kind: Holds, Reason: uploadAnswerReason},
 	"docs.Service.KeptText":         {Kind: Holds, Reason: uploadAnswerReason},
 	"docs.Service.KeptTexts":        {Kind: Holds, Reason: uploadAnswerReason},
