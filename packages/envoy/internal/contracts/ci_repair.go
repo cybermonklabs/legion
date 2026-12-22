@@ -36,16 +36,15 @@ func GithubCIRepairSubject(owner, repo string) string {
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
-// notification stream (bus.DispatchCIDurableConfig): notifications.github.*.*.ci.<event>.> for each
-// event of dispatchCIEvents, then every repository's repair subject (GithubCIRepairSubject). The CI
-// intake refuses a message under none of them. Each call returns a fresh slice.
+// notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
+// Each call returns a fresh slice.
 func DispatchCIFilterSubjects() []string {
 	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
-	filters := make([]string, 0, len(dispatchCIEvents)+1)
+	filters := make([]string, 0, len(dispatchCIEvents)+2)
 	for _, event := range dispatchCIEvents {
 		filters = append(filters, prefix+event+".>")
 	}
-	return append(filters, prefix+GithubCIRepair)
+	return append(filters, prefix+GithubCIRepair, GitHubCIReceiptFilter)
 }
 
 // CIRepairSource is the envelope source of every repair message (GithubCIRepairEnvelope).

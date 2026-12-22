@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,8 +23,7 @@ import (
 
 // Dispatch's CI intake is the one writer of its CI record. It reads the notification stream
 // through its own durable in batches of up to ciFetchMax messages. Each batch is committed before
-// its messages are acknowledged. One process holds the intake lease at a time; it creates a missing
-// durable but never deletes or updates an existing one.
+// its messages are acknowledged. One process holds the intake lease at a time.
 // The holder replays the parked messages of the kinds this build handles at
 // each bind and after each fetch that brought a message (cievents.Replayer), and checks the stream
 // for gaps at each bind and after each fetch, one that brings no message too; no timer runs either.
@@ -214,8 +214,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	return hold
 }
 
-// ensureCIDurable binds an existing consumer without changing it. A missing consumer resumes at
-// the recorded fetch position; only a stream epoch with no position starts with new messages.
+// A missing consumer resumes at the fetched position, or starts with new messages on first bind.
 func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	state, err := c.consumerInfo(ctx)
 	if err != nil {
@@ -223,10 +222,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	}
 	want := bus.DispatchCIDurableConfig()
 	if state.Exists {
-		if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
-			c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
-		}
-		return nil
+		return c.bindCIDurableConfig(ctx, state, want)
 	}
 	stream, err := c.nats.NotificationStreamInfo(ctx)
 	if err != nil {
@@ -256,9 +252,38 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		if !state.Exists {
 			return errors.New("durable disappeared after concurrent create")
 		}
-		if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
-			c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
+		return c.bindCIDurableConfig(ctx, state, want)
+	}
+	return nil
+}
+
+func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumerState, want nats.ConsumerConfig) error {
+	got := state.Config
+	if slices.Contains(want.FilterSubjects, contracts.GitHubCIReceiptFilter) && !slices.Contains(got.FilterSubjects, contracts.GitHubCIReceiptFilter) {
+		old := slices.DeleteFunc(slices.Clone(want.FilterSubjects), func(s string) bool { return s == contracts.GitHubCIReceiptFilter })
+		filters := slices.Clone(got.FilterSubjects)
+		if got.FilterSubject != "" {
+			filters = append(filters, got.FilterSubject)
 		}
+		slices.Sort(old)
+		slices.Sort(filters)
+		if !slices.Equal(old, filters) {
+			return fmt.Errorf("the CI durable has unexpected filters and cannot safely add the receipt filter")
+		}
+		// Only extend the filters. Recreating the durable could leave a delivered raw copy behind.
+		got.FilterSubject, got.FilterSubjects = "", want.FilterSubjects
+		info, err := c.nats.JS().UpdateConsumer(bus.Stream, &got, nats.Context(ctx))
+		if err != nil {
+			return fmt.Errorf("add the receipt filter without replacing the CI durable: %w", err)
+		}
+		if info.Created.UnixMicro() != state.Created || info.AckFloor.Stream < state.AckFloorStreamSeq ||
+			!slices.Contains(info.Config.FilterSubjects, contracts.GitHubCIReceiptFilter) {
+			return fmt.Errorf("the receipt filter update did not preserve the CI durable and its position")
+		}
+		got = info.Config
+	}
+	if differences := bus.CIDurableDifferences(got, want); len(differences) != 0 {
+		c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
 	}
 	return nil
 }
@@ -567,6 +592,9 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 		if result.Refused == cievents.RefusedDuplicate {
 			c.tuning.log.Warn(ciDuplicate, "reason", result.Refused, "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
 				"subject", msg.Subject)
+		} else if result.Refused == cievents.RefusedReceipt {
+			c.tuning.log.Error("dispatch ci intake: refused a CI receipt", "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
+				"subject", msg.Subject, "error", result.Err)
 		} else {
 			c.tuning.log.Error(ciRefused, "reason", result.Refused, "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
 				"subject", msg.Subject, "error", result.Err)

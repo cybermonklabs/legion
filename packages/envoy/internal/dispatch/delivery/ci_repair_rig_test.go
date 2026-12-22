@@ -68,23 +68,39 @@ func (c *repairClock) set(at time.Time) {
 
 type repairRig struct {
 	*ciRig
-	gh        *githubtest.Counter
-	step      *cievents.RepairStep
-	publisher *lanerepair.Publisher
-	clock     *repairClock
-	stepLogs  *lockedBuffer
-	mu        sync.Mutex
-	answers   map[string]gitHubAnswer
-	noInstall bool
-	calls     []githubrate.Call
+	gh           *githubtest.Counter
+	step         *cievents.RepairStep
+	publisher    *lanerepair.Publisher
+	clock        *repairClock
+	stepLogs     *lockedBuffer
+	mu           sync.Mutex
+	answers      map[string]gitHubAnswer
+	noInstall    bool
+	calls        []githubrate.Call
+	beforeAnswer func(string)
+	statusReads  []statusRead
+}
+
+type statusRead struct {
+	Owner, Repo, SHA, Context string
+}
+
+func (rig *repairRig) readStatuses() []statusRead {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return append([]statusRead(nil), rig.statusReads...)
 }
 
 // newRepairRig is a repair rig whose intake is not started: the test starts it (start). A stand-in
 // consumer holds every message of the interest-retained stream, so a test reads back what the
 // intake has acknowledged: a delivery's publish time, and the repair's messages.
 func newRepairRig(t *testing.T) *repairRig {
+	return newRepairRigWithOptions(t, ciRigOptions{})
+}
+
+func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	t.Helper()
-	rig := &repairRig{ciRig: newCIRig(t, cievents.Default(), ciRigOptions{}), answers: map[string]gitHubAnswer{},
+	rig := &repairRig{ciRig: newCIRig(t, cievents.Default(), options), answers: map[string]gitHubAnswer{},
 		stepLogs: &lockedBuffer{}, clock: &repairClock{now: time.Now().UTC()}}
 	rig.standIn()
 	mux := http.NewServeMux()
@@ -152,11 +168,20 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var request struct {
 			Variables struct {
+				Owner   string `json:"owner"`
+				Repo    string `json:"name"`
+				SHA     string `json:"oid"`
 				Context string `json:"context"`
 			} `json:"variables"`
 		}
 		_ = json.Unmarshal(body, &request)
+		rig.mu.Lock()
+		rig.statusReads = append(rig.statusReads, statusRead(request.Variables))
+		rig.mu.Unlock()
 		key = "graphql " + request.Variables.Context
+	}
+	if rig.beforeAnswer != nil {
+		rig.beforeAnswer(key)
 	}
 	rig.mu.Lock()
 	a, ok := rig.answers[key]

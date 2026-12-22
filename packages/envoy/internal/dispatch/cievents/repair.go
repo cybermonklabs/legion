@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -164,10 +165,26 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		return
 	}
 	chosen := choose(due)
-	spent, read := 0, 0
-	for _, n := range withinBudget(chosen, s.readsPerPass()) {
+	debts, through, err := s.expiredReceiptNeeds(ctx, cutoff, start)
+	if err != nil {
+		s.log().Error("dispatch ci repair: prove the receipt's copy left the stream", "error", err)
+	}
+	for object, debt := range debts {
 		if ctx.Err() != nil {
 			break
+		}
+		if err := s.readExpiredReceipt(reads, debt, through); err != nil {
+			s.log().Error("dispatch ci repair: expired copy remains unread", "kind", object.Kind,
+				"repo", object.Repo, "sha", debt.object.HeadSHA, "object_id", object.ID, "attempt", object.Attempt, "error", err)
+		}
+	}
+	spent, read := 0, 0
+	for _, n := range withinBudget(chosen, s.readsPerPass()-len(debts)) {
+		if ctx.Err() != nil {
+			break
+		}
+		if _, wasDue := debts[n.key()]; wasDue {
+			continue
 		}
 		spent += n.requests
 		read++
@@ -260,8 +277,19 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owe
 		where d.due <= $4
 			and (d.need <> 9 or d.head_last_delivery_at is null
 				or d.head_last_delivery_at + $1::bigint * interval '1 microsecond' <= $4)
+			and not exists (select 1 from ci_receipt_debts r
+				where r.repo = lower(d.repo) and r.head_sha = d.head_sha and r.kind = d.kind
+					and r.object_id = d.object_id and r.context = d.object_name and r.attempt = d.attempt
+					and d.origin <= r.received_at
+					and (r.claimed_through >= r.raw_seq or
+						r.received_at <= $7 and r.stream_epoch =
+							(select stream_epoch from ci_event_positions where durable = 'dispatch-ci' and worker = 0)
+						and exists (select 1 from ci_receipt_uncovered u where
+							(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
+							(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))))
 		order by d.never_read desc, d.due, d.need`,
-		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now, longestWait.Microseconds())
+		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now,
+		longestWait.Microseconds(), cutoff.Add(-contracts.GitHubCICopyTTL))
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +469,9 @@ func listingResult(answers []lanerepair.Answer, held map[int64]listedRun) string
 
 // oweHead owes the check states of every pull request whose head or former head sha is in repo,
 // so their settles read the head's record again.
-func oweHead(ctx context.Context, pool *store.Pool, repo, sha string) error {
+func oweHead(ctx context.Context, pool interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, repo, sha string) error {
 	_, err := pool.Exec(ctx, `select check_states_owe_pull_request(p.repo, p.number) from (
 			select h.repo, h.number from pull_request_heads h where lower(h.repo) = lower($1) and h.head_sha = $2
 			union

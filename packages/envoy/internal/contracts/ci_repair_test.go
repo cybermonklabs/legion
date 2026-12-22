@@ -18,6 +18,7 @@ func TestDispatchCIFiltersIncludeStatusAndExcludeOtherCopies(t *testing.T) {
 		"notifications.github.*.*.ci.check_suite.>",
 		"notifications.github.*.*.ci.status.>",
 		"notifications.github.*.*.ci.repair",
+		"notifications.github.*.*.ci.receipt",
 	}
 	got := contracts.DispatchCIFilterSubjects()
 	if len(got) != len(want) {

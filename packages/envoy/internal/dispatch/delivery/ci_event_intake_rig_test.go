@@ -43,6 +43,7 @@ type ciRigOptions struct {
 	maxAge        time.Duration
 	duplicates    time.Duration
 	noDurable     bool
+	limitsTTL     bool
 }
 
 // ciRig is one test's notification stream copy, CI durable, database and intakes.
@@ -101,6 +102,9 @@ func (r *ciRig) makeStream() {
 	}
 	config := bus.StreamConfig()
 	config.Retention, config.Replicas, config.Duplicates, config.MaxAge = natsgo.InterestPolicy, 1, duplicates, r.options.maxAge
+	if r.options.limitsTTL {
+		config.Retention, config.AllowMsgTTL = natsgo.LimitsPolicy, true
+	}
 	if _, err := r.js.AddStream(&config); err != nil {
 		r.t.Fatalf("make %s: %v", bus.Stream, err)
 	}

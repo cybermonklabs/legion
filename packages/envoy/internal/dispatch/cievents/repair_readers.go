@@ -29,6 +29,7 @@ func Readers() map[string]lanerepair.Reader {
 		contracts.GithubCheckRun:    lanerepair.ReadCheckRun,
 		contracts.GithubCheckSuite:  readCheckSuite,
 		contracts.GithubWorkflowRun: readWorkflowRun,
+		contracts.GithubWorkflowJob: readWorkflowJob,
 		lanerepair.SuiteRuns:        readSuiteRuns,
 		contracts.GithubStatusKind:  readStatusContext,
 	}
@@ -49,6 +50,12 @@ func readWorkflowRun(ctx context.Context, client *githubapp.Client, token string
 			return client.WorkflowRunJSON(ctx, token, owner, repo, o.ID)
 		}
 		return client.WorkflowRunAttemptJSON(ctx, token, owner, repo, o.ID, o.Attempt)
+	})
+}
+
+func readWorkflowJob(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
+	return readOne(o, contracts.GithubWorkflowJob, func(owner, repo string) ([]byte, int, error) {
+		return client.WorkflowJobJSON(ctx, token, owner, repo, o.ID)
 	})
 }
 
