@@ -64,8 +64,8 @@ def resetOnNoCommitBranch (st : Stepping) (ti : Nat) (x : OwnEvent) : Stepping :
 def newCommit : OwnEvent :=
   .change { pull "h1" MergeStateClean with base := "main" } { pull "h2" MergeStateClean with base := "main" } true
 
-def newWorkWhy : String :=
-  "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
+/-- `resetBy`'s words for new work, since S3's Go c2101c3a (`core/workflow/approval.go:248`). -/
+def newWorkWhy : String := "the head changed without a forward merge of main"
 
 /-- The approval reads no, the reviewer runs again at 3; a new commit comes. -/
 def noApproval : Stepping := here false [3] runs [] []

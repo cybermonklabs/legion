@@ -7802,6 +7802,11 @@
       "test": "TestLean_Witnesses_ApprovalBool_new_work_resets"
     },
     {
+      "name": "Workflow.Witnesses.ApprovalBool.return_to_approved_head_keeps",
+      "module": "Cores.Workflow.Witnesses.ApprovalBool",
+      "test": "TestLean_Witnesses_ApprovalBool_return_to_approved_head_keeps"
+    },
+    {
       "name": "Workflow.Witnesses.ApprovalBool.dismissal_resets",
       "module": "Cores.Workflow.Witnesses.ApprovalBool",
       "test": "TestLean_Witnesses_ApprovalBool_dismissal_resets"

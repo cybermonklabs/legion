@@ -101,6 +101,7 @@ func TestLean_ApprovalBool_resetBy_change_isSome(t *testing.T) {
 
 var approvalTable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ApprovalBool",
 	"Workflow.Witnesses.ApprovalBool.new_work_resets",
+	"Workflow.Witnesses.ApprovalBool.return_to_approved_head_keeps",
 	"Workflow.Witnesses.ApprovalBool.dismissal_resets",
 	"Workflow.Witnesses.ApprovalBool.request_for_changes_resets",
 	"Workflow.Witnesses.ApprovalBool.merge_of_main_keeps",
@@ -114,6 +115,9 @@ var approvalTable = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses
 
 func TestLean_Witnesses_ApprovalBool_new_work_resets(t *testing.T) {
 	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.new_work_resets")
+}
+func TestLean_Witnesses_ApprovalBool_return_to_approved_head_keeps(t *testing.T) {
+	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.return_to_approved_head_keeps")
 }
 func TestLean_Witnesses_ApprovalBool_dismissal_resets(t *testing.T) {
 	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.dismissal_resets")
