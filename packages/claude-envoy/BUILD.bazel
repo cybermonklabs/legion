@@ -130,15 +130,14 @@ _SAME_TEST_SCRIPT = same_test_script(
     "bun run test:main && bun run test:alone",
 )
 
-# The test files `test:alone` runs one after another in one process, and `test:main` ignores
-# (--path-ignore-patterns): each runs beside no other test file, for the reasons bun_test_alone's
-# comment gives.
+# The real-host and open-asks files run in bun_test_alone, not the wider test:main worker pool.
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
     "tests/legion-phase-hook-claude.test.ts",
     "tests/stop-open-asks-claude.test.ts",
     "tests/codex-real.test.ts",
+    "tests/codex-real-terminal.test.ts",
 ]
 
 # The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
@@ -191,37 +190,21 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
-# after another in one process, each beside no other test file and with no bound changed, as the
-# package's `"//"` note sets out. None reads the package's dist/ or legion/, so no build runs first.
-# tests/open-asks-hook.test.ts: the hook's Dispatch read ends at 3 s (OPEN_ASKS_TIMEOUT_MS), a
-# production bound; above the file's calibrated rung a starved host may not finish the credential
-# trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
-# executes hooks from source.
-# tests/answers-claude.test.ts, tests/legion-phase-hook-claude.test.ts and
-# tests/stop-open-asks-claude.test.ts drive the pinned Claude Code, and tests/codex-real.test.ts
-# the pinned Codex: each a declared tool (tools, bazel/tools/defs.bzl), which sets
-# LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
-# no leg installs either. codex-real.test.ts's real-references row hung beside other files in
-# bun_test in CI (job 150545040111) and passed in runs of the files one after another.
-# answers-claude.test.ts, legion-phase-hook-claude.test.ts, stop-open-asks-claude.test.ts and
-# codex-real.test.ts each build the plugin they run (scripts/build.ts) into a temporary directory
-# outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over
-# the NATS server LEGION_TEST_NATS_URL names, which the target inherits from the run, and start one
-# under the runner's Docker when it is unset, as on the test-arm64 leg; that daemon is outside the
-# sandbox's mounts, so the target runs outside it. None of the five reads LEGION_E2E.
+# The real-host and open-asks files run in separate Bun workers under the same four-CPU
+# reservation. The open-asks rows keep the hook's production deadlines. The other files build
+# the plugin they run in private directories. The Claude and Codex pins are declared tools.
+# The reference cases use separate session IDs on the target's private NATS service.
 bun_test(
     name = "bun_test_alone",
+    size = "large",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
-    env_inherit = ["LEGION_TEST_NATS_URL"],
+    services = ["nats"],
     script = "test:alone",
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
     ],
     tmpdir_left_empty = True,
     tools = [
