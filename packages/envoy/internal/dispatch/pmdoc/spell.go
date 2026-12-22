@@ -232,7 +232,7 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	budget := newSpellBudget(f.place)
 	spelling, _, _, err := spellWithBudget(valid.doc, f.room, budget)
 	if errors.Is(err, errHoldUnreadable) {
-		return baseHeld(tree, f.settles(), budget)
+		return baseHeld(tree, f.settling, budget)
 	}
 	if err != nil || !f.unspelled {
 		return spelling, err

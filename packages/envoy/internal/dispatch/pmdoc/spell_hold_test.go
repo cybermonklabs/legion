@@ -128,8 +128,8 @@ func TestAHeldSpellingTakesARefusedBlockToItsLastRungs(t *testing.T) {
 }
 
 // heldPastDeadline is tree spelled in form within a place whose deadline has passed, every
-// spelling slowed past it (SlowSpellingsForTest), as a write's place gives it (In or SettlingIn),
-// with how many readings it made past the deadline (ReadingsPastDeadlineForTest).
+// spelling slowed past it (SlowSpellingsForTest), as a write's place gives it (In), with how many
+// readings it made past the deadline (ReadingsPastDeadlineForTest).
 func heldPastDeadline(t *testing.T, within func(Place) Form, tree *Node) (DocumentSpelling, uint64, error) {
 	t.Helper()
 	restore := SlowSpellingsForTest(time.Hour)
@@ -142,10 +142,11 @@ func heldPastDeadline(t *testing.T, within func(Place) Form, tree *Node) (Docume
 // A block that no rendering of the hold path lets the reader take ends the hold path after its
 // passes (errHoldUnreadable), and the write takes the release before's outcome for the tree as
 // written (Form.Spell): its bytes as that release read them back (BaseOutcome), or its refusal of
-// them (HeldRefusal), in its words and kinds, and for a settlement (Form.SettlingIn) its bytes
-// unread (BaseBytesWithOffsets). Every top-level block is named held, by its id or else its index,
-// the refusal's too, and no pass, work, bound, stop or fit is counted. Past the deadline the write
-// reads the hold path's two readings and, where it is no settlement, the release before's bytes
+// them (HeldRefusal), in its words and kinds, and for a room's version (Form.Settling) its bytes
+// unread (BaseBytesWithOffsets), a mode the form keeps through each In and a lookup-only view's
+// need keeps to its Fill. Every top-level block is named held, by its id or else its index, the
+// refusal's too, and no pass, work, bound, stop or fit is counted. Past the deadline the write
+// reads the hold path's two readings and, where it is no room version, the release before's bytes
 // once more. The block is a typed block naming the id another typed block names: each writes its
 // id on its opening line, and the write's parse refuses an id two blocks name (RepeatedBlockID)
 // whatever the candidates write. The refusal names no line, so the first pass takes every
@@ -197,9 +198,10 @@ func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *te
 		settles bool
 	}{
 		{"a write", Form{}.In, tree, false},
-		{"a settlement", Form{}.SettlingIn, tree, true},
+		{"a room's version", Form{}.Settling().In, tree, true},
 		{"a write whose base bytes misread", Form{}.In, misread, false},
-		{"a settlement whose base bytes misread", Form{}.SettlingIn, misread, true},
+		{"a room's version whose base bytes misread", Form{}.Settling().In, misread, true},
+		{"a room's version whose base bytes misread, its place given again", func(place Place) Form { return Form{}.Settling().In(nil).In(place) }, misread, true},
 		{"a write in the base's form of a linked image", BaseForm.In, linked, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -239,6 +241,25 @@ func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *te
 			}
 		})
 	}
+	t.Run("a room's version a lookup-only view needs, filled", func(t *testing.T) {
+		var s Spellings
+		var need *NeedsSpelling
+		if _, err := s.LookupOnly().Spell(Form{}.Settling(), misread); !errors.As(err, &need) {
+			t.Fatalf("a lookup-only view answered %v, want the spelling it needs", err)
+		}
+		restore := SlowSpellingsForTest(time.Hour)
+		defer restore()
+		if err := s.Fill(need, Form{}.In(&testPlace{deadline: time.Now()})); err != nil {
+			t.Fatalf("Fill() = %v, want the release before's bytes", err)
+		}
+		base, err := BaseBytes(misread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spelling, ok := s.Lookup(Form{}.Settling(), misread); !ok || spelling.Markdown != base || spelling.Held == nil || !spelling.Held.Base {
+			t.Fatalf("Lookup() after Fill = %v, held %+v, want the release before's bytes held", ok, spelling.Held)
+		}
+	})
 }
 
 // The refusal a test plants (PlantHoldRefusalForTest) refuses the hold path's readings of a

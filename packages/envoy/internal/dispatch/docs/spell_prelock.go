@@ -203,8 +203,9 @@ func (s *Service) SpellAskBlockBeforeLock(ctx context.Context, artifactID, block
 
 // SpellRebuildBeforeLock spells, into ctx's run, the seed a rebuild of artifactID writes
 // (RebuildDocument): of markdown as a new document's seed is spelled, or, for none, of the latest
-// version's markdown with no bound. A closed issue's rebuild writes the close's ask states into
-// that tree under the lock, which this build does not read.
+// version's markdown with no bound, in the settling form the rebuild spells it in. A closed
+// issue's rebuild writes the close's ask states into that tree under the lock, which this build
+// does not read.
 func (s *Service) SpellRebuildBeforeLock(ctx context.Context, artifactID string, markdown *string) {
 	if markdown != nil {
 		tree, err := s.searchesOf(ctx).parseInput(*markdown)
@@ -222,7 +223,7 @@ func (s *Service) SpellRebuildBeforeLock(ctx context.Context, artifactID string,
 	if err != nil {
 		return
 	}
-	_, _, _ = s.spelledSeed(ctx, artifactID, pathRebuild, pmdoc.Form{}, tree)
+	_, _, _ = s.spelledSeed(ctx, artifactID, pathRebuild, pmdoc.Form{}.Settling(), tree)
 }
 
 // spellSeededBeforeLock spells tree, a write's whole tree of artifactID, into ctx's run, with the

@@ -1286,7 +1286,7 @@ func (s *Service) seedRendering(ctx context.Context, artifactID, markdown string
 	}
 	seeded, form, losses, err := s.seedInForm(ctx, artifactID, pathSeed, tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, nil, asWrittenRefusal(markdown, err)
 	}
 	if seeded.tree != tree {
 		read = pmdoc.WrittenReadBack{}
@@ -1357,10 +1357,13 @@ func (s *Service) seedInForm(ctx context.Context, artifactID, path string, tree 
 }
 
 // spelledSeed is tree spelled in form (spellInRun) and rendered with each block's offsets, with
-// that spelling, whose losses a seed takes itself: a seed writes no live write's fork.
+// that spelling, whose losses a seed takes itself: a seed writes no live write's fork. The release
+// before's refusal that the hold path took (pmdoc.HeldRefusal) is answered as it stands, for the
+// seed of markdown to answer as that release did (asWrittenRefusal).
 func (s *Service) spelledSeed(ctx context.Context, artifactID, path string, form pmdoc.Form, tree *pmdoc.Node) (renderedTree, pmdoc.DocumentSpelling, error) {
 	spelling, err := s.spellInRun(ctx, artifactID, path, form, tree)
-	if errors.Is(err, errSpellBeforeLock) {
+	var refusal *pmdoc.HeldRefusal
+	if errors.Is(err, errSpellBeforeLock) || errors.As(err, &refusal) {
 		return renderedTree{}, pmdoc.DocumentSpelling{}, err
 	}
 	if err != nil {
@@ -1575,7 +1578,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// rendering too.
 		spelling, err := s.spellParsedWrite(ctx, artifactID, form, pathReplace, target)
 		if err != nil {
-			return &textRefusalError{err}
+			return &textRefusalError{asWrittenRefusal(markdown, err)}
 		}
 		if spelling.Tree != target {
 			target, read = spelling.Tree, pmdoc.WrittenReadBack{}

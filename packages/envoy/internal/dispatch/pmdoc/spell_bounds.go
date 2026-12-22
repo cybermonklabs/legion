@@ -39,25 +39,15 @@ func (f Form) In(place Place) Form {
 // Place is the place f spells within (In), nil for none.
 func (f Form) Place() Place { return f.place }
 
-// SettlingIn is f spelling within place (In) as a settlement's version of its room: where the hold
-// path finds no rendering the reader takes, the write stores the release before's bytes for the
-// tree with no read-back (BaseBytesWithOffsets), as that release versioned a room, so it is never
-// refused for them and reads nothing more past H. Spellings compares forms without it, as without
-// their place.
-func (f Form) SettlingIn(place Place) Form {
-	if place != nil {
-		place = settlingPlace{place}
-	}
-	return f.In(place)
-}
-
-// settlingPlace is a settlement's place (Form.SettlingIn).
-type settlingPlace struct{ Place }
-
-// settles reports whether f spells a settlement's version of its room (SettlingIn).
-func (f Form) settles() bool {
-	_, settling := f.place.(settlingPlace)
-	return settling
+// Settling is f spelling a write the release before stored with no read-back of its whole
+// rendering, as it versioned every capture of a room and stored every write but one whose parse
+// read the caller's markdown back: where the hold path finds no rendering the reader takes, the
+// write stores the release before's bytes for the tree with no read-back (BaseBytesWithOffsets),
+// so it is never refused for them and reads nothing more past H, and the write's own judgements
+// of what it stores judge them. Every In keeps it, and Spellings compares forms with it.
+func (f Form) Settling() Form {
+	f.settling = true
+	return f
 }
 
 // CauseWorkBound is the cause of a node the work bound stopped before it read back (Spell): it
@@ -120,7 +110,7 @@ func AtFirstChoices(tree *Node) *Node {
 // index among the document's top-level blocks, in decimal, where it carries none), and the
 // fallback passes it took (at most two). Base is whether no rendering of the hold path read back
 // in both parses, so that the write took the release before's outcome for it (Form.Spell): its
-// bytes, read back as that release read them (BaseOutcome) or, for a settlement (Form.SettlingIn),
+// bytes, read back as that release read them (BaseOutcome) or, for a form that settles (Settling),
 // unread. Every top-level block is then named, since past H no reading tells which of them reads
 // otherwise, and no pass is counted.
 type HeldSpelling struct {
@@ -132,8 +122,8 @@ type HeldSpelling struct {
 // HeldRefusal is Form.Spell's answer where no rendering of the hold path reads back and the release
 // before refuses the write (BaseOutcome): that refusal as it stands, its words its own and its
 // kinds through Unwrap, with Held naming every top-level block, as the release before's bytes do
-// where it takes them (HeldSpelling.Base), so the write logs it as a stop at H. A settlement never
-// meets it: it takes those bytes unread (Form.SettlingIn).
+// where it takes them (HeldSpelling.Base), so the write logs it as a stop at H. A form that
+// settles never meets it: it takes those bytes unread (Form.Settling).
 type HeldRefusal struct {
 	Held *HeldSpelling
 	err  error

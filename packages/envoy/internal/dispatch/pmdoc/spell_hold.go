@@ -20,7 +20,7 @@ import (
 // top-level block take the last rung of their ladders and the document is read again, and where
 // it still refuses, every candidate node does; then the write takes the release before's outcome
 // (baseHeld). So it reads the whole document at most three times and no block alone, and the
-// release before's outcome reads its own bytes back once more where the write is no settlement,
+// release before's outcome reads its own bytes back once more where the form does not settle,
 // each counted past the deadline (ReadingsPastDeadlineForTest). Past the deadline the stored text
 // can read back as another tree, which HeldSpelling names block by block.
 
@@ -83,9 +83,10 @@ func holdSpelling(tree *Node, room int, budget *spellBudget) (DocumentSpelling, 
 
 // baseHeld is the spelling a write of tree takes where the hold path found no rendering the reader
 // takes (errHoldUnreadable): what the release before stores for tree, as a spelling the hold path
-// held, or that release's refusal of it (HeldRefusal). That release versioned a settlement's room
-// in its bytes, reading nothing back (BaseBytesWithOffsets), so a settlement (settles) is never
-// refused for them and reads nothing more past H; it stored another write's bytes or refused them
+// held, or that release's refusal of it (HeldRefusal). Where that release stored a write in its
+// bytes reading nothing back (BaseBytesWithOffsets), as at every capture of a room, the write's
+// form settles (settles, Form.Settling), and it is never refused for them and reads nothing more
+// past H; where it read the caller's markdown back, it stored the write's bytes or refused them
 // (BaseOutcome), its read-back of them one more reading past H in budget, the spelling's
 // (searching), and the offsets then a render's with no search where that render writes the same
 // bytes. Its tree is the tree as written, which that release keeps, and every top-level block is

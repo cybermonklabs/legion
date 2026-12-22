@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"slices"
@@ -761,9 +762,11 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 	// An upload holding a block no rendering of the hold path lets the reader take (every reading
 	// refused, pmdoc.PlantHoldRefusalForTest), whose title's second line opens a heading, which
 	// the release before's bytes read back otherwise: it is refused as that release refuses it
-	// (pmdoc.HeldRefusal) and stores nothing, logs its stop at the hold bound once, naming every
-	// top-level block, and counts it once, retrying nothing; past H it reads the hold path's two
-	// readings and the release before's bytes once more (pmdoc.ReadingsPastDeadlineForTest).
+	// (pmdoc.HeldRefusal), the caller's markdown to fix (ErrInvalidMarkdown) as that release's parse
+	// of the upload answered it, not the write's own refusal (ErrDocSchema), and stores nothing,
+	// logs its stop at the hold bound once, naming every top-level block, and counts it once,
+	// retrying nothing; past H it reads the hold path's two readings and the release before's bytes
+	// once more (pmdoc.ReadingsPastDeadlineForTest).
 	t.Run("an upload whose hold path finds no readable rendering and whose base bytes misread", func(t *testing.T) {
 		service, artifactID, logs, registry := pastHold(t)
 		seedRoom(t, service, artifactID, "Start.\n", nil)
@@ -791,6 +794,9 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 
 		if refusal == nil || !strings.HasSuffix(refusal.Error(), baseErr.Error()) {
 			t.Fatalf("the upload answered %v, want the release before's refusal %v", refusal, baseErr)
+		}
+		if !errors.Is(refusal, ErrInvalidMarkdown) || errors.Is(refusal, ErrDocSchema) {
+			t.Fatalf("the upload answered %v, want it the caller's markdown to fix (ErrInvalidMarkdown), as the release before answered it", refusal)
 		}
 		requireOneHoldStop(t, logs, registry, "upload")
 		line := linesHolding(logs.String(), holdBoundStopMessage)

@@ -278,10 +278,14 @@ func (s *Service) spellWrite(ctx context.Context, artifactID string, form pmdoc.
 }
 
 // spellParsedWrite is spellWrite of a tree a parse of the write's own markdown made, whose bytes
-// seed it already (ReplaceText): the latest version does not.
+// seed it already (ReplaceText): the latest version does not. A spelling the renderer refuses is
+// the write's own refusal (renderTreeError), but the release before's refusal that the hold path
+// took (pmdoc.HeldRefusal), which only an upload meets here (heldForm), is answered as it stands,
+// for the upload to answer as that release did (asWrittenRefusal).
 func (s *Service) spellParsedWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	spelling, err := s.spellInRun(ctx, artifactID, path, form, tree)
-	if errors.Is(err, errSpellBeforeLock) {
+	var refusal *pmdoc.HeldRefusal
+	if errors.Is(err, errSpellBeforeLock) || errors.As(err, &refusal) {
 		return pmdoc.DocumentSpelling{}, err
 	}
 	if err != nil {

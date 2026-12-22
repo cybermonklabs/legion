@@ -4,7 +4,11 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -353,14 +357,24 @@ func TestJobRowTheHoldPathAnswersAsTheReleaseBeforeForAnUnreadableBlock(t *testi
 const plantedText = "Planted."
 
 // plantedNearBound is the near-bound crafted document of crafted paragraphs
-// (pmdoctest.NearBoundDocument) with the planted paragraph after its last block, its block ids
-// stamped: a plain paragraph, which no write's spelling reads otherwise until a test plants its
-// refusal.
+// (pmdoctest.NearBoundDocument) with the planted paragraph after its last block: a plain
+// paragraph, which no write's spelling reads otherwise until a test plants its refusal. Its block
+// ids are stamped in document order rather than at random, since a typed block writes its id in
+// its markdown, so its upload (plantedUpload) is the same bytes on every run, which main's answer
+// to it is keyed by (mainUploadAnswers).
 func plantedNearBound(t *testing.T, crafted int) *pmdoc.Node {
 	t.Helper()
 	doc := pmdoctest.NearBoundDocument(t, crafted)
 	doc.Children = append(doc.Children, plainParagraph(plantedText))
 	pmdoc.EnsureBlockIDs(doc)
+	stamp := 0
+	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
+		if node.ID() != "" {
+			node.SetID(fmt.Sprintf("00000000-0000-4000-8000-%012d", stamp))
+			stamp++
+		}
+		return true
+	})
 	return doc
 }
 
@@ -372,6 +386,85 @@ func plantedUpload(t *testing.T, doc *pmdoc.Node) string {
 		t.Fatal("the upload leaves out the planted paragraph")
 	}
 	return markdown
+}
+
+// mainUploadAnswer is main's whole answer to a planted upload, as main's build in the same Job
+// gives it: the sha256 of the markdown it was given, in hex, and the markdown it stored or its
+// refusal's whole text.
+type mainUploadAnswer struct {
+	SHA256 string `json:"sha256"`
+	Stored string `json:"stored"`
+	Error  string `json:"error"`
+}
+
+// mainUploadAnswers is main's answer to each planted upload (plantedUpload), by its row's name
+// ("crafted=25"), from the JSON file SPELLINGJOB_MAIN_UPLOAD_ANSWERS names, which main's harness
+// (zz_mainholds.sh) writes in the same Job; nil where it names none, which fails the full run.
+func mainUploadAnswers(t *testing.T) map[string]mainUploadAnswer {
+	t.Helper()
+	path := os.Getenv("SPELLINGJOB_MAIN_UPLOAD_ANSWERS")
+	if path == "" {
+		if jobFull() {
+			t.Fatal("SPELLINGJOB_MAIN_UPLOAD_ANSWERS names no file of main's answers to the planted uploads: run main's harness first")
+		}
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read main's answers to the planted uploads: %v", err)
+	}
+	var answers map[string]mainUploadAnswer
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		t.Fatalf("read main's answers to the planted uploads from %s: %v", path, err)
+	}
+	return answers
+}
+
+// answerText is an upload's whole answer: its refusal's text, or else the markdown it stored.
+func answerText(answer string, refusal error) string {
+	if refusal != nil {
+		return refusal.Error()
+	}
+	return answer
+}
+
+// sha256Hex is text's sha256, in hex.
+func sha256Hex(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// mainAnswerMismatch is how this build's answer to an upload of markdown, the markdown it stored
+// or its refusal from the same layer as main's (ReplaceText), differs from main's answer, "" where
+// it does not: main answered those very bytes, and this build refused them in main's very words
+// where main refused them, or stored main's very bytes where main stored them.
+func mainAnswerMismatch(main mainUploadAnswer, markdown, answer string, refusal error) string {
+	if sum := sha256Hex(markdown); sum != main.SHA256 {
+		return fmt.Sprintf("main answered an upload of sha256 %s, and this one's is %s", main.SHA256, sum)
+	}
+	switch {
+	case main.Error != "" && (refusal == nil || refusal.Error() != main.Error):
+		return fmt.Sprintf("main refused the upload with %q, and this build answered %q", main.Error, answerText(answer, refusal))
+	case main.Error == "" && (refusal != nil || answer != main.Stored):
+		return fmt.Sprintf("main stored %d bytes (sha256 %s), and this build answered %d bytes (sha256 %s, refused: %t)",
+			len(main.Stored), sha256Hex(main.Stored), len(answerText(answer, refusal)), sha256Hex(answerText(answer, refusal)), refusal != nil)
+	}
+	return ""
+}
+
+// mainAnswerFields are a line's fields of main's answer and this build's: each one's kind, sha256
+// and length.
+func mainAnswerFields(main mainUploadAnswer, answer string, refusal error) string {
+	mainText, mainKind := main.Stored, "stored"
+	if main.Error != "" {
+		mainText, mainKind = main.Error, "refused"
+	}
+	headText, headKind := answerText(answer, refusal), "stored"
+	if refusal != nil {
+		headKind = "refused"
+	}
+	return fmt.Sprintf("main_answer=%s main_answer_sha256=%s main_answer_len=%d head_answer=%s head_answer_sha256=%s head_answer_len=%d",
+		mainKind, sha256Hex(mainText), len(mainText), headKind, sha256Hex(headText), len(headText))
 }
 
 // withPlantedRefusal is write with the hold path's readings of a document holding the planted
@@ -478,13 +571,16 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 // reads the release before's bytes not at all; the upload reads them once more, three and four.
 // The room's settlement stores the release before's bytes with no read-back (pmdoc.BaseBytes). The
 // upload is answered as the release before answers it (pmdoc.BaseOutcome): stored in its bytes, or
-// refused in its words (pmdoc.HeldRefusal), which stores nothing. Either way the write names every
-// top-level block held, logs cause=hold-bound once and is counted once.
+// refused in its words (pmdoc.HeldRefusal), which stores nothing; and its whole answer is main's
+// own to the same bytes (mainUploadAnswers), from main's build in the same Job, which each line
+// prints beside it. Either way the write names every top-level block held, logs cause=hold-bound
+// once and is counted once.
 func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.T) {
 	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
 	// SpellingsForTest, OwnerLockHoldsForTest), slows every spelling of it, plants a refusal of its
 	// hold path (pmdoc.PlantHoldRefusalForTest) and counts its readings past H.
 	record := recordJob(t)
+	answers := mainUploadAnswers(t)
 	// heldWriteReadings is heldWrite of write with the readings it made past H.
 	heldWriteReadings := func(t *testing.T, write func() time.Duration, registry *metrics.Registry) (time.Duration, map[string]int, uint64) {
 		t.Helper()
@@ -596,8 +692,19 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 				holds, spellings := record.take()
 				blocks, _ := heldLine(t, logs, artifactID)
 				outcome := map[bool]string{false: "base-bytes", true: "base-refusal"}[baseErr != nil]
+				mainFields, mismatch := "main_answer=-", ""
+				if answers != nil {
+					main, ok := answers[fmt.Sprintf("crafted=%d", crafted)]
+					if !ok {
+						t.Fatalf("main's answers name no upload of crafted=%d", crafted)
+					}
+					mainFields, mismatch = mainAnswerFields(main, answer, refusal), mainAnswerMismatch(main, markdown, answer, refusal)
+				}
 				printRow("hold-path/unreadable-near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, name,
-					fields(outcome, took, before, reference, ratio, len(blocks), read, readings+1), countsField(counts))
+					fields(outcome, took, before, reference, ratio, len(blocks), read, readings+1), mainFields, countsField(counts))
+				if mismatch != "" {
+					t.Fatal(mismatch)
+				}
 				requireHeld(t, took, before, time.Duration(ratio*float64(reference)), counts)
 				requireHeldBlocks(t, blocks, written, read, readings+1)
 				if baseErr != nil {

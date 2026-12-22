@@ -81,10 +81,10 @@ func (s *Service) readMarkdown(ctx context.Context, artifactID string, tree *pmd
 // hold its issue's owner lock or a document's advisory lock, spells through the request's run
 // (spellInRun) instead, which spells before the lock. A spelling that reaches its place's deadline
 // takes the hold path (pmdoc.HeldSpelling), or where the hold path finds no rendering the reader
-// takes, the release before's outcome for the tree, or its refusal (pmdoc.HeldRefusal), as a
-// write's does, and one the work bound stops leaves the nodes it did not read in their nearest
-// spelling: each is logged as a write's is, and counted (logBounds, logHeldRefusal). The tree is
-// not changed: the seeds go on a copy.
+// takes, the release before's bytes for the tree unread, as that release rendered every read
+// (pmdoc.Form.Settling, heldForm), and one the work bound stops leaves the nodes it did not read in
+// their nearest spelling: each is logged as a write's is, and counted (logBounds). The tree is not
+// changed: the seeds go on a copy.
 func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	seeded := withBlockIDs(tree, nil)
 	if _, inTransaction := txFromContext(ctx); inTransaction {
@@ -107,9 +107,8 @@ func (s *Service) spellRead(ctx context.Context, artifactID string, tree *pmdoc.
 	}
 	defer place.release()
 	s.renderPaths.readSpellings.Add(1)
-	spelling, err := pmdoc.Form{}.In(place).Spell(seeded)
+	spelling, err := pmdoc.Form{}.Settling().In(place).Spell(seeded)
 	if err != nil {
-		s.logHeldRefusal(issue, artifactID, readSpellingPath, err)
 		return pmdoc.DocumentSpelling{}, documentSchemaError(err)
 	}
 	s.logBounds(issue, artifactID, readSpellingPath, spelling)

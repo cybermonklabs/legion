@@ -4,8 +4,8 @@ import "slices"
 
 // Form is a form a write stores its document in: the zero Form, this build's own, or BaseForm.
 // Tree gives a tree in its form, and Update, UpdateHolding and UpdateDocument write one in it.
-// A form also says how a write spells its tree (Spell): within a room of bytes (Within), or as
-// written (Unspelled).
+// A form also says how a write spells its tree (Spell): within a room of bytes (Within), as
+// written (Unspelled), or as a version of a room (Settling).
 //
 // BaseForm is the form the release before linked images stores the same write in. That release
 // knows no image link: its parse reads a link around one whole image as the image alone, it writes
@@ -20,6 +20,7 @@ type Form struct {
 	base      bool
 	room      int
 	unspelled bool
+	settling  bool
 	place     Place
 }
 
