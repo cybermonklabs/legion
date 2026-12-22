@@ -5206,12 +5206,10 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		// its issue's close, and each of those takes the issue out of the live records or
 		// lingers its root, which the loop above passes over already. Starting the phase again
 		// here would hand the operator back, a second later, the worker they stopped. The ways
-		// back are the workflow's own starts — the held phase's retry, the tree's re-admission —
-		// and this skip touches none of them; no operator command starts a retired phase worker
-		// at this head, and INFRA-956 is where one is added. What it costs: the issue keeps its
-		// admission slot with no worker in it until one of those starts or a person moves the
-		// issue, and a claim reading retired from an earlier run is passed over for as long as
-		// it reads so.
+		// back are the workflow's own starts — the tree's re-admission — and this skip touches
+		// none of them. What it costs: the issue keeps its admission slot with no worker in it
+		// until one of those starts or a person moves the issue, and a claim reading retired from
+		// an earlier run is passed over for as long as it reads so.
 		if c := run.Claim; c != nil && c.State == supervise.StateRetired {
 			continue
 		}
@@ -5696,7 +5694,7 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 	// reach is gone, and its only effect when a slot came would be to start a stopped worker.
 	//
 	// A row above the mark took its number after it, so it is the workflow's own next start of
-	// this worker — a re-admitted tree's promotion, the held phase's retry — and the row is the
+	// this worker — a re-admitted tree's promotion — and the row is the
 	// whole of that start. Ending it would end the way back: the issue would leave the waiting
 	// line, since the line's first part is the issues that owe a start (record.Waiting), and
 	// nothing would start that phase again, the slot repair being no backstop, as it skips a

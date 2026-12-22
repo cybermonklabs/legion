@@ -55,7 +55,7 @@ func twoReviewerClaims(t *testing.T) (*pgxpool.Pool, *Engine, claim.Token) {
 // the reviewer's own claim and b's on reviewer-2's, and a's run stands at the higher entry
 // (twoReviewerClaims). The failure of reviewer-2 is b's (Engine.claimFailed: claimWorksOn holds the
 // claim to the worker of b's step, the claim of b's open run, taskWorker): the workflow core owes
-// b's entry, 3, again to reviewer-2 (worker_lost, INFRA-3570 S6), and neither task is held.
+// b's entry, 3, again to reviewer-2 (worker_lost), and neither task is held.
 // The operator can retry either current claim on its own entry. A stale claim that last ran b
 // cannot restart b or fall back to a's live, higher-numbered entry.
 //

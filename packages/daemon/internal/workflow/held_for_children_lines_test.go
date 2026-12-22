@@ -117,7 +117,7 @@ func roleMessagesSince(t *testing.T, pool *pgxpool.Pool, mark int64) []string {
 }
 
 // stillClock is time that never moves (supervise.Clock): a machine's timers are armed and never
-// fire, so a machine does only what the retry asked of it.
+// fire, so a machine does only what the test asks of it.
 type stillClock struct{}
 
 func (stillClock) Now() time.Time { return retroOpened }

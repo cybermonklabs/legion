@@ -74,9 +74,7 @@ func assertLateReport(t *testing.T, pool *pgxpool.Pool, engine *Engine, role cla
 // whichever step it is of and however the stop ended that step. The refusal moves nothing, writes
 // nothing and tells no one (assertRefusalWrote). A report of a task whose issue left the workflow
 // is refused the same code for the phase done, and a report of another run
-// HANDOFF_STALE_GENERATION. The owner's stop is the one stop left: a failed step with no step to
-// return to runs again at its own place and holds nothing
-// (TestAReviewerRejectionWithNoImplementationStepRunsAgain).
+// HANDOFF_STALE_GENERATION.
 func TestALateReportIsTakenAfterAnEventAndRefusedWhileItsTaskIsHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("a review that requested changes ended the reviewer's step", func(t *testing.T) {

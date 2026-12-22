@@ -470,9 +470,9 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 // leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
 // where its tasks put it (putScope), held for the stop, with the observation the todo brought,
 // which s's copy carries; the status the record keeps is written back over the todo with the
-// stop's reason, as a todo on a root held for its children has its status written back; and the
-// owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
-// movement is marked and no process is stopped: the stop that held the issue stopped it.
+// stop's reason; and the owner is told again, in the task-stopped notice that names the role.
+// Nothing moved, so no movement is marked and no process is stopped: the stop that held the issue
+// stopped it.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {

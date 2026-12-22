@@ -68,9 +68,9 @@ func allocated(do func()) uint64 {
 // One pass builds its parent chain once (passChain), and every walk of the pass reads that one
 // map. The pass here reads it in each place passChain names, as the admission pass, the state and
 // the controller's tick read it (blockers.JudgeLine, admit's tickRows, projection's HeldList). A
-// started root and a root held before its retro, each with a child filed under it that no tree
-// records, give ReadLineFacts its four walks: the cycle of each child, the child left out of each
-// parent's open children, and the issues beneath the held root. An admitted child under a done
+// started root and a root waiting on its children (awaiting_children), each with a child filed
+// under it that no tree records, give ReadLineFacts its walks: the cycle of each child and the
+// child left out of each parent's open children. An admitted child under a done
 // parent beneath an issue in merging gives the line (Waiting) its walk past that parent, where the
 // hold keeps the child out of the line (HeldUnderAccepted) and where the ladder names the hold
 // (HeldReasonOf). The held list (HeldList) takes the chain for its own ladder, which a pass gives
@@ -81,17 +81,16 @@ func allocated(do func()) uint64 {
 // The records above the pass are many (aboveRecords, which the read of them answers), each a done
 // tree of its own that no walk climbs, so one copy of them outweighs everything else the pass,
 // its line and its held list allocate. Their bytes, less those of the read of those records
-// (ReadParents, which ReadLineFacts makes as it is) and of the one walk that lists every record of
-// the chain (openBeneathIn, for the held root), are a whole number of chains, each the bytes of
-// one build (chainOf). The band around one catches a walk that builds a copy of its own, which
+// (ReadParents, which ReadLineFacts makes as it is), are a whole number of chains, each the bytes
+// of one build (chainOf). The band around one catches a walk that builds a copy of its own, which
 // adds one chain: a line and a held list that each build their own bring the pass to three.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 	const (
 		started      = "LEGION-960" // a root in implementing, filed under a done issue
-		held         = "LEGION-961" // a root held before its retro
+		held         = "LEGION-961" // a root waiting on its children (awaiting_children)
 		filedUnder   = "LEGION-962" // the done issue the started root was filed under
 		startedChild = "LEGION-963" // filed under the started root, never released
-		heldChild    = "LEGION-964" // filed under the held root, never released
+		heldChild    = "LEGION-964" // filed under the waiting root, never released
 		acceptedRoot = "LEGION-965" // the root of a running tree, at admitted
 		merging      = "LEGION-966" // a member of that tree in merging, so accepted
 		doneParent   = "LEGION-967" // done under the merging member: a record above the pass

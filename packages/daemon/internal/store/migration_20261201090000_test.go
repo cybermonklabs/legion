@@ -138,9 +138,9 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 }
 
 // On the line of the retro beside the merge this release holds a parent for its children from
-// merging, its task held for its children at its merge's place (workflow's holdBeforeRetro, whose
-// move holds the task, holdTask). The way back of 20261201090000 writes each such parent as the
-// release before holds it: held from retro, its task held for its children at its retro's place,
+// merging, its task held for its children at its merge's place. The way back of 20261201090000
+// writes each such parent as the release before holds it: held from retro, its task held for its
+// children at its retro's place,
 // the rows this release writes for a parent held so on a run whose row holds retro_beside_merge
 // false, which the release before reads and releases. LEGION-208 is held from merging on a run
 // that started after the migration, on the line of the retro beside the merge, and LEGION-209 from
@@ -193,8 +193,8 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				}
 			default:
 				// The issue's hold holds its task for the same reason, as the move into the hold
-				// wrote it in that release (workflow's arrive, holdTask), and the escalation of a
-				// held claim did.
+				// wrote it in that release (workflow's arrive), and the escalation of a held claim
+				// did.
 				if err := recordtest.SeedHeldTask(ctx, tx, id, seed.hold.Reason); err != nil {
 					return err
 				}

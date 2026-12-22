@@ -928,7 +928,7 @@ func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
 // counted, and the start names the input head-c lacks. C's own pull request did not merge. The move
 // is counted from the step C passed, testing, and a return into the step C stands at, its one
 // implementation step, counts the pass under the pair of that step with itself,
-// implementing-implementing, which a hook can name (phase.SameStepPhases; LEGION 2026-12-21 17:53Z).
+// implementing-implementing, which a hook can name (phase.SameStepPhases).
 //
 // The faults it catches are a read that lacks an input leaving C passed, not done and not returned
 // with nothing that can change the answer, and a return counted from C's done standing, under a

@@ -92,7 +92,7 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 }
 
 // The second route to an unheld reviewer while m verifies is a person's: the owner stops r, passed,
-// and a person's todo restarts it at its first step (releaseHeldRoot, startAtFirstStep). The restart
+// and a person's todo restarts it at its first step (releaseStoppedRoot, startAtFirstStep). The restart
 // is the person's, so r runs its review again and returns nothing by itself; but its request for
 // changes at r's head must still return no input while m verifies: a stays passed, waiting for the
 // verifying, and the issue stands in verifying.

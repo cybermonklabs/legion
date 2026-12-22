@@ -510,7 +510,7 @@ func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 // An owed retro of a member runs while the root of its tree waits in the line for the promotion
 // that opens the tree (record.QueuedRoot, under the design-gate steps the project gates): the
 // start of the member's retro phase creates and spawns its implementer, as it does in a tree that
-// runs. The removed promotion veto (the engine's TreeWaits) held this start until the promotion.
+// runs.
 func TestPromotionCannotDelayAnOwedRetro(t *testing.T) {
 	t.Parallel()
 	queued := retroRunningTree()

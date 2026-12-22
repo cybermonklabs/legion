@@ -577,7 +577,7 @@ func theOwedStart(t *testing.T, pool *pgxpool.Pool, key string) record.OwedStart
 // claims stop` hands the machine RequestStop and applies no fact, so no pass runs between the stop
 // and what follows and the mark the retirement takes is above the row the issue already owes. The
 // retry then reaches the workflow (api's retryStart, restartWorkedPhase, intake.RestartPhase,
-// workflow's restart and started), whose one write is StartOrOwe's, and that takes out the row the
+// workflow's restartPhase and started), whose one write is StartOrOwe's, and that takes out the row the
 // issue already owes and writes its own in its place (record.Store.EnqueueStart): the row written
 // keeps the created_at that holds the issue's place in the waiting line, and takes a write mark of
 // its own. Weighed by that created_at, the retry's start would read as a row from before the

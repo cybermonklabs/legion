@@ -1694,10 +1694,10 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // closeMerged takes the merge of s's task, the task that merges (Walk.Merges), which awaits it in
-// merging (or is held from merging, a hold the move clears: a failed merger's claim, an
-// escalation, a stopped task's or the upgrade's data move's), on its merged pull request pr, the
-// issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task another
-// task needs never reaches it: that task never stands in merging.
+// merging (or is held from merging, a hold the move clears: a stopped task's or the upgrade's data
+// move's), on its merged pull request pr, the issue's merge. Only that task walks a merge
+// (plan.Line), so a pull request of a task another task needs never reaches it: that task never
+// stands in merging.
 //
 // Its take (takeMerge) is the one function where the two conditions of a merged issue's move meet
 // (dispatch://INFRA-5910 D4 and dispatch://INFRA-5580; the second change to land puts them

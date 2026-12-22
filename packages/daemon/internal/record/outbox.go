@@ -733,8 +733,8 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
 // merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
 // hand-off:
-// the escalated hold (`held`), which only the retired retry_or_escalate route wrote and which this
-// release still reads where an earlier release queued it, and the architect's own escalation
+// the escalated hold (`held`), which this release still reads where an earlier release queued it,
+// and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm

@@ -34,9 +34,7 @@ var heldWorks = []heldWork{
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
 }
 
-// heldBeneath is the open issue beneath a parent held for its children: a release before this one
-// wrote that hold while an issue beneath the parent was still in the workflow, here one in
-// implementing.
+// heldBeneath is the open issue beneath a parent, here one in implementing.
 const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
@@ -186,9 +184,7 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 // person's todo on the root, starts it again (startAtFirstStep). The control is the twin, an issue
 // on today's plan in testing, whose retry starts its tester. The two cases in retro are not read
 // here: a parent waiting on its children is refused the same way
-// (TestAChildNeverReleasedHoldsAParentBeforeItsRetro). The architect's retry and escalation of a
-// hold are gone (api's TestRemovedHoldRetryDoesNotReadOrMutate); an architect escalates to the
-// controller through its own route (daemon's TestAnArchitectsEscalationReachesTheControllerOnce).
+// (TestAChildNeverReleasedHoldsAParentBeforeItsRetro).
 func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, h := range heldWorks {

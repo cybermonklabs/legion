@@ -74,7 +74,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 // tester, each go on from that step to done (wentOnFromItsStep): the first step the walk takes
 // after the boot is the one the issue stood at, by that step's role, and no step of an earlier place
 // is taken. The claims the boot resumes keep the sessions the release before recorded
-// (resumedInItsSession). The held issue goes on from testing without an architect retry.
+// (resumedInItsSession). The held issue goes on from testing.
 //
 // Its control (the check's second): the boot starts each issue of one task that the release before
 // left at a step again at its first step. In workflow's booted (internal/workflow/resume.go), after

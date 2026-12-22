@@ -67,7 +67,7 @@ func TestRetroWaitsForItsOwnReviewApproval(t *testing.T) {
 	})
 }
 
-// A tester's fail at a step with no implementation step before it runs that step again (R7): the
+// A tester's fail at a step with no implementation step before it runs that step again: the
 // run ends failed and returns to its own place, the task counts one return, and the step is owed a
 // new entry with its step obligation. The task does not stop, and the owner hears of no stop.
 func TestFailedStepWithoutReturnRunsAgain(t *testing.T) {

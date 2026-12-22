@@ -78,8 +78,8 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 // root's tree runs nothing, so neither architect has a step to hear of. The root is moved to the
 // backlog in the store, with no leave of this release, and the ancestor's close withdraws the
 // request: the step stays closed, registered on the root's own document with no basis and resting
-// on nothing, and beside the seed the close queues no basis-ended notice, no resting-root notice,
-// no message and no other row.
+// on nothing, and beside the seed the close queues no basis-ended notice, no message and no other
+// row.
 func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := registeredPending(t)
@@ -109,8 +109,8 @@ func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestClo
 // suspends, and its register_gate on an ancestor's approval, pending or standing, then lands after
 // the leave. The step is written as a registration with no basis writes it: registered on the
 // root's own document, closed, with no basis and resting on nothing. Nobody is told anything of a
-// basis: the ancestor's architect gets no resting-root notice, the root's issue no message, the
-// root's architect no design-approved notice, and no pending-basis seed is queued.
+// basis: the root's issue gets no message, the root's architect no design-approved notice, and no
+// pending-basis seed is queued.
 func TestARegistrationOnABasisOfARootThatLeftTheWorkflowTakesNoBasis(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

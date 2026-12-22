@@ -43,7 +43,7 @@ func (w *movingWorkflow) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 
 // testerStarts is the entry each start of the tester LEGION-209's outbox holds carries, oldest
 // first: the start a phase's restart queues hands the entry the tester's row names to the claim of
-// the agent on that step (workflow.Engine.restart), so its entry says whose step it starts.
+// the agent on that step, so its entry says whose step it starts.
 func testerStarts(t *testing.T, h *harness) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select coalesce(payload->>'entry', '') from outbox
@@ -206,7 +206,7 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 // session of that claim by its token (ClaimRequest.Claim, the agent-door-claim entry). The route
 // reaches the claim the body names: the tester's own claim is back in a new session, and key a's
 // agent, the step's worker, is left as it was, suspended on its session. The named claim works no
-// step, so the phase's restart, which names it, is refused (workflow's stepMovedRefusal), no start
+// step, so the phase's restart, which names it, is refused, no start
 // of the tester's step is queued for it, and the answer says the phase was not restarted. Naming
 // no claim still reaches the step's worker. A body naming a claim of another issue, or a claim
 // that holds another role, is refused, and nothing of either claim changes: so is a body naming the

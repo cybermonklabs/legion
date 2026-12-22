@@ -89,17 +89,15 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
 // that records no issues — and its caller starts such an agent another way.
 //
-// The workflow retries the named claim at its current entry (intake.RestartPhase). Failed claims
-// no longer hold their tasks; the migration releases old failure holds before this route serves
-// requests. The workflow still refuses a restart of a stopped task.
-// A phase restart that ran reports 202, for its caller to
+// The workflow retries the named claim at its current entry (intake.RestartPhase), and refuses a
+// restart of a stopped task. A phase restart that ran reports 202, for its caller to
 // answer with the claim as it is until that start runs. A restart that did not run reports the
 // status and the sentence it is refused with, and writes neither itself, because the two
 // callers answer a refusal differently: the retry gives it as its own answer (retryStart),
 // while the fresh session has started the agent before it gets here and answers success with
 // the refusal named in it (freshSession). A restart that leaves the issue held relaunched
-// nothing (a lingering tree's members stay where they stood), so it is refused naming the issue
-// rather than reported as a restart. So is one that moved the issue to awaiting_children: a
+// nothing, so it is refused naming the issue rather than reported as a restart. So is one that
+// moved the issue to awaiting_children: a
 // Dispatch child of it is open, so the workflow started no phase of it and holds the start
 // instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
 // waits on its children, naming them through the reason the held start keeps, and where the

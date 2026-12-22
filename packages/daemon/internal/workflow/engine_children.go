@@ -153,7 +153,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// each claim of the child starts the hour of its failed launches over once
 	// (record.Issue.Readmitted). An architect's rerun_child is no such
 	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
-	// controller alone, as the architect's retry of a held phase resets nothing.
+	// controller alone.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err

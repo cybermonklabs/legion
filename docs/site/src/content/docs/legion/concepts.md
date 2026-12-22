@@ -1167,8 +1167,8 @@ to take the running issues' links), the child stays held and the set-back says w
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
-A root held before any of its work ran — its task stopped, or its claim failed, before any worker
-of it began a turn — closes by its architect's `close_root`, as a root that started no phase does:
+A root held before any of its work ran — its task stopped before any worker of it began a turn —
+closes by its architect's `close_root`, as a root that started no phase does:
 no claim of the root but its architect's ever began a turn, no branch of its plan holds a commit
 its default branch lacks, and no pull request of it is open. Every other held root ends through
 its workflow or a person.
@@ -1427,19 +1427,11 @@ The daemon says why the claim failed rather than leaving that in its log alone. 
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
 was stale, its prompt retirements ran out, or a provider error ended its turn — with the sentence
 written beside that word, the moment, and the four counts against the limits above. The
-architect that owns the issue reads it on the claim, the controller reads it with the limits
-beside it, and the notice of the hold carries it as well, so the first reader of a hold already
-knows what ran out. The held issue names the phase the hold took it out of.
+architect that owns the issue reads it on the claim, and the controller reads it with the limits
+beside it.
 
-Four moves release a held issue. The architect's own retry puts it back in that phase. Setting a
-held root to `todo` releases the hold the same way, whether you move it in the Dispatch
-dashboard, the controller sets it, or an operator runs `legion issue status`: the issue returns to
-that phase and its worker starts again at the same generation, in the same pod and at the same place
-in the admission line. Where the pull request's head is red, the issue goes on to implementing
-instead, and a held review whose round is already decided goes where that decision sends it; the
-board then shows the phase the issue ends in. Starting the worker's claim in a fresh session
-does the same at the cost of that session. A restart, the root set to `backlog` and then to
-`todo` by a person or an operator, runs the whole tree over as a new generation where its work never
+A restart, the root set to `backlog` and then to `todo` by a person or an operator, runs the whole
+tree over as a new generation where its work never
 merged, which is the move for a tree that must start from its architect. Where its work merged, the
 same pair starts one next change of the root ([the close](#the-close)).
 

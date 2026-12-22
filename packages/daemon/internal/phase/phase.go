@@ -115,9 +115,9 @@ func BackwardPairs() []string {
 // reviewing, is a forward pair of Order. A step of a role the deployment defines runs as step
 // wherever it stands in its task, so a move back may leave or reach step, and one from such a step
 // to an earlier one is step-step. A step that runs again at its own place returns to itself and
-// counts that return as the pair of its phase with itself, as any other return counts its pair
-// (LEGION 2026-12-21 17:53Z): a failed step with no implementation step before it (workflow's
-// returnOf, the core's returnPlace), a step of the deployment's as step-step, and an
+// counts that return as the pair of its phase with itself, as any other return counts its pair:
+// a failed step with no implementation step before it (workflow's returnOf, the core's
+// returnPlace), a step of the deployment's as step-step, and an
 // implementation step an attester's fail sends back to itself. It is the whole vocabulary the
 // readers of a move share: the engine counts a move back under its pair, the config loader refuses
 // a hook naming a pair outside it, and the outbox refuses a hook prompt of a move outside it

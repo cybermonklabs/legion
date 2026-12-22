@@ -122,8 +122,8 @@ type SuperviseRequest struct {
 	// architect's start names no phase (Phase above), so the outbox holds it to the generation
 	// and the claim's given entry alone. A start may carry the entry its role's row already names
 	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
-	// its entry, a held phase's retry, or a level-entry resume. A level resume uses the entry as
-	// the row's fence and provenance; the delivery itself uses entry zero.
+	// its entry, or a level-entry resume. A level resume uses the entry as the row's fence and
+	// provenance; the delivery itself uses entry zero.
 	// Entry is zero for an operation that hands no numbered entry's work, including a plain
 	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
 	// and a start queued only for design news.
@@ -153,8 +153,8 @@ type SuperviseRequest struct {
 	// summary, and the owning architect's for the holder form of a member in accepting.
 	News bool `json:"news,omitempty"`
 	// ResendEntry marks work of the entry the phases row already names, so the claim's given
-	// entry does not decline it. A held phase's retry and a level-entry resume set it; for the
-	// latter the outbox uses the row's entry as a fence and sends the delivery at entry zero.
+	// entry does not decline it. A level-entry resume sets it, and the outbox uses the row's entry
+	// as a fence and sends the delivery at entry zero.
 	// The outbox row-id guard prevents a retry of the same row from sending the task twice.
 	ResendEntry bool `json:"resendEntry,omitempty"`
 	// ResumeTask marks Task as the phase's resume task (workflow's Engine.ResumeTask), the one a

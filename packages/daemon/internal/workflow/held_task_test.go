@@ -197,8 +197,6 @@ func TestAFailedClaimOfThePlansOneTaskHoldsNothingAndItsRetryNamesThePullRequest
 // issue held then (store migration 20261204000100_task_held: held, with the issue's hold reason,
 // none for a failed claim; seeded through seedAt's hold, holdFrom, over the plan the test writes
 // first). A version that changes the task's steps is refused, naming the task, and writes nothing.
-// No retry of such a hold remains: store migration 20261221162813_obsolete_holds turns it into an
-// ordinary start (TestHeldEntryRecoveryThroughMigration).
 //
 // The fault it catches is a held task read as one that does not run, whose steps a version may
 // change (its control: compareVersion refusing a change of a running task alone, under which Legion

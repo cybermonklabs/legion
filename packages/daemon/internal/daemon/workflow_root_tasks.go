@@ -34,12 +34,8 @@ import (
 // the start that queued the task used (workflow.KeptDecisionsTask), behind the root's own first
 // task where the task carried it (workflow.NarrowRootTask). An issue the record does not hold is
 // kept rather than dropped: a person's decision is never lost, and this answer drops one only
-// where the record says another tree is owed it. The start task names the roots that rest on the
-// root's approval apart from its decisions (workflow.ArchitectStart.Resting),
-// so a task written again names them again, as the record shows them now
-// (workflow.ArchitectStartOf, workflow.NarrowRootTask), and a task left naming no decision still
-// names them. A task left naming nothing at all is retired rather than sent, and its delivery's
-// write releases whatever it still held.
+// where the record says another tree is owed it. A task left naming nothing at all is retired
+// rather than sent, and its delivery's write releases whatever it still held.
 //
 // A task that also carries news of the approved design (supervise.Delivery.News: a root
 // architect's entry start carries the kept decisions and the news it is owed) is narrowed in
@@ -118,9 +114,8 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// (workflow.KeptDecisionsTask). The record every rewrite of a recorded root reads
 	// (workflow.NarrowRootTask): the tree's root as the record holds it at the narrowing, and what
 	// its first task is derived from, read by the reader every start of a root architect reads it
-	// through (workflow.ArchitectStartOf). Every such rewrite names the roots that rest on the
-	// root's approval from it (its Resting), and one whose task is of an entry, and so carries the
-	// first-task instruction, takes the first task's shape from it too. The reads are made only
+	// through (workflow.ArchitectStartOf). A rewrite whose task is of an entry, and so carries the
+	// first-task instruction, takes the first task's shape from it. The reads are made only
 	// where the task is rewritten (narrowed): a decision or the kept approval was dropped, or the
 	// held task does not carry decided, as when the latest version the kept approval names moved.
 	var decided string
@@ -213,7 +208,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	// architect the empty task that instruction exists to replace. Which task carries it is the
 	// entry the delivery is of, never the task's text (workflow.NarrowRootTask says why). A root
 	// the record now shows past admitted under its own power is served no first task, so its
-	// rewrite is the decisions' own and the resting roots; with no root recorded there is nothing
+	// rewrite is the decisions' own; with no root recorded there is nothing
 	// to write one from either, so the rewrite is the decisions' own alone there, as it always was.
 	task := decided
 	if root != nil {

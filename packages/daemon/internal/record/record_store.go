@@ -1218,8 +1218,7 @@ type Store interface {
 	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
 	// ReleaseTask releases a held task at its place: waiting at no act, running at an act. It
 	// clears the hold reason and unknown-origin mark. No writer of this release holds a task, so
-	// the held rows it releases are ones an earlier release left; it stays for the rework of the
-	// owner's stop.
+	// the held rows it releases are ones an earlier release left.
 	ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.

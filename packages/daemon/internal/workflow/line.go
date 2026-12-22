@@ -662,7 +662,7 @@ func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 // (record.Store.MoveTask). No writer of this release holds a task, so the held tasks it releases
 // are ones an earlier release left that store migration 20261221162813_obsolete_holds did not
 // release (a held task of an earlier generation, or of an issue done or verifying), or wrote after
-// a way back past it; it stays for the rework of the owner's stop.
+// a way back past it.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -782,8 +782,8 @@ func (w Walk) returnsUnnamed(from phase.Phase, trigger TriggerKind, target recor
 // by on trigger when its completion names no step to return to (returnsUnnamed): the return of its
 // work to the step its plan reads from the steps' recorded types (returnTarget), at that step's
 // place, or, where no step before it can take the work, runs the failed step again at its own place
-// as one return (again), as the workflow core's returnPlace runs a fail with no such step again (R7,
-// LEGION 2026-12-18 15:01Z). The task does not stop. A task that stands at no place of from
+// as one return (again), as the workflow core's returnPlace runs a fail with no such step again.
+// The task does not stop. A task that stands at no place of from
 // (Walk.placeIn), and a line that holds no row of a return to an earlier step, are errors: the first
 // would otherwise run a step again where the task does not stand. A run with no plan rows, and every
 // other move, keeps row, whose target for a failed step is implementing, as today's line's.
@@ -921,8 +921,7 @@ func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
 // lostStep is the first step w's task still has to run whose role d lost (lostAt): the step it
 // stands at and each after it, or every step of a task at no act; none for a task at its retro or
 // its merge, done, left or stopped. A held task (record.TaskHeld) still has the step it stands at
-// to run: an earlier release's hold kept it there, and the hold migration (store migration
-// 20261221162813_obsolete_holds) releases it to run that step again.
+// to run: an earlier release's hold kept it there.
 func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
 	if !w.Stored || !w.State.RunningOrHeld() && w.State != record.TaskWaiting {
 		return record.TaskPlace{}, false

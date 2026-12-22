@@ -277,11 +277,11 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// round the reviewer had not completed - starts the next role the same way: that role keeps its
 	// turn, its jobs, its process and its session, and the start waits for none of them.
 	//
-	// The rest of the move is the part a move into a phase shares with the release of a parent held
-	// before its retro (startMove): the end of the waits on an issue the move accepts, the clear of
-	// the starting role's handoff, the start of the phase's step, the retro beside the merge, the
-	// news, the move's notice, which the release has none of, the merge forward and the take of a
-	// merge already made.
+	// The rest of the move is the part a move into a phase shares with the start of a parent's
+	// retro or merge at the end of its wait on its children (startMove): the end of the waits on an
+	// issue the move accepts, the clear of the starting role's handoff, the start of the phase's
+	// step, the retro beside the merge, the news, the move's notice, which that start has none of,
+	// the merge forward and the take of a merge already made.
 	//
 	// starting is the role the move starts and whose handoff startMove clears, read after arrive, on
 	// the walk moveTask moved: the role the step at the task's new place names (Walk.endingRole, the
@@ -302,7 +302,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// carries (withCarried).
 	starting := w.endingRole(row.To)
 	// The notice that hands the architect its acceptance names each open pull request of the
-	// issue's set (acceptancePart); the release of a held parent enters no acceptance.
+	// issue's set (acceptancePart); the start at the end of a parent's wait on its children enters
+	// no acceptance.
 	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended)
 	if row.To == phase.Accepting && notice.Kind != "" {
 		pulls, err := e.acceptancePart(ctx, tx, issue, pr)

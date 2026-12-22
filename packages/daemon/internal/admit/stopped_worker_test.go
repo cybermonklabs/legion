@@ -15,8 +15,7 @@ import (
 // whose worker has no task (resumeSlottedWorkers): the stop retires the claim, and the repair
 // passes over a retired claim, so no pass hands the operator back, a second later, the worker they
 // stopped. What the stop costs is read here too: the issue keeps its admission slot with nobody in
-// it, which the workflow's own starts — the held phase's retry, the tree's re-admission — are what
-// end.
+// it, which the workflow's own starts — the tree's re-admission — are what end.
 //
 // The fixture is one the repair would otherwise act on. The member holds a slot, stands in a worker
 // phase of a tree that runs, and owes no queued start, so every term of the repair's rule is met

@@ -18,7 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// These keys distinguish a real Dispatch child from a separate tree on the ancestor's approval.
+// P is LEGION-100 (basisAncestor) and R is LEGION-208 (gatedRoot), a root whose spec step rests on
+// P's approval. S (restingOwnChild) is a root of its own that is a Dispatch child of P and opened
+// its step on a person's approval of its own document, C (restingCarried) a child a linger handed
+// over from R's tree with R's step carried, U (restingNeverLet) a Dispatch child of P filed and
+// never released, and M (restingMember) a member of P's own tree.
 const (
 	restingOwnChild = "LEGION-301"
 	restingCarried  = "LEGION-302"

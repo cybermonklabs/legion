@@ -213,9 +213,7 @@ func CarriedNow(defect Defect, issue Issue) bool {
 func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 
 // StandsAt is the phase an issue's work stands at: the issue's own phase, or, where that phase
-// is phase.Held and the record names the phase the hold came from, that phase (Hold.From). A
-// worker whose claim fails leaves its issue at phase.Held with Hold.From naming the phase it was
-// working (workflow's claimFailed), and the work has reached exactly where it had before.
+// is phase.Held and the record names the phase the hold came from, that phase (Hold.From).
 //
 // A parent held for its children (HeldForChildren) stands at its retro on every line, whatever
 // its hold is from: retro on the line of a run whose row of run_retros holds retro_beside_merge

@@ -596,8 +596,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 	}
 }
 
-// Seed the durable state the hold conversion leaves before the first sweep. The
-// old writer and upgrade tests own producing that state from historical rows.
+// Seed the durable state the hold conversion leaves before the first sweep.
 func seedOpenStepObligation(t *testing.T, pool *pgxpool.Pool, run record.Run, subject string, episode int64) {
 	t.Helper()
 	ctx := t.Context()

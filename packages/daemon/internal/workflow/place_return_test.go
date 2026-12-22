@@ -36,7 +36,7 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 }
 
 // A failed step with no step of the type implementation before it runs again at its own place, as
-// one return (R7, as the workflow core's returnPlace runs a fail with no such step again): in
+// one return (as the workflow core's returnPlace runs a fail with no such step again): in
 // `critic linter implementer` the linter at step 2 fails, and the critic at step 1, of the type
 // review, cannot take the work back, so the linter runs again at step 2. The critic itself, at step
 // 1, has no step before it at all, so the table holds no row of its fail, and its fail runs it

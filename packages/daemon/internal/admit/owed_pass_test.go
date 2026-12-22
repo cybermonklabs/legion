@@ -279,8 +279,8 @@ func (h terminalRetroRelease) SettleFact(ctx context.Context, tx pgx.Tx) error {
 
 // A start the settle writes waiting for a slot of an issue whose slot that same settle restores
 // waits for nothing, so a fact that owed no pass of its own owes none: the slot check reads the
-// slots after the restore (SettleFact). The release of a retro held for children with a live
-// approval binding restores the binding's slot and writes the retro's start.
+// slots after the restore (SettleFact). The release of a terminal retro wait with a live approval
+// binding restores the binding's slot and writes the retro's start.
 func TestASettledStartWhoseSlotTheSettleRestoresOwesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -332,7 +332,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	held := strandedIssue("LEGION-3", "LEGION-3", phase.Held)
 	held.Hold = &record.Hold{From: phase.Reviewing}
 	// The hold of a retired worker's issue, held from reviewing as a release before this one held
-	// it, and workingPhase still gives that phase, the one whose start relaunches it.
+	// it.
 	retiredHeld := strandedIssue("LEGION-14", "LEGION-14", phase.Held)
 	retiredHeld.Hold = &record.Hold{From: phase.Reviewing}
 	lingering := strandedIssue("LEGION-7", "LEGION-7", phase.Done)
@@ -388,8 +388,8 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	// A retired worker of the phase its issue stands in: its session is kept and the start
 	// executor would retry it, but no rule queues that start.
 	retiredWorker := strandedClaim(t, "LEGION-13", "LEGION-13", claim.RoleTester, supervise.StateRetired)
-	// A retired worker whose issue a hold took from its phase: workingPhase gives reviewing, so
-	// the claim is named until the release of its hold queues that phase's start.
+	// A retired worker whose issue a hold took from its phase: the claim is named until the release
+	// of its hold queues that phase's start.
 	retiredHeldWorker := strandedClaim(t, "LEGION-14", "LEGION-14", claim.RoleReviewer, supervise.StateRetired)
 	// The retired implementer's start for implementing is queued, and that start retries it.
 	retiredStartQueued := strandedClaim(t, "LEGION-15", "LEGION-15", claim.RoleImplementer, supervise.StateRetired)

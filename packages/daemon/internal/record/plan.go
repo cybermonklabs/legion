@@ -62,8 +62,7 @@ const (
 // (ReleaseTask), a move writes its state and place (MoveTask), or a stop writes it stopped
 // (StopTask), each of which ends the hold: each reader of a running task reads a held task as it
 // reads a running task of a held issue. No writer of this release holds a task: a held task is
-// one an earlier release left (ReleaseTask), and TaskHeld stays for those rows and for the rework
-// of the owner's stop.
+// one an earlier release left (ReleaseTask).
 type TaskState string
 
 // The states of a task, each the word plan_tasks.state stores.

@@ -229,12 +229,10 @@ const phaseStartRow = `kind = 'supervise'
 // one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
 // serves a phase the issue has left, an older generation, or an entry a later entry of the same
 // role has passed; what no fence reaches is two rows that serve the phase the issue stands in,
-// at its own generation and at one entry, which is the pair the held phase's retry writes
-// (workflow's restart sends the entry its row already names, marked ResendEntry) while the
-// first start is still queued. While every start of a phase worker was marked for the slot, the
-// mark could stand for the row's shape; some starts of accepting, retro or merging carry none,
-// so the shape is read from the row itself, and a retro's or a merger's retry is written over
-// the queued row as an implementer's is.
+// at its own generation and at one entry. While every start of a phase worker was marked for the
+// slot, the mark could stand for the row's shape; some starts of accepting, retro or merging carry
+// none, so the shape is read from the row itself, and a retro's or a merger's retry is written
+// over the queued row as an implementer's is.
 //
 // The mark is part of what the row must match, because a start that waits for a slot and one
 // that waits for none are two different waits and neither may be taken out for the other. A
@@ -335,11 +333,11 @@ const phaseStartRow = `kind = 'supervise'
 //
 // The workflow core's owed effect of the replaced row (SuperviseRequest.OwedEffect, with its
 // Obligation and ObligationGeneration) rides over onto a row that carries none of its own and
-// sends the same work: the same plan task, role, phase, generation and entry. Three writers write
-// such a row over the one owed while they send the same run's entry again (workflow's restart, the
-// boot's resume and the silence repair), and the outbox tells the core a start was delivered only
-// by the effect its row carries (the daemon's owedTaskDelivered), so a row that dropped it left the
-// core owing a start whose delivery nothing would report, which the core reads as that step's live
+// sends the same work: the same plan task, role, phase, generation and entry. Two writers write
+// such a row over the one owed while they send the same run's entry again (the boot's resume and
+// the silence repair), and the outbox tells the core a start was delivered only by the effect its
+// row carries (the daemon's owedTaskDelivered), so a row that dropped it left the core owing a
+// start whose delivery nothing would report, which the core reads as that step's live
 // start. A row of another entry keeps none, and a row with an effect of its own keeps its own.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not

@@ -720,10 +720,10 @@ func pendingID(p *Delivery) string {
 // (EntryHandshake.queued).
 //
 // One request carrying an entry is not decided by it: one marked a resend
-// (RequestDeliver.ResendEntry), which is the held phase's retry
-// (record.SuperviseRequest.ResendEntry, workflow.Engine.restart). That start hands the role the
-// work of the entry its phases row already names, with a task of its own that names the retry's
-// reason, so the claim was given that entry and must still take the task. The entry cannot tell
+// (RequestDeliver.ResendEntry), which is a retry of its step (record.SuperviseRequest.ResendEntry,
+// workflow.Engine.SendOwedEntryOfStep). That start hands the role the work of the entry its phases
+// row already names, with a task of its own that names the retry's reason, so the claim was given
+// that entry and must still take the task. The entry cannot tell
 // that case from the one above it: a second row of the same entry written while the first was
 // leased must queue nothing, and this one must queue its task, and the two rows are alike in
 // everything the claim can read. Only the writer of the row knows which it wrote, so it says so

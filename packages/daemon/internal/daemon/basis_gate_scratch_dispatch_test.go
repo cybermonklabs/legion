@@ -723,19 +723,18 @@ func insertAtEnd(markdown string) map[string]string {
 //  7. Released, the call answers 200 and the step opens before its seed runs: R plans, nobody is
 //     asked, the design-approved notice names P's document and version, one message on R records
 //     the opening whole, the state and R's record name the basis, the view fact reads P, the
-//     planner's task carries the view sentence, R's catch-up names the basis, P's architect is
-//     told once that R rests on it, P's catch-up names R, P's first phase waits while R is open,
-//     and no notice queued on R or on P and no role message of R's tree says a person approved
-//     R's document. The seed then runs and leaves the step open.
-//  8. R is taken to done: P's architect is told again, and P's first phase starts.
+//     planner's task carries the view sentence, R's catch-up names the basis, P's first phase
+//     waits while R is open, and no notice queued on R or on P and no role message of R's tree
+//     says a person approved R's document. The seed then runs and leaves the step open.
+//  8. R is taken to done: P's first phase starts.
 //  9. The repeats, each read as steps 7 and 8 read the first case (readAncestorOpening): P's
 //     approval carried by Dispatch in the person's name; P labelled and on the backlog, no live
 //     tree while R opens, so the link of R under P posts no message on R and queues no notice to
-//     an architect of P's tree, no resting-root row is queued and no architect of P catches up
-//     until P is admitted, whose architect then holds the start task of P's first generation while
-//     the record names R as resting on P; and R holding the person's approval of
-//     v2 of its own document while at v4, where no reader names v2: not the state, the message, a
-//     notice queued on R or a role message of its tree.
+//     an architect of P's tree and no architect of P catches up until P is admitted, whose
+//     architect then holds the start task of P's first generation while the record names R as
+//     resting on P; and R holding the person's approval of v2 of its own document while at v4,
+//     where no reader names v2: not the state, the message, a notice queued on R or a role
+//     message of its tree.
 //
 // Where the rig reaches no phase — the implementer's, the tester's and the reviewer's tasks, the
 // production check's task, the merger's start — the workflow and record tests do:
@@ -851,9 +850,9 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	r.readAncestorOpening(ancestorOpening{root: carriedRoot, parent: carriedParent, rootVersion: 1, approval: carried, reason: reason, parentLive: true})
 
 	// 9b. P labelled and on the backlog: no live tree while R opens, so the link posts no message
-	// on R and queues no notice to an architect of P's tree, no resting-root row is queued, and no
-	// architect of P runs until P's admission, whose architect then holds the start task of P's
-	// first generation while the record names R as resting on P.
+	// on R and queues no notice to an architect of P's tree, and no architect of P runs until P's
+	// admission, whose architect then holds the start task of P's first generation while the
+	// record names R as resting on P.
 	backlogRoot := r.create(asSession, "Glacier telemetry probe", labelled)
 	backlogGrant := r.admit(backlogRoot.Key)
 	backlogParent := r.create(asSession, "Arctic sensor network", parentOf("Sensors", ""))

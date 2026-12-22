@@ -178,9 +178,9 @@ func TaskOf(ctx context.Context, tx pgx.Tx, records record.Store, issue string, 
 
 // SeedHeldTask writes task, running or held, held at the place it stands for reason: "" for a
 // failed claim, record.HoldEscalated, or record.HoldForChildren, as an earlier release's hold left
-// the row. No writer of this release holds a task, so a test that needs a held row writes it here,
-// with the statement the deleted record.Postgres.HoldTask ran: a held task takes the new reason and
-// keeps whether its hold's origin is unknown (record.PlanTask.HoldOriginUnknown). The table refuses
+// the row. No writer of this release holds a task, so a test that needs a held row writes it here:
+// a held task takes the new reason and keeps whether its hold's origin is unknown
+// (record.PlanTask.HoldOriginUnknown). The table refuses
 // any other reason (plan_tasks_hold_reason_check) and a hold for children of a task whose hold's
 // origin is unknown (plan_tasks_hold_origin_unknown_check); a task that is not running or held, or
 // that the plan does not hold, is refused, naming it.

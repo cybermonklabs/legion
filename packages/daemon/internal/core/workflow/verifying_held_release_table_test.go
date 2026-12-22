@@ -12,8 +12,7 @@ import (
 // next settle rejoins it, as the verifying held back. The fault it catches is a release that
 // writes no wait on a stopped task: its stop's release then leaves it running with no wait at a
 // failed row, and no settle rejoins it. The control is the same task running: the release and the
-// rejoin come in one settle. (The failed-claim hold this test first used is gone; the owner's stop
-// is the one stand that still keeps a task out of its step.)
+// rejoin come in one settle.
 func TestAStoppedTaskTheVerifyingHeldGetsItsAttestationWaitBack(t *testing.T) {
 	t.Parallel()
 	joins := func(effects []Effect) bool {
@@ -27,7 +26,7 @@ func TestAStoppedTaskTheVerifyingHeldGetsItsAttestationWaitBack(t *testing.T) {
 			r, kindsOf(effects))
 	}
 
-	released.Tasks[1].State = TaskRunning // its stop's release (record's ReleaseTask)
+	released.Tasks[1].State = TaskRunning // its stop's release
 	after, effects := Step(released, NewSettle(600))
 	if r := after.Tasks[1]; r.State != TaskRunning || r.Wait != WaitJoin || r.At != 1 || !joins(effects) {
 		t.Errorf("r after its stop's release and a settle = %+v, effects %v; want it rejoined at its step, waiting for its join",

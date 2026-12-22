@@ -24,11 +24,11 @@ import (
 // The stop itself: the end of the step the task stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
 // hold), and the task becomes stopped with why (record.Store.StopTask), which holds it for its stop
-// (record.HoldTaskStopped) from the phase it stands at (TaskScope.standsAt), as a failed claim's
-// hold is written (claimFailed); the issue is written where its tasks then put it (putScope): held
-// for the stop only while no other task runs, so the stop of one task of several holds the tasks
-// that need it, which wait for it (startReady), and each other task goes on. A stop that puts the
-// issue in held records the moment its hold began where the issue was not held already
+// (record.HoldTaskStopped) from the phase it stands at (TaskScope.standsAt); the issue is written
+// where its tasks then put it (putScope): held for the stop only while no other task runs, so the
+// stop of one task of several holds the tasks that need it, which wait for it (startReady), and
+// each other task goes on. A stop that puts the issue in held records the moment its hold began
+// where the issue was not held already
 // (holdBegan). The task keeps its place where that phase is its place's (TaskScope.placedAt). Where
 // it is not, as for a parent held from merging for its children, the task moves first to the place
 // of that phase (moveTask), its retro's, where a parent so held stands on a run whose run_retros
@@ -110,15 +110,14 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	}
 	issue, w := s.issue, s.walk
 	// The stop takes the issue into held, which is a phase change and so a movement (the rule in
-	// dispatchIssue), as a failed claim's hold is; the stop of one task of several, while another
-	// runs, is a movement of the same kind: that task stopped where it stood.
+	// dispatchIssue); the stop of one task of several, while another runs, is a movement of the
+	// same kind: that task stopped where it stood.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return nil, err
 	}
-	// A stop that puts the issue in held is one of the four moves into held, so its hold begins
-	// now (holdBegan), unless the issue stood held already, as one a failed claim holds does: its
-	// hold keeps the moment it began. The stop of one task while another runs holds no issue and
-	// dates none.
+	// A stop that puts the issue in held is one of the two moves into held, so its hold begins
+	// now (holdBegan), unless the issue stood held already: its hold keeps the moment it began.
+	// The stop of one task while another runs holds no issue and dates none.
 	if heldAsWritten(written) {
 		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 			return nil, err

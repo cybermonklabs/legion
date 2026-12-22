@@ -16,7 +16,8 @@ import (
 const pwOperatorRetry = "the operator retried this phase's worker"
 
 // A restart's task belongs to its own entry (record.RunEntry.Given, record.Run.GivenFor). The
-// implementer's claim fails on entry 3, and the workflow core owes that entry again (worker_lost).
+// implementer's claim fails on entry 3, and the workflow core owes that entry again on the
+// operator's retry (intake.RestartPhase).
 // A later start owed to the same worker must keep the later entry's work when a child opens, not
 // reacquire the old restart's task.
 func TestOpeningAChildKeepsTheOwedEntryAfterAnEarlierRetry(t *testing.T) {

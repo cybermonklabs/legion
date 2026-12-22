@@ -100,7 +100,7 @@ func TestConflictRowsStayWithTheirOwnSameRoleRun(t *testing.T) {
 				return err
 			})
 			if tc.at == phase.Reviewing {
-				// A replacement worker can use the same claim slot that A previously held.
+				// A replacement worker can use the same claim slot that the cancelled task previously held.
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					ctx, run := t.Context(), runs[live]
 					if _, _, err := engine.store.EndRun(ctx, tx, run.Ref, ""); err != nil {

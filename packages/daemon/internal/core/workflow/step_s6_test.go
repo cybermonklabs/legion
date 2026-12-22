@@ -356,8 +356,7 @@ func testerRetry() Retry { return Retry{Role: Tester, Claim: "t", Reason: "again
 func retryAt(s State, r Retry) (State, []Effect) { return Step(s, NewRetry(200, r)) }
 
 // A retry of a step that can run owes its existing entry again, with a fresh session if requested.
-// If the core already owes the entry, it resends it without a second open effect
-// (entry_test.go's TestAHeldPhasesRetryRaisesNoEntry).
+// If the core already owes the entry, it resends it without a second open effect.
 func TestStepRetryOwesTheEntryAgain(t *testing.T) {
 	t.Parallel()
 	fresh := testerRetry()

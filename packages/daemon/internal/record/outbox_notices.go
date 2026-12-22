@@ -32,9 +32,8 @@ type Notice struct {
 	// other kind (validateOutboxPayload): the worker-died that names the death (workflow's
 	// claimFailed), and the hold a phase worker's failed claim put its issue in, whose notice only
 	// an earlier release queued. It is absent where the daemon recorded no cause for the failure,
-	// and absent from the two held notices that report no failure at all: the escalation's, which
-	// only the retired retry_or_escalate route wrote, and the re-admission's (workflow's
-	// HeldNotice).
+	// and absent from the two held notices that report no failure at all: the escalation's and the
+	// re-admission's (workflow's HeldNotice).
 	//
 	// One nested record rather than seven fields beside Reason, because a count means nothing
 	// apart from the limit it ran out against and the four counts do not have four limits:
@@ -46,8 +45,8 @@ type Notice struct {
 	// Escalation is the architect's own words for the escalation it made, carried by the held
 	// notice of that escalation and by no other kind or reason (validateOutboxPayload): a
 	// controller woken by an escalated hold acts on it, and the words that say why the
-	// architect escalated are what it acts on. Only the retired retry_or_escalate route wrote it;
-	// this release writes none and still reads a notice an earlier release queued.
+	// architect escalated are what it acts on. This release writes none and still reads a notice
+	// an earlier release queued.
 	//
 	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
 	Escalation string `json:"escalation,omitempty"`

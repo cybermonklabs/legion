@@ -104,9 +104,8 @@ func OpenBeneath(issue Issue, members []Issue) []string {
 
 // WorkBeneath is the issues beneath issue whose work has still to happen: OpenBeneath less the
 // issues whose close waits in verifying, whose work merged and is on the base already (D10). It
-// is what the acceptance of an issue waits for — the architect's sign-off (workflow's
-// acceptanceHeldOver) and a parent's hold before its retro (openBeneathIn, and acceptanceHeldOver
-// in the workflow) — where its close waits for OpenBeneath whole, a child in verifying included:
+// is what the acceptance of an issue waits for — the architect's sign-off (the core's
+// acceptanceHoldOf) — where its close waits for OpenBeneath whole, a child in verifying included:
 // the parent's head should carry that child's fix, and its own close waits until the child closes.
 func WorkBeneath(issue Issue, members []Issue) []string {
 	work := []string{}

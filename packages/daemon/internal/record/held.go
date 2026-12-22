@@ -306,9 +306,9 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if accepted := acceptedAncestorHolding(issue, facts.Chain); accepted != "" {
 		return HeldAcceptedAncestor, []string{accepted}
 	}
-	// The two holds an owner's plan makes stand here, below every word above, each of which holds
-	// the issue whatever its own hold is, and above at_work and unclassified (each word's doc says
-	// why). A stopped task that keeps its slot is not one of them: it stands in the active set, and
+	// The hold an owner's plan makes stands here, below every word above, each of which holds the
+	// issue whatever its own hold is, and above at_work and unclassified (each word's doc says
+	// why). A stopped task that keeps its slot does not read it: it stands in the active set, and
 	// one that holds no slot row there is the gap unclassified reports. Whether it keeps one is
 	// asked of the rule the facts carry (LineFacts.KeepsSlot), as at_work's clause below asks it.
 	switch {

@@ -178,13 +178,12 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 // end of its hold, which moves it nowhere. No writer of this release holds a task: the held rows it
 // meets are ones an earlier release left that store migration 20261221162813_obsolete_holds did not
 // release (a held task of an earlier generation, or of an issue done or verifying), and ones an
-// earlier release wrote after a way back past that migration. It stays for the rework of the
-// owner's stop, which keeps it. A task held at an act runs again there. A task held at no act,
-// whose first act never went out, waits there for that act again (TaskWaiting), as a task never
-// held does, and its first step starts as every first step does (workflow's StartFirstPhase,
-// startReady): no act is no place a task runs at (StoredPlan.Running). A release recovers no origin
-// of a hold whose origin is unknown; it ends that hold. A task that is not held, and a task the plan
-// does not hold, are refused, naming it.
+// earlier release wrote after a way back past that migration. A task held at an act runs again
+// there. A task held at no act, whose first act never went out, waits there for that act again
+// (TaskWaiting), as a task never held does, and its first step starts as every first step does
+// (workflow's StartFirstPhase, startReady): no act is no place a task runs at (StoredPlan.Running).
+// A release recovers no origin of a hold whose origin is unknown; it ends that hold. A task that is
+// not held, and a task the plan does not hold, are refused, naming it.
 func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error {
 	describe := fmt.Sprintf("release task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {

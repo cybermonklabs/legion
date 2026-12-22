@@ -22,12 +22,12 @@ import (
 // phase, for the tests of this package that need its unexported names: recordtest imports record,
 // so no test of package record can call it. Every other test seeds through recordtest itself, in
 // the external test package (record_test). The tests that call this copy, and the names of record
-// each needs: architect_wake_test.go (controllerOnlyNoticeKind, validNoticeKind),
+// each needs: architect_wake_test.go (validNoticeKind),
 // clear_generation_test.go (validNoticeKinds, validDecisionKinds, queuedChanges, clearedIssue),
 // outbox_awaits_pod_test.go (queuedAgainMark; its queueWaitingChecker, which owed_lease_test.go of
-// record_test calls too, seeds here), pass_chain_test.go (chainOf, byKey, openBeneathIn),
+// record_test calls too, seeds here), pass_chain_test.go (chainOf, byKey),
 // root_ancestors_test.go (chainOf, byKey), running_steps_test.go (readStepRows, runningStepsSQL)
-// and verifying_beneath_test.go (retroHoldsOf, passChain). This copy holds
+// and verifying_beneath_test.go. This copy holds
 // recordtest.SeedAt's rule, every branch and every refusal of it, statement for statement, and
 // that function's doc comment states the rule: change the two together.
 func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {

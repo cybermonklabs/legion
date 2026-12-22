@@ -231,7 +231,7 @@ type startMarks struct {
 	obligationGeneration uint64
 }
 
-// started enqueues the start each of its six callers makes, each of which has held role to one
+// started enqueues the start each of its five callers makes, each of which has held role to one
 // that works a phase and composed the task itself. A level resume carries the run's existing entry
 // as its start row's fence; its delivery carries entry zero. Each caller names its own marks. This is
 // the one place a start of a phase worker is built, so a reader
@@ -387,8 +387,8 @@ type movement bool
 
 const (
 	// newsOfTheIssue is a start that carries a fact new to the record: a transition putting a
-	// worker to work on the entry it raised, the promotion's start of a mid-phase member, which
-	// raises one too, and a held phase's retry.
+	// worker to work on the entry it raised, and the promotion's start of a mid-phase member,
+	// which raises one too.
 	newsOfTheIssue movement = true
 	// reassertion is the daemon sending a phase worker again work the record already owes it:
 	// every send of an owed entry (sendOwedEntry) and the phase's resume task sent to a claim
@@ -520,7 +520,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// Putting a worker to work is a movement of the issue (the rule in workflow's dispatchIssue),
 	// and it is marked here rather than at each caller because this is where every start of a
 	// phase worker is written: every one of them is built by Engine.started, which a transition's
-	// start, the held phase's retry, admission's start of a mid-phase member, the sends of an
+	// start, admission's start of a mid-phase member, the sends of an
 	// owed entry and the three resumes of a claim level with its entry (the boot's, the cutover
 	// repair's and the silence repair's) all go through. The moment
 	// is the one the caller was handed, the fact's own, not a clock read again here.

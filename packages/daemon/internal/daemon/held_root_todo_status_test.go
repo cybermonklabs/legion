@@ -30,9 +30,7 @@ import (
 // carries the architect's rules for ending a child. The root's status rows then run through the
 // outbox's own status executor against the board, oldest first, as the outbox runs an issue's
 // status writes one at a time in the order they were made: each row queued before the release is
-// still waiting when the release queues its own. The earlier release's case of a person's todo on
-// the held root, set back with the hold's why, is gone with that hold: no writer of this release
-// holds a root for its children or writes that why.
+// still waiting when the release queues its own.
 func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-208", "LEGION-209"

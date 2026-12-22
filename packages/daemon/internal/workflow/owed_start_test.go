@@ -233,9 +233,9 @@ func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role
 //
 // The rows are the returns the spec names that start a worker on the change again, each of
 // which starts a worker on an issue that held a slot before: a red head, the merge queue's
-// failed_checks removal, a push past READY, a backward move and a held worker's retry. A head that
-// conflicts with its base is no return: the issue keeps its phase and owes no start
-// (TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward). The last, a re-admitted tree's
+// failed_checks removal, a push past READY, a backward move and an operator's retry of the current
+// entry. A head that conflicts with its base is no return: the issue keeps its phase and owes no
+// start (TestAConflictKeepsPhaseAndAsksTheImplementerToMergeForward). The last, a re-admitted tree's
 // mid-phase children, is admission's own start and is proven where it lives (internal/admit's
 // TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot). An issue in retro needs a slot
 // only with a live binding (record.SlotRule.KeepsSlotAt). TestAcceptingRetroAndMergingRunWithNoSlot

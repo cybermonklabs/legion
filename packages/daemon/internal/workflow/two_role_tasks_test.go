@@ -397,9 +397,7 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 // while a task of another role keeps working. Tasks a, `implementer reviewer`, and b, `planner
 // implementer:b`, run at their first steps; c, which needs both, waits (twoRunning). The
 // implementer's hold keeps a at its step while b keeps the issue in planning without an issue hold.
-// When b is held for the planner's claim too, no task runs and the issue stands held. No retry or
-// escalation of such a hold remains: store migration 20261221162813_obsolete_holds turns it into an
-// ordinary start (TestHeldEntryRecoveryThroughMigration).
+// When b is held for the planner's claim too, no task runs and the issue stands held.
 //
 // The fault it catches is a hold of a task that holds every task of the issue (its control: a held
 // or stopped task holds the issue whatever task runs, under which the issue stands held while b

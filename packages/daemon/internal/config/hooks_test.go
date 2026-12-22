@@ -95,9 +95,9 @@ func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings 
 // review comes before its test, loads. A step of a role the deployment or an issue's plan defines
 // runs as step, so a move into or out of step loads, and so does step-step, the move back from one
 // such step to another. A step that runs again at its own place returns to itself, so
-// testing-testing, reviewing-reviewing and implementing-implementing load too (LEGION 2026-12-21
-// 17:53Z); any other phase paired with itself is refused, since it is no move, by its place in the
-// list, as every word that is no move is. The twin: a move back of today's line still loads.
+// testing-testing, reviewing-reviewing and implementing-implementing load too; any other phase
+// paired with itself is refused, since it is no move, by its place in the list, as every word that
+// is no move is. The twin: a move back of today's line still loads.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step",
 		"testing-testing", "reviewing-reviewing", "implementing-implementing"} {

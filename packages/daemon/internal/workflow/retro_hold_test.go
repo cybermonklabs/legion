@@ -127,9 +127,9 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 	return result
 }
 
-// Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
-// must read the released standing, not the copied children hold that kept no slot. With no binding,
-// the same release starts the retro without asking admission for a slot.
+// Releasing the saved retro restores a live approval binding's slot debt. The slot rule must read
+// the released standing. With no binding, the same release starts the retro without asking
+// admission for a slot.
 func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []bool{true, false} {

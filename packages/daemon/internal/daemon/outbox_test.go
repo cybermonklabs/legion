@@ -3094,7 +3094,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	}
 }
 
-// The architect's retry of a held phase enqueues a start for the claim that failed. The executor
+// The operator's retry of a phase worker enqueues a start for the claim that failed. The executor
 // relaunches it; before, it went straight to the delivery, which a failed claim refuses, and the row
 // retried forever while the issue sat in its phase with no worker.
 func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {

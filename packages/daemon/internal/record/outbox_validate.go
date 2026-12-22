@@ -693,10 +693,9 @@ func designReview(decision DecisionKind) bool {
 // alone would take the copy of a notice the other refused.
 //
 // A notice of either kind carrying no record is valid and stays valid: the escalation's held
-// notice, which only the retired retry_or_escalate route wrote, and the re-admission's (workflow's
-// HeldNotice) report a hold rather than a failure, a failure the daemon recorded no cause for names
-// none, and a record Published never drops is a record no re-hold of these kinds can be refused for
-// want of.
+// notice and the re-admission's (workflow's HeldNotice) report a hold rather than a failure, a
+// failure the daemon recorded no cause for names none, and a record Published never drops is a
+// record no re-hold of these kinds can be refused for want of.
 func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	if failure == nil {
 		return nil
@@ -711,10 +710,9 @@ func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 }
 
 // validateNoticeEscalation holds the architect's own words for an escalation to the one notice
-// that carries them: the held notice of that escalation, which names it in reason, and which only
-// the retired retry_or_escalate route wrote. Both arms of the switch above call it, as they call
-// validateNoticeFailure and for the same reason — the controller reads a converted copy of the
-// architect's notice.
+// that carries them: the held notice of that escalation, which names it in reason. Both arms of
+// the switch above call it, as they call validateNoticeFailure and for the same reason — the
+// controller reads a converted copy of the architect's notice.
 //
 // The rule is positive rather than a list of the kinds that may not carry it: an escalation
 // that named no reason carries none, and every other notice carries none at all.

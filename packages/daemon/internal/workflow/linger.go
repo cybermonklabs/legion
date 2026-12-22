@@ -979,10 +979,10 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
-// from it included, as by a failed merger's claim, an escalation, a stopped task's hold or the hold
-// the upgrade's data move left an issue that was held in production_check. The merge is what ends
-// merging, so a merged pull request there is a merge still to be taken rather than a merger still
-// at work. It stays a question of its own rather than folding into record.Accepted: a root in
+// from it included, as by a stopped task's hold or the hold the upgrade's data move left an issue
+// that was held in production_check. The merge is what ends merging, so a merged pull request
+// there is a merge still to be taken rather than a merger still at work. It stays a question of
+// its own rather than folding into record.Accepted: a root in
 // retro has been accepted and does not await its merge, and this is what takes an issue's merge
 // (merged, closeMerged), what takes a merge in hand whose wait on its set is judged again
 // (judgeMergeWait) and what takes a merge already recorded at the boot (sweepMerged). A reader of
@@ -1163,10 +1163,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // child's own architect rather than warning that this close left them behind.
 //
 // The non-done clause reads the member's phase itself rather than a predicate written over a
-// hold, because the phase is the spec's own rule and a hold from the merge phase is a state no
-// live daemon writes: a hold is written only on the task of the role whose claim died
-// (claimFailed), and the merger holds that phase, so its own death leaves the issue held from
-// merging with its claim failed rather than held from a phase nobody works.
+// hold, because the phase is the spec's own rule.
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
 	done := root.Status == "done"
 	var handed []record.Issue

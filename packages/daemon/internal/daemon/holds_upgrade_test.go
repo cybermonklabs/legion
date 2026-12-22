@@ -657,7 +657,7 @@ func heldReviewHandoffRecovery(t *testing.T, state string) {
 	}
 
 	// The predecessor can take a technical handoff, hold the failed reviewer's run, then
-	// record an approval while held (workflow's TestARetryEndsARoundWhoseReviewerCompletedBeforeTheHold).
+	// record an approval while held.
 	report := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place, CompletedAt: now,
 		HandoffRecord: "review-1", HandoffVersion: 1, HandoffCommit: head,
 		HandoffSession: session, HandoffReport: "Reviewed this head.", Summary: "reviewed"}

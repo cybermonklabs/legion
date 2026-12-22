@@ -280,11 +280,11 @@ func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) O
 
 // A start written in place of an owed start of the same task, role, phase, generation and entry,
 // which carries no owed effect of its own, keeps the workflow core's owed effect the replaced start
-// carried (SuperviseRequest.OwedEffect, Obligation, ObligationGeneration): three writers write a
-// start over the one owed while they send the same run's entry again (the engine's restart, the
-// boot's resume and the silence repair), and the outbox tells the core a start was delivered only
-// by the effect its row carries, so a replacement that dropped it left the core owing a start whose
-// delivery no claim would ever report, which the core then reads as the live start of that step.
+// carried (SuperviseRequest.OwedEffect, Obligation, ObligationGeneration): two writers write a
+// start over the one owed while they send the same run's entry again (the boot's resume and the
+// silence repair), and the outbox tells the core a start was delivered only by the effect its row
+// carries, so a replacement that dropped it left the core owing a start whose delivery no claim
+// would ever report, which the core then reads as the live start of that step.
 //
 // The controls: a start of another entry keeps no effect of the replaced one, and a start that
 // carries an effect of its own keeps its own.

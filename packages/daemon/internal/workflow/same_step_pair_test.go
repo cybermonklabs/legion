@@ -13,7 +13,7 @@ import (
 )
 
 // A step that runs again at its own place counts that return as the pair of its phase with itself
-// (phase.SameStepPhases; LEGION 2026-12-21 17:53Z), as every other return counts its pair, so the
+// (phase.SameStepPhases), as every other return counts its pair, so the
 // work_back hook counts it at its own cadence: here a hook of every: 2. A reviewer that requests
 // changes twice, with no step of the type implementation before it, runs its review again each
 // time (the engine's review round, the transition of TriggerReviewRejected), and the hook prompts

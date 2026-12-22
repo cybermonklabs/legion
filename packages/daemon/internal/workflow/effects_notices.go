@@ -91,8 +91,8 @@ func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue stri
 	return e.enqueue(ctx, tx, issue, record.ControllerNotice(notice))
 }
 
-// HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
-// escalation, read on the task that stands where the one function puts issue (standingScopeOn,
+// HeldNotice is the notice of issue's hold as its architect answers one, read on the task that
+// stands where the one function puts issue (standingScopeOn,
 // over the plan read in tx on s): heldNoticeOf of that task. Admission tells a carried root's own
 // architect with it, since the hold's first notice was routed in the tree the root was handed over
 // from, where it reached an architect above the root unless the root's own architect held its

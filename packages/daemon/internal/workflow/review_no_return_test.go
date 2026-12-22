@@ -11,7 +11,7 @@ import (
 )
 
 // A review's request for changes on a task with no step of the type implementation before its
-// reviewer runs the review again (R7, LEGION 2026-12-18 15:01Z), by the rule the workflow core
+// reviewer runs the review again, by the rule the workflow core
 // applies to a tester's fail (its returnPlace): the reviewer's run ends failed and returns to its
 // own step, the task counts one return and stands running at the review, and the reviewer is owed
 // a new entry, marked moved back. No task stops: the issue is not held, no process of the
