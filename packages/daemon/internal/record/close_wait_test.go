@@ -337,6 +337,16 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 				f.Production = append([]ProductionCheck{*cwProduction(cwGeneration, cwEarlierSHA, "")}, f.Production...)
 			}),
 			want: CloseWait{Production: ProductionOpen}},
+		{name: "the newest merge passes but an earlier actual merge has no production check",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.ProductionMerges = []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}
+			}),
+			want: CloseWait{Production: ProductionOpening, ProductionMissing: []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}}},
+		{name: "both actual merges have production passes",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.ProductionMerges = []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}
+				f.Production = append(f.Production, *cwProduction(cwGeneration, cwEarlierSHA, CheckRecorded))
+			})},
 		{name: "row 9: no production check run and no Verification document",
 			facts: with(passing(CheckReadAnswer{Results: dispatch.IssueResults{Issue: "ACME-1"}}), func(f *CloseFacts) {
 				f.Production, f.ProductionOn = nil, false

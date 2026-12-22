@@ -1383,10 +1383,12 @@ const legionIssue = z.object({
   /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
    * round, and where the issue has none, the newest open pull request of its set, the one GitHub
    * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
-   * plan rows, `mergeWait` is the wait of its merging task, the one task no task needs, chosen by
-   * that task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
-   * where that task's view holds no wait (entry 20261204155717 (tasks)). For an issue with no plan
-   * rows, it describes the round of the newest open pull request of the set, else of the merge. */
+   * plan rows, `mergeWait` is the wait of its plan's one task that merges by itself, chosen by that
+   * task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
+   * where that task's view holds no wait, and where the plan holds several tasks that merge by
+   * themselves, each of which serves its own wait on its task (entry 20261222070037
+   * (several-merges)). For an issue with no plan rows, it describes the round of the newest open
+   * pull request of the set, else of the merge. */
   pullRequest: legionPullRequestView.optional(),
   /** Each pull request of the issue's set, each pull request on its task's branch and each pull
    * request the issue links, in any repository, in the order of their repositories and numbers

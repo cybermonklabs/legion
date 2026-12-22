@@ -1657,6 +1657,9 @@ func (e *Engine) takeCarried(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
 		return err
 	}
+	if err := e.openTakenMergeCheck(ctx, tx, s, *pr, lingers); err != nil {
+		return err
+	}
 	if lingers {
 		if err := e.takeLingering(ctx, tx, s, pr, final); err != nil {
 			return err

@@ -126,6 +126,7 @@ go_library(
         "contract_20261221131837_grant-superseded.go",
         "contract_20261222003224_retro-rating-optional.go",
         "contract_20261222035525_sign-off-place.go",
+        "contract_20261222070037_several-merges.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
