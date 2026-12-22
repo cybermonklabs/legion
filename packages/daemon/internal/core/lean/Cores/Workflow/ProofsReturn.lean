@@ -187,27 +187,45 @@ theorem taskOf_found_of_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)
   | mk i ok => cases ok <;> rfl
 
 theorem integrationAttestationTargets_congr {a b : List Task} {t u : Task}
-    (hids : a.map (·.id) = b.map (·.id)) (hn : t.needs = u.needs)
+    (hids : a.map (·.id) = b.map (·.id)) (hid : t.id = u.id)
     (ht : t.attestationTargets = u.attestationTargets)
     (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1) :
     integrationAttestationTargets a t = integrationAttestationTargets b u := by
-  cases he : u.attestationTargets <;>
-    simp only [integrationAttestationTargets, ht.trans he, he, hn, taskOf_found_of_ids hids, hi]
+  simp only [integrationAttestationTargets, ht, hid, addIntegrationTarget, taskOf_found_of_ids hids, hi]
+
+theorem integrationAttestationTargets_selected {tasks : List Task} {t : Task} {id : String}
+    (h : id ∈ integrationAttestationTargets tasks t) :
+    id ∈ t.attestationTargets.getD [] ∧ id ≠ t.id ∧ (taskOf tasks id).2 = true := by
+  let listed := t.attestationTargets.getD []
+  let P := fun x => x ∈ listed ∧ x ≠ t.id ∧ (taskOf tasks x).2 = true
+  have walk (xs : List String) (hx : ∀ x ∈ xs, x ∈ listed) (acc : List String) (ha : ∀ x ∈ acc, P x) :
+      ∀ x ∈ xs.foldl (addIntegrationTarget tasks t.id) acc, P x := by
+    induction xs generalizing acc with
+    | nil => exact ha
+    | cons x xs ih =>
+      rw [List.foldl_cons]
+      apply ih (fun y hy => hx y (List.mem_cons_of_mem _ hy))
+      intro y hy
+      unfold addIntegrationTarget at hy
+      split at hy
+      · rename_i hkeep
+        rcases List.mem_append.mp hy with hy | hy
+        · exact ha y hy
+        · have he := List.mem_singleton.mp hy
+          subst y
+          simp only [Bool.and_eq_true, bne_iff_ne] at hkeep
+          exact ⟨hx x (by simp), hkeep.1.1.1, hkeep.1.2⟩
+      · exact ha y hy
+  exact walk listed (fun _ hmem => hmem) [] (by simp) id h
 
 theorem integrationAttestationTargets_mem {tasks : List Task} {t : Task} {id : String}
     (h : id ∈ integrationAttestationTargets tasks t) : id ∈ tasks.map (·.id) := by
-  cases ht : t.attestationTargets with
-  | none => simp [integrationAttestationTargets, ht] at h
-  | some explicit =>
-    have hok : (taskOf tasks id).2 = true := by
-      cases hf : (taskOf tasks id).2
-      · simp [integrationAttestationTargets, ht, hf] at h
-      · rfl
-    unfold taskOf at hok
-    rw [taskIndex_eq] at hok
-    cases hi : firstIndex id (tasks.map (·.id)) with
-    | none => simp [hi] at hok
-    | some k => exact firstIndex_mem hi
+  have hok := (integrationAttestationTargets_selected h).2.2
+  unfold taskOf at hok
+  rw [taskIndex_eq] at hok
+  cases hi : firstIndex id (tasks.map (·.id)) with
+  | none => simp [hi] at hok
+  | some k => exact firstIndex_mem hi
 
 theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
     ∀ x ∈ failedInputs s t place entry, x ∈ attestedInputs s t place := by
@@ -230,7 +248,7 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
   intro x hx
   have ha := failedInputs_mem s t place entry x hx
   unfold attestedInputs at ha
-  simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
+  simp only [himp, Bool.false_and, Bool.false_eq_true, ↓reduceIte, attestationTargets] at ha
   repeat' split at ha
   all_goals first
     | exact absurd ha (by simp)
