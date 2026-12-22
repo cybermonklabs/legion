@@ -528,23 +528,10 @@ printf 'PASS: %s\n' 'a deploy with BACKUPS on another filesystem than the env fi
 
 # The deployer reads only through `docker compose config --format json`, so it runs on Compose
 # releases that lack `config --environment` (before 2.28): a good deploy lands through Compose
-# 2.12.2, the oldest release measured, the release binary taken by digest out of this repository's
-# copy of the image that ships it (compose-2.12.2_test.sh). A wrapper is the `docker` that hands
-# `compose ...` to it, and counts the calls, so the row cannot pass on another Compose.
-# shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
-. "$(dirname "$0")/compose-2.12.2_test.sh"
-compose_2_12="$root/docker-compose-2.12.2"
-take_compose_2_12 "$real_docker" "$compose_2_12" ||
-  fail 'UNKNOWN: could not take Compose 2.12.2 out of its image, so the oldest release was not judged'
-cat >"$root/docker-2.12" <<EOF
-#!/usr/bin/env bash
-[[ "\$1" == compose ]] || exec "$real_docker" "\$@"
-shift
-printf '%s\n' "\$*" >>"$root/compose-2.12.calls"
-exec "$compose_2_12" "\$@"
-EOF
-chmod +x "$root/docker-2.12"
-[[ "$("$root/docker-2.12" compose version --short)" == 2.12.2 ]] || fail 'UNKNOWN: the Compose 2.12.2 wrapper does not run 2.12.2'
+# 2.12.2, the oldest release measured. Count the calls to that binary, so this case cannot pass
+# on the newer release by mistake.
+make_test_compose "${DOCKER_COMPOSE_2_12_2:-}" 2.12.2 "$root/docker-2.12" "$root/compose-2.12.calls" ||
+  fail 'UNKNOWN: could not run the declared Compose 2.12.2 binary'
 : >"$root/compose-2.12.calls"
 fresh_env
 test_real_docker="$root/docker-2.12"
@@ -552,6 +539,6 @@ good_deploy 'a deploy through Compose 2.12.2'
 unset test_real_docker
 [[ $(grep -c ' config ' "$root/compose-2.12.calls") -ge 2 ]] ||
   fail "UNKNOWN: Compose 2.12.2 served $(grep -c ' config ' "$root/compose-2.12.calls") config reads, want the one of the tag and the schema record, and the settings'"
-printf 'PASS: %s\n' 'a good deploy lands through Compose 2.12.2, taken by digest out of its image'
+printf 'PASS: %s\n' 'a good deploy lands through the declared Compose 2.12.2 binary'
 }
 
