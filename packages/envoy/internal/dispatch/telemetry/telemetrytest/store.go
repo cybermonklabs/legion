@@ -52,13 +52,19 @@ var (
 	DispatchReader = telemetry.Login{User: "legion_dispatch", Password: "dispatch"}
 )
 
-// schemaGrants are what the schema login holds: what DISPATCH_CLICKHOUSE_SCHEMA_USER's row of the
-// settings table says the migrations need, and no more, so a migration that needs another grant
-// fails here before it fails a deployment. It holds no CREATE SETTINGS PROFILE: the migrations put
-// the readers' limits on their roles.
-var schemaGrants = []string{
-	"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* TO legion_schema WITH GRANT OPTION",
-	"GRANT CREATE ROLE, CLUSTER ON *.* TO legion_schema",
+// schemaGrants are the statements that give the schema login telemetry.SchemaGrants, the grants a
+// deployment gives its own and no more, so a migration that needs another grant fails here before
+// it fails a deployment.
+func schemaGrants() []string {
+	statements := make([]string, 0, len(telemetry.SchemaGrants))
+	for _, grant := range telemetry.SchemaGrants {
+		statement := "GRANT " + grant.Privileges + " ON " + grant.On + " TO " + Schema.User
+		if grant.GrantOption {
+			statement += " WITH GRANT OPTION"
+		}
+		statements = append(statements, statement)
+	}
+	return statements
 }
 
 // Options names servers already running, or the images Start runs. All empty, Start runs the
@@ -217,7 +223,7 @@ func startStore(t testing.TB, options Options, servers helper.StartReply) *Store
 	for _, statement := range append([]string{
 		"CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')",
 		"CREATE USER " + Schema.User + " IDENTIFIED WITH sha256_password BY '" + Schema.Password + "'",
-	}, schemaGrants...) {
+	}, schemaGrants()...) {
 		if err := admin.Exec(ctx, statement); err != nil {
 			t.Fatalf("make the store: %s: %v", statement, err)
 		}
