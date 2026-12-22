@@ -1348,9 +1348,7 @@ func idleRigEventually(t *testing.T, what string, condition func() bool) {
 // rig as it stands.
 type idlePassRig struct {
 	*idleWakeRig
-	// passes counts the passes of every daemon the rig boots, which its store's tracer sees.
-	passes *idleRigPassCount
-	// idleTick is the daemon's idle and wake tick at every boot (overrides.idleTick).
+	passes   *idleRigPassCount
 	idleTick time.Duration
 }
 
