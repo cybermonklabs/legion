@@ -631,7 +631,8 @@ func TestLean_Witnesses_WorkStandsGap_old_guard_settles_uncompleted(t *testing.T
 }
 
 var groupEntryRetirement = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.GroupEntryRetirement",
-	"Workflow.Witnesses.GroupEntryRetirement.witness", "Workflow.Witnesses.GroupEntryRetirement.control")
+	"Workflow.Witnesses.GroupEntryRetirement.witness", "Workflow.Witnesses.GroupEntryRetirement.control",
+	"Workflow.Witnesses.GroupEntryRetirement.Cause.destination_run_witness", "Workflow.Witnesses.GroupEntryRetirement.Cause.no_old_run_control")
 
 func TestLean_Witnesses_GroupEntryRetirement_witness(t *testing.T) {
 	groupEntryRetirement.Check(t, "Workflow.Witnesses.GroupEntryRetirement.witness")
@@ -639,6 +640,14 @@ func TestLean_Witnesses_GroupEntryRetirement_witness(t *testing.T) {
 
 func TestLean_Witnesses_GroupEntryRetirement_control(t *testing.T) {
 	groupEntryRetirement.Check(t, "Workflow.Witnesses.GroupEntryRetirement.control")
+}
+
+func TestLean_Witnesses_GroupEntryRetirement_destination_run_witness(t *testing.T) {
+	groupEntryRetirement.Check(t, "Workflow.Witnesses.GroupEntryRetirement.Cause.destination_run_witness")
+}
+
+func TestLean_Witnesses_GroupEntryRetirement_no_old_run_control(t *testing.T) {
+	groupEntryRetirement.Check(t, "Workflow.Witnesses.GroupEntryRetirement.Cause.no_old_run_control")
 }
 
 var refusalReceipt = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RefusalReceipt",
