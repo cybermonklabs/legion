@@ -8,22 +8,46 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
+
+var (
+	rosterProjectKey  = regexp.MustCompile(contracts.ProjectKeyPattern)
+	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+func exclusionRosterReaders(value string) (map[string]string, error) {
+	const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
+	readers := make(map[string]string)
+	for i, entry := range strings.Fields(value) {
+		project, service, found := strings.Cut(entry, "=")
+		if !found || !rosterProjectKey.MatchString(project) || !rosterServiceName.MatchString(service) {
+			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
+		}
+		if readers[project] != "" {
+			return nil, fmt.Errorf("%s repeats a project at entry %d", setting, i+1)
+		}
+		readers[project] = service
+	}
+	return readers, nil
+}
 
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
 	var err error
@@ -58,6 +82,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		boot.MergeBotRetryRecord = "on"
 	default:
 		return bootConfig{}, errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset")
+	}
+	if boot.MergeBotBroker, err = mergeBotBroker(env, boot.TestHooksEnabled); err != nil {
+		return bootConfig{}, err
 	}
 	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
@@ -171,6 +198,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS")); err != nil {
+		return bootConfig{}, err
+	}
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {
@@ -207,12 +237,11 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
+	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled, boot.Answerer)
-	if err != nil {
+	if err := signInHasNoReader(env, boot.Embedder.Place); err != nil {
 		return bootConfig{}, err
 	}
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
@@ -231,7 +260,37 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
+}
+
+// clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
+// ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
+// user beside it, or the start is refused naming the setting that is missing or malformed. The
+// password is read once, here (fileSetting). A refusal names settings, never their values.
+func clickHouseConfig(env settingValues) (telemetry.Config, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
+	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
+	if raw == "" {
+		if user != "" {
+			return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is read only beside DISPATCH_CLICKHOUSE_URL; set the URL, or unset the user")
+		}
+		return telemetry.Config{}, nil
+	}
+	base, err := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
+	if err != nil {
+		return telemetry.Config{}, err
+	}
+	if user == "" {
+		return telemetry.Config{}, errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
+	}
+	password, err := fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+	if err != nil {
+		return telemetry.Config{}, err
+	}
+	return telemetry.Config{URL: base, Schema: telemetry.Login{User: user, Password: password}}, nil
 }
 
 func strictOnOffSetting(env settingValues, name string) (bool, error) {

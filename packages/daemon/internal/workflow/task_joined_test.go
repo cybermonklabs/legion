@@ -135,7 +135,8 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 // Where the agent of the step whose join ends runs a step of another task, the step waits for its
 // agent instead: task m runs its step of agent k, and d's step, of agent k too, waits for its join.
 // The end of d's join writes its conflicts and moves its wait to its agent: no start of d's step is
-// counted or queued.
+// counted or queued. Task z, needing d and m and not started, is the plan's one task that no task
+// needs, as intake requires (record.HoldPlanSinks).
 func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -145,7 +146,8 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)})
+		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"d", "m"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	joinWaits(t, pool, root.Key, root.Generation, "d")
 
@@ -240,8 +242,8 @@ func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.
 // carried to the new generation holds no held start and every task of it joins as it would with no
 // child open: version 2 adds f beside the owner a, whose join is queued at generation 1 and has
 // not ended, and the re-admission of the issue clears the wait and carries its run to generation 2
-// (record.Store.CarryPlan). The settle of that fact runs joinAgain, which queues f's join at
-// generation 2:
+// (record.Store.CarryPlan). The settle of that fact has the workflow core join its carried waits
+// (joinCarried), which queues f's join at generation 2:
 //
 //   - an unrelated task at a new generation joins and starts while the child is open: the end of
 //     that join starts f's implementer once, the child still open, and a at generation 2 stands at

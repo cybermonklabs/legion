@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -100,7 +101,7 @@ type PullRequestHead struct {
 	// or state differs from the row's leaves the row unread, unless it says merged
 	// (headReadConflict).
 	FromEvent bool
-	// Before is the head a `synchronize` push replaced, the event's 40-hex `before`, and "" for
+	// Before is the head a `synchronize` push replaced, the event's whole-commit `before`, and "" for
 	// every other write: an envelope of another action, the reconcile's refresh and a
 	// read-through, none of which names a push. A write that carries it records it as a former
 	// head of the pull request while the push belongs to the pull request's current open
@@ -284,6 +285,13 @@ func markHeadNotStored(err error) error {
 // also takes up a head whose CI record's deadline has passed (ci_record_expires_at), and never a
 // head it gave up for good (ci_gave_up_sha), and no write here names those two columns either.
 //
+// Every write, applied or refused by the event-time guard, ends the holds of its head commit:
+// right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
+// rows of head.HeadSHA in head.Repo, the repository compared without case (endCommitPullReads).
+// The delete takes the rows of one pair before any owner lock this write takes, so two head writes
+// cannot each hold an owner lock while waiting on the other's rows. A refused write costs at most
+// one more ask of GitHub, and a transaction that fails rolls the delete back with the write.
+//
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
 // that commit, and branch_commits keeps a yes for good (branch.go). Nothing can prove it
@@ -425,6 +433,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
+	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	repo, err := storedHeadSpelling(ctx, tx, head.Repo, head.Number)
@@ -1746,7 +1757,7 @@ func (a HeadAnswers) args() []any {
 // pull requests of two repositories that share a number, a head and both times stay two rows.
 //
 // Of the rows of one pull request under several case spellings of its repository, each arm keeps
-// only the one that wins (headWinsItsSpellings), so a second spelling never answers beside the row
+// only the one that wins (HeadWinsItsSpellings), so a second spelling never answers beside the row
 // the pull request's writes keep current.
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
@@ -1757,23 +1768,24 @@ var headsAttributedQuery = `
 			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open' as is_open, h.checked_at, h.event_at,
 				'' as linked_repo, h.merged_at, h.attribution_rule
 			from pull_request_heads h
-			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
+			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open', h.checked_at, h.event_at, l.repo,
 				h.merged_at, h.attribution_rule
 			from linked_pulls l
 			` + linkedHeadJoin + `
-			where h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
+			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 		) arms
 		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
 
-// headWinsItsSpellings is true of the row h that wins among the rows of its pull request under
+// HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under
 // every case spelling of its repository: the one whose repository sorts first, the order the CI
 // reconcile and check_states_owe_pull_request read one pull request's rows in, so every reader of
-// a pull request stored under two spellings reads the same row.
-const headWinsItsSpellings = `not exists (
+// a pull request stored under two spellings reads the same row. It reads pull_request_heads as h
+// and its other rows as other.
+const HeadWinsItsSpellings = `not exists (
 				select 1 from pull_request_heads other
 				where lower(other.repo) = lower(h.repo) and other.number = h.number and other.repo < h.repo)`
 
@@ -2356,16 +2368,13 @@ func pushMergedNumber(subject string) int64 {
 	return number
 }
 
-// deletedRef is the `after` of a push that deleted its branch: GitHub's zero commit.
-const deletedRef = "0000000000000000000000000000000000000000"
-
 // LeaveClosedHeadsUnread leaves unread each open head row of repository whose close or merge a
 // branch push says may have happened without its `pull_request` event reaching Dispatch, and
 // answers how many rows it left unread:
 //
 //   - a push to branch whose head commit's subject is a merge GitHub wrote, naming a pull request
 //     (pushMergedNumber), where that pull request's row is open with branch as its base;
-//   - a push that deleted branch (after is GitHub's zero commit), where an open row has branch as
+//   - a push that deleted branch (after is GitHub's zero commit, commitid.Zero), where an open row has branch as
 //     its head: a pull request's head branch is deleted once it has merged or closed.
 //
 // The `closed` event of such a pull request reaches the intake beside the push, in either order,
@@ -2379,7 +2388,7 @@ const deletedRef = "0000000000000000000000000000000000000000"
 // it is, and so is a closed or merged one.
 func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, pool *store.Pool, repository, branch, after, subject string) (int64, error) {
 	merged := pushMergedNumber(subject)
-	deleted := after == deletedRef
+	deleted := commitid.Zero(after)
 	if merged == 0 && !deleted {
 		return 0, nil
 	}
@@ -2580,7 +2589,9 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // routes call, pass slog.Default(), where those callers write. The commit pages wait between their
 // tries on waits, the caller's clock (readGitHubPage). messages is the results read's memo of its
 // commit-message reads, so one read pages one pull request's commits once however many of its
-// commits name that pull request (CommitMessageReads), and nil for every other caller.
+// commits name that pull request (CommitMessageReads), the intake's last read of a pull request's
+// commits for an `edited` envelope at that read's head and base (headCommitMessages.commitReads),
+// and nil for every other caller.
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), messages *CommitMessageReads, facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
 	if err != nil || !attributed.commitMessagesCanDecide() {
@@ -2961,10 +2972,12 @@ func RepositoryUnreadable(err error) bool {
 // may open at that commit a moment later, which is the whole of what this read repairs — while
 // GitHub naming a pull request whose head is another commit has answered it for now: the commit
 // is behind that pull request, and only a pull request opened later can put a head back on it.
-// So the read-time caller holds the pair off for CommitPullSettledFor on that answer rather
-// than asking again every CommitPullReadStaleAfter (delivery.CommitPullReads.Settle). The rows
-// written say nothing of it on their own: the row of a pull request whose head has moved on is
-// written at the head it has now, not at the commit that was asked about.
+// So the read-time caller holds the pair off on either answer rather than asking again every
+// CommitPullReadStaleAfter: until a head is written at the commit or a backstop of at most
+// CommitPullHeldMost ends (CommitPullHeldUntil), where Dispatch hears the events that write such
+// a head, and else for CommitPullSettledFor on the second answer (delivery.CommitPullReads.Settle).
+// The rows written say nothing of it on their own: the row of a pull request whose head has
+// moved on is written at the head it has now, not at the commit that was asked about.
 //
 // An attribution that fails part-way leaves the rows attributed before it written, as it always
 // has, and answers its error. A write that fails stops the store and answers its error; by then
@@ -2989,13 +3002,15 @@ func (a *Attributor) ReadThroughCommitPulls(
 
 // CommitPulls is what one read of GitHub found for one commit (Attributor.ReadCommitPulls): the
 // head row each pull request GitHub named would be written as, in the order GitHub named them,
-// and whether any of them has the commit as its head (AtHead). A writer's read stores it
-// (StoreCommitPulls). A read-only caller's read passes it to the rest of its own request instead
-// (HeadAnswers.Add), whose reads of the results path lay it on the stored rows
-// (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
+// whether any of them has the commit as its head (AtHead), and whether any is of another
+// repository than the one read (OtherBase). A writer's read stores it (StoreCommitPulls). A
+// read-only caller's read passes it to the rest of its own request instead (HeadAnswers.Add),
+// whose reads of the results path lay it on the stored rows (Branches.ApplyCommitOnBranch among
+// them), so both reads answer alike.
 type CommitPulls struct {
-	Heads  []PullRequestHead
-	AtHead bool
+	Heads     []PullRequestHead
+	AtHead    bool
+	OtherBase bool
 	// stamped carries only the checked marker of an unreadable existing row, not a new merge.
 	stamped bool
 }
@@ -3037,6 +3052,9 @@ func (a *Attributor) ReadCommitPulls(
 	for _, payload := range payloads {
 		if payload.Head.SHA == sha {
 			pulls.AtHead = true
+		}
+		if base := payload.Base.Repo.FullName; base == "" || !strings.EqualFold(base, repoFull) {
+			pulls.OtherBase = true
 		}
 		attributed, err := a.attributePayload(ctx, a.waits, pool, client, messages, token, repoFull, payload)
 		if err != nil {

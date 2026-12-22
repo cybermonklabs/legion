@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The GET /api/v2/merge-bot/shadow description says a run's members come from the first queue read
+  that holds its merge group and whose entry positions neither repeat nor skip.
+time: 2026-12-19T02:13:27Z
+custom:
+  Issue: INFRA-6168

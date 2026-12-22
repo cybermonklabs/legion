@@ -1,3 +1,5 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "harness_test")
 
 # The runners of the macros of defs.bzl: a harness run in a copy of its runfiles (harness.sh), a
@@ -22,9 +24,28 @@ harness_test(
     data = ["deadline.sh"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+# The program .bazelrc's --run_under runs every test under: each directory of mise shims taken off
+# PATH, then the test (test-path.sh says why). Bazel reads a --run_under label past its visibility.
+sh_binary(
+    name = "test_path",
+    srcs = ["test-path.sh"],
 )
+
+# test-path.sh over a directory of mise shims and the entries that name it (they leave PATH, and the
+# real program answers), the entries that stay, a PATH with no shims (left byte for byte), the
+# test's path, arguments and status, and a call with no test.
+harness_test(
+    name = "test_path_test",
+    src = "test-path.test.sh",
+    data = ["test-path.sh"],
+)
+
+# That .bazelrc runs every test under test-path.sh: with no data of its own, this test finds the
+# program in its runfiles only through --run_under.
+harness_test(
+    name = "run_under_test",
+    src = "run-under.test.sh",
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

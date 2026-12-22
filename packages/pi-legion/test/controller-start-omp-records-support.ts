@@ -124,9 +124,10 @@ const PEER_SESSION = "ses-peer-agent";
 /**
  * The Dispatch server a test file's stacks run, as `RecordsFixture.server` takes it: the one
  * LEGION_TEST_DISPATCH_SERVER names (`prebuiltProgram`; //packages/pi-legion:bun_test names
- * //packages/envoy/cmd/dispatch, which Bazel builds from this checkout's sources and caches), so no
- * row links a server of its own; elsewhere the one ./cmd/dispatch the file builds once with the host
- * go (`useDispatchServerBuild`). Called once per file, at its own module scope, as
+ * //packages/envoy/cmd/dispatch:dispatch_test_plain, the server with testhooks, which Bazel builds
+ * from this checkout's sources and caches), so no row links a server of its own; elsewhere the one
+ * ./cmd/dispatch the file builds once with the host go, also with testhooks
+ * (`useDispatchServerBuild`). Called once per file, at its own module scope, as
  * `useDispatchServerBuild` is.
  */
 function useControllerDispatchServer(): () => Promise<string> {

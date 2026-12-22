@@ -28,8 +28,8 @@ type builtSQL string
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
 // task it carries, a stop), an architect's notice, the message that tells a parent's worker the
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task, the review
-// round cap's among them (record.CapPrompt), the ask an update round puts to a role of the
+// back puts in front of a role (record.HookPrompt), a kept prompt to an agent of a task
+// (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
 // agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
@@ -692,9 +692,9 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 // caller's clock, which the rules compare a later turn's start with (pods.IdleDecline.Stands).
 // Role is the role the workspace was read through, and Reason is one of pods.DeclineUnpushedWork,
 // pods.DeclineWorkspaceUnread and pods.DeclineWorkspaceNoReader. Head, Commits and Changed are
-// what the read found: the working-copy commit, how many commits on a working copy or a local
-// bookmark no branch or tag on origin holds, and whether the working copy holds a change; a read
-// that failed found none of them. PodUID is the pod the read was made in, "" where the runtime
+// what the read found: the working-copy commit, how many commits under its counted roots no branch
+// or tag on origin holds, and whether the working copy holds a change; a read that failed found
+// none of them. PodUID is the pod the read was made in, "" where the runtime
 // could not say. Claim is the recipient of a role's workspace message, if any. Message tells that
 // claim that the release waits for its push. A nil Message sends nothing.
 //
@@ -1087,9 +1087,9 @@ const keptWork = `head = case when ` + otherPod + ` then '' else idle_release_de
 	changed = case when ` + otherPod + ` then false else idle_release_declines.changed end`
 
 // DeclinedWork is the work the decline on record of an issue names (idle_release_declines): the
-// working-copy commit of the last read that could read the workspace (Head), how many commits on a
-// working copy or a local bookmark that read found no branch or tag on origin holds (Commits), and
-// whether the working copy held a change (Changed). The zero DeclinedWork names no work.
+// working-copy commit of the last successful read (Head), how many commits it found that no
+// branch or tag on origin holds (Commits), and whether the working copy held a change (Changed).
+// The zero DeclinedWork names no work.
 type DeclinedWork struct {
 	Head    string
 	Commits int

@@ -19,8 +19,8 @@ import (
 	"weak"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
@@ -133,6 +133,14 @@ type Deps struct {
 	// or that the machine is slow to write, still goes out, where the second would end the socket
 	// with no close frame.
 	CloseFrameDeadline clock.Deadline
+	// RoomQueryDeadline is the end a test gives each room query this process asks, and each flush
+	// of another process's it answers (roomQueries.answerWait), in place of roomQueryWait; the zero
+	// value is production's, and a deployment leaves it zero. A test hands its give-up: an answer
+	// that crosses Postgres twice on a loaded machine can take longer than that latency budget,
+	// which TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds. The bound is read again at each
+	// ask and answer as the span from that moment on the wall clock to the deadline, and for no end
+	// it is the longest span a duration holds.
+	RoomQueryDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
@@ -305,11 +313,6 @@ type Service struct {
 	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
 	// it touches the room. Nil outside tests; tests use it to fail the room in that window.
 	afterSettleLock func(room string)
-	// afterSettleTransaction runs once a settlement's transaction has ended, committed or rolled
-	// back, and before settleRoomWithin returns, while the settlement still counts as under way
-	// (roomState.settling). Nil outside tests; tests use it to hold a settlement past its commit,
-	// where it holds no lock any more, and see what waits for it to return.
-	afterSettleTransaction func(room string)
 	// beforeAwarenessWatch is given a room's awareness before the relay registers its own
 	// observer on it (awarenessRelay.watchRoomAwareness). Nil outside tests; tests use it to put
 	// an observer of their own ahead of the relay's, since ygo fires a room's update observers in
@@ -644,6 +647,14 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
+	// schemaRechecks counts the re-check's passes and the sockets they closed
+	// (recheckSchemaAdmissions); the test hooks serve it (SchemaRechecks).
+	schemaRechecks schemaRecheckCounts
+	// schemaRecheckWindow is the re-check's period (schemaRecheckPeriod); zero, which New leaves
+	// it, means the registry's live window, processes.LiveWindow. Only a test sets it, before it
+	// starts RunSchemaAdmission, to see the ticker's passes in milliseconds: a test that wrote
+	// processes.LiveWindow instead would change the window under every test beside it.
+	schemaRecheckWindow time.Duration
 	// renderings holds, for each resident room document, a weak pointer to the rendering state its
 	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
 	// resident reads, keyed by a weak pointer to that document (keepRendering).
@@ -1239,6 +1250,15 @@ func New(deps Deps) *Service {
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
 	service.roomQueries = newRoomQueries(service)
+	if end := deps.RoomQueryDeadline; !end.IsZero() {
+		service.roomQueries.waitEach = func() time.Duration {
+			span, bounded := end.Within(clock.Real(), roomQueryWait)
+			if !bounded {
+				return math.MaxInt64
+			}
+			return span
+		}
+	}
 	switch hostname, err := os.Hostname(); {
 	case err != nil:
 		service.log().Warn("dispatch: read the host name the document sockets name their process by", "error", err)
@@ -2678,12 +2698,12 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
 // most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
 // lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
-// and the settlement leaves the document to resume, as one that finds its lock held has always
-// done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
-// lock_timeout, read before the wait, is set again first: a setting made with set_config's local
-// flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the rest of the
-// settlement runs under the timeout it had.
+// to the savepoint, and then releasing it, undoes the statement and the timeout alone, so the
+// transaction stays usable, and the settlement leaves the document to resume. Taken, the lock
+// moves to the transaction as the savepoint is released, and the previous lock_timeout, read
+// before the wait, is set again first: a setting made with set_config's local flag outlives a
+// released savepoint (as SET LOCAL does), and the rest of the settlement runs under the timeout
+// it had.
 //
 // The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
 // is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
@@ -2709,12 +2729,18 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
-		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
-		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		// The failure aborted the transaction, and until the rollback has run Postgres takes no
+		// other statement in it, so the rollback goes on its own and the release after it. A pgx
+		// batch of the two would not do: pgx prepares each statement of a batch that its
+		// connection has not prepared before it runs any of them (QueryExecModeCacheStatement, the
+		// pool's default), and Postgres refuses to prepare the release in the aborted transaction
+		// (SQLSTATE 25P02).
+		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
+			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}

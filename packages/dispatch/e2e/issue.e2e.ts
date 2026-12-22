@@ -96,7 +96,7 @@ test("issue header closes an issue and reopens it into Backlog", async ({ browse
     await page.getByRole("button", { name: "Board" }).click();
     // Done is a collapsed rail by default: it counts the closed card until the edges are shown.
     await expect(page.getByRole("region", { name: "Done (collapsed)" })).toContainText("1");
-    await page.getByRole("button", { name: "Show Icebox & Done" }).click();
+    await page.getByRole("button", { name: "Show Icebox and Done" }).click();
     const done = page.getByRole("region", { name: "Done" });
     await expect(
       done.getByRole("article", { name: `${issue.key} Close from the header` })
@@ -561,8 +561,7 @@ test("a quote-anchored ask identifies its document in the margin and Conversatio
   }
 });
 
-// @pr: Create through answer to close: a close has to take the issue's asks out of the Inbox, and a pin stays the pinner's own.
-test("closing an issue removes its asks from the inbox and pinning stays private @pr", async ({
+test("closing an issue removes its asks from the inbox and pinning stays private", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1390,11 +1389,11 @@ test("an open issue's header follows its project's default repository as it is s
   }
 });
 
-// @pr: INFRA-2543's whole point, which only the real stack can show: the server takes a
+// INFRA-2543's whole point, which only the real stack can show: the server takes a
 // repository other than the project's default, and this is the one row that drives such a
 // repository through the page - typed into the Repository list, given by the row that takes it,
 // written, and read back from the server on a reload.
-test("an issue takes a repository other than its project's default, and keeps it across a reload @pr", async ({
+test("an issue takes a repository other than its project's default, and keeps it across a reload", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

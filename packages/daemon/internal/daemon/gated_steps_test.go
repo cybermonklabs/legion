@@ -45,7 +45,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 
 	client := &outboxDispatch{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,
-		now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
+		now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the publish: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, time.Now())
-	err := (&outbox{}).execute(context.Background(), row)
+	err := (&outbox{owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row)
 	if err == nil || err.Error() != "gated steps executor has no Dispatch client" {
 		t.Fatalf("execute without a Dispatch client = %v, want the refusal naming the missing client", err)
 	}
@@ -134,7 +134,7 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for " + tc.route}
-			err := (&outbox{dispatch: &outboxDispatch{gatedStepsErr: noRoute, recordErr: noRoute}}).execute(context.Background(), tc.row)
+			err := (&outbox{dispatch: &outboxDispatch{gatedStepsErr: noRoute, recordErr: noRoute}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), tc.row)
 			var refusal *dispatch.Error
 			switch {
 			case tc.waits && (!errors.Is(err, wait.ErrWaiting) || errors.As(err, &refusal) || !strings.Contains(err.Error(), noRoute.Message)):
@@ -143,7 +143,7 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 				t.Fatalf("execute against a Dispatch with no route = %v, want the failure Dispatch answered, which the row retries", err)
 			}
 			notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
-			err = (&outbox{dispatch: &outboxDispatch{gatedStepsErr: notFound, recordErr: notFound}}).execute(context.Background(), tc.row)
+			err = (&outbox{dispatch: &outboxDispatch{gatedStepsErr: notFound, recordErr: notFound}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), tc.row)
 			if errors.Is(err, wait.ErrWaiting) || !errors.As(err, &refusal) {
 				t.Fatalf("execute against a handler's 404 = %v, want the failure Dispatch answered", err)
 			}
@@ -243,7 +243,7 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 
 	client := &gatePublishDispatch{}
 	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: gatePublishProject,
-		now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
+		now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 	if drained, _ := runner.drain(ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
 		t.Fatal("the design-gates lane did not drain")
 	}

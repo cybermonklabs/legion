@@ -64,8 +64,8 @@ func DirFor(ownersDir, owner, name string) (string, error) {
 }
 
 // ownerDir is the gh directory of the bundle under ownersDir that answers for owner: `<owner>`,
-// the one directory the bundle holds for that account, whose lease reaches every repository its
-// installation holds (appauth.GitHubCredential). It is the answer for every repository of that
+// the one directory the bundle holds for that account, whose lease names the claim's
+// repositories of that account (appauth.GitHubCredential). It is the answer for every repository of that
 // owner but one a configured rename moved away from it, which DirFor routes by its name instead.
 // ForkRepository calls it as well, to ask whether the bundle holds a directory for a request
 // path's own owner at all, and ForkDir to ask it of a fork's parent's and source's owners.

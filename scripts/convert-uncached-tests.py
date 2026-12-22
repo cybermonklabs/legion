@@ -34,10 +34,12 @@ from dataclasses import dataclass, field
 # SANDBOX_EXITS), and the tag test_tags adds for them or a target gives itself.
 EXIT_TAGS = ["external", "local", "no-sandbox", "requires-network"]
 
-# bazel/go/services.bzl's JOB_URLS: the URLs of the servers a CI job runs.
+# bazel/go/services.bzl's JOB_URLS: the URLs of the servers a CI job runs, and the directory of
+# its Postgres's test connection budget.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
+    "DISPATCH_TEST_SLOTS_DIR",
     "LEGION_E2E_PG_DSN",
     "LEGION_TEST_NATS_MONITOR_URL",
     "LEGION_TEST_NATS_URL",
@@ -46,7 +48,7 @@ JOB_URLS = [
 
 GO_KINDS = ["go_test", "go_test_part", "go_tagged_test"]
 
-ATTRS = ["tags", "services", "job_services", "env", "env_inherit", "of"]
+ATTRS = ["tags", "services", "env", "env_inherit", "of"]
 
 
 @dataclass
@@ -64,7 +66,7 @@ CATEGORIES = {
         service="postgres",
         gives=["BROKER_TEST_DATABASE_URL", "DISPATCH_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"],
         kinds=GO_KINDS,
-        reason=re.compile(r"which the job runs|job's|job_services|no pass of it is reused|"
+        reason=re.compile(r"which the job runs|job's|no pass of it is reused|"
                           r"LEGION_TEST_PG_DSN|BROKER_TEST_DATABASE_URL|DISPATCH_TEST_DATABASE_URL"),
     ),
     "stale": Category(
@@ -396,7 +398,6 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
             raise Refused("its env (its own or its of's) gives %s, which the %s service gives" % (key, category.service))
     own_tags = literal_list(attrs["tags"], "tags")
     own_services = literal_list(attrs["services"], "services")
-    own_job = literal_list(attrs["job_services"], "job_services")
     literal_list(attrs["env_inherit"], "env_inherit")
     inherits = is_part and of_converted
 
@@ -419,18 +420,8 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
         if empty:
             emptied(call, tags, is_part, plan)
 
-    services, job = servers(attrs, of_attrs)
+    services = servers(attrs, of_attrs)
     if category.service:
-        kept_job = [s for s in job if s != category.service]
-        if kept_job:
-            raise Refused("it keeps job_services %s, which keeps it external" % ", ".join(kept_job))
-        if own_job is not None and category.service in own_job:
-            attr = call.get("job_services")
-            _, empty = list_remove(attr, [category.service])
-            if empty:
-                emptied(call, attr, is_part, plan)
-        elif own_job is None and job:
-            insert_attr(call, Attr("job_services", [], list_lines(indent, "job_services", [])))
         if own_services is None and category.service in services:
             plan.notes.append('takes services = ["%s"] from its of' % category.service)
         elif own_services is None:
@@ -443,10 +434,6 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
                 attr.body = list_lines(indent, "services", items + [category.service], m.group(3))
             else:
                 attr.body.insert(len(attr.body) - 1, '%s    "%s",' % (indent, category.service))
-    elif job:
-        # The census ran it without the job's servers, but a job service a test names is dropped in
-        # a change of its own, which says why the test no longer reads that server.
-        raise Refused("it keeps job_services %s, which keeps it external" % ", ".join(job))
 
     env_inherit = call.get("env_inherit")
     if env_inherit is not None:
@@ -465,28 +452,22 @@ NO_TEST_SERVICES = "no-test-services"
 
 
 def servers(attrs, of_attrs):
-    """The services and job_services a target has: its own, and for a part what go_test_part's
-    part_services and its job_services rule (bazel/go/defs.bzl) take from its `of` (of_attrs)."""
+    """The services a target has, including those a part takes from its `of`."""
     own_services = literal_list(attrs["services"], "services")
-    own_job = literal_list(attrs["job_services"], "job_services")
     if of_attrs is None:
-        return own_services or [], own_job or []
+        return own_services or []
     tags = attrs["tags"] if attrs["tags"] is not None else of_attrs["tags"]
     if own_services is None and NO_TEST_SERVICES in (literal_list(tags, "tags (its own or its of's)") or []):
-        return [], own_job or []
-    services = own_services if own_services is not None else literal_list(of_attrs["services"], "of's services") or []
-    if not services:
-        return [], own_job or []
-    return services, own_job if own_job is not None else literal_list(of_attrs["job_services"], "of's job_services") or []
+        return []
+    return own_services if own_services is not None else literal_list(of_attrs["services"], "of's services") or []
 
 
 def effective(attrs, of_attrs):
-    """(tags, services, job_services) a target has: its own, else for a part its of's; tags as a
-    set less daily-compare, which a part never takes."""
+    """(tags, services) a target has: its own, else for a part its of's; tags as a set less
+    daily-compare, which a part never takes."""
     tags = attrs["tags"] if attrs["tags"] is not None or of_attrs is None else of_attrs["tags"]
     tags = set(literal_list(tags, "tags (its own or its of's)") or []) - {"daily-compare"}
-    services, job = servers(attrs, of_attrs)
-    return tags, sorted(services), sorted(job)
+    return tags, sorted(servers(attrs, of_attrs))
 
 
 def kept(plan):
@@ -505,17 +486,16 @@ def check(calls, plan, category):
             return ["buildozer finds no call of it or of its of any more"]
         if plan.before is None:
             return ["its tags and servers before the run are unknown"]
-        tags, services, job = effective(attrs, of_attrs)
+        tags, services = effective(attrs, of_attrs)
         inherit = [] if kept(plan) else literal_list(attrs["env_inherit"], "env_inherit") or []
     except Refused as refusal:
         return [str(refusal)]
-    before_tags, before_services, before_job = plan.before
+    before_tags, before_services = plan.before
     if kept(plan):
-        if (tags, services, job) != (before_tags, before_services, before_job):
+        if (tags, services) != (before_tags, before_services):
             return ["it no longer has the tags and servers it took from its of"]
         return []
     problems = ["tags still holds %s" % t for t in sorted(tags) if t in EXIT_TAGS]
-    problems += ["it still takes the job's %s" % s for s in job]
     problems += ["env_inherit still names %s" % k for k in inherit if k in JOB_URLS]
     problems += ["it no longer starts its %s" % s for s in before_services if s not in services]
     if category.service and category.service not in services:
@@ -563,7 +543,7 @@ def pin_lines(lines, part, changed, of_before):
     names = [name for name in changed if part[name] is None]
     if part["services"] is None and NO_TEST_SERVICES in tags:
         # It starts no server whatever its of starts (bazel/go/defs.bzl's part_services).
-        names = [name for name in names if name not in ("services", "job_services")]
+        names = [name for name in names if name != "services"]
     if not names:
         return None
     start, end = part["startline"], part["endline"]
@@ -614,7 +594,7 @@ def run_round(bz, workspace, plans, done, category, parts_of, by_label, pending_
                 old = parse_call(lines[start - 1:end])
                 call = parse_call(lines[start - 1:end])
                 convert(call, attrs, of_attrs, plan.of in done, category, plan)
-                changed = [name for name in ("tags", "services", "job_services")
+                changed = [name for name in ("tags", "services")
                            if (old.get(name) and old.get(name).body) != (call.get(name) and call.get(name).body)]
                 pins = []
                 for part in parts_of.get(plan.label, []):
