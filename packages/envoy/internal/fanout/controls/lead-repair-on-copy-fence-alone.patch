@@ -6,13 +6,13 @@ It must fail the race row, TestTwoOwnersRacingTheRepairWriteLandItOnce, in both 
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -501,7 +501,8 @@
+@@ -625,7 +625,8 @@
  		if err := a.owner.Err(); err != nil {
  			return false, err
  		}
 -		seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, bus.Stream, bus.SubjectWrite{Subject: native.AuthorityPassSubject, Data: body}, "", s.r.Sequence)
 +		// Control lead-repair-on-copy-fence-alone: the repair is conditional on the copy fence alone.
-+		_, _, seq, err := a.owner.fencedWrite(ctx, a.owner.copyFenceLocked, native.AuthorityPassSubject, body)
++		_, _, seq, err := a.owner.fencedWrite(ctx, a.owner.copyFenceLocked, native.AuthorityPassSubject, body, true)
  		var refusal *jetstream.APIError
  		switch {
  		case err == nil:
