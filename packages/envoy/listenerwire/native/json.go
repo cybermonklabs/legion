@@ -15,12 +15,12 @@ import (
 // encoder writes for them.
 const notWrittenText = "not the one text of what it holds"
 
-// checkJSONText refuses JSON text that a TypeScript decoder reads as other text than
+// CheckJSONText refuses JSON text that a TypeScript decoder reads as other text than
 // encoding/json does: bytes that are not UTF-8, which encoding/json reads as U+FFFD, and a \u escape
 // of a surrogate that is not one half of a pair, which encoding/json reads as U+FFFD where
 // JSON.parse keeps the lone half, which the TypeScript twin refuses. A decoder runs it over the
 // whole text before it reads a field, as the twin refuses such a string wherever it stands.
-func checkJSONText(raw []byte) error {
+func CheckJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("not UTF-8")
 	}
@@ -70,29 +70,47 @@ func escapedUnit(raw []byte, at int) (rune, bool) {
 	return unit, true
 }
 
-// isJSONNull reports whether raw is JSON null, which encoding/json decodes into a Go value as no
+// IsJSONNull reports whether raw is JSON null, which encoding/json decodes into a Go value as no
 // change at all, where a TypeScript decoder reads it as no number, string or list.
-func isJSONNull(raw json.RawMessage) bool {
+func IsJSONNull(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "null"
 }
 
-// wholeNumber is the JSON number raw as a whole number from 0 to max. It is digits alone, as
+// WholeNumber is the JSON number raw as a whole number from 0 to max. It is digits alone, as
 // strconv.ParseUint reads them, so a sign, a fraction or an exponent is refused even where it
 // names a whole number (-0, 1.0, 1e3), as the TypeScript twin refuses each.
-func wholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
+func WholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	var number uint64
-	if isJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
+	if IsJSONNull(raw) || json.Unmarshal(raw, &number) != nil || number > max {
 		return 0, false
 	}
 	return number, true
 }
 
-// appendJSONString appends s, which is UTF-8, as ECMAScript's JSON.stringify writes a string: a
+// jsonObject is raw as one JSON object's members, and false for any other JSON value.
+func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, false
+	}
+	return fields, true
+}
+
+// jsonString is raw as a JSON string's text, and false for any other JSON value.
+func jsonString(raw json.RawMessage) (string, bool) {
+	var text string
+	if IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {
+		return "", false
+	}
+	return text, true
+}
+
+// AppendJSONString appends s, which is UTF-8, as ECMAScript's JSON.stringify writes a string: a
 // quote and a backslash escaped by a backslash, the five control characters with a short escape
 // by it, every other byte below 0x20 as \u00xx in lowercase hexadecimal, and nothing else escaped,
 // so at most six bytes stand for one byte of s. encoding/json escapes more ('<', '>', '&', U+2028
 // and U+2029), so it is not used.
-func appendJSONString(dst []byte, s string) []byte {
+func AppendJSONString(dst []byte, s string) []byte {
 	const hexDigits = "0123456789abcdef"
 	dst = append(dst, '"')
 	for i := range len(s) {

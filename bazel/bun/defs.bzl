@@ -412,6 +412,7 @@ def bun_script_test(
         bun_args = [],
         command = None,
         install = True,
+        store_in_copy = False,
         directory = None,
         before = None,
         env = None,
@@ -431,6 +432,7 @@ def bun_script_test(
         that is no script of a manifest, `bash <script>` for one of several commands. A first
         word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
+      store_in_copy: materialize the dependency store inside the copy, as bun_test does.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
@@ -446,7 +448,7 @@ def bun_script_test(
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, store_in_copy = store_in_copy, **kwargs)
 
 # The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
 # Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
@@ -455,11 +457,15 @@ def bun_script_test(
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
 
+def _bun_build_memory_2700(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2700}
+
 def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
     2300: _bun_build_memory_2300,
+    2700: _bun_build_memory_2700,
     5600: _bun_build_memory_5600,
 }
 
@@ -475,6 +481,7 @@ def _bun_build_impl(ctx):
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
+    overlay = ctx.file.overlay
     ctx.actions.run(
         executable = ctx.executable._build,
         arguments = [
@@ -486,9 +493,10 @@ def _bun_build_impl(ctx):
             ctx.attr.out_dir,
             output.path,
             listing.path,
+            overlay.path if overlay else "",
         ] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ([overlay] if overlay else []),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -514,6 +522,10 @@ bun_build = rule(
         "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
         "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
+        "overlay": attr.label(
+            allow_single_file = True,
+            doc = "A directory whose files are copied onto the workspace at their paths from the root.",
+        ),
         "memory": attr.int(
             default = 0,
             values = [0] + sorted(_BUN_BUILD_MEMORY.keys()),

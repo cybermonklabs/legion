@@ -17,7 +17,9 @@ import (
 // and its registration, the registration in force's change id, its resolved pair, its captured
 // triple and the first watermark (firstWatermark), once the confirmation or witness record the class
 // asks has been written; retired or unknown with the challenge answer of the head it read, naming the
-// request id as its change; unavailable with its retry. It collects no retirement.
+// request id as its change; unavailable with its retry. It collects no retirement. A registered
+// answer hands the oldest-owed gauge's reads to observeOwedAfter, which the answer does not wait
+// for.
 func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupTailRequest) (listenerwire.CatchupTailAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTailAnswer, bool) {
 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -86,7 +88,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		result := &listenerwire.CatchupTailResult{
 			MailboxStreamID: taken.identity, TailSeq: taken.tail, TailAt: taken.at, PredecessorMail: listenerwire.CatchupPredecessorMail(held),
 			Registration: listenerwire.CatchupTailRegistration{
-				Change: c.class.Change, Seq: c.class.Pair.Seq, Stream: c.class.Pair.Stream, Watermark: c.class.Watermark,
+				Change: c.class.Change, ContextRetirementPair: c.class.Pair, Watermark: c.class.Watermark,
 				AccountedSeq: accountedSeq, AccountedAt: accountedAt,
 			},
 		}
@@ -103,7 +105,7 @@ func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, reques
 		if current.identity != taken.identity {
 			continue
 		}
-		s.observeOwed(ctx, conn, request.RequestID, c, taken)
+		s.observeOwedAfter(conn, request.RequestID, c, taken)
 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Result: result}, true
 	}
 }

@@ -336,3 +336,31 @@ func TestReaderDoesNotRetryPastAPartialBatch(t *testing.T) {
 		t.Errorf("the partial batch and subsequent read returned %v, want every copy %v in order", got, want)
 	}
 }
+
+// A Next whose pull fails after its consumer delivered messages ends the reader. That call answers
+// none of the messages its pull took, and the reader's cursor is past them, so every later Next
+// answers that failure and reads nothing: no call answers the copies after the ones the failed
+// call took, which would skip those.
+func TestAReaderEndsAtANextThatFailedAfterItsConsumerDelivered(t *testing.T) {
+	t.Parallel()
+	r := newReaderRoute(t, "MSG.NEXT")
+	r.restore(t)
+	var want []uint64
+	for range 4 {
+		want = append(want, storeMessage(t, r.js, readerRouteSubject, nil, "copy"))
+	}
+	r.pending(t, 4)
+	consumer := r.reader.consumer
+	r.reader.consumer = &readerPartialFailure{Consumer: consumer}
+	messages, _, err := r.reader.Next(testwait.Context(t), 2)
+	r.reader.consumer = consumer
+	if !errors.Is(err, nats.ErrNoResponders) || len(messages) != 0 {
+		t.Fatalf("the Next whose pull failed after two deliveries = %v, %v; want no message and the pull's error", sequencesOf(messages), err)
+	}
+	for range 2 {
+		later, pending, err := r.reader.Next(testwait.Context(t), 4)
+		if !errors.Is(err, nats.ErrNoResponders) || len(later) != 0 || pending != 0 {
+			t.Fatalf("a Next after the failed one = %v, %d, %v; want no message and the earlier failure, not the copies after %v, which the failed call took", sequencesOf(later), pending, err, want[:2])
+		}
+	}
+}

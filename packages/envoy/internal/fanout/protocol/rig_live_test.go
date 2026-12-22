@@ -199,7 +199,7 @@ func (h *contextHeads) textsOf(head listenerwire.CatchupContextHead) map[string]
 	texts := map[string]string{}
 	named := slices.Concat(head.Follows, head.Registration.Accepted)
 	for _, touch := range head.Change.Topics {
-		named = append(named, touch.T)
+		named = append(named, touch.Digest)
 	}
 	for _, d := range named {
 		if text, ok := h.texts[d]; ok {
@@ -220,7 +220,7 @@ func (h *contextHeads) touches(topics []string, follow, registration bool) ([]li
 	touches := []listenerwire.CatchupHeadTouch{}
 	for _, topic := range topics {
 		d := h.digest(topic)
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: follow, B: before[d]})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d, Follows: follow}, B: before[d]})
 		if follow {
 			after[d] = true
 		} else {
@@ -230,7 +230,7 @@ func (h *contextHeads) touches(topics []string, follow, registration bool) ([]li
 	if registration {
 		for _, d := range slices.Sorted(maps.Keys(before)) {
 			if !after[d] {
-				touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: false, B: true})
+				touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d}, B: true})
 			}
 		}
 	}
@@ -259,7 +259,7 @@ func (h *contextHeads) registerAt(seq uint64, storedAt time.Time, transfer *list
 	return h.sourced(seq, storedAt, &listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: before,
 		Registration: listenerwire.CatchupHeadRegistration{
-			ID: id, Identity: identity, Accepted: follows, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: watermarkMailboxes, At: storedAt}, Transfer: transfer,
+			ID: id, Identity: identity, Accepted: follows, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: watermarkMailboxes, ContextWatermark: native.ContextWatermark{At: storedAt}}, Transfer: transfer,
 		},
 		Follows: follows,
 		Change:  listenerwire.CatchupHeadChange{ID: id, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
@@ -309,7 +309,7 @@ func (h *contextHeads) retire(seq uint64) protocol.Source {
 func (h *contextHeads) confirm(seq, cut uint64) protocol.Source {
 	h.t.Helper()
 	head := *h.head
-	head.Registration.Seq, head.Registration.Stream = &cut, strings.Repeat("5", 64)
+	head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: strings.Repeat("5", 64)}
 	return h.sourced(seq, at(int(seq)), &head)
 }
 

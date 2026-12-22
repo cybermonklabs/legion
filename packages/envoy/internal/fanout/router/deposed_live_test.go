@@ -89,6 +89,16 @@ func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, 
 	}
 }
 
+// shortLivenessAge is the liveness bucket's age in a test whose replica takes a slot once a crashed
+// or stopped owner's key ages out. Its owners renew each half of it
+// (fanouttest.Options.LivenessEvery), as the fixed 10 s age holds two 5 s renewals, so a renewal
+// may land up to 2 s late, twice fanouttest.RenewalSlack, and the key still holds.
+const shortLivenessAge = 4 * time.Second
+
+// shortCheckpointEvery is the checkpoint interval of a replica whose commits a test waits for, or
+// whose router's pull a crash waits out: a router's pull waits until its next commit is due.
+const shortCheckpointEvery = 250 * time.Millisecond
+
 // (dl1) At its takeover the router rewrites its checkpoint unchanged under the sequence it read,
 // so the acknowledgement witnesses the read, and reads the context states until an answer returns
 // that witnessed message, as a partition's owner does: a checkpoint read a deposed leader answers
@@ -114,7 +124,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 		{name: "the checkpoint read fails", failedCheckpoint: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w := startWorld(t, 1, fanouttest.Options{})
+			w := startWorld(t, 1, fanouttest.Options{LivenessAge: shortLivenessAge})
 			sid := w.sessionIn(t, "ses_witness", 0)
 			contexts := map[string]*fanouttest.HeadContext{}
 			for _, n := range []string{ctxN(1), ctxN(2), ctxN(3)} {
@@ -123,6 +133,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			bConn, bProxy := w.rig.ConnectFanout(t, 1)
 			aCfg := w.config("replica-a")
 			aCfg.Authority.PassEvery = time.Hour
+			aCfg.CheckpointEvery = shortCheckpointEvery
 			armA, a := w.startArm(t, 0, aCfg)
 			w.awaitAll(t, armA, "replica A to run the router and the partition")
 			w.awaitCheckpoint(t, store.RouterSlot, contexts[ctxN(1)].Register(alpha))
@@ -286,7 +297,9 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 				a.crash(t)
 				by := time.Now().Add(fanouttest.RetryBound)
 
-				armB, _ := w.startArm(t, 1, w.config("replica-b"))
+				bCfg := w.config("replica-b")
+				bCfg.CheckpointEvery = shortCheckpointEvery
+				armB, _ := w.startArm(t, 1, bCfg)
 				awaitBy(t, by, "replica B to take the router and the partition over", func() bool {
 					return armB.Routing() && slices.Equal(armB.Owned(), []uint32{0})
 				})
@@ -633,9 +646,13 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 type routerGapRig struct {
 	*world
 	sid    string
+	end    gapEnd
 	f, m1  uint64
 	bConn  *natsgo.Conn
 	bProxy *testnats.Proxy
+	// unlisted answers router B's reads of the deleted list as it stood before f's delete, until
+	// released (deleteFUnlisted).
+	unlisted *testnats.ReplacedAnswers
 }
 
 // gapEnd is how a row takes f out of ENVOY_NOTIFICATIONS, which its gap rig is made for.
@@ -644,33 +661,42 @@ type gapEnd int
 const (
 	// fStays: nothing takes f out.
 	fStays gapEnd = iota
-	// fDeleted: the operator deletes f from a stream made without deny_delete
+	// fDeleted: the operator deletes f (deleteF) from a stream made without deny_delete
 	// (fanouttest.Options.NotificationsAllowDeletes), as a server's repair of a damaged block
-	// leaves the messages it lost on the stream's deleted list.
+	// leaves the messages it lost on the stream's deleted list, and denies deletes again before
+	// router B reads the stream.
 	fDeleted
 	// fAgesOut: age takes the stream's front past f (fanouttest.AgeOut), with m1 stored once the
 	// stream has stored nothing for fanouttest.AgeGap, so age can take f and keep m1.
 	fAgesOut
 )
 
-func startRouterGapRig(t *testing.T, end gapEnd) *routerGapRig {
+// startRouterGapRig starts the gap rig made for end on stores of options, whose
+// NotificationsAllowDeletes end sets.
+func startRouterGapRig(t *testing.T, end gapEnd, options fanouttest.Options) *routerGapRig {
 	t.Helper()
-	// A stream that allows deletes lets no validation record's claim be checked
-	// (store.ErrClaimUnavailable), so partition 0's authority passes store nothing and hold its
-	// sources: the fDeleted row puts the session on partition 1 of two.
+	// While the stream allows deletes no validation record's claim can be checked
+	// (store.ErrClaimUnavailable), so no owner of partition 0 activates until deleteF denies them
+	// again: the fDeleted row puts the session on partition 1 of two, whose owner runs alone until
+	// then.
 	partitions, partition := uint32(1), uint32(0)
 	if end == fDeleted {
 		partitions, partition = 2, 1
 	}
-	w := startWorld(t, partitions, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
-	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", partition)}
+	options.NotificationsAllowDeletes = end == fDeleted
+	w := startWorld(t, partitions, options)
+	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", partition), end: end}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 2)
 	owners := w.config("owners")
 	if end == fAgesOut {
 		// A pass record each PassEvery would leave the stream no quiet AgeGap after f.
 		owners.Authority.PassEvery = time.Hour
 	}
-	w.startOwners(t, 0, owners)
+	if end == fDeleted {
+		w.startOwners(t, 0, owners, partition)
+	} else {
+		w.startOwners(t, 0, owners)
+	}
 	cfg := w.config("router-a")
 	cfg.CheckpointEvery = time.Hour
 	_, routerA := w.startRouter(t, 1, cfg)
@@ -686,8 +712,41 @@ func startRouterGapRig(t *testing.T, end gapEnd) *routerGapRig {
 	return r
 }
 
+// deleteF deletes f as the operator: an interior delete, before m1, which the stream's deleted
+// list names. The operator then denies deletes and purges again, so router B reads the gap under
+// production's settings, and partition 0 gets its owner, which none could have while the stream
+// allowed deletes, so that router B's arm contends for the router alone. The rig is made for
+// fDeleted.
+func (r *routerGapRig) deleteF(t *testing.T) {
+	t.Helper()
+	if err := r.notifications(t).DeleteMsg(testnats.Context(t), r.f); err != nil {
+		t.Fatalf("delete f at %d: %v", r.f, err)
+	}
+	fanouttest.DenyNotificationsDeletes(t, r.ops)
+	cfg := r.config("replica-c")
+	cfg.Authority.PassEvery = time.Hour
+	r.startOwners(t, 0, cfg, 0)
+}
+
+// deleteFUnlisted deletes f (deleteF) once the stream holds the delivery that exposes the gap, and
+// has router B's reads of the deleted list answer the list as it stood just before, until the
+// test releases r.unlisted: f's delete stands for a repair that B's reads meet only then.
+func (r *routerGapRig) deleteFUnlisted(t *testing.T) {
+	t.Helper()
+	recorded := r.bProxy.RecordAnswers(streamInfo, deletedDetails)
+	request(t, r.bConn, streamInfo, `{"deleted_details":true}`)
+	r.deleteF(t)
+	r.unlisted = r.bProxy.StaleAnswers(streamInfo, deletedDetails, testnats.UntilReleased, recorded.Answers()[0])
+}
+
+// streamInfo is the subject of a STREAM.INFO of ENVOY_NOTIFICATIONS, and deletedDetails the part of
+// the gap read's request that asks it for the stream's deleted list.
+const deletedDetails = `"deleted_details"`
+
+var streamInfo = "$JS.API.STREAM.INFO." + bus.Stream
+
 func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
-	r := startRouterGapRig(t, fStays)
+	r := startRouterGapRig(t, fStays, fanouttest.Options{})
 	m2 := r.directMail(t, r.sid)
 	at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	var logs logtest.Recorder
@@ -714,15 +773,23 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 }
 
 func TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain(t *testing.T) {
-	r := startRouterGapRig(t, fStays)
+	r := startRouterGapRig(t, fStays, fanouttest.Options{})
 	arm, _, _ := r.damageB(t)
 	fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 	r.requireCopies(t, "after router B's stop", r.sid, ctxN(1), r.m1)
 }
 
+// damageB runs router B as an arm, which takes the router once router A's liveness ages out, on a
+// clock whose time the test moves (advance) and whose waits run on the wall clock, with every read
+// of f answered no message (at) and no deleted list naming f, until router B stops at f with the
+// damage alert. On a rig made for fDeleted, f is deleted before B starts, and B's reads of the
+// deleted list do not name it until the test releases r.unlisted (deleteFUnlisted).
 func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time.Duration), at *testnats.ReplacedAnswers) {
 	t.Helper()
 	r.directMail(t, r.sid)
+	if r.end == fDeleted {
+		r.deleteFUnlisted(t)
+	}
 	at = r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	held := clocktest.Held()
 	var logs logtest.Recorder
@@ -767,17 +834,13 @@ func TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *t
 		end  func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers)
 	}{
 		{"the record reads whole", fStays, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) { at.Release() }},
-		{"the deleted list names the record", fDeleted, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
-			if err := r.notifications(t).DeleteMsg(testnats.Context(t), r.f); err != nil {
-				t.Fatalf("delete f at %d: %v", r.f, err)
-			}
-		}},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) { r.unlisted.Release() }},
 		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
 			fanouttest.AgeOut(t, r.ops, r.m1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := startRouterGapRig(t, row.gap)
+			r := startRouterGapRig(t, row.gap, fanouttest.Options{LivenessAge: shortLivenessAge})
 			arm, advance, at := r.damageB(t)
 			fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 			fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, func() { row.end(t, r, at) })

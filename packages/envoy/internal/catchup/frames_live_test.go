@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -74,12 +75,14 @@ func TestFramesGoOnlyToTheLiveSubjectOfTheRequest(t *testing.T) {
 	}
 }
 
-// After a restore of ENVOY_MAILBOXES, a catch-up read covers restored copies whose stored
+// After a restore of ENVOY_MAILBOXES, recorded by a test-written recovery record that names the
+// previous identity and restored_through, a catch-up read covers restored copies whose stored
 // Envoy-Mailbox-Stream-Id names the old identity and copies written after the restore. The tail
-// answer names the current identity, and so does every frame, restored copies included; each frame
-// carries Nats-Stream ENVOY_MAILBOXES, the copy's mailbox subject, sequence and stored time,
-// Envoy-Frame catchup and the request id; Nats-Last-Sequence chains from the request's start cursor
-// through each previous frame; and the answer names the current identity and the last frame.
+// answer names the current identity and the record's restored_through, and every frame names the
+// current identity, restored copies included; each frame carries Nats-Stream ENVOY_MAILBOXES, the
+// copy's mailbox subject, sequence and stored time, Envoy-Frame catchup and the request id;
+// Nats-Last-Sequence chains from the request's start cursor through each previous frame; and the
+// answer names the current identity and the last frame.
 func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -95,13 +98,14 @@ func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
 	}
 	const restored = "restored-identity"
-	r.writer.SetMailboxIdentity(restored)
+	r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-restore", PreviousStreamID: old, StreamID: restored, RestoredThrough: copies[1]})
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
 	}
 	c := r.client(1, ctx)
-	if tail := c.tail(); tail.MailboxStreamID != restored {
-		t.Errorf("the tail answer names the identity %q, want the restored stream's %q", tail.MailboxStreamID, restored)
+	if tail := c.tail(); tail.MailboxStreamID != restored || tail.RestoredThrough == nil || *tail.RestoredThrough != copies[1] {
+		t.Errorf("the tail answer names the identity %q and restored_through %s, want the restored stream's %q and the recovery record's %d",
+			tail.MailboxStreamID, sequenceOrNone(tail.RestoredThrough), restored, copies[1])
 	}
 	got := c.catchUp(0)
 	if len(got.attempts) != 1 {
@@ -132,6 +136,14 @@ func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 	if got.result.MailboxStreamID != restored || got.result.LastFrameSeq != copies[len(copies)-1] {
 		t.Errorf("the answer names the identity %q and the last frame %d, want %q and %d", got.result.MailboxStreamID, got.result.LastFrameSeq, restored, copies[len(copies)-1])
 	}
+}
+
+// sequenceOrNone is the sequence seq names, or "none" where it names none.
+func sequenceOrNone(seq *uint64) string {
+	if seq == nil {
+		return "none"
+	}
+	return strconv.FormatUint(*seq, 10)
 }
 
 // Every frame of a catch-up read decodes with the contracts' frame decoder as a catch-up frame of

@@ -140,5 +140,5 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	if ack.Error != nil {
 		return StoredAck{}, named(refusedWrite(stream, ack.Error))
 	}
-	return StoredAck{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
+	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
 }

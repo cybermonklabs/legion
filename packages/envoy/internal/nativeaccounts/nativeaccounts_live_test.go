@@ -91,7 +91,7 @@ func TestTheFanoutUserMayWriteTheRegistrationConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the registration stream: %v", err)
 	}
-	head.Registration.Seq, head.Registration.Stream = &cut, stream
+	head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: stream}
 	value, err := listenerwire.EncodeCatchup(head)
 	if err != nil {
 		t.Fatalf("encode the confirmed head: %v", err)

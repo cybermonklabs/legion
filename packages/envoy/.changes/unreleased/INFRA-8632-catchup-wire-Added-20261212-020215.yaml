@@ -6,18 +6,29 @@ body: |-
   export the session account imports, `CatchupSessionExports`, whose response threshold is the
   setting `ENVOY_CATCHUP_RESPONSE_THRESHOLD`. A field that is one of `listenerwire/native`'s shapes
   (the catch-up gap, the stored-read page, the context commit answer) takes native's type, so
-  `listenerwire` now imports `listenerwire/native`, which imports the standard library alone.
+  `listenerwire` now imports `listenerwire/native`, which imports the standard library alone. A type
+  that holds a native piece's fields among its own embeds the piece's type: `CatchupHeadWatermark`
+  embeds `native.ContextWatermark` beside `MailboxStreamID`, and `CatchupTailRegistration`,
+  `CatchupHeadRegistration` (through a pointer, nil while its birth pair is null) and
+  `CatchupHeadWitness` embed `native.ContextRetirementPair`; a birth pair null on one side only is
+  refused. `listenerwire/native` exports `CheckJSONText`, `IsJSONNull`, `AppendJSONString`,
+  `WholeNumber`, `ValidFollowedSubject` and the encoders and decoders of the watermark and the
+  retirement pair, which the catch-up codec calls.
   Catch-up uses the native session-id bound exported by the contracts; its largest queued request
   encodes to 12,139 bytes. Registration and the test writer compute `registration_stream` with
   `native.RegistrationStream`; a registration whose stream identity the builder refuses answers
   unavailable and stores no record.
-  Context heads, creation records, sync records and owner retirement requests use version 2, and
-  their decoders refuse every other version. New logical commits take their identity's origin
-  from the context bucket's stream metadata, with a null revision. A registration writes the same
-  identity in its descriptor and keeps the captured mailbox stream identity with its watermark.
-  Other writes preserve the identities they read; the registration witness remains null until a
-  reader writes it. A head admits 83,154 bytes, and the notifications source-limit floor is 87,762
-  bytes, including a 4,608-byte header allowance.
+  Each context head, creation record, sync record and owner retirement request carries `v` 2, and
+  its decoder refuses any other. A logical commit takes its identity's origin from the context
+  bucket's stream metadata, with a null revision. A registration writes the same identity in its
+  descriptor and keeps the captured mailbox stream identity with its watermark. Other writes keep
+  the identities they read; the registration witness is null until a reader writes it. A head
+  admits `CatchupContextHeadMaxBytes`, 83,154 bytes, so `native.NotificationsSourceLimitMinBytes`,
+  the least source limit of ENVOY_NOTIFICATIONS, is raised from 87,197 to 87,762 bytes, which
+  admits such a head under a 4,608-byte header allowance.
+  The authority record `CatchupRepositoryAuthorityRecord` lists each repository of its key, and the
+  pass record's `authority_index_seq` names the authority index `CatchupAuthorityIndex` stored
+  before it.
   `CatchupTailAnswer` holds exactly one of `Result`, `Challenge` (`native.ContextChallenge`) and
   `Refusal`, and `CatchupTailResult.Registration` (`CatchupTailRegistration`) names the
   registration in force; `CatchupRegisterRequest.Acknowledges` is a `native.ContextBinding`; and

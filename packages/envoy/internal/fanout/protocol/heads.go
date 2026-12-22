@@ -73,8 +73,8 @@ func headState(before ContextState, rec ContextRecord, seq uint64) ContextState 
 		Follows:  slices.Sorted(slices.Values(head.Follows)),
 		Absence:  before.Absence,
 	}
-	if head.Registration.Seq != nil {
-		st.Cut = *head.Registration.Seq
+	if head.Registration.ContextRetirementPair != nil {
+		st.Cut = head.Registration.Seq
 	}
 	if st.Status == listenerwire.FanoutContextStatusRetired {
 		st.RetiredSeq = seq
@@ -206,7 +206,7 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 			continue
 		}
 		seen[head.Change.ID] = true
-		if head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.Seq != nil && *head.Registration.Seq <= at {
+		if head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.ContextRetirementPair != nil && head.Registration.Seq <= at {
 			continue
 		}
 		effective = append(effective, head)
@@ -231,12 +231,12 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 	followed := map[string]bool{}
 	for _, head := range effective {
 		for _, touch := range head.Change.Topics {
-			if touched[touch.T] {
+			if touched[touch.Digest] {
 				continue
 			}
-			touched[touch.T] = true
+			touched[touch.Digest] = true
 			if touch.B {
-				followed[touch.T] = true
+				followed[touch.Digest] = true
 			}
 		}
 	}

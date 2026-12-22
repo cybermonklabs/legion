@@ -23,12 +23,17 @@ go_test(
         "budget_proof_live_test.go",
         "export_test.go",
     ],
+    data = glob(["testdata/**"]),
     deadline = 600,  # keep
     embed = [":senderbudget"],
+    # Its 30 tests took 377 s together on a loaded builds node; four shards keep each well under half
+    # of the deadline.
+    shard_count = 4,  # keep
     # Every test of the package is in a //go:build natslive file (export_test.go holds none), so the
     # target is the natslive build of them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
-    # Its live tests start an in-process NATS cluster and dial it.
+    # Its live tests start an in-process NATS cluster and dial it, and build testdata/replica with
+    # the host go in the checkout (testcheckout, cmdtest.BuildCommand) to run it as a process.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -37,6 +42,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

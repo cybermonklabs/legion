@@ -106,6 +106,84 @@
       "browser": "./src/dispatch-writing-boxes.ts",
       "default": "./dist/dispatch-writing-boxes.js"
     },
+    "./envoy-catchup": {
+      "types": "./src/envoy-catchup.ts",
+      "bun": "./src/envoy-catchup.ts",
+      "browser": "./src/envoy-catchup.ts",
+      "default": "./dist/envoy-catchup.js"
+    },
+    "./envoy-catchup-codec": {
+      "types": "./src/envoy-catchup-codec.ts",
+      "bun": "./src/envoy-catchup-codec.ts",
+      "browser": "./src/envoy-catchup-codec.ts",
+      "default": "./dist/envoy-catchup-codec.js"
+    },
+    "./envoy-catchup-shapes": {
+      "types": "./src/envoy-catchup-shapes.ts",
+      "bun": "./src/envoy-catchup-shapes.ts",
+      "browser": "./src/envoy-catchup-shapes.ts",
+      "default": "./dist/envoy-catchup-shapes.js"
+    },
+    "./envoy-native-catchup": {
+      "types": "./src/envoy-native-catchup.ts",
+      "bun": "./src/envoy-native-catchup.ts",
+      "browser": "./src/envoy-native-catchup.ts",
+      "default": "./dist/envoy-native-catchup.js"
+    },
+    "./envoy-native-context": {
+      "types": "./src/envoy-native-context.ts",
+      "bun": "./src/envoy-native-context.ts",
+      "browser": "./src/envoy-native-context.ts",
+      "default": "./dist/envoy-native-context.js"
+    },
+    "./envoy-native-context-records": {
+      "types": "./src/envoy-native-context-records.ts",
+      "bun": "./src/envoy-native-context-records.ts",
+      "browser": "./src/envoy-native-context-records.ts",
+      "default": "./dist/envoy-native-context-records.js"
+    },
+    "./envoy-native-dead-letter": {
+      "types": "./src/envoy-native-dead-letter.ts",
+      "bun": "./src/envoy-native-dead-letter.ts",
+      "browser": "./src/envoy-native-dead-letter.ts",
+      "default": "./dist/envoy-native-dead-letter.js"
+    },
+    "./envoy-native-digest": {
+      "types": "./src/envoy-native-digest.ts",
+      "bun": "./src/envoy-native-digest.ts",
+      "browser": "./src/envoy-native-digest.ts",
+      "default": "./dist/envoy-native-digest.js"
+    },
+    "./envoy-native-frames": {
+      "types": "./src/envoy-native-frames.ts",
+      "bun": "./src/envoy-native-frames.ts",
+      "browser": "./src/envoy-native-frames.ts",
+      "default": "./dist/envoy-native-frames.js"
+    },
+    "./envoy-native-receipts": {
+      "types": "./src/envoy-native-receipts.ts",
+      "bun": "./src/envoy-native-receipts.ts",
+      "browser": "./src/envoy-native-receipts.ts",
+      "default": "./dist/envoy-native-receipts.js"
+    },
+    "./envoy-native-records": {
+      "types": "./src/envoy-native-records.ts",
+      "bun": "./src/envoy-native-records.ts",
+      "browser": "./src/envoy-native-records.ts",
+      "default": "./dist/envoy-native-records.js"
+    },
+    "./envoy-native-subjects": {
+      "types": "./src/envoy-native-subjects.ts",
+      "bun": "./src/envoy-native-subjects.ts",
+      "browser": "./src/envoy-native-subjects.ts",
+      "default": "./dist/envoy-native-subjects.js"
+    },
+    "./envoy-native-token": {
+      "types": "./src/envoy-native-token.ts",
+      "bun": "./src/envoy-native-token.ts",
+      "browser": "./src/envoy-native-token.ts",
+      "default": "./dist/envoy-native-token.js"
+    },
     "./github-addresses": {
       "types": "./src/github-addresses.ts",
       "bun": "./src/github-addresses.ts",
@@ -254,7 +332,7 @@
     "gen:go": "bun run scripts/gen-go.ts",
     "check:go": "bun run scripts/gen-go.ts --check",
     "gen:api": "bun run scripts/gen-api.ts",
-    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/envoy-native.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm",
+    "build": "bun build src/index.ts src/repo.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/legion-api.ts src/envoy-native.ts src/trailing-slash.ts src/actor-label.ts src/agent-stream.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/envoy-catchup.ts src/envoy-catchup-codec.ts src/envoy-catchup-shapes.ts src/envoy-native-catchup.ts src/envoy-native-context.ts src/envoy-native-context-records.ts src/envoy-native-dead-letter.ts src/envoy-native-digest.ts src/envoy-native-frames.ts src/envoy-native-receipts.ts src/envoy-native-records.ts src/envoy-native-subjects.ts src/envoy-native-token.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/log-text.ts src/held-secrets.ts src/daemon-contract.ts src/daemon-api-records.ts src/http-status.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm",
     "build:dispatch": "bun build src/index.ts src/dispatch-snippet.ts src/dispatch-api-v2.ts src/dispatch-tools.ts src/dispatch-tools-constants.ts src/go-blank.ts src/actor-label.ts src/agent-stream.ts src/check-results-words.ts src/claim-holds.ts src/dispatch-api.ts src/dispatch-api-constants.ts src/dispatch-api-graph.ts src/dispatch-api-limits.ts src/dispatch-block-ref.ts src/dispatch-href.ts src/dispatch-issue-tabs.ts src/dispatch-mention-sign.ts src/dispatch-mentions.ts src/dispatch-text-references.ts src/dispatch-text-rules.ts src/dispatch-writing-boxes.ts src/github-addresses.ts src/github-repository-names.ts src/legion-roles.ts src/related-forms.ts src/reference-spans.ts src/step-answers.ts src/http-status.ts src/legion-api.ts src/elapsed-text.ts src/ids.ts src/text-cut.ts --root src --outdir dist --target bun --format esm",
     "typecheck": "bun scripts/gen-api.ts && bunx tsc --noEmit",
     "test": "bun test --timeout 20000 --preload @legion/test-fixtures/row-deadline",

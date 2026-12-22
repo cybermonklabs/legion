@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `scripts/gen-go.ts --check` names every stale generated file before it exits 1, instead of
+  stopping at the first, so one run reports them all; its test checks every file in one run
+  rather than running the generator once per file.
+time: 2026-12-21T12:30:00Z
+custom:
+    Issue: INFRA-8632

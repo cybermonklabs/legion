@@ -174,12 +174,12 @@ func (r *replayer) step(before, after decodedState) error {
 		}
 		r.taken[map[string]string{"renew": "renewal", "adopt": "adoption"}[after.action]]++
 	case "handBack":
-		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{}); err != nil {
+		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{}, nil); err != nil {
 			return fmt.Errorf("hand back %s: %w", role, err)
 		}
 		r.taken["hand-back mark"]++
 	case "release":
-		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{ClientInstanceID: storeProcesses[held.Process]}); err != nil {
+		if _, err := r.reg.Remove(ctx, storeSession(held.Session), lane, store.RoleReleaseAuthority{ClientInstanceID: storeProcesses[held.Process]}, nil); err != nil {
 			return fmt.Errorf("release %s: %w", role, err)
 		}
 		r.taken["release"]++

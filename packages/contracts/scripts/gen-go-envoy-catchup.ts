@@ -60,25 +60,27 @@ import {
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
-  CATCHUP_TOPIC_BOUND_PENDING,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERBS,
 } from "../src/envoy-catchup";
 import { CATCHUP_CLOSED_LISTS, encodeCatchup } from "../src/envoy-catchup-codec";
 import {
-  CATCHUP_RESOLUTION_REFUSALS,
-  CATCHUP_RESOLUTION_VECTORS,
   CATCHUP_SHAPES,
   CATCHUP_VERB_TYPES,
   CATCHUP_WIRE_TYPES,
   type CatchupClosedListName,
   type CatchupField,
   type CatchupFieldType,
+  type CatchupFlatPiece,
   type CatchupNativePiece,
-  type CatchupResolutionJson,
   type CatchupShape,
 } from "../src/envoy-catchup-shapes";
+import {
+  CATCHUP_RESOLUTION_REFUSALS,
+  CATCHUP_RESOLUTION_VECTORS,
+  type CatchupResolutionJson,
+} from "../src/envoy-catchup-vectors.test-support";
 
 // gen-go's output packages/envoy/listenerwire/catchup_generated.go: the catch-up wire's closed
 // lists, bounds, export list, the struct type of every body and record and the field tables
@@ -193,9 +195,6 @@ const LIMIT_NAMES = {
   source_bytes: "CatchupSourceMaxBytes",
 } as const satisfies Record<keyof typeof CATCHUP_LIMITS, string>;
 
-/** The bounds that wait on the decision CATCHUP_TOPIC_BOUND_PENDING names. */
-const PENDING_LIMITS: readonly (keyof typeof CATCHUP_LIMITS)[] = ["topics", "topic_bytes"];
-
 /** The Go identifier of each field kind of catchup.go. */
 const KINDS: Record<CatchupFieldType["of"], string> = {
   random_id: "catchupRandomID",
@@ -223,6 +222,7 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   commit: "catchupCommit",
   binding: "catchupBinding",
   challenge: "catchupChallenge",
+  pair: "catchupPair",
 };
 
 const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
@@ -285,6 +285,33 @@ const NATIVE_GO_TYPES: Record<CatchupNativePiece, string> = {
   inherited_answer: "native.InheritedReadAnswer",
 };
 
+/** The Go type of each native piece a shape holds flat, embedded in the shape's struct, and the
+ *  Go names of the piece's fields, each of which that shape's table names once. */
+const FLAT_PIECES: Record<
+  CatchupFlatPiece,
+  { readonly type: string; readonly fields: readonly string[] }
+> = {
+  retirement_pair: { type: "ContextRetirementPair", fields: ["Seq", "Stream"] },
+  watermark: { type: "ContextWatermark", fields: ["Seq", "At"] },
+  manifest_topic: { type: "ContextManifestTopic", fields: ["Digest", "Follows"] },
+};
+
+/** Refuses a shape whose fields of a flat piece are not each of the piece's fields once, all
+ *  required and all nullable or none, so that its struct can embed the piece in their place. */
+function checkFlatPieces(name: string, shape: CatchupShape): void {
+  for (const piece of Object.keys(FLAT_PIECES) as CatchupFlatPiece[]) {
+    const held = shape.fields.filter((field) => field.piece === piece);
+    if (held.length === 0) continue;
+    const names = held.map((field) => field.go).sort();
+    if (names.join() !== [...FLAT_PIECES[piece].fields].sort().join()) {
+      throw new Error(`${name} holds ${names.join(", ")} of ${piece}, not each of its fields once`);
+    }
+    if (held.some((field) => field.optional || field.nullable !== held[0]?.nullable)) {
+      throw new Error(`${name}'s fields of ${piece} are optional or not all nullable alike`);
+    }
+  }
+}
+
 /** The native piece `shape`, a native shape, is. */
 function nativePiece(name: string, shape: CatchupShape): CatchupNativePiece {
   if (shape.native === undefined) throw new Error(`the native shape ${name} names no piece`);
@@ -319,6 +346,8 @@ function goType(type: CatchupFieldType, optional: boolean): string {
       return optional ? "*native.ContextBinding" : "native.ContextBinding";
     case "challenge":
       return optional ? "*native.ContextChallenge" : "native.ContextChallenge";
+    case "pair":
+      return optional ? "*native.ContextRetirementPair" : "native.ContextRetirementPair";
     default:
       return "string";
   }
@@ -334,11 +363,21 @@ function renderStruct(name: string, shape: CatchupShape): string {
   if (shape.kind === "native") {
     return `${doc}\ntype ${name} ${NATIVE_GO_TYPES[nativePiece(name, shape)]}`;
   }
+  const embedded = new Set<CatchupFlatPiece>();
   const fields = shape.fields
-    .map(
-      (field) =>
-        `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true || field.nullable === true)} \`json:"${jsonTag(field)}"\``
-    )
+    .flatMap((field) => {
+      if (field.piece === undefined) {
+        return [
+          `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true || field.nullable === true)} \`json:"${jsonTag(field)}"\``,
+        ];
+      }
+      if (embedded.has(field.piece)) return [];
+      embedded.add(field.piece);
+      const held = shape.fields.filter((other) => other.piece === field.piece);
+      const type = `native.${FLAT_PIECES[field.piece].type}`;
+      const doc = `The fields ${held.map((other) => other.name).join(" and ")}, held flat as ${type}${field.nullable ? ", nil where they are null" : ""}. ${held.map((other) => `${other.name}: ${other.doc}`).join(" ")}`;
+      return [`${comment(doc, "\t")}\n\t${field.nullable ? "*" : ""}${type}`];
+    })
     .join("\n");
   return `${doc}
 type ${name} struct {
@@ -380,6 +419,9 @@ function renderFieldType(type: CatchupFieldType): string {
       if (type.sorted) parts.push("sorted: true");
       if (type.by !== undefined) parts.push(`by: ${JSON.stringify(type.by)}`);
       break;
+    case "pair":
+      if (type.landed) parts.push("landed: true");
+      break;
   }
   return parts.join(", ");
 }
@@ -400,7 +442,11 @@ function renderShapeTable(name: string, shape: CatchupShape): string {
     .map((field) => {
       const optional = field.optional ? ", optional: true" : "";
       const nullable = field.nullable ? ", nullable: true" : "";
-      return `\t\t{json: ${JSON.stringify(field.name)}, goName: ${JSON.stringify(field.go)}, ${renderFieldType(field.type)}${optional}${nullable}},`;
+      const embedded =
+        field.piece === undefined
+          ? ""
+          : `, embedded: ${JSON.stringify(FLAT_PIECES[field.piece].type)}`;
+      return `\t\t{json: ${JSON.stringify(field.name)}, goName: ${JSON.stringify(field.go)}, ${renderFieldType(field.type)}${optional}${nullable}${embedded}},`;
     })
     .join("\n");
   return `\t${JSON.stringify(name)}: {${head.join(", ")}, fields: []catchupField{\n${fields}\n\t}},`;
@@ -435,6 +481,7 @@ function goStrings(words: readonly string[]): string {
 
 export function renderEnvoyCatchupGo(): string {
   for (const [name, shape] of Object.entries(shapes)) {
+    checkFlatPieces(name, shape);
     for (const field of shape.fields) {
       const type = field.type.of === "list" ? field.type.item : field.type;
       if (type.of === "object" && shapes[type.shape] === undefined) {
@@ -511,12 +558,7 @@ const (
 // bounds. The token answer's scope and projects state no bound of their own.
 const (
 ${Object.entries(LIMIT_NAMES)
-  .map(([key, name]) => {
-    const pending = PENDING_LIMITS.includes(key as keyof typeof CATCHUP_LIMITS)
-      ? `${comment(CATCHUP_TOPIC_BOUND_PENDING, "\t")}\n`
-      : "";
-    return `${pending}\t${name} = ${CATCHUP_LIMITS[key as keyof typeof CATCHUP_LIMITS]}`;
-  })
+  .map(([key, name]) => `\t${name} = ${CATCHUP_LIMITS[key as keyof typeof CATCHUP_LIMITS]}`)
   .join("\n")}
 )
 
@@ -610,12 +652,10 @@ const (
 // size of its largest legal value; catchup_live_test.go measures it.
 const CatchupTailRegistrationMaxBytes = ${CATCHUP_TAIL_REGISTRATION_MAX_BYTES}
 
-// CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
-// their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
-// answer's fields at the size its committed vector uses and acknowledges at the largest native
-// binding. Generated from CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation;
-// catchup_live_test.go measures it.
-${comment(CATCHUP_TOPIC_BOUND_PENDING)}
+// CatchupRequestMaxBytes is the encoding of a registration whose topics are at their bounds,
+// CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token answer's fields at the size
+// its committed vector uses and acknowledges at the largest native binding. Generated from
+// CATCHUP_REQUEST_MAX_BYTES, whose comment gives its derivation; catchup_live_test.go measures it.
 const CatchupRequestMaxBytes = ${CATCHUP_REQUEST_MAX_BYTES}
 
 // CatchupResponseThresholdSetting is the setting whose value is the session export's response
@@ -660,7 +700,7 @@ var CatchupSessionExports = []CatchupExport{
 ${exports}
 }
 
-// CatchupVerbTypes omits the context-change answers that INFRA-8631's native codec owns.
+// CatchupVerbTypes omits the context-change answers, whose codec is listenerwire/native's.
 var CatchupVerbTypes = map[CatchupVerb][]string{
 ${verbTypes}
 }

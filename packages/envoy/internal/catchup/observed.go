@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -77,10 +77,29 @@ func (o *owedAges) oldest(now time.Time) int64 {
 	return int64(oldest / time.Second)
 }
 
+// observeOwedAfter records, for the oldest-owed gauge, what the context of c owes at the tail check
+// request requestID made (observeOwed), on a goroutine of its own (goTracked), so the check's
+// answer, which does not depend on the gauge, does not wait for its reads either. The observation
+// runs under requestWait of its own and ends as Stop begins, and Stop waits for it; it is no
+// request, so the in-flight gauge does not count it. A check answered once Stop has begun observes
+// nothing.
+func (s *Service) observeOwedAfter(conn *bus.Client, requestID string, c classification, taken capture) {
+	ended := s.hooks.owedObservation()
+	if !s.goTracked(func() {
+		defer ended()
+		ctx, stop := serviceboot.FromStop(context.Background(), s.stop)
+		defer stop()
+		ctx, cancel := context.WithTimeout(ctx, requestWait)
+		defer cancel()
+		s.observeOwed(ctx, conn, requestID, c, taken)
+	}) {
+		ended()
+	}
+}
+
 // observeOwed records, for the oldest-owed gauge, what the context of c, a registered class of its
 // tail check, owes at the check request requestID made, whose capture is taken (oldestOwed), read
-// on conn. A read that fails records nothing and is logged: the check's answer does not depend on
-// it.
+// on conn. A read that fails records nothing and is logged.
 func (s *Service) observeOwed(ctx context.Context, conn *bus.Client, requestID string, c classification, taken capture) {
 	age, err := s.oldestOwed(ctx, conn, requestID, c.head, c.class.Pair, taken)
 	if err != nil {
@@ -111,7 +130,7 @@ type owedReading struct {
 // 0 and it has not passed the activation point. Each item is found by leader-routed reads of
 // ENVOY_MAILBOXES on conn (bus.Client.NextBySubject), one for each item passed over and none past
 // the captured tail, never by a reader, so a tail check still makes none.
-func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair listenerwire.CatchupHeadPair, taken capture) (time.Duration, error) {
+func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID string, h head, pair native.ContextRetirementPair, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, conn, h.sid, h.cid)
 	if err != nil {
 		return 0, fmt.Errorf("read the context's position: %w", err)
@@ -160,7 +179,7 @@ func (s *Service) oldestOwed(ctx context.Context, conn *bus.Client, requestID st
 // pair), is at or above the marker. The own mailbox is read forward on conn at the stream's leader
 // from its first item until the marker or past read_seq: the head keeps no mailbox identity beside
 // its pair, so its tail is no place to start from.
-func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading, mailbox string, pair listenerwire.CatchupHeadPair, position native.NativePosition) (bool, error) {
+func (s *Service) activated(ctx context.Context, conn *bus.Client, r owedReading, mailbox string, pair native.ContextRetirementPair, position native.NativePosition) (bool, error) {
 	if position.RegistrationSeq != pair.Seq || position.RegistrationStream != pair.Stream {
 		return false, nil
 	}

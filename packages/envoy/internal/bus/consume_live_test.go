@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -414,4 +415,71 @@ func TestConsumeDropsAcknowledgedSequencesTheAckFloorPassed(t *testing.T) {
 		defer consumption.mu.Unlock()
 		return fmt.Sprintf("%d kept", len(consumption.acked)), len(consumption.acked) <= 1
 	})
+}
+
+// A nak is confirmed by a flush of the connection its message came on, and a flush confirms nothing
+// written before that connection closed or dropped. So a nak handed to its connection fails where,
+// before its flush, the connection closed and the client dialled another in its place, or nats.go
+// reconnected it in place: Stop, under which the handler's Retry is sent, answers that failure. A
+// flush of the client's connection as it stands at the flush answers nil in both cases.
+func TestConsumeFailsANakWhoseConnectionEndedBeforeItsFlush(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, stream string
+		// end ends the life of conn, the connection the nak was handed to, before its flush.
+		end  func(t *testing.T, client *Client, conn *nats.Conn)
+		want error
+	}{
+		{"replaced", "CONSUME_REPLACED", func(t *testing.T, client *Client, conn *nats.Conn) {
+			conn.Close()
+			if err := client.ensureConnWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("replace the closed connection: %v", err)
+			}
+			if client.Connection() == conn {
+				t.Fatal("control: the client kept the closed connection")
+			}
+		}, nats.ErrConnectionClosed},
+		{"reconnected in place", "CONSUME_RECONNECTED", func(t *testing.T, client *Client, conn *nats.Conn) {
+			reconnects := conn.Stats().Reconnects
+			if err := conn.ForceReconnect(); err != nil {
+				t.Fatalf("reconnect the connection in place: %v", err)
+			}
+			testwait.Until(t, "the connection to reconnect in place (the last read is its status)", func() (nats.Status, bool) {
+				return conn.Status(), conn.IsConnected() && conn.Stats().Reconnects > reconnects
+			})
+			if client.Connection() != conn {
+				t.Fatal("control: the client replaced the connection nats.go reconnected in place")
+			}
+		}, ErrRequestLostWithConnection},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, js := durableQueue(t, row.stream, time.Hour)
+			running := make(chan struct{})
+			handed := make(chan struct{}, 1)
+			resume := make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			consumption := consume(t, client, row.stream, func(ctx context.Context, _ Delivery) Outcome {
+				close(running)
+				<-ctx.Done()
+				return Retry(0)
+			}, consumeOption(func(o *consumeOpts) {
+				o.outcomeSent = func() {
+					handed <- struct{}{}
+					<-resume
+				}
+			}))
+			t.Cleanup(release)
+			storeMessage(t, js, row.stream+".a", nil, "a")
+			testwait.Receive(t, "the handler to run", running)
+			stopped := make(chan error, 1)
+			go func() { stopped <- consumption.Stop() }()
+			testwait.Receive(t, "the nak to be handed to its connection", handed)
+			row.end(t, client, client.Connection())
+			release()
+			if err := testwait.Receive(t, "Stop's answer", stopped); !errors.Is(err, row.want) {
+				t.Fatalf("Stop = %v, want the nak's failure, %v: its flush confirms nothing written on the connection its message came on before that connection ended", err, row.want)
+			}
+		})
+	}
 }

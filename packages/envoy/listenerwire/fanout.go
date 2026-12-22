@@ -89,7 +89,7 @@ func DecodeFanout[T FanoutWireType](raw []byte) (T, error) {
 	if maxBytes := fanoutShapes[name].maxBytes; maxBytes > 0 && len(raw) > maxBytes {
 		return v, fanoutFail(name, "an encoding of %d bytes, past %d", len(raw), maxBytes)
 	}
-	if err := checkCatchupJSON(raw); err != nil {
+	if err := native.CheckJSONText(raw); err != nil {
 		return v, fanoutFail(name, "%v", err)
 	}
 	if err := decodeFanoutShape(name, name, raw, reflect.ValueOf(&v).Elem()); err != nil {
@@ -120,7 +120,7 @@ func EncodeFanout[T FanoutWireType](v T) ([]byte, error) {
 func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) error {
 	shape := fanoutShapes[name]
 	var members map[string]json.RawMessage
-	if isJSONNull(raw) || json.Unmarshal(raw, &members) != nil {
+	if native.IsJSONNull(raw) || json.Unmarshal(raw, &members) != nil {
 		return fanoutFail(what, "not a JSON object")
 	}
 	for _, field := range shape.fields {
@@ -213,7 +213,7 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 		return fmt.Sprintf("non-empty text of at most %d bytes with no control character", field.maxBytes),
 			text != "" && len(text) <= field.maxBytes && !strings.ContainsFunc(text, unicode.IsControl)
 	case fanoutDigest:
-		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
+		return "a digest of 64 lowercase hexadecimal characters", native.IsLowerHex(text, 64)
 	case fanoutProject:
 		return "a project key", catchupProjectKeyPattern.MatchString(text)
 	case fanoutAuthorityKey:
@@ -221,7 +221,7 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 		return "a repository's authority key", two && native.ValidSubjectToken(owner) && native.ValidSubjectToken(repo) &&
 			len(native.AuthorityRecordPrefix)+len(text) <= native.SubjectMaxBytes
 	case fanoutRandomID:
-		return "128 random bits as 32 lowercase hexadecimal characters", lowerHex(text, 32)
+		return "128 random bits as 32 lowercase hexadecimal characters", native.IsLowerHex(text, 32)
 	case fanoutEnum:
 		words := fanoutClosedLists[field.list]
 		return "one of " + strings.Join(words, ", "), slices.Contains(words, text)
@@ -233,7 +233,7 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 // each item or each item's by field once, and in ascending order of their bytes when sorted.
 func decodeFanoutList(what string, field fanoutField, raw json.RawMessage, out reflect.Value) error {
 	var items []json.RawMessage
-	if isJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
+	if native.IsJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
 		return fanoutFail(what, "not a list")
 	}
 	if len(items) < field.minItems || (field.maxItems > 0 && len(items) > field.maxItems) {

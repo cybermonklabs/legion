@@ -1485,7 +1485,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 // which the owner confirms before the core applies it. A loss mark takes effect only as the
 // context's loss, so the owner confirms nothing over one.
 func (p *Partition) confirms(cls protocol.Classification, known *protocol.ContextState, rec protocol.ContextRecord, seq uint64) bool {
-	if !rec.IsRegistration() || rec.Head.Registration.Seq != nil || rec.Head.Lost != "" || native.FanoutPartition(cls.Session, p.cfg.Partitions) != p.partition {
+	if !rec.IsRegistration() || rec.Head.Registration.ContextRetirementPair != nil || rec.Head.Lost != "" || native.FanoutPartition(cls.Session, p.cfg.Partitions) != p.partition {
 		return false
 	}
 	var before protocol.ContextState

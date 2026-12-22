@@ -109,6 +109,14 @@
       "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site_io\",\"projects\":[\"INFRA\"],\"later\":1}]}"
     },
     {
+      "name": "an owner opened by a hyphen",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"-acme\",\"repo\":\"legion\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
+      "name": "a name holding a plus sign",
+      "value": "{\"protocol\":3,\"predecessor_seq\":4,\"repositories\":[{\"owner\":\"acme\",\"repo\":\"site+io\",\"projects\":[\"INFRA\"]}]}"
+    },
+    {
       "name": "protocol 2, the form before predecessor_seq",
       "value": "{\"protocol\":2,\"repositories\":[{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}]}"
     },

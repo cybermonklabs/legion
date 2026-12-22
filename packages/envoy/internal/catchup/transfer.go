@@ -241,8 +241,10 @@ func (s *Service) transferKey(ctx context.Context, conn *bus.Client, sid string)
 // its key names (native.DecodeTransferTopic). The keys are the subjects of the bucket's stream
 // under the transfer's own prefix (bus.Client.StreamStatus), so every topic key the transfer holds
 // counts toward the topic limit; one whose newest write is a delete or a purge holds no subject. A
-// key under that prefix that is no topic key of the transfer, and a value its key's digest does
-// not name, are errors, and the registration is answered unavailable.
+// listed key whose read answers "no message" holds no subject only where keyAbsent proves it under
+// the listing. A key under that prefix that is no topic key of the transfer, a value its key's
+// digest does not name, and a listed key no read finds whose absence keyAbsent does not prove are
+// errors, and the registration is answered unavailable.
 func (s *Service) transferTopics(ctx context.Context, conn *bus.Client, sid, transferID string) ([]string, error) {
 	// Every topic key of the transfer is the subject of any one of them less its last token, its
 	// topic digest, followed by another digest.
@@ -262,11 +264,17 @@ func (s *Service) transferTopics(ctx context.Context, conn *bus.Client, sid, tra
 		if want, err := native.TransferTopicKeySubject(sid, transferID, topic); err != nil || want != key {
 			return nil, fmt.Errorf("transfer %s of session %s holds %s, which is no topic key of it", transferID, sid, key)
 		}
-		msg, held, err := s.keyValue(ctx, conn, transfersStream, key)
+		msg, err := conn.LastBySubject(ctx, transfersStream, key)
+		if errors.Is(err, bus.ErrNoMessage) {
+			if err := keyAbsent(ctx, conn, transfersStream, key, status); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read the topic key %s: %w", key, err)
 		}
-		if !held {
+		if markerMessage(msg) {
 			continue
 		}
 		subject, err := native.DecodeTransferTopic(msg.Data, topic)
@@ -277,6 +285,22 @@ func (s *Service) transferTopics(ctx context.Context, conn *bus.Client, sid, tra
 	}
 	slices.Sort(followed)
 	return followed, nil
+}
+
+// keyAbsent proves that key holds no message in stream once a read of it answered "no message",
+// which a load error and a leader that lost its quorum answer too: the stream's subject index, read
+// again, lists no subject under key, under the identity of listed, an earlier status of stream, and
+// through at least listed's last sequence. Any other answer proves nothing, and it fails.
+func keyAbsent(ctx context.Context, conn *bus.Client, stream, key string, listed bus.StreamStatus) error {
+	again, err := conn.StreamStatus(ctx, stream, key)
+	if err != nil {
+		return fmt.Errorf("read the subjects of %s under %s again after it read as none: %w", stream, key, err)
+	}
+	if again.ID != listed.ID || again.LastSequence < listed.LastSequence || len(again.Subjects) != 0 {
+		return fmt.Errorf("%s read as none, and %s under the identity %q through %d lists %d subjects under it, read after %q through %d",
+			key, stream, again.ID, again.LastSequence, len(again.Subjects), listed.ID, listed.LastSequence)
+	}
+	return nil
 }
 
 // notificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata, which its
@@ -294,9 +318,12 @@ func (s *Service) notificationsIdentity(ctx context.Context, conn *bus.Client) (
 }
 
 // activationRecorded reports whether a head of session sid holds the activation of transfer
-// transferID: each head key of the session (sessionHeads), once its value has landed, whose
-// registration descriptor's transfer member names it. A head that carries lost proves no
-// activation, and a head a later value replaced while it was read is read again.
+// transferID: a head key of the session (sessionHeads) whose registration descriptor's transfer
+// member names it, once that value has landed. Only such a head waits for its landing: a landing
+// wait can sync, a write of the bucket, and a registration that looks again after reading G commits
+// conditional on G, so a wait for a head of another transfer would refuse that commit at every
+// attempt. A head that carries lost proves no activation, and a head that names the transfer and
+// that a later value replaced while it was read is read again.
 func (s *Service) activationRecorded(ctx context.Context, conn *bus.Client, sid, transferID string) (bool, error) {
 	for {
 		last, err := s.bucketLast(ctx, conn)
@@ -312,17 +339,18 @@ func (s *Service) activationRecorded(ctx context.Context, conn *bus.Client, sid,
 			if h.value == nil || h.value.Lost != "" {
 				continue
 			}
+			if transfer := h.value.Registration.Transfer; transfer == nil || transfer.ID != transferID {
+				continue
+			}
 			landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
 			if err != nil {
 				return false, err
 			}
-			if landed.stale {
-				stale = true
-				break
-			}
-			if transfer := h.value.Registration.Transfer; transfer != nil && transfer.ID == transferID {
+			if !landed.stale {
 				return true, nil
 			}
+			stale = true
+			break
 		}
 		if !stale {
 			return false, nil

@@ -75,6 +75,30 @@
     {
       "name": "a key with a field it does not know",
       "value": "{\"protocol\":1,\"keys\":[{\"key\":\"acme.site_io\",\"seq\":3,\"later\":1}]}"
+    },
+    {
+      "name": "a key whose owner is 40 characters",
+      "value": "{\"protocol\":1,\"keys\":[{\"key\":\"oooooooooooooooooooooooooooooooooooooooo.site\",\"seq\":3}]}"
+    },
+    {
+      "name": "a key whose owner holds a plus sign",
+      "value": "{\"protocol\":1,\"keys\":[{\"key\":\"ac+me.site\",\"seq\":3}]}"
+    },
+    {
+      "name": "a key whose owner opens with a hyphen",
+      "value": "{\"protocol\":1,\"keys\":[{\"key\":\"-acme.site\",\"seq\":3}]}"
+    },
+    {
+      "name": "a key whose name is 101 characters",
+      "value": "{\"protocol\":1,\"keys\":[{\"key\":\"acme.nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"seq\":3}]}"
+    },
+    {
+      "name": "a key whose name is in upper case",
+      "value": "{\"protocol\":1,\"keys\":[{\"key\":\"acme.Site\",\"seq\":3}]}"
+    },
+    {
+      "name": "a key whose name holds a plus sign",
+      "value": "{\"protocol\":1,\"keys\":[{\"key\":\"acme.si+te\",\"seq\":3}]}"
     }
   ]
 }

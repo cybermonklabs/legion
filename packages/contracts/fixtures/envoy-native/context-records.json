@@ -1446,6 +1446,80 @@
       "key": "16e6b99a0eae7b9f5f3a8dd6d68fb538b40d453daebf7a66b9147f5c442c665e"
     }
   ],
+  "watermarks": [
+    {
+      "name": "a watermark of a mailbox tail",
+      "value": "{\"seq\":77,\"at\":\"2026-12-12T15:04:05.123456789Z\"}",
+      "record": { "seq": 77, "at": "2026-12-12T15:04:05.123456789Z" }
+    },
+    {
+      "name": "the watermark of an empty mailbox, at a whole second",
+      "value": "{\"seq\":0,\"at\":\"2026-12-12T15:04:05Z\"}",
+      "record": { "seq": 0, "at": "2026-12-12T15:04:05Z" }
+    },
+    {
+      "name": "the largest watermark",
+      "value": "{\"seq\":9007199254740991,\"at\":\"2999-12-31T23:59:59.5Z\"}",
+      "record": { "seq": 9007199254740991, "at": "2999-12-31T23:59:59.5Z" }
+    }
+  ],
+  "watermark_refused": [
+    {
+      "name": "a seq past the largest",
+      "value": "{\"seq\":9007199254740992,\"at\":\"2026-12-12T15:04:05Z\"}"
+    },
+    { "name": "a negative seq", "value": "{\"seq\":-1,\"at\":\"2026-12-12T15:04:05Z\"}" },
+    { "name": "a seq as text", "value": "{\"seq\":\"77\",\"at\":\"2026-12-12T15:04:05Z\"}" },
+    { "name": "Go's zero time", "value": "{\"seq\":77,\"at\":\"0001-01-01T00:00:00Z\"}" },
+    {
+      "name": "a time with an offset",
+      "value": "{\"seq\":77,\"at\":\"2026-12-12T16:04:05+01:00\"}"
+    },
+    {
+      "name": "a time with a trailing zero in its fraction",
+      "value": "{\"seq\":77,\"at\":\"2026-12-12T15:04:05.50Z\"}"
+    },
+    { "name": "no at", "value": "{\"seq\":77}" },
+    {
+      "name": "a field it does not know",
+      "value": "{\"seq\":77,\"at\":\"2026-12-12T15:04:05Z\",\"later\":1}"
+    },
+    { "name": "a list, not an object", "value": "[77,\"2026-12-12T15:04:05Z\"]" }
+  ],
+  "retirement_pairs": [
+    {
+      "name": "a pair naming a stream by its SHA-256",
+      "value": "{\"seq\":4210,\"stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\"}",
+      "record": {
+        "seq": 4210,
+        "stream": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab"
+      }
+    },
+    {
+      "name": "a pair at seq 0 naming a stream identity",
+      "value": "{\"seq\":0,\"stream\":\"notifications-1\"}",
+      "record": { "seq": 0, "stream": "notifications-1" }
+    }
+  ],
+  "retirement_pair_refused": [
+    {
+      "name": "a seq past the largest",
+      "value": "{\"seq\":9007199254740992,\"stream\":\"notifications-1\"}"
+    },
+    { "name": "a negative seq", "value": "{\"seq\":-1,\"stream\":\"notifications-1\"}" },
+    { "name": "an empty stream", "value": "{\"seq\":977,\"stream\":\"\"}" },
+    { "name": "a stream holding a space", "value": "{\"seq\":977,\"stream\":\"notifications 1\"}" },
+    {
+      "name": "a stream of 65 characters",
+      "value": "{\"seq\":977,\"stream\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}"
+    },
+    { "name": "a null stream", "value": "{\"seq\":977,\"stream\":null}" },
+    { "name": "no stream", "value": "{\"seq\":977}" },
+    {
+      "name": "a field it does not know",
+      "value": "{\"seq\":977,\"stream\":\"notifications-1\",\"later\":1}"
+    }
+  ],
   "source_limit": {
     "sourced_head_bytes": 83154,
     "header_block_bytes": 4608,

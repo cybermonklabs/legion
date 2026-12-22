@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -44,6 +45,9 @@ type Hooks struct {
 	// BucketWriting is called just before each append of a head key or of a topic text, authority
 	// part or staged part key, after the reads the append is conditional on, with the key's subject.
 	BucketWriting func(ctx context.Context, subject string)
+	// BucketWritten is called once a fenced append of a topic text, authority part or staged part
+	// key is acknowledged, with the key's subject.
+	BucketWritten func(ctx context.Context, subject string)
 	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
 	// its notice is published, with the dead-letter subject.
 	NoticePublishing func(ctx context.Context, subject string)
@@ -67,7 +71,8 @@ type Hooks struct {
 	PinnedURLs          []string
 }
 
-// SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
+// SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
+// oldest-owed observations that run (OwedObservationsRunning).
 func SetHooks(cfg *Config, h Hooks) {
 	cfg.hooks = hooks{
 		started:             h.Started,
@@ -81,6 +86,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		readHears:           h.ReadHears,
 		recordWriting:       h.RecordWriting,
 		bucketWriting:       h.BucketWriting,
+		bucketWritten:       h.BucketWritten,
 		noticePublishing:    h.NoticePublishing,
 		admissionReading:    h.AdmissionReading,
 		landingReading:      h.LandingReading,
@@ -89,11 +95,28 @@ func SetHooks(cfg *Config, h Hooks) {
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
+		owedObserving:       new(atomic.Int64),
 	}
 }
 
 // HandlersRunning is how many of s's endpoint handlers run now.
 func HandlersRunning(s *Service) int64 { return s.inFlight.Load() }
+
+// OwedObservationsRunning is how many of s's tail checks' oldest-owed observations run now, each
+// counted from before its check's answer, and false for a service whose Config SetHooks did not
+// give the count.
+func OwedObservationsRunning(s *Service) (int64, bool) {
+	if s.hooks.owedObserving == nil {
+		return 0, false
+	}
+	return s.hooks.owedObserving.Load(), true
+}
+
+// SetResponseThresholdForTest gives s the response threshold R of a test whose cluster export
+// shortens R below what New allows. Call it before Start: nothing reads the settings until then.
+func SetResponseThresholdForTest(s *Service, threshold time.Duration) {
+	s.settings.ResponseThreshold = threshold
+}
 
 // FlushForTest flushes s's answering and storage connections: each flush returns once the server has
 // read every operation the connection sent before it, so a proxy between them has passed them all.
@@ -116,10 +139,7 @@ func FlushForTest(ctx context.Context, s *Service) error {
 // as an admit whose reading is missing or old does, and answers the bytes of s's ordinary writes that
 // no reading reflects after it.
 func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
-	records, err := s.records()
-	if err != nil {
-		return 0, err
-	}
+	records := s.records
 	if err := s.readAdmission(ctx, records); err != nil {
 		return 0, err
 	}
@@ -129,10 +149,7 @@ func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
 // CountedForTest is the bytes of s's ordinary writes that no reading reflects, and how many of them
 // wait for their source or a read-back, with no reading taken.
 func CountedForTest(s *Service) (uint64, int, error) {
-	records, err := s.records()
-	if err != nil {
-		return 0, 0, err
-	}
+	records := s.records
 	records.awaitingMu.Lock()
 	defer records.awaitingMu.Unlock()
 	return records.admission.Unreflected(), len(records.awaiting), nil

@@ -409,6 +409,9 @@ func TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded(t *test
 	}
 	stored := belowB + 1
 	read(p, "after B's install,", newest, stored)
+	if err := b.InstallControlFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's control fence: %v", err)
+	}
 	owner, err := b.Activate(testnats.Context(t))
 	if err != nil {
 		t.Fatalf("B's activation: %v", err)

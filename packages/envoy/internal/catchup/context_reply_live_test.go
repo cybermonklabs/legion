@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -116,14 +117,17 @@ func contextRefusedAs(t *testing.T, what, word string, result *native.ContextCom
 	return refusal
 }
 
-// A session's unfollow crosses the session account's import, so the service takes it with a reply
-// nats-server mapped under the import's reply family, _R_., and not under the session's own inbox
-// prefix: it commits, and the operator, which hears the store account's answers under _R_., sees
-// the commit answer there.
+// A session's registration and unfollow cross the session account's import, so the service takes
+// each with a reply nats-server mapped under the import's reply family, _R_., and not under the
+// session's own inbox prefix: the unfollow commits, and the operator, which hears the store
+// account's answers under _R_., sees the commit answer there.
 func TestASessionUnfollowThroughTheImportArrivesUnderTheImportReplyFamilyAndCommits(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{})
+	logs := &logLines{}
+	r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	c := r.contextOf(1, rigSession, 0)
+	first := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, c.registerRequest(alphaTopic, betaTopic)))
+	challenged(t, "the first registration through the import", answerOf(t, logs, c.subject(listenerwire.CatchupVerbRegister), first))
 	c.registered(alphaTopic, betaTopic)
 	answers := make(chan *nats.Msg, 16)
 	if _, err := r.operator.ChanSubscribe(listenerwire.CatchupImportReplyPrefix+">", answers); err != nil {
@@ -133,8 +137,11 @@ func TestASessionUnfollowThroughTheImportArrivesUnderTheImportReplyFamilyAndComm
 		t.Fatalf("flush the operator's subscription: %v", err)
 	}
 	change := newChangeID()
-	result, refusal := c.unfollowAs(change, alphaTopic)
-	seq := stored(t, "the unfollow through the import", result, refusal)
+	unfollow := listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: change, Topics: []string{alphaTopic}}
+	answer := answerOf(t, logs, c.subject(listenerwire.CatchupVerbUnfollow),
+		askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbUnfollow, encode(t, unfollow)))
+	c.changed(listenerwire.CatchupVerbUnfollow, change, answer)
+	seq := stored(t, "the unfollow through the import", answer.Result, answer.Refusal)
 	for {
 		msg := testwait.Receive(t, "the unfollow's answer under "+listenerwire.CatchupImportReplyPrefix, answers)
 		committed, err := native.DecodeContextCommitAnswer(msg.Data)
@@ -151,6 +158,37 @@ func TestASessionUnfollowThroughTheImportArrivesUnderTheImportReplyFamilyAndComm
 	}
 }
 
+// answerOf is the answer answers delivers to the request on subject. A request the replica will not
+// answer, one it drops as outside its caller kind's reply family or one whose answer it failed to
+// send, fails t as soon as the replica logs that in logs, rather than when the wait for the answer
+// gives up. With no log to read, it waits for the answer alone.
+func answerOf[Ans any](t *testing.T, logs *logLines, subject string, answers <-chan asked[Ans]) Ans {
+	t.Helper()
+	var got asked[Ans]
+	if logs == nil {
+		got = testwait.Receive(t, "the answer to the request on "+subject, answers)
+	} else {
+		var line string
+		answered := testwait.Until(t, "the request on "+subject+" to be answered, or the replica to log that it will not answer it", func() (bool, bool) {
+			select {
+			case got = <-answers:
+				return true, true
+			default:
+			}
+			var logged bool
+			line, logged = logs.unanswered(subject)
+			return false, logged
+		})
+		if !answered {
+			t.Fatalf("the replica answered no request on %s: it logged %s", subject, line)
+		}
+	}
+	if got.err != nil {
+		t.Fatalf("the request on %s: %v", subject, got.err)
+	}
+	return got.answer
+}
+
 // No session-kind endpoint acts on a request whose reply is outside the import's reply family. A
 // writer stores a valid body of each verb of listenerwire.AllCatchupVerbs for a registered context
 // of session S and has a push consumer deliver each to that verb's endpoint for the context with a
@@ -160,14 +198,16 @@ func TestASessionUnfollowThroughTheImportArrivesUnderTheImportReplyFamilyAndComm
 // authority key of the context, no request in the queue, no predecessor-progress key, no
 // sender-budget record and no dead letter. The bodies are of the kind that would write: a tail with
 // a progress report of a predecessor that is not live, an unfollow of a topic the context follows,
-// a dead letter of a copy in its mailbox and a reservation of an agent's publication.
+// a dead letter of a copy in its mailbox and a reservation of an agent's publication, which the
+// replica's sender limit makes a write of the session's budget record.
 func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *testing.T) {
 	const predecessor = "ses_catchup_dropped_predecessor"
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorUnresponsive, time.Now().Add(time.Hour), predecessor)...)
 	logs := &logLines{}
-	a := r.start("a", 0, replicaConfig{chain: chains, logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	a := r.start("a", 0, replicaConfig{chain: chains, logger: slog.New(slog.NewJSONHandler(logs, nil)),
+		env: []string{bus.SenderMessagesPerMinuteEnvVar + "=60", bus.SenderMessageBurstEnvVar + "=2"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	refused := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx})
@@ -199,7 +239,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	}
 	readOther := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + ".session." + rigSession
 
-	mark := a.mark(t)
+	mark := r.mark(a)
 	var drops []sent
 	for _, verb := range listenerwire.AllCatchupVerbs {
 		drops = append(drops, deliverByPushConsumer(t, r, "session", c.subject(verb), bodies[verb]))
@@ -220,8 +260,10 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	}
 	keys := "$KV." + native.ContextRecordsBucket + "." + ckey + "."
 	headKey := catchuptest.HeadKey(t, rigSession, c.ctx)
-	requireDropped(t, logs, a, mark, func(subject string) bool {
-		return subject == headKey || strings.HasPrefix(subject, keys) ||
+	replies := repliesOf(drops)
+	requireDropped(t, r, logs, mark, func(subject string) bool {
+		// A read writes nothing, so a served read shows only as its answer on the delivery's reply.
+		return replies[subject] || subject == headKey || strings.HasPrefix(subject, keys) ||
 			strings.HasPrefix(subject, topology.CatchupRequestsSubjectPrefix) ||
 			strings.HasPrefix(subject, "$KV."+native.PositionsBucket+".") ||
 			strings.HasPrefix(subject, "$KV."+topology.SenderBudgetBucket+".") ||
@@ -239,9 +281,12 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 }
 
 // No store-account user may publish a session's request: the server refuses, by its permissions,
-// the unfollow of a registered context of the rig session with an _R_. reply from each of the
-// cluster's answering, storage, writer, operator, daemon and Dispatch users, so no forged request
-// reaches the service, and the context's head does not move.
+// the unfollow of a registered context of the rig session from each of the cluster's answering,
+// storage, writer, operator, daemon and Dispatch users, once with no reply, which only the user's
+// grant can refuse, and once with an _R_. reply, which the server refuses for any client. No forged
+// request reaches the service: nothing is written to the bucket within a span after the publishes,
+// and the context's head and the bucket's last sequence do not move. The Dispatch user may not
+// subscribe to another identity's reply prefix either.
 func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 	const token = "infra"
 	identity := bus.ListenerSpelling("dispatch.example.internal")
@@ -249,7 +294,20 @@ func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 	r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic, betaTopic)
+	others, err := listenerwire.CatchupDispatchReplyPrefix(bus.ListenerSpelling("other.example.internal"))
+	if err != nil {
+		t.Fatalf("another identity's reply prefix: %v", err)
+	}
+	requireSubscribeRefused(t, r.cluster.Connect(t, 1, r.cluster.Dispatch(t, identity)), others+".>")
 	head := r.writer.Head(rigSession, c.ctx)
+	last := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	written := make(chan *nats.Msg, 64)
+	if _, err := r.operator.ChanSubscribe("$KV."+native.ContextRecordsBucket+".>", written); err != nil {
+		t.Fatalf("subscribe the operator to the bucket's writes: %v", err)
+	}
+	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the operator's subscription: %v", err)
+	}
 	subject := c.subject(listenerwire.CatchupVerbUnfollow)
 	body := encode(t, listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}})
 	for _, user := range []struct {
@@ -264,11 +322,35 @@ func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 		{"dispatch", r.cluster.Dispatch(t, identity)},
 	} {
 		t.Run(user.name, func(t *testing.T) {
+			// A connection's last error keeps a refusal after a later publish the server takes, so
+			// each publish has a connection of its own.
+			requirePublishRefused(t, r.cluster.Connect(t, 1, user.user), subject, body)
 			requirePublishRefused(t, r.cluster.Connect(t, 1, user.user), subject, body, listenerwire.CatchupImportReplyPrefix+"forged."+user.name)
 		})
 	}
+	testwait.Quiet(t, "a write of the bucket "+native.ContextRecordsBucket, written, 2*time.Second,
+		"a forged unfollow the server let through commits its head within this span; nothing marks a request that never reaches the service")
 	if after := r.writer.Head(rigSession, c.ctx); after.Revision != head.Revision {
 		t.Errorf("the head moved from revision %d to %d after the store-account users' publishes", head.Revision, after.Revision)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != last {
+		t.Errorf("the bucket's last sequence moved from %d to %d after the store-account users' publishes", last, after)
+	}
+}
+
+// requireSubscribeRefused subscribes conn to subject and fails t unless the server refused the
+// subscription with its permissions violation, which it sends before its answer to the flush after
+// the subscription, as requirePublishRefused reads a publish's.
+func requireSubscribeRefused(t *testing.T, conn *nats.Conn, subject string) {
+	t.Helper()
+	if _, err := conn.SubscribeSync(subject); err != nil {
+		t.Fatalf("send the subscription to %s: %v", subject, err)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush after the subscription to %s: %v", subject, err)
+	}
+	if err := conn.LastError(); !errors.Is(err, nats.ErrPermissionViolation) || !strings.Contains(err.Error(), `Subscription to "`+subject+`"`) {
+		t.Fatalf("after the subscription to %s the connection's last error is %v, want the server's permissions violation for it", subject, err)
 	}
 }
 
@@ -277,8 +359,8 @@ func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 // subject. That daemon's request, with a reply under its reply prefix, gets the read's answer. A
 // writer's push consumer's delivery of the body with its $JS.ACK. reply, that daemon's publish with
 // no reply, its publish with a reply under nats.go's _INBOX., and its publish with a reply under the
-// other token's reply prefix each get no answer: the replica logs each refusal and sends no request
-// that names ENVOY_MAILBOXES, the stream the read reads.
+// other token's reply prefix each get no answer: the replica logs each refusal, publishes nothing on
+// any of their replies and sends no request that names ENVOY_MAILBOXES, the stream the read reads.
 func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 	r := newRig(t, rigConfig{daemonTokens: []string{infraToken, opsToken}})
 	logs := &logLines{}
@@ -298,19 +380,16 @@ func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 	}
 	daemon := r.cluster.Connect(t, 2, r.cluster.Daemon(t, infraToken))
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
-	msg, err := daemon.RequestWithContext(testnats.Context(t), subject, body)
-	if err != nil {
-		t.Fatalf("the daemon's read under its reply prefix: %v", err)
-	}
-	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDaemonReadAnswer](msg.Data)
-	if err != nil || answer.RequestID != request.RequestID || answer.Result == nil {
-		t.Fatalf("the daemon's read under its reply prefix was answered %q (%v), want its result", msg.Data, err)
+	answer := answerOf(t, logs, subject, requestAsync[listenerwire.CatchupDaemonReadAnswer](t, daemon, subject, body))
+	if answer.RequestID != request.RequestID || answer.Result == nil {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the daemon's read under its reply prefix was answered %s, want its result", raw)
 	}
 	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatalf("flush the replica's connections: %v", err)
 	}
 
-	mark := a.mark(t)
+	mark := r.mark(a)
 	kind := listenerwire.CatchupDaemonReadKind
 	drops := []sent{deliverByPushConsumer(t, r, kind, subject, body)}
 	for _, reply := range []string{"", "_INBOX.daemon-read", others + ".daemon-read"} {
@@ -322,20 +401,47 @@ func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 	if err := daemon.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the daemon's publishes: %v", err)
 	}
-	requireDropped(t, logs, a, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, drops...)
+	replies := repliesOf(drops)
+	requireDropped(t, r, logs, mark, func(subject string) bool { return replies[subject] || strings.Contains(subject, native.MailboxStream) }, drops...)
 }
 
 // sent is a request the test sent to an endpoint: its caller kind, its subject and its reply.
 type sent struct{ kind, subject, reply string }
 
-// replicaMark is how many subjects a replica had published on its connections, and on its pinned
-// connection, at a moment of the test.
-type replicaMark struct{ published, pinned int }
+// repliesOf is the set of non-empty replies among drops: an answer to a dropped request goes there.
+func repliesOf(drops []sent) map[string]bool {
+	replies := map[string]bool{}
+	for _, d := range drops {
+		if d.reply != "" {
+			replies[d.reply] = true
+		}
+	}
+	return replies
+}
 
-// mark is the replica's mark now.
-func (p *replica) mark(t *testing.T) replicaMark {
-	t.Helper()
-	return replicaMark{published: len(p.subjects(t)), pinned: len(p.pinnedSubjects(t))}
+// replicaMark is how many subjects replica p had published on its connections, and on its pinned
+// connection, and how many requests its endpoints had taken, at a moment of the test.
+type replicaMark struct {
+	p                           *replica
+	published, pinned, requests int
+}
+
+// mark is the mark now of p, the rig's one replica: its endpoints' count is the sum its $SRV.STATS
+// answer gives (endpointsTook).
+func (r *rig) mark(p *replica) replicaMark {
+	r.t.Helper()
+	return replicaMark{p: p, published: len(p.subjects(r.t)), pinned: len(p.pinnedSubjects(r.t)), requests: r.endpointsTook()}
+}
+
+// endpointsTook is the sum of every endpoint's request count in the $SRV.STATS answer of the rig's
+// one replica. NATS Services counts a request once its endpoint's handler returns.
+func (r *rig) endpointsTook() int {
+	r.t.Helper()
+	n := 0
+	for _, count := range endpointRequests(r.t, r.operator) {
+		n += count
+	}
+	return n
 }
 
 // dropped reports whether the log holds the WARN line of a request the replica dropped as outside
@@ -354,11 +460,29 @@ func (l *logLines) dropped(d sent) bool {
 	return false
 }
 
-// requireDropped waits until logs holds the refusal of each of drops, or until replica a has sent,
-// since mark, a request that taken reports as one that serving a request of drops would send; then
-// fails t unless every refusal is logged and a sent no such request.
-func requireDropped(t *testing.T, logs *logLines, a *replica, mark replicaMark, taken func(subject string) bool, drops ...sent) {
+// unanswered is the line the log holds of a request on subject that the replica will not answer,
+// and whether it holds one: the WARN line of its drop as outside its caller kind's reply family, or
+// of an answer the replica failed to send, each of which names the endpoint and the subject.
+func (l *logLines) unanswered(subject string) (string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for line := range strings.Lines(l.buf.String()) {
+		var fields map[string]any
+		if json.Unmarshal([]byte(line), &fields) == nil && fields["level"] == "WARN" && fields["endpoint"] != nil && fields["subject"] == subject {
+			return strings.TrimSpace(line), true
+		}
+	}
+	return "", false
+}
+
+// requireDropped waits until logs holds the refusal of each of drops, until mark's replica has
+// taken every one of drops at its endpoints, or until it has sent, since mark, a request that taken
+// reports as one that serving a request of drops would send; then fails t unless every refusal is
+// logged and the replica sent no such request. The replica logs a drop before the endpoint's
+// handler returns, so a refusal not logged once every drop was taken is never logged.
+func requireDropped(t *testing.T, r *rig, logs *logLines, mark replicaMark, taken func(subject string) bool, drops ...sent) {
 	t.Helper()
+	a := mark.p
 	read := func() (missing []sent, sentSince []string) {
 		for _, d := range drops {
 			if !logs.dropped(d) {
@@ -372,9 +496,11 @@ func requireDropped(t *testing.T, logs *logLines, a *replica, mark replicaMark, 
 		}
 		return missing, sentSince
 	}
-	testwait.Until(t, "each refusal to be logged, or a request to be served", func() (string, bool) {
+	testwait.Until(t, "each refusal to be logged, the endpoints to take every dropped request, or a request to be served", func() (string, bool) {
 		missing, sentSince := read()
-		return fmt.Sprintf("refusals not logged %v, requests sent %v", missing, sentSince), len(missing) == 0 || len(sentSince) > 0
+		took := r.endpointsTook() - mark.requests
+		return fmt.Sprintf("refusals not logged %v, dropped requests taken %d of %d, requests sent %v", missing, took, len(drops), sentSince),
+			len(missing) == 0 || took >= len(drops) || len(sentSince) > 0
 	})
 	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatalf("flush the replica's connections: %v", err)

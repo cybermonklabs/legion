@@ -57,6 +57,9 @@ func TestTheProgramsChainBindingAnswersEveryPredecessorReadUnavailable(t *testin
 	program := catchuptest.StartWith(t, cluster, func(c *catchup.Config) {
 		*c = serviceConfig(c.Settings, slog.New(lines))
 	})
+	if n := lines.count("no chain reader bound"); n != 1 {
+		t.Fatalf("after its start and before any request the program logged that no chain reader is bound %d times, want once", n)
+	}
 	writer := catchuptest.NewWriter(t, cluster)
 	ctx, err := native.ContextID(sid, native.ProjectScopePerson, false, []string{catchuptest.CopyProject})
 	if err != nil {
@@ -109,7 +112,7 @@ func TestTheProgramsChainBindingAnswersEveryPredecessorReadUnavailable(t *testin
 		unavailable("an inherited read", inherited.Refusal)
 	}
 	if n := lines.count("no chain reader bound"); n != 1 {
-		t.Errorf("the program logged that no chain reader is bound %d times, want once at start", n)
+		t.Errorf("after its requests the program has logged that no chain reader is bound %d times, want still once, at start", n)
 	}
 	reference := catchuptest.StartWith(t, cluster, nil)
 	for _, path := range []string{"/healthz", "/readyz"} {

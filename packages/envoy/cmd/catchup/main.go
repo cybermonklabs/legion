@@ -89,28 +89,24 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	started := make(chan error, 1)
 	go func() { started <- service.Start(ctx) }()
 	failed := false
-	select {
-	case err := <-started:
-		if err != nil {
-			if ctx.Err() == nil {
-				failed = true
-			}
-			cancel()
-			break
-		}
+	for {
 		select {
+		case err := <-started:
+			if err == nil {
+				// Start answers once, and a nil channel is never ready, so the loop waits on for the
+				// stop or the health server's failure.
+				started = nil
+				continue
+			}
+			failed = ctx.Err() == nil
 		case <-ctx.Done():
 		case err := <-served:
 			logger.Error("catch-up health server failed", "error", err)
 			failed = true
-			cancel()
 		}
-	case <-ctx.Done():
-	case err := <-served:
-		logger.Error("catch-up health server failed", "error", err)
-		failed = true
-		cancel()
+		break
 	}
+	cancel()
 	// The drain: the service stops and answers the requests in flight, then the health server,
 	// which reports the stop until it closes.
 	if err := serviceboot.Run(ctx, values.DrainLimit, func(ctx context.Context) error {

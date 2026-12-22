@@ -74,6 +74,9 @@ type world struct {
 	// notifications is ENVOY_NOTIFICATIONS' identity.
 	notifications string
 	cipher        *cipherStandIn
+	// livenessEvery is each owner's renewal interval on the world's liveness bucket
+	// (fanouttest.Options.LivenessEvery).
+	livenessEvery time.Duration
 }
 
 // startWorld starts a rig of options whose fan-out user reads through the router's durable and the
@@ -95,12 +98,13 @@ func startWorldOf(t *testing.T, partitions uint32, options fanouttest.Options, p
 	fanouttest.Stores(t, ops, options)
 	heads := fanouttest.ContextHeads(t, ops)
 	w := &world{
-		rig:        rig,
-		partitions: partitions,
-		ops:        ops,
-		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
-		heads:      heads,
-		cipher:     startCipher(t),
+		rig:           rig,
+		partitions:    partitions,
+		ops:           ops,
+		writer:        jetStream(t, rig.Connect(t, 2, rig.Writer)),
+		heads:         heads,
+		cipher:        startCipher(t),
+		livenessEvery: options.LivenessEvery(),
 	}
 	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, router.ConsumerConfig()); err != nil {
 		t.Fatalf("create the router's durable: %v", err)
@@ -123,8 +127,8 @@ func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 }
 
 // config is holder's arm configuration on the world, with partition 0's authority writer reading
-// project from the stand-in of Cipher each second, and short contention, retry and route
-// intervals.
+// project from the stand-in of Cipher each second, short contention, retry and route intervals,
+// and the renewal interval of the world's liveness age.
 func (w *world) config(holder string) router.Config {
 	return router.Config{
 		Config: scan.Config{
@@ -137,8 +141,9 @@ func (w *world) config(holder string) router.Config {
 				Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{},
 				PassEvery: time.Second,
 			},
-			ContendEvery: 250 * time.Millisecond,
-			RetryEvery:   100 * time.Millisecond,
+			LivenessEvery: w.livenessEvery,
+			ContendEvery:  250 * time.Millisecond,
+			RetryEvery:    100 * time.Millisecond,
 		},
 		RouteWait: time.Second,
 	}

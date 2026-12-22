@@ -12,8 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
@@ -22,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -33,9 +30,6 @@ const (
 	fillSubject = "notifications.github.acme.admission.fill"
 	// fillChunk is the body of each fill notification but the last.
 	fillChunk = 1 << 18
-	// roleLeasesBucket is the role service's bucket of role leases, which the rig makes and which
-	// catch-up never writes.
-	roleLeasesBucket = "envoy_role_leases"
 	// fitSlack is the room an exact fit leaves above a twin's stored sizes: a registration's own
 	// commit and confirmation differ from its twin's by the digits of its capture time and its
 	// revisions and sequences, a few bytes each.
@@ -94,21 +88,6 @@ func reflected(t *testing.T, a *replica) {
 	})
 }
 
-// roleLeases makes the role leases bucket on r with one lease in it, and returns a reading of its
-// stream's last sequence.
-func roleLeases(t *testing.T, r *rig) func() uint64 {
-	t.Helper()
-	catchuptest.Create(t, r.cluster, topology.Store{
-		Bucket: &natsgo.KeyValueConfig{Bucket: roleLeasesBucket, History: 1, Storage: natsgo.FileStorage, Replicas: 3},
-		Owner:  "test fixture",
-		Source: "the role service's bucket of role leases, which catch-up holds no grant on",
-	})
-	if _, err := r.js.Publish(testnats.Context(t), "$KV."+roleLeasesBucket+".role.lease", []byte("held")); err != nil {
-		t.Fatalf("store a role lease: %v", err)
-	}
-	return func() uint64 { return r.streamInfo("KV_" + roleLeasesBucket).State.LastSeq }
-}
-
 // unavailableAtTheLimit fails t unless refusal is unavailable with the one-second retry.
 func unavailableAtTheLimit(t *testing.T, what string, refusal *native.ContextRefusal) {
 	t.Helper()
@@ -148,11 +127,11 @@ func registrationSizes(t *testing.T, r *rig, c *contextClient) (commit, confirma
 	messages := headMessages(t, r, c)
 	for i := len(messages) - 1; i > 0; i-- {
 		before, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](messages[i-1].Data)
-		if err != nil || before.Change.Kind != listenerwire.CatchupChangeRegistration || before.Registration.Seq != nil {
+		if err != nil || before.Change.Kind != listenerwire.CatchupChangeRegistration || before.Registration.ContextRetirementPair != nil {
 			continue
 		}
 		after, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](messages[i].Data)
-		if err == nil && after.Registration.ID == before.Registration.ID && after.Registration.Seq != nil {
+		if err == nil && after.Registration.ID == before.Registration.ID && after.Registration.ContextRetirementPair != nil {
 			return storedSize(messages[i-1]), storedSize(messages[i])
 		}
 	}
@@ -173,7 +152,7 @@ func TestEachContextRecordWriteTakesItsAdmissionClassAtTheSoftLimit(t *testing.T
 	r := newRig(t, rigConfig{sessions: []string{newSession, syncSession}})
 	witnessing := testWrittenResolution(t, r, "24d").c
 	registration := registrationOf(t, r, witnessing)
-	leases := roleLeases(t, r)
+	leases := r.roleLeasesLast
 	leased := leases()
 	a := r.start("a", 0, replicaConfig{env: softLimitEnv()})
 	following := r.contextOf(1, rigSession, 1)
@@ -296,7 +275,7 @@ func newSizedRun(t *testing.T) *sizedRun {
 	run := &sizedRun{r: r, gate: newLandingGate(r.writer), hold: newBucketHold()}
 	t.Cleanup(run.gate.end)
 	t.Cleanup(run.hold.end)
-	run.leases = roleLeases(t, r)
+	run.leases = r.roleLeasesLast
 	run.leased = run.leases()
 	run.a = r.start("a", 0, replicaConfig{env: softLimitEnv(), hooks: catchup.Hooks{LandingReading: run.gate.reading, BucketWriting: run.hold.writing}})
 	twin := r.contextOf(1, rigSession, 1)
@@ -377,10 +356,10 @@ func TestARegistrationIsAdmittedOnlyWhenItsCommitAndOneConfirmationFit(t *testin
 			for try := 1; reply.Result == nil && reply.Refusal != nil && reply.Refusal.Refused == native.ContextRefusalUnavailable && try < 3; try++ {
 				reply = c.registerWith(retryOf(request))
 			}
-			answersPair(t, "the registration at the soft limit", admitted(t, "the registration at the soft limit", reply), request.Change, listenerwire.CatchupHeadPair{Seq: cut, Stream: r.writer.RegistrationStream()})
+			answersPair(t, "the registration at the soft limit", admitted(t, "the registration at the soft limit", reply), request.Change, native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()})
 			r.writer.Landed(c.sid, c.ctx, committed+1)
 			h := r.writer.Head(c.sid, c.ctx)
-			if h.Value == nil || h.Value.Registration.ID != request.Change || h.Value.Registration.Seq == nil || *h.Value.Registration.Seq != cut || h.Value.Lost != "" {
+			if h.Value == nil || h.Value.Registration.ID != request.Change || h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Seq != cut || h.Value.Lost != "" {
 				t.Fatalf("the registration at the soft limit left the head %+v, want it confirmed at %d", h, cut)
 			}
 			confirmations := 0
@@ -390,7 +369,7 @@ func TestARegistrationIsAdmittedOnlyWhenItsCommitAndOneConfirmationFit(t *testin
 				if v == nil || v.Registration.ID != request.Change {
 					continue
 				}
-				if v.Registration.Seq == nil {
+				if v.Registration.ContextRetirementPair == nil {
 					unconfirmed = true
 				} else if unconfirmed {
 					confirmations++
@@ -425,7 +404,7 @@ func TestARegistrationIsAdmittedOnlyWhenItsCommitAndOneConfirmationFit(t *testin
 // just before. The follow answers unavailable and no ordinary head write is stored.
 func TestAHeadWriteIsChargedItsFullStoredSize(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	leases := roleLeases(t, r)
+	leases := r.roleLeasesLast
 	leased := leases()
 	a := r.start("a", 0, replicaConfig{env: softLimitEnv()})
 	c := r.contextOf(1, rigSession, 0)

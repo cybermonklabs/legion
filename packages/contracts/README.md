@@ -44,6 +44,9 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/catchup_generated.go` (the catch-up wire's closed lists, bounds, export list,
   struct types and field tables, from `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`,
   whose vectors are in `packages/envoy/listenerwire/testdata/catchup/`),
+  `listenerwire/testdata/catchup/CatchupResolutionVector.json` (the registration resolver's shared
+  vectors, `CATCHUP_RESOLUTION_VECTORS` and `CATCHUP_RESOLUTION_REFUSALS` of
+  `src/envoy-catchup-shapes.ts`),
   `listenerwire/fanout_generated.go` (fan-out's closed lists, bounds and record types, from
   `src/envoy-fanout.ts`, whose vectors are in `packages/envoy/listenerwire/testdata/fanout/`), and
   here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and

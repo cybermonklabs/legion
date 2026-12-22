@@ -1,24 +1,76 @@
 {
   "type": "CatchupBucketRecoveryRecord",
   "valid": [
-    {"name":"test-written bucket restore after completed sync","value":"{\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}"},
-    {"name":"test-written bucket restore without completed sync","value":"{\"recovery_id\":\"bucket-2\",\"previous_stream_id\":\"bucket-new\",\"stream_id\":\"bucket-current\",\"restored_through\":0,\"epoch\":3,\"sync_completed\":false}"},
-    {"name":"maximum native JSON integers and Unicode id","value":"{\"recovery_id\":\"復元😀\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":9007199254740991,\"epoch\":9007199254740991,\"sync_completed\":false}"},
-    {"name":"unknown fields retain compatibility","value":"{\"future\":true,\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}","encoded":"{\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}"}
+    {
+      "name": "test-written bucket restore after completed sync",
+      "value": "{\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}"
+    },
+    {
+      "name": "test-written bucket restore without completed sync",
+      "value": "{\"recovery_id\":\"bucket-2\",\"previous_stream_id\":\"bucket-new\",\"stream_id\":\"bucket-current\",\"restored_through\":0,\"epoch\":3,\"sync_completed\":false}"
+    },
+    {
+      "name": "maximum native JSON integers and Unicode id",
+      "value": "{\"recovery_id\":\"復元😀\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":9007199254740991,\"epoch\":9007199254740991,\"sync_completed\":false}"
+    },
+    {
+      "name": "unknown fields retain compatibility",
+      "value": "{\"future\":true,\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}",
+      "encoded": "{\"recovery_id\":\"bucket-1\",\"previous_stream_id\":\"bucket-old\",\"stream_id\":\"bucket-new\",\"restored_through\":40,\"epoch\":2,\"sync_completed\":true}"
+    }
   ],
   "refused": [
-    {"name":"missing epoch","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"sync_completed\":true}"},
-    {"name":"missing sync_completed","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1}"},
-    {"name":"zero epoch","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":0,\"sync_completed\":true}"},
-    {"name":"negative epoch","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":-1,\"sync_completed\":true}"},
-    {"name":"fractional epoch","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1.5,\"sync_completed\":true}"},
-    {"name":"exponent epoch","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1e1,\"sync_completed\":true}"},
-    {"name":"unsafe epoch","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":9007199254740992,\"sync_completed\":true}"},
-    {"name":"string epoch","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":\"1\",\"sync_completed\":true}"},
-    {"name":"null sync_completed","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":null}"},
-    {"name":"numeric sync_completed","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":0}"},
-    {"name":"string sync_completed","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":\"false\"}"},
-    {"name":"bucket self link","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"same\",\"stream_id\":\"same\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":false}"},
-    {"name":"bucket missing restored_through","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"epoch\":1,\"sync_completed\":false}"}
+    {
+      "name": "missing epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"sync_completed\":true}"
+    },
+    {
+      "name": "missing sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1}"
+    },
+    {
+      "name": "zero epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":0,\"sync_completed\":true}"
+    },
+    {
+      "name": "negative epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":-1,\"sync_completed\":true}"
+    },
+    {
+      "name": "fractional epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1.5,\"sync_completed\":true}"
+    },
+    {
+      "name": "exponent epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1e1,\"sync_completed\":true}"
+    },
+    {
+      "name": "unsafe epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":9007199254740992,\"sync_completed\":true}"
+    },
+    {
+      "name": "string epoch",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":\"1\",\"sync_completed\":true}"
+    },
+    {
+      "name": "null sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":null}"
+    },
+    {
+      "name": "numeric sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":0}"
+    },
+    {
+      "name": "string sync_completed",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":\"false\"}"
+    },
+    {
+      "name": "bucket self link",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"same\",\"stream_id\":\"same\",\"restored_through\":1,\"epoch\":1,\"sync_completed\":false}"
+    },
+    {
+      "name": "bucket missing restored_through",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"epoch\":1,\"sync_completed\":false}"
+    }
   ]
 }

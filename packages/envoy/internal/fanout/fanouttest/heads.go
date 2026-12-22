@@ -361,7 +361,7 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 	commit := c.revision
 	confirmed := head
 	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &commit, &commit
-	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, c.h.stream
+	confirmed.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: c.h.stream}
 	key, err := native.ContextHeadKey(c.SID, c.Ctx)
 	if err != nil {
 		c.h.t.Fatalf("the head key of %s/%s: %v", c.SID, c.Ctx, err)
@@ -370,27 +370,37 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 	if err != nil {
 		c.h.t.Fatalf("encode the confirmation of %s/%s: %v", c.SID, c.Ctx, err)
 	}
-	revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
-		// The real owner can confirm while this writer waits for the commit to be sourced.
-		subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
-		if err != nil {
-			c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
+	subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+	if err != nil {
+		c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	// The real owner can confirm while this writer waits for the commit to be sourced. A replicated
+	// stream refuses this write while the owner's is in flight, before its leader stores it, so a
+	// head key still at the commit's revision after a refusal is written again.
+	revision := testwait.Until(c.h.t, fmt.Sprintf("the confirmation of registration %s of %s/%s", change, c.SID, c.Ctx), func() (uint64, bool) {
+		revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, commit)
+		switch {
+		case err == nil:
+			return revision, true
+		case !errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+			c.h.t.Fatalf("confirm the registration of %s/%s on revision %d: %v", c.SID, c.Ctx, commit, err)
 		}
 		msg, err := c.h.records.LastBySubject(testnats.Context(c.h.t), store.ContextRecordsStream, subject)
 		if err != nil {
 			c.h.t.Fatalf("read the refused confirmation of %s/%s at the leader: %v", c.SID, c.Ctx, err)
 		}
+		if msg.Sequence == commit {
+			return msg.Sequence, false
+		}
 		stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
 		if err != nil || stored.Registration.ID != change || stored.Change.ID != change ||
-			stored.Registration.Seq == nil || *stored.Registration.Seq != cut || stored.Registration.Stream != c.h.stream {
+			stored.Registration.ContextRetirementPair == nil || stored.Registration.Seq != cut || stored.Registration.Stream != c.h.stream {
 			c.h.t.Fatalf("the head of %s/%s after a refused confirmation does not confirm registration %s at %d in %s: %s, %v",
 				c.SID, c.Ctx, change, cut, c.h.stream, msg.Data, err)
 		}
-		revision, confirmed = msg.Sequence, stored
-	} else if err != nil {
-		c.h.t.Fatalf("confirm the registration of %s/%s on revision %d: %v", c.SID, c.Ctx, c.revision, err)
-	}
+		confirmed = stored
+		return msg.Sequence, true
+	})
 	c.revision, c.head = revision, &confirmed
 	c.landed(revision)
 	return cut
@@ -408,11 +418,11 @@ func (c *HeadContext) commitRegistration(transfer *listenerwire.CatchupHeadTrans
 	}
 	var touches []listenerwire.CatchupHeadTouch
 	for _, d := range slices.Sorted(maps.Keys(accepted)) {
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true, B: before[d]})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d, Follows: true}, B: before[d]})
 	}
 	for _, d := range slices.Sorted(maps.Keys(before)) {
 		if !accepted[d] {
-			touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: false, B: true})
+			touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d}, B: true})
 		}
 	}
 	statusBefore := listenerwire.CatchupStatusUnknown
@@ -425,7 +435,7 @@ func (c *HeadContext) commitRegistration(transfer *listenerwire.CatchupHeadTrans
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: statusBefore,
 		Registration: listenerwire.CatchupHeadRegistration{
 			ID: change, Identity: identity, Accepted: slices.Sorted(maps.Keys(accepted)),
-			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: c.h.mailboxes, At: time.Now().UTC()}, Transfer: transfer,
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: c.h.mailboxes, ContextWatermark: native.ContextWatermark{At: time.Now().UTC()}}, Transfer: transfer,
 		},
 		Follows: slices.Sorted(maps.Keys(accepted)),
 		Change:  listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: nonNil(touches)},
@@ -476,7 +486,7 @@ func (c *HeadContext) change(kind listenerwire.CatchupContextChangeKind, follow 
 	var touches []listenerwire.CatchupHeadTouch
 	for _, topic := range topics {
 		d := c.digest(topic)
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: follow, B: before[d]})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d, Follows: follow}, B: before[d]})
 		if follow {
 			after[d] = true
 		} else {

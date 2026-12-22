@@ -70,6 +70,10 @@ type consumeOpts struct {
 	// or below the durable's ack floor (Consumption.remember): ackedPruneAt outside the package's
 	// tests.
 	prunesAt int
+	// outcomeSent, when not nil, runs once a nak or a termination is handed to its connection and
+	// before the flush that confirms it (Consumption.sendFlushed). It is nil outside the package's
+	// tests.
+	outcomeSent func()
 }
 
 // WithSlots gates each pull of the consumption on slots: it pulls one message only after it sends
@@ -123,6 +127,8 @@ type Consumption struct {
 	pruneEvery int
 	// stopFailures holds the failures of the outcomes sent once Stop began, which Stop answers.
 	stopFailures []error
+	// outcomeSent is consumeOpts.outcomeSent.
+	outcomeSent func()
 }
 
 // Consume binds the existing pull durable named durable of stream and pulls its messages one at a
@@ -143,13 +149,16 @@ type Consumption struct {
 // outcome on a context of its own, bounded by the client's request wait, and then gives the token
 // back: Done acknowledges the message and waits for the server's confirmation, Retry naks it with
 // its delay (Retry(0) at once), Poison terminates it with its reason, and a nak or a termination is
-// flushed to the server. A delivery of a sequence this consumption already acknowledged, which the
-// durable sends again only where that acknowledgement was lost, is acknowledged again with no
+// confirmed by a flush of the connection the message was delivered on. That flush confirms nothing
+// once that connection has closed, or dropped since the nak or the termination was handed to it,
+// and the outcome then fails. A delivery of a sequence this consumption already acknowledged, which
+// the durable sends again only where that acknowledgement was lost, is acknowledged again with no
 // handler call. A pull or an outcome that fails is logged with the client's logger: the durable
 // delivers again whatever it was not told of.
 //
 // The consumption pulls on the client's connection, and binds the durable again on the connection
-// the client dialled in place of a closed one.
+// the client dialled in place of a closed one. A message's outcome goes out on the connection the
+// message came on.
 func (c *Client) Consume(ctx context.Context, stream, durable string, handle func(context.Context, Delivery) Outcome, options ...ConsumeOption) (*Consumption, error) {
 	opts := consumeOpts{prunesAt: ackedPruneAt}
 	for _, option := range options {
@@ -166,21 +175,22 @@ func (c *Client) Consume(ctx context.Context, stream, durable string, handle fun
 	}
 	run, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s := &Consumption{
-		client:     c,
-		stream:     stream,
-		durable:    durable,
-		handle:     handle,
-		slots:      opts.slots,
-		run:        run,
-		cancel:     cancel,
-		pulled:     make(chan struct{}),
-		acked:      map[uint64]struct{}{},
-		prunesAt:   opts.prunesAt,
-		pruneEvery: opts.prunesAt,
+		client:      c,
+		stream:      stream,
+		durable:     durable,
+		handle:      handle,
+		slots:       opts.slots,
+		run:         run,
+		cancel:      cancel,
+		pulled:      make(chan struct{}),
+		acked:       map[uint64]struct{}{},
+		prunesAt:    opts.prunesAt,
+		pruneEvery:  opts.prunesAt,
+		outcomeSent: opts.outcomeSent,
 	}
 	bindCtx, cancelBind := c.requestBound(ctx)
 	defer cancelBind()
-	if _, err := s.bind(bindCtx); err != nil {
+	if _, _, err := s.bind(bindCtx); err != nil {
 		cancel()
 		return nil, err
 	}
@@ -188,31 +198,32 @@ func (c *Client) Consume(ctx context.Context, stream, durable string, handle fun
 	return s, nil
 }
 
-// bind is the durable's handle on the client's connection now, read again (CONSUMER.INFO) where
-// the consumption holds none on that connection, with the durable's acknowledgement wait.
-func (s *Consumption) bind(ctx context.Context) (jetstream.Consumer, error) {
+// bind is the durable's handle on the client's connection now, and that connection, read again
+// (CONSUMER.INFO) where the consumption holds none on that connection, with the durable's
+// acknowledgement wait.
+func (s *Consumption) bind(ctx context.Context) (jetstream.Consumer, *nats.Conn, error) {
 	conn, err := s.client.liveConnection()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.mu.Lock()
 	consumer, bound := s.consumer, s.conn
 	s.mu.Unlock()
 	if consumer != nil && bound == conn {
-		return consumer, nil
+		return consumer, conn, nil
 	}
 	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(s.client.jetStreamWait()))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	consumer, err = js.Consumer(ctx, s.stream, s.durable)
 	if err != nil {
-		return nil, fmt.Errorf("bus: bind the durable %s of stream %s: %w", s.durable, s.stream, jetStreamAnswer(err))
+		return nil, nil, fmt.Errorf("bus: bind the durable %s of stream %s: %w", s.durable, s.stream, jetStreamAnswer(err))
 	}
 	s.mu.Lock()
 	s.consumer, s.conn, s.ackWait = consumer, conn, consumer.CachedInfo().Config.AckWait
 	s.mu.Unlock()
-	return consumer, nil
+	return consumer, conn, nil
 }
 
 // pull is the consumption's loop: a token of its slots, then one pull, until Stop.
@@ -225,7 +236,7 @@ func (s *Consumption) pull() {
 			return
 		}
 		release := func() { <-s.slots }
-		msg, err := s.next()
+		msg, conn, err := s.next()
 		if err != nil {
 			release()
 			if s.run.Err() != nil {
@@ -250,27 +261,27 @@ func (s *Consumption) pull() {
 		go func() {
 			defer s.handlers.Done()
 			defer release()
-			s.deliver(msg)
+			s.deliver(msg, conn)
 		}()
 	}
 }
 
-// next is one pull of one message from the durable, which Stop ends.
-func (s *Consumption) next() (jetstream.Msg, error) {
-	consumer, err := s.bind(s.run)
+// next is one pull of one message from the durable, which Stop ends, and the connection it came on.
+func (s *Consumption) next() (jetstream.Msg, *nats.Conn, error) {
+	consumer, conn, err := s.bind(s.run)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	msg, err := consumer.Next(jetstream.FetchContext(s.run))
 	if err != nil {
-		return nil, Reconnecting(err)
+		return nil, nil, Reconnecting(err)
 	}
-	return msg, nil
+	return msg, conn, nil
 }
 
-// deliver runs the handler on msg and sends its outcome, or acknowledges msg again with no handler
-// call where the consumption already acknowledged its sequence.
-func (s *Consumption) deliver(msg jetstream.Msg) {
+// deliver runs the handler on msg, which came on conn, and sends its outcome, or acknowledges msg
+// again with no handler call where the consumption already acknowledged its sequence.
+func (s *Consumption) deliver(msg jetstream.Msg, conn *nats.Conn) {
 	meta, err := msg.Metadata()
 	if err != nil {
 		// Not a delivery of the durable's: a pull answers nothing else.
@@ -279,7 +290,7 @@ func (s *Consumption) deliver(msg jetstream.Msg) {
 		return
 	}
 	if s.acknowledged(meta.Sequence.Stream) {
-		s.send(msg, meta.Sequence.Stream, Done())
+		s.send(msg, conn, meta.Sequence.Stream, Done())
 		return
 	}
 	delivery := Delivery{
@@ -295,7 +306,7 @@ func (s *Consumption) deliver(msg jetstream.Msg) {
 	stopProgress := s.keepInProgress(msg)
 	outcome := s.handle(s.run, delivery)
 	stopProgress()
-	s.send(msg, meta.Sequence.Stream, outcome)
+	s.send(msg, conn, meta.Sequence.Stream, outcome)
 }
 
 // keepInProgress tells the server msg is in progress every third of the durable's acknowledgement
@@ -332,26 +343,19 @@ func (s *Consumption) keepInProgress(msg jetstream.Msg) func() {
 	}
 }
 
-// send sends outcome for msg, the delivery of stream sequence seq, on a context of its own bounded
-// by the client's request wait, and logs a failure with the client's logger; a failure of an
-// outcome sent once Stop began is kept for Stop to answer.
-func (s *Consumption) send(msg jetstream.Msg, seq uint64, outcome Outcome) {
+// send sends outcome for msg, the delivery of stream sequence seq that came on conn, on a context
+// of its own bounded by the client's request wait, and logs a failure with the client's logger; a
+// failure of an outcome sent once Stop began is kept for Stop to answer.
+func (s *Consumption) send(msg jetstream.Msg, conn *nats.Conn, seq uint64, outcome Outcome) {
 	ctx, cancel := s.client.requestBound(context.Background())
 	defer cancel()
 	stopping := s.run.Err() != nil
 	var err error
-	switch outcome.kind {
-	case outcomeDone:
+	if outcome.kind == outcomeDone {
 		err = s.acknowledge(ctx, msg)
 		s.remember(seq)
-	case outcomePoison:
-		err = s.flushed(ctx, msg.TermWithReason(outcome.reason))
-	default:
-		if outcome.delay > 0 {
-			err = s.flushed(ctx, msg.NakWithDelay(outcome.delay))
-		} else {
-			err = s.flushed(ctx, msg.Nak())
-		}
+	} else {
+		err = s.sendFlushed(ctx, msg, conn, outcome)
 	}
 	if err == nil {
 		return
@@ -376,17 +380,34 @@ func (s *Consumption) acknowledge(ctx context.Context, msg jetstream.Msg) error 
 	return Reconnecting(err)
 }
 
-// flushed is sent, the error of a nak or a termination handed to the connection, or the error of a
-// flush within ctx that confirms the server holds it.
-func (s *Consumption) flushed(ctx context.Context, sent error) error {
-	if sent != nil {
-		return Reconnecting(sent)
+// sendFlushed hands outcome, a nak or a termination of msg, to conn, the connection msg came on,
+// and confirms it with a flush of conn within ctx. The outcome fails where that flush fails, as it
+// does once conn has closed, and where nats.go reported conn dropped after the outcome was handed
+// to it (lifeCurrent): a flush made after a drop confirms nothing written before it.
+func (s *Consumption) sendFlushed(ctx context.Context, msg jetstream.Msg, conn *nats.Conn, outcome Outcome) error {
+	life := followedLife(conn)
+	var err error
+	switch {
+	case outcome.kind == outcomePoison:
+		err = msg.TermWithReason(outcome.reason)
+	case outcome.delay > 0:
+		err = msg.NakWithDelay(outcome.delay)
+	default:
+		err = msg.Nak()
 	}
-	conn, err := s.client.liveConnection()
 	if err != nil {
-		return err
+		return Reconnecting(err)
 	}
-	return Reconnecting(conn.FlushWithContext(ctx))
+	if s.outcomeSent != nil {
+		s.outcomeSent()
+	}
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return Reconnecting(err)
+	}
+	if !lifeCurrent(life) {
+		return s.client.lostOrClosed(nil, false)
+	}
+	return nil
 }
 
 // acknowledged reports whether the consumption acknowledged stream sequence seq.

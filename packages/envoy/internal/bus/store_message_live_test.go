@@ -27,8 +27,8 @@ import (
 )
 
 // Store stores an envelope on ENVOY_NOTIFICATIONS on its subject under the publication id it is
-// given, as its Nats-Msg-Id, and answers the stream and the sequence; the same id stored again is
-// answered Duplicate, naming the first copy; an empty id is refused before anything is sent.
+// given, as its Nats-Msg-Id, and answers the sequence; the same id stored again is answered
+// Duplicate, naming the first copy; an empty id is refused before anything is sent.
 func TestStoreStoresAnEnvelopeOnTheNotificationStreamUnderItsID(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.agent.ses_a"
@@ -52,8 +52,8 @@ func TestStoreStoresAnEnvelopeOnTheNotificationStreamUnderItsID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Store: %v", err)
 	}
-	if ack.Stream != Stream || ack.Sequence == 0 || ack.Duplicate {
-		t.Fatalf("Store = %+v, want a new copy on %s", ack, Stream)
+	if ack.Sequence == 0 || ack.Duplicate {
+		t.Fatalf("Store = %+v, want a new copy", ack)
 	}
 	stored, err := client.MessageAt(ctx, Stream, ack.Sequence)
 	if err != nil {
@@ -112,8 +112,8 @@ func TestStoreIsStreamRefusedForAnEnvelopePastTheStreamsMaxMessageSize(t *testin
 }
 
 // StoreMessage stores a message under its publication id, with the caller's other headers, on the
-// stream it names, and answers that stream and the sequence; the same id sent again stores nothing
-// and is answered Duplicate, naming the first copy's sequence, which MessageAt reads back.
+// stream it names, and answers the sequence; the same id sent again stores nothing and is answered
+// Duplicate, naming the first copy's sequence, which MessageAt reads back.
 func TestStoreMessageStoresUnderItsIDAndNamesTheFirstCopyOfADuplicate(t *testing.T) {
 	t.Parallel()
 	const stream = "STORE_REQUESTS"
@@ -126,8 +126,8 @@ func TestStoreMessageStoresUnderItsIDAndNamesTheFirstCopyOfADuplicate(t *testing
 	if err != nil {
 		t.Fatalf("StoreMessage: %v", err)
 	}
-	if ack.Stream != stream || ack.Sequence == 0 || ack.Duplicate || ack.Resent {
-		t.Fatalf("StoreMessage = %+v, want a new copy on %s", ack, stream)
+	if ack.Sequence == 0 || ack.Duplicate || ack.Resent {
+		t.Fatalf("StoreMessage = %+v, want a new copy", ack)
 	}
 	if !slices.Equal(msg.Header["Envoy-Record"], []string{"request"}) || len(msg.Header) != 1 {
 		t.Errorf("the caller's header after the write = %v, want it as it came", msg.Header)
@@ -145,7 +145,7 @@ func TestStoreMessageStoresUnderItsIDAndNamesTheFirstCopyOfADuplicate(t *testing
 	if err != nil {
 		t.Fatalf("StoreMessage under the same id: %v", err)
 	}
-	if !again.Duplicate || again.Sequence != ack.Sequence || again.Stream != stream {
+	if !again.Duplicate || again.Sequence != ack.Sequence {
 		t.Fatalf("StoreMessage under the same id = %+v, want a duplicate naming the first copy at %d", again, ack.Sequence)
 	}
 	if message, err := client.MessageAt(ctx, stream, ack.Sequence+1); !errors.Is(err, ErrNoMessage) {
@@ -278,8 +278,8 @@ func TestStoredWritesNameNoStreamResponderAndStoreOnceAfterAStreamCapturesTheSub
 	}{
 		{"StoreMessage", func(ctx context.Context, client *Client, stream string, msg SubjectWrite) (uint64, error) {
 			ack, err := client.StoreMessage(ctx, stream, msg, "req-1")
-			if err == nil && (ack.Stream != stream || ack.Duplicate || ack.Resent) {
-				return 0, errors.New("the first stored copy was answered as a duplicate, a resend or another stream")
+			if err == nil && (ack.Duplicate || ack.Resent) {
+				return 0, errors.New("the first stored copy was answered as a duplicate or a resend")
 			}
 			return ack.Sequence, err
 		}},

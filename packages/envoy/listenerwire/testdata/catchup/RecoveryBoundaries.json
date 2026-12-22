@@ -1,38 +1,86 @@
 {
   "type": "RecoveryBoundaries",
   "valid": [
-    {"name":"ASCII at 256 UTF-8 bytes","unit":"a","repeat":256,"valid":true,"encoded_bytes":477},
-    {"name":"quotes at 256 UTF-8 bytes","unit":"\"","repeat":256,"valid":true,"encoded_bytes":733},
-    {"name":"backslashes at 256 UTF-8 bytes","unit":"\\","repeat":256,"valid":true,"encoded_bytes":733},
-    {"name":"HTML is not escaped differently by Go","unit":"<","repeat":256,"valid":true,"encoded_bytes":477},
-    {"name":"two-byte Unicode exactly at bound","unit":"é","repeat":128,"valid":true,"encoded_bytes":477},
-    {"name":"three-byte Unicode just below bound","unit":"界","repeat":85,"valid":true,"encoded_bytes":476},
-    {"name":"four-byte Unicode exactly at bound","unit":"😀","repeat":64,"valid":true,"encoded_bytes":477},
-    {"name":"graphic combining marks exactly at bound","unit":"́","repeat":128,"valid":true,"encoded_bytes":477}
+    {
+      "name": "ASCII at 256 UTF-8 bytes",
+      "unit": "a",
+      "repeat": 256,
+      "valid": true,
+      "encoded_bytes": 477
+    },
+    {
+      "name": "quotes at 256 UTF-8 bytes",
+      "unit": "\"",
+      "repeat": 256,
+      "valid": true,
+      "encoded_bytes": 733
+    },
+    {
+      "name": "backslashes at 256 UTF-8 bytes",
+      "unit": "\\",
+      "repeat": 256,
+      "valid": true,
+      "encoded_bytes": 733
+    },
+    {
+      "name": "HTML is not escaped differently by Go",
+      "unit": "<",
+      "repeat": 256,
+      "valid": true,
+      "encoded_bytes": 477
+    },
+    {
+      "name": "two-byte Unicode exactly at bound",
+      "unit": "é",
+      "repeat": 128,
+      "valid": true,
+      "encoded_bytes": 477
+    },
+    {
+      "name": "three-byte Unicode just below bound",
+      "unit": "界",
+      "repeat": 85,
+      "valid": true,
+      "encoded_bytes": 476
+    },
+    {
+      "name": "four-byte Unicode exactly at bound",
+      "unit": "😀",
+      "repeat": 64,
+      "valid": true,
+      "encoded_bytes": 477
+    },
+    {
+      "name": "graphic combining marks exactly at bound",
+      "unit": "́",
+      "repeat": 128,
+      "valid": true,
+      "encoded_bytes": 477
+    }
   ],
   "refused": [
-    {"name":"ASCII one byte past bound","unit":"a","repeat":257,"valid":false},
-    {"name":"quotes one byte past bound","unit":"\"","repeat":257,"valid":false},
-    {"name":"backslashes one byte past bound","unit":"\\","repeat":257,"valid":false},
-    {"name":"two-byte Unicode past bound","unit":"é","repeat":129,"valid":false},
-    {"name":"three-byte Unicode past bound","unit":"界","repeat":86,"valid":false},
-    {"name":"four-byte Unicode past bound","unit":"😀","repeat":65,"valid":false},
-    {"name":"ASCII space","unit":" ","repeat":1,"valid":false},
-    {"name":"tab","unit":"\t","repeat":1,"valid":false},
-    {"name":"newline","unit":"\n","repeat":1,"valid":false},
-    {"name":"next-line whitespace","unit":"\u0085","repeat":1,"valid":false},
-    {"name":"no-break space","unit":" ","repeat":1,"valid":false},
-    {"name":"ogham space","unit":" ","repeat":1,"valid":false},
-    {"name":"figure space","unit":" ","repeat":1,"valid":false},
-    {"name":"line separator","unit":"\u2028","repeat":1,"valid":false},
-    {"name":"paragraph separator","unit":"\u2029","repeat":1,"valid":false},
-    {"name":"narrow no-break space","unit":" ","repeat":1,"valid":false},
-    {"name":"ideographic space","unit":"　","repeat":1,"valid":false},
-    {"name":"zero-width format character","unit":"\u200b","repeat":1,"valid":false},
-    {"name":"BOM","unit":"\ufeff","repeat":1,"valid":false},
-    {"name":"DEL control","unit":"\u007f","repeat":1,"valid":false},
-    {"name":"private-use character","unit":"\ue000","repeat":1,"valid":false},
-    {"name":"unassigned character","unit":"\u0378","repeat":1,"valid":false},
-    {"name":"empty word","unit":"a","repeat":0,"valid":false}
+    { "name": "ASCII one byte past bound", "unit": "a", "repeat": 257, "valid": false },
+    { "name": "quotes one byte past bound", "unit": "\"", "repeat": 257, "valid": false },
+    { "name": "backslashes one byte past bound", "unit": "\\", "repeat": 257, "valid": false },
+    { "name": "two-byte Unicode past bound", "unit": "é", "repeat": 129, "valid": false },
+    { "name": "three-byte Unicode past bound", "unit": "界", "repeat": 86, "valid": false },
+    { "name": "four-byte Unicode past bound", "unit": "😀", "repeat": 65, "valid": false },
+    { "name": "ASCII space", "unit": " ", "repeat": 1, "valid": false },
+    { "name": "tab", "unit": "\t", "repeat": 1, "valid": false },
+    { "name": "newline", "unit": "\n", "repeat": 1, "valid": false },
+    { "name": "next-line whitespace", "unit": "\u0085", "repeat": 1, "valid": false },
+    { "name": "no-break space", "unit": " ", "repeat": 1, "valid": false },
+    { "name": "ogham space", "unit": " ", "repeat": 1, "valid": false },
+    { "name": "figure space", "unit": " ", "repeat": 1, "valid": false },
+    { "name": "line separator", "unit": "\u2028", "repeat": 1, "valid": false },
+    { "name": "paragraph separator", "unit": "\u2029", "repeat": 1, "valid": false },
+    { "name": "narrow no-break space", "unit": " ", "repeat": 1, "valid": false },
+    { "name": "ideographic space", "unit": "　", "repeat": 1, "valid": false },
+    { "name": "zero-width format character", "unit": "\u200b", "repeat": 1, "valid": false },
+    { "name": "BOM", "unit": "\ufeff", "repeat": 1, "valid": false },
+    { "name": "DEL control", "unit": "\u007f", "repeat": 1, "valid": false },
+    { "name": "private-use character", "unit": "\ue000", "repeat": 1, "valid": false },
+    { "name": "unassigned character", "unit": "\u0378", "repeat": 1, "valid": false },
+    { "name": "empty word", "unit": "a", "repeat": 0, "valid": false }
   ]
 }

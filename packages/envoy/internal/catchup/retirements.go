@@ -20,9 +20,6 @@ import (
 // made again as a store's read is while it fails (awaitStore). The consumption runs until Stop
 // stops it.
 func (s *Service) consumeRetirements(ctx context.Context) error {
-	if _, err := s.records(); err != nil {
-		return err
-	}
 	return s.awaitStore(ctx, storeRead{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
 		consumption, err := s.store.Consume(ctx, bus.Stream, topology.CatchupRetirementsDurable, s.ownerRetirementDelivery)
 		if err != nil {
@@ -38,8 +35,7 @@ func (s *Service) consumeRetirements(ctx context.Context) error {
 func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](delivery.Message.Data)
 	if err != nil {
-		records, _ := s.records()
-		records.undecodableRetirements.Inc()
+		s.records.undecodableRetirements.Inc()
 		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
 		return bus.Poison("invalid owner retirement")
 	}

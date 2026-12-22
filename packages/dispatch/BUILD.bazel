@@ -9,6 +9,7 @@ load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/planted-fault-tests.bzl", "planted_fault_tests")
 load(":e2e/population.bzl", "e2e_population")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
@@ -350,11 +351,12 @@ mv typecheck_declarations .tsbuild
 chmod -R u+w .tsbuild
 """
 
-# Job test-arm64: the app program, which references none.
-# resources:memory: its processes held 2,412 MB at once (run 50601219288's test-arm64 (10), its
-# leg's `ci-leg: machine` line at 08:30:04Z), with a tenth more (INFRA-6469).
-bun_script_test(
-    name = "typecheck_app",
+# The complete app typecheck writes one incremental record. The app check and each
+# planted fault use a private copy. `tsc -p` checks changed files and affected importers;
+# `tsc -b` can skip changes outside the app project, including workspace dependencies.
+bun_build(
+    name = "typecheck_app_checkpoint",
+    srcs = _TYPECHECK_WEB_DATA,
     command = [
         "bun",
         "x",
@@ -363,51 +365,57 @@ bun_script_test(
         "-p",
         "web/tsconfig.app.json",
         "--noEmit",
+        "--tsBuildInfoFile",
+        "typecheck_app_checkpoint/app.tsbuildinfo",
     ],
-    data = _TYPECHECK_WEB_DATA,
+    memory = 2700,
+    out_dir = "typecheck_app_checkpoint",
     overlay = API_GENERATED,
+)
+
+# Keep the app as a CI test target. The dependency above must first pass on the clean tree.
+bun_script_test(
+    name = "typecheck_app",
+    before = "chmod u+w packages/dispatch/typecheck_app_checkpoint/app.tsbuildinfo",
+    command = [
+        "bun",
+        "x",
+        "--bun",
+        "tsc",
+        "-p",
+        "web/tsconfig.app.json",
+        "--noEmit",
+        "--tsBuildInfoFile",
+        "typecheck_app_checkpoint/app.tsbuildinfo",
+    ],
+    data = _TYPECHECK_WEB_DATA + [":typecheck_app_checkpoint"],
+    overlay = API_GENERATED,
+    store_in_copy = True,
     tags = ["resources:memory:2700"],
 )
 
-# Job test-arm64: every planted fault of this package applies to a copy of the tree and leaves a
-# tree the app program type-checks, which is what e2e/tools/planted-fault.ts needs of a fault
-# before it runs the row the fault is to fail; the live proofs' control patches are held to the
-# same rule (scripts/e2e/docs/control-patches.md). The faults apply from the root, so the script
-# runs there over the directory, which it searches itself, and it exits 2 where the directory
-# holds no patch: a check that applied nothing has shown nothing. A fault mutates a spec or a
-# harness module as well as the app, so the copy holds every TypeScript file of e2e/ beside the
-# app program's files, and the Go file the concurrent_witness faults mutate.
-#
-# Four shards, among which the script deals the faults: each fault's tsc checks again what the
-# fault's change reaches, and a fault in the proof editor reaches most of the program. On an idle
-# arm64 machine of the build cluster such a fault took 21 to 25 s, as long as the first check of
-# the whole program, and merge group 1's 21 faults took 165 s in one run; on CI's loaded arm64
-# leg that run passed its 300 s timeout (run 50613743207).
-# resources:memory: a fault's tsc held 2,294 MB (run 50601219288's test-arm64 (5), its leg's
-# `ci-leg: machine` line at 08:29:29Z, when one action ran every fault); each shard runs its faults
-# one at a time, so each reserves that with a tenth more (INFRA-6469).
-bun_script_test(
+# Each patch has its own test action and deadline. A fault can modify an e2e spec
+# or the concurrent-witness Go source as well as the files in the app program.
+planted_fault_tests(
     name = "e2e_planted_faults_apply",
     command = [
         "bash",
-        "packages/dispatch/e2e/tools/apply-planted-faults.sh",
-        "packages/dispatch/e2e/planted-faults",
+        "packages/dispatch/e2e/tools/check-planted-fault.sh",
     ],
     data = glob(
-        ["e2e/planted-faults/**/*.patch"],
-        allow_empty = True,
-    ) + glob(
         ["e2e/**/*.ts"],
         exclude = ["e2e/__tests__/**"],
     ) + [
-        "e2e/tools/apply-planted-faults.sh",
+        "e2e/tools/check-planted-fault.sh",
+        ":typecheck_app_checkpoint",
         ":typecheck_web_files",
         "//packages/envoy/internal/dispatch/docs:schema_admission.go",
     ],
     directory = ".",
-    overlay = API_GENERATED,
-    shard_count = 4,
-    tags = ["resources:memory:2600"],
+    patches = glob(
+        ["e2e/planted-faults/**/*.patch"],
+        allow_empty = False,
+    ),
 )
 
 # Job test-arm64: the scripts program.

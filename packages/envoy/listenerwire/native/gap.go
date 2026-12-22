@@ -23,7 +23,7 @@ func GapLossRecordKey(loss string) (string, error) {
 	return w.hexSum()
 }
 
-// GapChallengeRecordKey is the record key of a challenge's report: textDigest of
+// GapChallengeRecordKey is the record key of a challenge's report: TextDigest of
 // GapChallengeRecordKeyTag over the binding's canonical encoding (EncodeContextBinding), at
 // included. A library decodes the challenge strictly and keys its report by the decoded binding,
 // never by the bytes as they arrived, so one challenge gives one key in either language whatever
@@ -33,7 +33,7 @@ func GapChallengeRecordKey(b ContextBinding) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return textDigest(GapChallengeRecordKeyTag, string(raw))
+	return TextDigest(GapChallengeRecordKeyTag, string(raw))
 }
 
 // GapDigest is the scalar gap digest of a role gap: SHA-256 over GapDigestTag, the role mailbox

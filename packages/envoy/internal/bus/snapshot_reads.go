@@ -31,9 +31,9 @@ func (c *Client) StreamSubjectsAt(ctx context.Context, stream, filter, identity 
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
-	read := func(offset int) (streamStatusPage, error) {
+	read := func(offset int) (subjectsPage, error) {
 		if err := c.connectionReady(ctx, conn); err != nil {
-			return streamStatusPage{}, err
+			return subjectsPage{}, err
 		}
 		page, err := streamStatusPageAt(ctx, conn, stream, filter, offset)
 		if err != nil {
@@ -52,7 +52,7 @@ func (c *Client) StreamSubjectsAt(ctx context.Context, stream, filter, identity 
 	if first.Total < 0 || len(first.State.Subjects) != min(first.Total, pageSize) {
 		return nil, ErrIncompleteKeyList
 	}
-	pages := make([]streamStatusPage, (first.Total+pageSize-1)/pageSize)
+	pages := make([]subjectsPage, (first.Total+pageSize-1)/pageSize)
 	if len(pages) == 0 {
 		return map[string]uint64{}, nil
 	}

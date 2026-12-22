@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -143,12 +144,20 @@ func TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves(t *testing
 // A replay body that a writer stores in ENVOY_NOTIFICATIONS and a push consumer delivers to the
 // operator's replay subject, with the $JS.ACK. reply of its acknowledgement, is outside the operator
 // kind's reply family: the replica logs its refusal and starts no replay read, so it sends no
-// request that names ENVOY_MAILBOXES, no replay frame reaches the context's live subject, and its
-// active-reader gauge reads 0.
+// request that names ENVOY_MAILBOXES, no replay frame reaches the context's live subject within a
+// span after the refusal, and its active-reader gauge reads 0 at the span's end. A replay read of
+// that request holds after its first frame until the replica stops, so one that started at any
+// time before the span ended still counts in the gauge.
 func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	logs := &logLines{}
-	a := r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	id := newRequestID()
+	held := func(ctx context.Context, request listenerwire.CatchupQueuedRequest, _ uint64) {
+		if request.Request != nil && request.Request.RequestID == id {
+			<-ctx.Done()
+		}
+	}
+	a := r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: catchup.Hooks{Framed: held}})
 	ctx := newContext()
 	r.register(rigSession, ctx)
 	for range 2 {
@@ -159,10 +168,10 @@ func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the replay subject: %v", err)
 	}
-	id := newRequestID()
-	mark := a.mark(t)
+	mark := r.mark(a)
 	delivery := deliverByPushConsumer(t, r, listenerwire.CatchupOperatorKind, subject, encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: rigSession, ContextID: ctx, AfterSeq: 0}))
-	requireDropped(t, logs, a, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
+	requireDropped(t, r, logs, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
+	testwait.Span(t, time.Second, "a replay read that the refusal did not stop sends its first frame within this span and stays held; nothing marks a read that never starts")
 	if frames := c.framesOf(id, -1); len(frames) != 0 {
 		t.Errorf("the delivered replay sent %d frames to the context's live subject", len(frames))
 	}
@@ -171,10 +180,12 @@ func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
 	}
 }
 
-// A session's request on a Legion daemon's trusted read subject reaches nothing: the server
-// refuses the session's publish there by its grant, the store account hears no request on any
-// daemon read subject before the session's own tail request that the session sent after it, and
-// the replica publishes nothing on the reply subject the request named.
+// A session's request on a Legion daemon's trusted read subject reaches nothing. The server refuses
+// the session's publish there by its grant, and the replica publishes nothing on the reply subject
+// the request named. A user of the session account whose grant names every catch-up subject
+// publishes the same request and then a tail request of the session's context, and the store
+// account hears no request on any daemon read subject before that tail request: the session
+// account's import alone keeps the request out of the store account.
 func TestASessionRequestOnTheDaemonEndpointReachesNothing(t *testing.T) {
 	const token = "infra"
 	r := newRig(t, rigConfig{daemonTokens: []string{token}})
@@ -187,8 +198,9 @@ func TestASessionRequestOnTheDaemonEndpointReachesNothing(t *testing.T) {
 		t.Fatalf("the daemon's read subject: %v", err)
 	}
 	daemonReads := strings.TrimSuffix(read, token)
-	// The listener connects to the member the session connects to, so it hears each request that
-	// crosses the session account's import there without waiting for its interest to travel.
+	// The listener connects to the member the session-account users connect to, so it hears each
+	// request that crosses the session account's import there without waiting for its interest to
+	// travel.
 	heard := &recorder[string]{}
 	listener := r.cluster.Connect(t, 1, r.cluster.Operator)
 	if _, err := listener.Subscribe(native.CatchupPrefix+">", func(msg *natsgo.Msg) { heard.add(msg.Subject) }); err != nil {
@@ -206,8 +218,20 @@ func TestASessionRequestOnTheDaemonEndpointReachesNothing(t *testing.T) {
 	body := encode(t, listenerwire.CatchupDaemonReadRequest{RequestID: newRequestID(), SessionID: rigSession, ContextID: ctx, StreamID: r.writer.MailboxIdentity(), AfterSeq: &zero, Max: 10})
 	reply := c.catchups + ".daemon"
 	requirePublishRefused(t, c.conn, read, body, reply)
-	c.tail()
-	before := waitFor(t, "the session's tail request in the store account", heard, func(subjects []string) ([]string, bool) {
+	unbound := r.cluster.Connect(t, 1, r.cluster.UnboundSession)
+	if err := unbound.PublishRequest(read, "_INBOX.unbound.daemon", body); err != nil {
+		t.Fatalf("publish the daemon read as the unbound session-account user: %v", err)
+	}
+	if err := unbound.Publish(tail, encode(t, listenerwire.CatchupTailRequest{RequestID: newRequestID()})); err != nil {
+		t.Fatalf("publish the tail request as the unbound session-account user: %v", err)
+	}
+	if err := unbound.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the unbound session-account user's publishes: %v", err)
+	}
+	if err := unbound.LastError(); err != nil {
+		t.Fatalf("the server refused a publish of the unbound session-account user: %v", err)
+	}
+	before := waitFor(t, "the tail request in the store account", heard, func(subjects []string) ([]string, bool) {
 		at := slices.Index(subjects, tail)
 		if at < 0 {
 			return nil, false
@@ -216,7 +240,7 @@ func TestASessionRequestOnTheDaemonEndpointReachesNothing(t *testing.T) {
 	})
 	for _, subject := range before {
 		if strings.HasPrefix(subject, daemonReads) {
-			t.Errorf("the store account heard a request on the daemon read subject %s from the session", subject)
+			t.Errorf("the store account heard a request on the daemon read subject %s from the session account", subject)
 		}
 	}
 	for _, d := range c.log.all() {
@@ -580,9 +604,18 @@ func scrape(t *testing.T, service *catchup.Service) served {
 	return out
 }
 
-// owedAge is the oldest-owed age, in seconds, that the service's metrics serve now.
+// owedAge is the oldest-owed age, in seconds, that the service's metrics serve once every
+// oldest-owed observation its tail checks started has ended (catchup.OwedObservationsRunning): a
+// tail check observes the age after its answer.
 func owedAge(t *testing.T, service *catchup.Service) int64 {
 	t.Helper()
+	if _, counted := catchup.OwedObservationsRunning(service); !counted {
+		t.Fatal("the service counts no oldest-owed observation: its Config took no hooks (catchup.SetHooks)")
+	}
+	testwait.Until(t, "the tail check's oldest-owed observation to end", func() (int64, bool) {
+		n, _ := catchup.OwedObservationsRunning(service)
+		return n, n == 0
+	})
 	value, ok := scrape(t, service).values[catchup.OldestOwedSeries]
 	if !ok {
 		t.Fatalf("the metrics serve no sample of %s", catchup.OldestOwedSeries)

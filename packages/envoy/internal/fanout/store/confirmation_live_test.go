@@ -65,7 +65,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 		t.Fatalf("build the registration's stream: %v", err)
 	}
 	committed, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](activation.Data)
-	if err != nil || committed.Registration.Seq != nil || committed.Registration.Stream != "" {
+	if err != nil || committed.Registration.ContextRetirementPair != nil {
 		t.Fatalf("the fixture did not leave an unconfirmed registration: %+v, %v", committed.Registration, err)
 	}
 
@@ -105,12 +105,12 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode the head before the registration marker can store: %v", err)
 	}
-	if confirmed.Registration.Seq == nil || *confirmed.Registration.Seq != activation.Seq || confirmed.Registration.Stream != stream {
-		t.Fatalf("the owner reached the registration marker with an unconfirmed or different head position: registration_seq=%v registration_stream=%q; want %d and %q before the marker stores",
-			confirmed.Registration.Seq, confirmed.Registration.Stream, activation.Seq, stream)
+	if pair := confirmed.Registration.ContextRetirementPair; pair == nil || pair.Seq != activation.Seq || pair.Stream != stream {
+		t.Fatalf("the owner reached the registration marker with an unconfirmed or different head position: registration_seq and registration_stream %+v; want %d and %q before the marker stores",
+			pair, activation.Seq, stream)
 	}
 	expected := committed
-	expected.Registration.Seq, expected.Registration.Stream = &activation.Seq, stream
+	expected.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: activation.Seq, Stream: stream}
 	expected.Registration.Identity.Revision, expected.Change.Identity.Revision = &revision, &revision
 	value, err := listenerwire.EncodeCatchup(expected)
 	if err != nil {
@@ -235,7 +235,7 @@ func TestASettleThatReadsNoMessageConfirmsAbsenceThroughTheGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode the unconfirmed registration: %v", err)
 	}
-	head.Registration.Seq, head.Registration.Stream = &src.Seq, stream
+	head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: src.Seq, Stream: stream}
 	confirmed, err := listenerwire.EncodeCatchup(head)
 	if err != nil {
 		t.Fatalf("encode the catch-up reader's confirmation: %v", err)

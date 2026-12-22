@@ -93,6 +93,14 @@ func (s *Service) AddEndpoint(name, subject string, handle func(context.Context,
 	return nil
 }
 
+// Connected reports whether the connection the service was added on is the client's connected
+// connection now (Client.ConnectedConn). It is false while that connection reconnects, and for good
+// once it has closed: the client then serves on a replacement, and the service's subscriptions,
+// endpoints and discovery alike, stay on the closed connection.
+func (s *Service) Connected() bool {
+	return s.client.ConnectedConn() == s.conn
+}
+
 // Stop ends the context of every handler of the service and stops the service: it drains each of
 // its subscriptions, so the server sends it no request after Stop, and a request an endpoint had
 // already received is still handed to its handler, under the ended context.

@@ -151,9 +151,8 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			}
 			s := w.topic(t, alpha)
 			m1, m2 := w.directMail(t, sid), w.directMail(t, sid)
-			testwait.Until(t, "B to decide the GitHub source and the later direct message", func() ([]uint64, bool) {
-				got := w.copiedSources(t, sid, ctxN(2))
-				return got, slices.Contains(got, m2)
+			awaitBy(t, time.Now().Add(fanouttest.ReplicaLossBound), "B's decision of the GitHub source and the later direct message", func() bool {
+				return slices.Contains(w.copiedSources(t, sid, ctxN(2)), m2)
 			})
 			w.requireCopies(t, "after B decided the source under its recovered authority", sid, ctxN(2), github, s, m1, m2)
 			w.awaitCopies(t, "after B's takeover", sid, ctxN(1), m1, m2)
@@ -171,11 +170,15 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 type gapRig struct {
 	*world
 	sid string
+	end gapEnd
 	// partition is the session's, which B's owner takes over.
 	partition uint32
 	m1, f0, f uint64
 	bConn     *natsgo.Conn
 	bProxy    *testnats.Proxy
+	// unlisted answers B's reads of the deleted list as it stood before f's delete, until released
+	// (deleteFUnlisted).
+	unlisted *testnats.ReplacedAnswers
 }
 
 // gapEnd is how a row takes f out of ENVOY_NOTIFICATIONS, which its gap rig is made for.
@@ -186,7 +189,8 @@ const (
 	fStays gapEnd = iota
 	// fDeleted: the operator deletes f (deleteF) from a stream made without deny_delete
 	// (fanouttest.Options.NotificationsAllowDeletes), as a server's repair of a damaged block
-	// leaves the messages it lost on the stream's deleted list.
+	// leaves the messages it lost on the stream's deleted list, and denies deletes again before B
+	// reads the stream.
 	fDeleted
 	// fAgesOut: age takes the stream's front past f (ageOutF), with m1 stored once the stream has
 	// stored nothing for fanouttest.AgeGap, so age can take f and keep m1.
@@ -195,21 +199,28 @@ const (
 
 func startGapRig(t *testing.T, end gapEnd) *gapRig {
 	t.Helper()
-	// A stream that allows deletes lets no validation record's claim be checked
-	// (store.ErrClaimUnavailable), so partition 0's authority passes store nothing and hold its
-	// sources: the fDeleted rows put the session on partition 1 of two.
+	// While the stream allows deletes no validation record's claim can be checked
+	// (store.ErrClaimUnavailable), so no owner of partition 0 activates until deleteF denies them
+	// again: the fDeleted rows put the session on partition 1 of two.
 	partitions, partition := uint32(1), uint32(0)
 	if end == fDeleted {
 		partitions, partition = 2, 1
 	}
 	w := startWorld(t, partitions, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
-	r := &gapRig{world: w, sid: w.sessionIn(t, "ses_gap", partition), partition: partition}
+	r := &gapRig{world: w, sid: w.sessionIn(t, "ses_gap", partition), end: end, partition: partition}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
 	cfg := w.config("replica-a")
 	cfg.CheckpointEvery = time.Hour
 	cfg.Authority.PassEvery = time.Hour
 	a := w.startArm(t, 0, cfg)
-	w.awaitOwned(t, a.Arm, "replica A to own the partition")
+	if end == fDeleted {
+		testwait.Until(t, "replica A to own the session's partition", func() ([]uint32, bool) {
+			owned := a.Owned()
+			return owned, slices.Equal(owned, []uint32{partition})
+		})
+	} else {
+		w.awaitOwned(t, a.Arm, "replica A to own the partition")
+	}
 	w.register(t, r.sid, ctxN(1), alpha)
 	w.awaitMarker(t, r.sid, ctxN(1))
 	r.f0, r.f = w.topic(t, gamma), w.topic(t, gamma)
@@ -222,17 +233,6 @@ func startGapRig(t *testing.T, end gapEnd) *gapRig {
 	r.m1 = w.directMail(t, r.sid)
 	w.awaitCopies(t, "A's copy of m1", r.sid, ctxN(1), r.m1)
 	a.crash(t)
-	if end == fDeleted {
-		// A live owner of partition 0, so B's arm contends for the session's partition alone.
-		conn, proxy := w.rig.ConnectFanout(t, 2)
-		cfg := w.config("replica-c")
-		cfg.Authority.PassEvery = time.Hour
-		p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
-		if err != nil {
-			t.Fatalf("replica C's activation of partition 0: %v", err)
-		}
-		t.Cleanup(p.Close)
-	}
 	return r
 }
 
@@ -286,7 +286,10 @@ func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *
 }
 
 // deleteF deletes f as the operator: an interior delete, between f0 and m1, which the stream's
-// deleted list names. The rig is made for fDeleted.
+// deleted list names. The operator then denies deletes and purges again, so B reads the gap under
+// production's settings, and replica C runs partition 0, which no owner could while the stream
+// allowed deletes, renewing its liveness so that an arm of B contends for the session's partition
+// alone. The rig is made for fDeleted.
 func (r *gapRig) deleteF(t *testing.T) {
 	t.Helper()
 	stream, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
@@ -296,6 +299,21 @@ func (r *gapRig) deleteF(t *testing.T) {
 	if err := stream.DeleteMsg(testnats.Context(t), r.f); err != nil {
 		t.Fatalf("delete f at %d: %v", r.f, err)
 	}
+	fanouttest.DenyNotificationsDeletes(t, r.ops)
+	cfg := r.config("replica-c")
+	cfg.Authority.PassEvery = time.Hour
+	r.startPartition(t, 2, cfg, 0)
+}
+
+// deleteFUnlisted deletes f (deleteF) once the stream holds the delivery that exposes the gap, and
+// has B's reads of the deleted list answer the list as it stood just before, until the test
+// releases r.unlisted: f's delete stands for a repair that B's reads meet only then.
+func (r *gapRig) deleteFUnlisted(t *testing.T) {
+	t.Helper()
+	recorded := r.bProxy.RecordAnswers(streamInfo, deletedDetails)
+	request(t, r.bConn, streamInfo, `{"deleted_details":true}`)
+	r.deleteF(t)
+	r.unlisted = r.bProxy.StaleAnswers(streamInfo, deletedDetails, testnats.UntilReleased, recorded.Answers()[0])
 }
 
 // ageOutF lets age take the stream's front past f: the stream's first sequence is m1's, and
@@ -477,10 +495,15 @@ func TestARecordNoReadReturnsStopsTheOwnerWithAnAlert(t *testing.T) {
 // clock whose time the test moves (advance) and whose waits run on the wall clock, with every read
 // of f answered no message (at) and no deleted list naming f: B's owner reads f again with no alert
 // until the test moves the clock past store.DamageRecheck, and at its next read alerts, naming the
-// stream and f, and stops (store.ErrDamaged, store.DamagedError), with no copy past m1.
+// stream and f, and stops (store.ErrDamaged, store.DamagedError), with no copy past m1. On a rig
+// made for fDeleted, f is deleted before B starts, and B's reads of the deleted list do not name it
+// until the test releases r.unlisted (deleteFUnlisted).
 func (r *gapRig) damageB(t *testing.T) (b *replica, advance func(time.Duration), at *testnats.ReplacedAnswers) {
 	t.Helper()
 	r.directMail(t, r.sid)
+	if r.end == fDeleted {
+		r.deleteFUnlisted(t)
+	}
 	at = r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	held := clocktest.Held()
 	var logs logtest.Recorder
@@ -525,7 +548,7 @@ func TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t
 		end  func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers)
 	}{
 		{"the record reads whole", fStays, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }},
-		{"the deleted list names the record", fDeleted, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.unlisted.Release() }},
 		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.ageOutF(t) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
