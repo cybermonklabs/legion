@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestMain removes the databases the package's tests clone their pools from (storetest.Run). It is
-// the package's one TestMain.
+// TestMain runs the package's tests through testwait.Run and removes the databases they clone their
+// pools from (storetest.Main). It is the package's one TestMain.
 func TestMain(m *testing.M) {
-	os.Exit(storetest.Run(m.Run))
+	os.Exit(storetest.Main(m))
 }
