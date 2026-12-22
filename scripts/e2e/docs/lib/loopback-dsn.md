@@ -153,6 +153,7 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   runs `psql` on the DSN the variable NAME holds, with ARG… after it, and returns `psql`'s status; the DSN is read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their run's database through it.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) creates and drops each part's database through it.
+  [`dispatch-record-events/run.sh`](../dispatch-record-events.md#dispatch-record-eventsrunsh) creates and drops its run's database through it.
 
 - `empty_public_schema URL`
 

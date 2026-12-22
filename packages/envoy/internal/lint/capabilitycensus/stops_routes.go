@@ -33,7 +33,7 @@ var routeStops = map[string]map[string]RouteStop{
 		"docs.Ledger.Commit":        {Kind: Holds, Reason: askTransitionCommitReason},
 		"docs.Ledger.CommitReading": {Kind: Holds, Reason: askTransitionCommitReason + "; the read it runs before the commit is the route's read " +
 			"back of the ask the transition wrote in that transaction (askReadBack), and no statement deletes an ask (Census.Undeleted)"},
-		"specform.ExtractDocument": {Kind: Holds, Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
+		"specform.ExtractStoredDocument": {Kind: Holds, Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
 			specFormParseReason},
 		"docs.Service.SettleCopiesOf": {Kind: Holds, Reason: "the answer's marking of the copies of a block ask owed a settlement: it reads, by the ask's " +
 			"block_artifact_id, which it reads only where set (blockAskDocument), the document, which asks_block_artifact_id_fkey keeps while the ask " +
@@ -102,7 +102,7 @@ var routeStops = map[string]map[string]RouteStop{
 var approvalRequestStops = map[string]RouteStop{
 	"api.server.approvalIssueCoverage": {Kind: Drops, Reason: "the coverage the answer carries, which approvalCoverage reads before the request's transaction: " +
 		"a read of it that fails is logged there and answers read false, and the request is recorded all the same, so no refusal beneath it is the call's answer"},
-	"specform.ExtractDocument": {Kind: Holds, Reason: "the form of The Spec's parse of the stored version texts the request names, which the judge reaches through refuseSpecForm: " +
+	"specform.ExtractStoredDocument": {Kind: Holds, Reason: "the form of The Spec's parse of the stored version texts the request names, which the judge reaches through refuseSpecForm: " +
 		specFormParseReason},
 	"graphstore.QueueNodes":    {Kind: Holds, Reason: approvalNodesReason},
 	"graphstore.QueueCaused":   {Kind: Holds, Reason: approvalNodesReason},
@@ -251,14 +251,15 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 			Code: map[string]string{
 				"api.artifactMetadata":            "e93c46fce1444de1",
 				"api.SpecForm.readSpecForm":       "69c1d0635b62d518",
-				"api.artifactIsUntouched":         "2b68e86e4d33bb8c",
+				"api.artifactIsUntouched":         "50a9dc0a4371b7ad",
 				"api.server.openRestoredRequests": "76517430d1824b89",
 				"api.server.removeArtifact":       "c6b9ec4d8e88be44",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}},
 		}},
 	"docs.Service.ClosedIssueVersions": {Kind: Holds, Reason: "a reopen's read of the issue's documents it lists in its transaction under the issue's owner lock, " +
-		"which its caller takes before it (writeIssueAttempt, prepareRestoration), and of each one's owner and latest version (lockArtifactOwner, " +
+		"which its caller takes before it (writeIssueAttempt, prepareRestoration, and planReopenAbove for each closed issue above it the reopen " +
+		"moves, whose locks lockPatchOwnersAndParent took with the issue's), and of each one's owner and latest version (lockArtifactOwner, " +
 		"latestVersion): a document's row and its versions are deleted only by its removal (removeArtifact, artifactRemovalClears), which takes that " +
 		"lock first (openArtifactWrite); every document's row is inserted with its first version in one transaction (createIssueFrom, and " +
 		"QueueNewArtifact, whose callers CreateDocument and storeArtifact write that version, and the offline seeds of a database the server then " +
@@ -266,16 +267,16 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "6701e1dc4e32f883",
+				"api.server.writeIssueAttempt":     "6fff50bc30a0f9ae",
 				"api.server.prepareRestoration":    "78252c9abb6a44d2",
-				"docs.Service.ClosedIssueVersions": "4c90ec9655a1cea3",
+				"docs.Service.ClosedIssueVersions": "278fa66fcd1cbf75",
 				"docs.lockArtifactOwner":           "ec94ed964e2a7faf",
-				"docs.latestVersion":               "9e4773d864c467ea",
+				"docs.latestVersion":               "36c13917e50767c8",
 				"api.server.removeArtifact":        "c6b9ec4d8e88be44",
 				"api.server.openArtifactWrite":     "0a3a0dd19a95a2c7",
-				"api.server.createIssueFrom":       "dd8ec8d13b1264b6",
+				"api.server.createIssueFrom":       "6739b8c7222a2e84",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
-				"api.server.storeArtifact":         "f5b37768affdceeb",
+				"api.server.storeArtifact":         "5719834d3babb674",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
 			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact", "main.seedRun.writeDocument",
@@ -288,7 +289,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 	"api.specFormRestoreReason": {Kind: Drops, Reason: "a reopen's judgment of each withdrawn approval request it restores by the form of The Spec (openRestoredRequests): " +
 		"it answers the words of the form's refusal and whether there is one, never the refusal, and a breach leaves the request resolved with those words as its " +
 		"reason while the reopen goes on to answer 200"},
-	"specform.ExtractDocument": {Kind: Holds, Reason: "the parse of the stored version texts a reopen's judgment of each withdrawn approval request reads " +
+	"specform.ExtractStoredDocument": {Kind: Holds, Reason: "the parse of the stored version texts a reopen's judgment of each withdrawn approval request reads " +
 		"(specFormJudge.read): " + specFormParseReason},
 	"api.writeIDTaken": {Kind: Holds, Reason: "the unique index of event_write_ids, which only a marked status write (POST /api/v2/issues/{key}/status-writes) gives a write id: " +
 		"a PATCH carries none, so the index never refuses it"},
@@ -308,10 +309,10 @@ const issueDescendantsRow = "the read of the issues under the spec's root (refs.
 	"terms VisibleKind builds from stored kinds, which no hash of code holds, so Census.Built cannot pin it, and its not-found stays pinned here"
 
 // specFormParseReason is why the census does not count the parse of The Spec's stored texts
-// (specform.ExtractDocument) on a route that judges them by the form of The Spec.
-const specFormParseReason = "its one error is the UnreadableError of a stored text the parser refuses (specform.UnreadableError), which each of its callers keeps as " +
-	"a finding or an unread document of the judgment and never returns (specFormJudge.read, SpecForm.approvedSpecTexts, definitionJoins), so no refusal of the " +
-	"parse is an answer"
+// (specform.ExtractStoredDocument) on a route that judges them by the form of The Spec.
+const specFormParseReason = "its one error is the UnreadableError of a stored text the parser refuses, or of one that declares a schema version this " +
+	"build does not read (specform.UnreadableError, pmdoc.AdmitDeclared), which each of its callers keeps as a finding or an unread document of " +
+	"the judgment and never returns (specFormJudge.read, SpecForm.approvedSpecTexts, definitionJoins), so no refusal of the parse is an answer"
 
 // issueCreateStops are the entries and rules of POST /api/v2/issues that no input of a step and no
 // row a write of this server stores can make refuse: the nodes the server builds for the issue and
