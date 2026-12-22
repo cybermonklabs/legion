@@ -228,6 +228,7 @@ import {
   legionStateSubject,
   legionWakeSubject,
   MESSAGE_NOT_SENT_PREFIX,
+  mergeBotRunSubject,
   NO_PROJECT,
   roleSubject,
   SUBJECT_MAX_BYTES,
@@ -367,6 +368,14 @@ const legionWakeSubjectText = goConcat(
 const legionStateSubjectText = goConcat(
   splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
   ["token"]
+);
+const mergeBotRunSubjectText = goConcat(
+  splitAtSentinels(
+    mergeBotRunSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
+  ["token", "event"]
 );
 
 // job_recorded is the one case of CHECK_CI_CASES_ENDED that is no conclusion GitHub writes, so it
@@ -1317,9 +1326,9 @@ const DispatchReadOnlyToken = ${JSON.stringify(DISPATCH_READ_ONLY_TOKEN)}
 // DispatchApproveOnlyToken is the code of the 403 for a request by an approve-only token - the
 // token the secrets broker mints for a person's approve grant and spends through Cipher's proxy -
 // to a route outside the approve list and the caller-introspection routes, or for its answer
-// of an ask that is not an approval request: nothing ran and nothing was recorded. Generated
-// from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
-// client's reading of it cannot drift apart.
+// of an ask that is not an approval request: nothing ran, and the request wrote only the record
+// of the token's use. Generated from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the
+// server's refusal and every client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 
 // DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
@@ -1396,6 +1405,16 @@ const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
 
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
+}
+
+// MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
+// project token is token: started, finished or unavailable, as
+// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
+// the merge bot reads it on its durable of the notification stream; "*" in both places names the
+// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
+// the runner's publish and the bot's filter name one family.
+func MergeBotRunSubject(token, event string) string {
+	return ${mergeBotRunSubjectText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one
