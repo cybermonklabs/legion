@@ -95,6 +95,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
