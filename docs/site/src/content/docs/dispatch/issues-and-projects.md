@@ -427,6 +427,10 @@ stop working at once.
   that commit is one of the compared commits, and whether the check's words moved after the result
   was recorded. A retracted result shows as retracted with its reason, and counts as no evidence.
 
+  For a check that names no branch, `no_pull_request_on_branches` means no pull request of the
+  issue is on a branch the check applies to. It is a comparison reason, not a separate check
+  state.
+
   The results route, the check-state settler and the merge bot's gate decide which `before_merge`
   checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
 
@@ -524,7 +528,8 @@ mention picked there is addressed to the role, and the comment is posted on the 
 delivery fails while nobody holds that role, since there is no session to take it. The thread
 shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
 time; that Retry is offered for three days, after which a fresh comment is the way to reach the
-role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agent receives it.
+role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent
+receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
 
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
