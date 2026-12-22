@@ -212,12 +212,6 @@ theorem KeepsPast.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsPast.mk h rfl rfl
 
-theorem KeepsPast.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsPast a x) :
-    KeepsPast a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsPast.mk h rfl rfl
-
 theorem KeepsPast.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsPast a x) :
     KeepsPast a (removeAgentWait x i) :=
   KeepsPast.mk h rfl rfl
@@ -618,14 +612,6 @@ theorem KeepsPast.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
   ok_unfold [Workflow.stuckRound]
   repeat' kp_step
 
-theorem KeepsPast.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsPast a x) (ht : TaskPast a.s ti t) : KeepsPast a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kp_step
-  all_goals first
-    | exact TaskPast.notDone ht rfl (by dsimp only; decide)
-    | (split <;> exact TaskPast.notDone ht rfl (by dsimp only; decide))
-
 theorem KeepsPast.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
     {reason : String} {kids : List OpenChild} (h : KeepsPast a x) (ht : TaskPast a.s ti t) :
     KeepsPast a (awaitChildren x ti t mb c n reason kids) := by
@@ -857,17 +843,6 @@ theorem KeepsPast.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
     KeepsPast.moveOn (KeepsPast.mk h rfl rfl)
   unfold Workflow.applyOnMain
   exact KeepsPast.put hm rfl rfl (TaskPast.congr (hm.task ti) rfl rfl rfl)
-
-theorem KeepsPast.releaseHeldRetro {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kp_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact EnterPast.notDone (KeepsPast.fresh_at hy hti) rfl (by dsimp only; decide)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by decide)
 
 theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true)) : s.attests = true := by
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h

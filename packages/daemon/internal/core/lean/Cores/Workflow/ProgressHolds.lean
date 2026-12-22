@@ -18,8 +18,8 @@ owed), so the issue progresses. A child wait with a parked agent start falls out
 A stale waiter alone does not exclude the state from `Inv`.
 
 - (1) The tree lingers (R41): `lingers_cx`, control `planning_impl_control`.
-- (2) A retro held for children (R29, R13; R5 and R37 for a resting root): issues beneath (`beneath_cx`), a resting root
-  (`resting_cx`), an open Dispatch child (`child_retro_cx`); control `planning_retro_control`.
+- (2) Terminal child waits (R29, R13): issues beneath (`beneath_cx`) or an open child (`child_retro_cx`).
+  The control is `planning_retro_control`.
 - (3) `awaiting_children` (R29): `awaiting_cx`, control `planning_impl_control`.
 - (4) `held` (R42): no state that meets `Ledger []` has a task in `held`, `held_for_children` or `awaiting_children`
   (`ledger_unheld`), so these three parts of `NoHolds` add nothing to `Inv`; (2) and (3) reach the last two through
@@ -223,12 +223,6 @@ def lingering : State := { planning implementStep with lingers := true }
 /-- (2) `planning retroStep` while an issue beneath is in the workflow. -/
 def beneathHeld : State := { planning retroStep with beneath := ["L-8"] }
 
-/-- A root resting on `L-7`'s approval. -/
-def restingRoot : RestingRoot := { key := "L-5", steps := ["design-gate"], phase := Reviewing }
-
-/-- (2) `planning retroStep` while a root rests on its approval. -/
-def restingHeld : State := { planning retroStep with resting := [restingRoot] }
-
 /-- An open Dispatch child of `L-7`. -/
 def openChild : OpenChild := { key := "L-9", status := "todo", cycle := "" }
 
@@ -285,18 +279,6 @@ theorem beneath_cx :
     beneathHeld = { planning retroStep with beneath := ["L-8"] } ∧
     FactActs step 300 [] [] beneathHeld [] plannedFact ∧
     ∀ reaches, ¬ Progressing reaches (factOf step beneathHeld plannedFact 300 [] []) := by
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
-  · simp only [plannedFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
-
-/-- A resting root holds the retro without recording a child wait. -/
-theorem resting_cx :
-    Contract restingHeld ∧ Ledger [] restingHeld ∧ Occupants restingHeld ∧ ¬ NoHolds restingHeld ∧
-    restingHeld = { planning retroStep with resting := [restingRoot] } ∧
-    FactActs step 300 [] [] restingHeld [] plannedFact ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step restingHeld plannedFact 300 [] []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, fun reaches => ?_⟩
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
@@ -686,8 +668,6 @@ theorem staged_linger_refutes_run : ¬ RunKeepsProgress step := fun h => by
 #guard_msgs in #print axioms planning_retro_control
 /-- info: 'Workflow.Progress.Holds.beneath_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms beneath_cx
-/-- info: 'Workflow.Progress.Holds.resting_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms resting_cx
 /-- info: 'Workflow.Progress.Holds.child_retro_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms child_retro_cx
 /-- info: 'Workflow.Progress.Holds.awaiting_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/

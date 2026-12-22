@@ -146,7 +146,7 @@ set_option hygiene false in
 /-- Closes a `Waits` goal on a list built from a `Waits` list by the step helpers. -/
 macro "waits_close" : tactic => `(tactic| (
   (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
-    rememberHeld_tasks, mootAgentTask_tasks', putTask])
+    mootAgentTask_tasks', putTask])
   repeat (first
     | assumption
     | (apply Waits.set (by assumption); waitok)
@@ -484,9 +484,6 @@ theorem remember_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : Str
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks :=
   (SettleFrame.same_rememberRunningAgent st t step claim).1
 
-theorem rememberHeld_tasks (st : Stepping) (task : String) : (rememberHeldRetroAgent st task).s.tasks = st.s.tasks :=
-  (SettleFrame.same_rememberHeldRetroAgent st task).1
-
 theorem mootAgentTask_tasks' (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask st task by_).s.tasks = st.s.tasks := (SettleFrame.same_mootAgentTask st task by_).1
 
@@ -496,7 +493,7 @@ theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning :=
 
 theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
     (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n reason).2.s.tasks := by
-  unfold holdsStart holdRetro awaitChildren
+  unfold holdsStart awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals waits_close
@@ -543,7 +540,6 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
       | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
       | with_reducible exact waits_enterReady h1
   · simp only [↓reduceIte]
-    rw [rememberHeld_tasks]
     exact h1
 
 theorem Waits.set' {l : List Task} {i : Nat} {u : Task} (h : Waits s r l) (hu : i < l.length → WaitOK s r u) :

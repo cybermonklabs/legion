@@ -261,51 +261,27 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
   obtain ⟨h1, h2, h3, h4⟩ := h
   generalize hT : B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD i default).task).1 default = T
     at h1 h2 h3 h4 hid
-  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-  · rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-          else { T with wait := "" })) with _ | _
-    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
+  let W : Task := { T with wait := "" }
+  let phase := (stepAt T T.«at»).1.phase
+  cases hr : terminalHold B.s W
+  · cases ht : (phase == Merging && takesMergeAtMove B.s W)
+    · cases hm : (phase == Merging && W.pullState == PullRequestMerged && W.pullMergedIntoIssueBase)
       · obtain ⟨hs, -⟩ := h4 hr ht hm
         subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
-        · show (if _ then _ else _ : Task).id = _
-          split <;> exact hid
-        · show (if _ then _ else _ : Task).wait = _
-          split <;> rfl
-        · rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
+        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
+        rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
             he | ⟨v, hv, he⟩
-          · exact Or.inl he
-          · exact Or.inr ⟨v, hv.trans hid, he⟩
+        · exact Or.inl he
+        · exact Or.inr ⟨v, hv.trans hid, he⟩
       · obtain ⟨hs, -⟩ := h3 hr ht hm
         subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-        · show (if _ then _ else _ : Task).id = _
-          split <;> exact hid
-        · show (if _ then _ else _ : Task).wait = _
-          split <;> rfl
+        exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
     · obtain ⟨hs, -⟩ := h2 hr ht
       subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-      · show (if _ then _ else _ : Task).id = _
-        split <;> exact hid
-      · show (if _ then _ else _ : Task).wait = _
-        split <;> rfl
-  · obtain ⟨hs, -⟩ := h1 hr
-    by_cases hrest : ((retroHoldOf B.s { T with wait := "" }).1.code == signOffRestingRoot) = true
-    · simp only [hrest, ↓reduceIte] at hs
-      subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
-      rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
-      · exact Or.inl he
-      · exact Or.inr ⟨v, hv.trans hid, he⟩
-    · simp only [hrest, ↓reduceIte, childWaitState] at hs
-      subst hs
       exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
+  · obtain ⟨hs, -⟩ := h1 hr
+    subst hs
+    exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
 
 theorem getD_erase_lt {l : List AgentWaiter} {i k : Nat} (hk : k < i) (hi : i < l.length) :
     (l.take i ++ l.drop (i + 1)).getD k default = l.getD k default := by

@@ -167,11 +167,11 @@ abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
 
 /-- The release where a hold holds the start (`Step.lean:763-765`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
-  rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
+  (heldHold st i).2
 
 /-- The release where nothing holds it: its entry from the wait, with the held start's Fresh (`Step.lean:883-885`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
-  enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
+  enterReady (heldHold st i).2 { heldT st i with wait := "" }
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
     (heldW st i).start.fresh

@@ -728,14 +728,6 @@ theorem free_beneath :
   settled_pair (fun A => A.s.beneath) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- Resting: doc.go:174-176, the roots whose design-gate step rests on the issue's approval. -/
-theorem free_resting :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with resting := [default] }) ∧
-      soloOut.s.resting ≠ (soloWith fun s => { s with resting := [default] }).s.resting ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with resting := [default] }) :=
-  settled_pair (fun A => A.s.resting) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
 /-- Linked: doc.go:122-125; only a reviewer's start drops their decisions (doc.go:623). -/
 theorem free_linked :
     OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with linked := [default] }) ∧
@@ -850,13 +842,6 @@ theorem free_openRuns :
       soloOut.s.openRuns ≠ (soloWith fun s => { s with openRuns := [default] }).s.openRuns ∧
       ¬ MovesBody soloCase (soloWith fun s => { s with openRuns := [default] }) :=
   moves_pair (fun A => A.s.openRuns) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-
-/-- TreeWaits: doc.go:197-199, the tree runs nothing yet for a cause other than its linger. -/
-theorem free_treeWaits :
-    OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with treeWaits := true }) ∧
-      soloOut.s.treeWaits ≠ (soloWith fun s => { s with treeWaits := true }).s.treeWaits ∧
-      ¬ MovesBody soloCase (soloWith fun s => { s with treeWaits := true }) :=
-  moves_pair (fun A => A.s.treeWaits) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
 
 /-- MergeCannotLand: doc.go:200-206, the issue's merge can no longer land in the tree. -/
 theorem free_mergeCannotLand :
@@ -1188,10 +1173,6 @@ info: 'Workflow.SettleDetermined.free_beneath' depends on axioms: [propext, Clas
 -/
 #guard_msgs in #print axioms free_beneath
 /--
-info: 'Workflow.SettleDetermined.free_resting' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_resting
-/--
 info: 'Workflow.SettleDetermined.free_linked' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_linked
@@ -1243,10 +1224,6 @@ info: 'Workflow.SettleDetermined.free_outOfWorkflow' depends on axioms: [propext
 info: 'Workflow.SettleDetermined.free_openRuns' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_openRuns
-/--
-info: 'Workflow.SettleDetermined.free_treeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_treeWaits
 /--
 info: 'Workflow.SettleDetermined.free_mergeCannotLand' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

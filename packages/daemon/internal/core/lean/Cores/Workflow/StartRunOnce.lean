@@ -115,7 +115,7 @@ theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, hmo, hma,
       stray_owe, count_mk, htm, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     stray_kinds
     repeat' split

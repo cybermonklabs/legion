@@ -62,7 +62,6 @@ import Cores.Workflow.Faults.ReturnOweFailure
 import Cores.Workflow.Faults.InferredRecorded
 import Cores.Workflow.Faults.SettleStartRetro
 import Cores.Workflow.Faults.RunEndOwnEnds
-import Cores.Workflow.Faults.SettleReleaseFirst
 import Cores.Workflow.Faults.SettleLeavesComplete
 import Cores.Workflow.Faults.Compare
 import Cores.Workflow.Faults.SettleGateFaults
