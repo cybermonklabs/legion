@@ -423,15 +423,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
 			}
 			if tc.assigned {
-				var branch string
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					var err error
-					branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "a"))
-					return err
-				})
-				if branch != claim.IssueBranch(root.Key) {
-					t.Fatalf("the branch the one task of a plan of one takes = %q, want %s: the case's own premise", branch, claim.IssueBranch(root.Key))
-				}
+				seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
 			}
 
 			if tc.steps != nil {

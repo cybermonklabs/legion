@@ -45,6 +45,60 @@ theorem DoneBefore.self (a : State) (i : Nat) : DoneBefore a i (a.tasks.getD i d
 theorem merges_shape {u v : Task} (h : shape u = shape v) : merges u = merges v := by
   unfold merges; rw [(shape_eq h).2.2]
 
+/-- A merge found by `stepAt` belongs to the task's line, not its default answer for a missing step. -/
+theorem stepAt_merge {t : Task} {p : Int64} (h : (stepAt t p).1.phase = Merging) :
+    (stepAt t p).2 = true ∧ (p - 1).toNatClampNeg < t.line.length ∧
+      (t.line.getD (p - 1).toNatClampNeg default).phase = Merging := by
+  unfold stepAt at h ⊢
+  by_cases hg : (p < 1 || p > Int64.ofNat t.line.length) = true
+  · simp only [hg, ↓reduceIte] at h
+    exact absurd h (by decide)
+  · simp only [hg, ↓reduceIte] at h ⊢
+    refine ⟨rfl, Nat.lt_of_not_ge (fun hk => ?_), h⟩
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hk] at h
+    exact absurd h (by decide)
+
+theorem merges_of_stepAt {t : Task} {p : Int64} (h : (stepAt t p).1.phase = Merging) : merges t = true := by
+  obtain ⟨_, hi, hp⟩ := stepAt_merge h
+  refine List.any_eq_true.mpr ⟨t.line.getD (p - 1).toNatClampNeg default, ?_, by rw [hp]; rfl⟩
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+  exact List.getElem_mem hi
+
+theorem merge_phase_of_take {step : LineStep} {allowed : Bool}
+    (h : (step.phase == Merging && allowed) = true) : step.phase = Merging := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1
+
+/-- Clearing a held start's wait and checking its holds keep the line and place used to read its step. -/
+theorem stepAt_released {l : List Task} {i : Nat} {x : Stepping} {mb : Bool} {c : Handoff}
+    {n : Notice} {reason : String} (hx : x.s.tasks = putTask l i { l.getD i default with wait := "" }) :
+    let t := l.getD i default
+    let y := (holdsStart x { t with wait := "" } mb c n reason).2.s.tasks.getD i default
+    (stepAt t t.«at»).1 = (stepAt y y.«at»).1 := by
+  dsimp only
+  have hread : (stepAt (l.getD i default) (l.getD i default).«at»).1 =
+      (stepAt (x.s.tasks.getD i default) (x.s.tasks.getD i default).«at»).1 := by
+    rw [hx, putTask]
+    by_cases hi : i < l.length
+    · rw [C5Frames.getD_set_self hi]
+    · rw [List.set_eq_of_length_le (Nat.le_of_not_lt hi)]
+  have hhold := (holdsStart_shape x { l.getD i default with wait := "" } mb c n (reason := reason)).2.2.1
+  rcases hhold with hs | ⟨u, hs, _, hat, hline⟩
+  · rw [hs]
+    exact hread
+  · rw [hs]
+    by_cases hj : (taskIndex x.s.tasks (l.getD i default).id).1 = i
+    · rw [show (taskIndex x.s.tasks ({ l.getD i default with wait := "" } : Task).id).1 = i from hj]
+      by_cases hi : i < x.s.tasks.length
+      · rw [C5Frames.getD_set_self hi, hat, Rows.stepAt_congr hline]
+      · rw [List.set_eq_of_length_le (Nat.le_of_not_lt hi)]
+        exact hread
+    · have hget : (x.s.tasks.set (taskIndex x.s.tasks (l.getD i default).id).1 u).getD i default =
+          x.s.tasks.getD i default := by
+        rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne hj, ← List.getD_eq_getElem?_getD]
+      rw [hget]
+      exact hread
+
 theorem TaskOK.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hsh : shape T' = shape T)
     (hst : T'.state = T.state) (hph : T'.passedHead = T.passedHead) (hm : T'.endedUnmerged = T.endedUnmerged) :
     TaskOK a i T' := by
@@ -666,11 +720,13 @@ theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handof
     | exact TaskOK.congr hti rfl rfl rfl rfl
 
 theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
-    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (takeMerge x t step claim n) := by
-  have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
+    (h : KeepsDone a x) (ht : EnterOK a t) (hm : merges t = true) : KeepsDone a (takeMerge x t step claim n) := by
+  have hti : TaskOK a.s (taskIndex (forgetRunningAgent x t.id).s.tasks t.id).1 t := by
+    rw [(KeepsDone.forgetRunningAgent (task := t.id) h).index]
+    exact ht
   ok_unfold [Workflow.takeMerge]
   repeat' kd_step
-  all_goals exact TaskOK.notDone hti rfl (by dsimp only; decide)
+  all_goals exact ⟨hti.1, fun _ => Or.inr (Or.inl hm)⟩
 
 theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (waitAgent x t step start since) := by
@@ -680,11 +736,16 @@ theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
 
 theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsDone a x)
-    (ht : EnterOK a t) : KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
+    (ht : EnterOK a t) (hs : step = (stepAt t t.«at»).1) :
+    KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kd_step
-  all_goals exact ht
+  all_goals first
+    | exact ht
+    | (apply merges_of_stepAt (p := t.«at»)
+       rw [← hs]
+       exact merge_phase_of_take (by assumption))
 
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} {fresh : Bool} (h : KeepsDone a x) (ht : EnterOK a t) :
@@ -694,6 +755,7 @@ theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterOK a t; exact ht)
     | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.clearSignOff (KeepsDone.forgetRunningAgent h)) ht) t.id
+    | rfl
 
 theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsDone a init) (hf : ∀ y t, KeepsDone a y → KeepsDone a (f y t)) : KeepsDone a (l.foldl f init) := by
@@ -1147,8 +1209,8 @@ theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c 
   ok_unfold [Workflow.tellLateReview]
   repeat' kd_step
 
-theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsDone a x) :
-    KeepsDone a (mergerCompleted x r entry) := by
+theorem KeepsDone.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsDone a x) :
+    KeepsDone a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' kd_step
 

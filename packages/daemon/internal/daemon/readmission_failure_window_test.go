@@ -562,6 +562,7 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 			waiting.Phase, waiting.Hold, waiting.Generation)
 	}
 	r.startFirstPhase(r.root.Key)
+	finishFixtureTaskJoin(t, r.pool, r.root.Key, root.Generation, "a", "legion/LEGION-208.a", r.engine, r.admission)
 	r.run(r.startRow(r.root.Key, claim.RoleImplementer), 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {

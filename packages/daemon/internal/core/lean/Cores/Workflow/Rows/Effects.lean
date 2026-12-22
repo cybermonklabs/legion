@@ -284,7 +284,7 @@ theorem starts_takeMerge_ge (id : String) (st : Stepping) (t : Task) (step : Lin
     (ended : Notice) : starts id st ≤ starts id (takeMerge st t step claim ended) := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
-    count_tellEnded]
+    count_tellEnded, count_forget]
   kinds
   repeat' split
   all_goals omega
@@ -370,7 +370,7 @@ theorem opens_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : St
     opens (takeMerge st t step claim ended) = opens st := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
-    count_tellEnded]
+    count_tellEnded, count_forget]
   openKinds
   simp
 
@@ -466,7 +466,7 @@ theorem awaits_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : 
     intro x
     unfold takeMerge
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
-      count_tellEnded]
+      count_tellEnded, count_forget]
     simp (config := { decide := true }) only [EffectAwaitAgent, EffectNotice, EffectTakeMerge, count_mk,
       String.reduceBEq, Bool.false_eq_true, ↓reduceIte, Nat.add_zero, ite_self]
     simp

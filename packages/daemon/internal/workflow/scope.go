@@ -445,13 +445,8 @@ func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record
 	return mergingScopeOn(issue, stored)
 }
 
-// pullRequestScopeOn is the scope of the task of stored, the plan of issue's run, which the caller
-// read and which is not nil, whose branch pr is on in the issue's repository
-// (record.StoredPlan.TaskOfBranch, the rule every read of a pull request's task reads by,
-// record.PullRequest.Task). False where no one task of stored holds the branch, and for a pull
-// request of another repository (scopeOn).
 func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool) {
-	task, ok := stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
+	task, ok := stored.PullRequestTask(issue, pr.Repo, pr.Branch)
 	if !ok {
 		return TaskScope{}, false
 	}
@@ -949,8 +944,7 @@ func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []rec
 
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
 // record.Store.PullRequestOfTask reads by: s's task, and "" for a run with no plan rows, whose row
-// is the issue's own. The one task of a plan of one holds the issue's branch
-// (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull request.
+// is the issue's own.
 func (s TaskScope) pullRequestTask() string {
 	if s.plan == nil {
 		return ""

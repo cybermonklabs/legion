@@ -49,7 +49,8 @@ def gateBase : Stepping :=
   { gateCase with
     s.issue := "L-7", s.owner := "L-1/architect", s.agentWaiters := [w0], s.lastEffect := 3,
     s.tasks := [{ gateCase.s.tasks.getD 0 default with
-        joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }], readComparedKnown := true },
+        needs := ["o"], joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }],
+        readComparedKnown := true },
       { gateCase.s.tasks.getD 1 default with wait := WaitAgent }] }
 
 /-- Controls: the copy's pass of the settle of the attestations is the identity at `gateBase`, so its settle is: `m`

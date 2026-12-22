@@ -121,7 +121,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 }
 
 // seedHeldMergedChildRecord records root as a tree in implementing and child under it, held from
-// admitted with its one task stopped before its first step, the task holding child's own branch,
+// admitted with its one task stopped before its first step, the task holding legion/<child>.a,
 // whose pull request number is open on it, and the root's architect claim as session-architect.
 func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.Store, root, child, repo string, number int) {
 	t.Helper()
@@ -157,14 +157,15 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 		if !ok {
 			return fmt.Errorf("the plan of %s holds no task a", child)
 		}
-		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
+		branch, err := records.AssignTaskBranch(ctx, tx, task.ID)
+		if err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, records, heldChild, phase.Held); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: repo, Number: number,
-			Branch: claim.IssueBranch(child), Base: "main", HeadSHA: "head-43", Failing: []string{}, MergeState: record.MergeStateClean}); err != nil {
+			Branch: branch, Base: "main", HeadSHA: "head-43", Failing: []string{}, MergeState: record.MergeStateClean}); err != nil {
 			return err
 		}
 		project, err := claim.ProjectToken("LEGION")

@@ -363,6 +363,12 @@ theorem awaitingChildren_ne_running : TaskAwaitingChildren ≠ TaskRunning := by
 theorem verifying_ne_running : TaskVerifying ≠ TaskRunning := by
   unfold TaskVerifying TaskRunning; decide
 
+theorem taken_ne_running (last : Bool) :
+    (if last then TaskVerifying else TaskDone) ≠ TaskRunning := by
+  cases last
+  · unfold TaskDone TaskRunning; decide
+  · exact verifying_ne_running
+
 /-- `startedAgents` puts in at most one occupant, of its task. -/
 theorem startedAgents_cases (s : State) (t : Task) (step : LineStep) (claim : String) :
     startedAgents s t step claim = s.runningAgents ∨
@@ -485,7 +491,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     subst hs
     exact entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap
-      (notRunning _ verifying_ne_running)
+      (notRunning _ (taken_ne_running _))
   have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = false := by
     simpa using htk
   -- a merge already made into the issue's base
@@ -542,7 +548,8 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
       rw [hwstep, hclaimS]
       unfold startIdentity
       rw [hSk, hk, hra]
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      have hm : ((stepAt T' T'.«at»).1.phase == Merging) = false := by simpa using hmerge
+      simp only [Bool.not_true, hm, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
       rw [find?_unique hsorted' (mem_put_self _ _ _)
         (p := fun o => o.task == waiting.id && o.place == waiting.«at» && o.claimAgent != "")
         (by simp only [vOcc, hwid, hwat, beq_self_eq_true, Bool.true_and, bne_iff_ne, ne_eq]; exact hcl)
@@ -554,7 +561,8 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
       · rfl
       · exfalso
         apply hb
-        refine ⟨hidne, hcne, hmerge, howner, Or.inl ?_⟩
+        refine ⟨hidne, hcne, fun h => hmerge h.1, howner, Or.inl ?_⟩
+        simp only [HoldsForStep, hmerge, if_false]
         unfold RunsUnder
         rw [if_pos hk]
         exact ⟨b, hb', hbt, (sameAgent_iff _ _).2 hm'⟩
@@ -574,9 +582,9 @@ end StartAgentStep
 
 /-! ## The per-agent statement over a step function -/
 
-/-- At most one live start per agent at any time: every event the step takes, from a state that meets the invariant,
-leaves at most one live start per agent. The merger's hand-off is one of those events; a merge reserves no agent on
-this core, so this says nothing of a merger's agent (`MergerHandOff`, `StartAgentExclusive.lean`). -/
+/-- At most one live start backed by the running-agent snapshot per agent: every event keeps this property from a
+state that meets the invariant. Merger hand-offs are included, but their occupancy is read from tasks, not the
+snapshot (`mergerHeld`). -/
 def StepKeepsOneLiveStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), AgentInv s → OneLiveStartPerAgent (stepFn s e).1
 

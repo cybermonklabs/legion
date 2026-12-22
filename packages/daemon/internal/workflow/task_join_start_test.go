@@ -47,7 +47,15 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 		row, _ := s.plan.TaskOf(task)
 		id = fmt.Sprintf("task-joined:%s:%d:%s:%d:%v", key, issue.Generation, task, row.JoinAttempt, row.StepWaitSince)
 		joined = intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key),
-			Needs: row.Needs, Attempt: row.JoinAttempt}
+			Needs: row.Needs, Attempt: row.JoinAttempt, Allocation: row.BranchAllocation}
+		if row.BranchAllocation != 0 {
+			if _, err := record.KeepTaskRefStart(ctx, tx, row.BranchAllocation, joined.Branch, "head-"+task); err != nil {
+				return err
+			}
+			if err := record.FinishTaskRefStart(ctx, tx, row.BranchAllocation, joined.Branch); err != nil {
+				return err
+			}
+		}
 		if s.plan.TaskAttestations {
 			inputs, ready := s.plan.JoinInputs(task)
 			if !ready {
@@ -252,18 +260,18 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
-			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+			planTask{id: "default", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"default"}, state: record.TaskWaiting})
 
 		firstStepRaw(t, pool, engine, root.Key)
 
 		if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
-			t.Errorf("the task_branch rows of %s = %v, want none: a holds the issue's own branch and needs nothing", root.Key, rows)
+			t.Errorf("the task_branch rows of %s = %v, want none: default holds the issue's branch and needs nothing", root.Key, rows)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
-			t.Errorf("the implementer's starts of %s = %+v, want a's one", root.Key, starts)
+			t.Errorf("the implementer's starts of %s = %+v, want default's one", root.Key, starts)
 		}
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "default", stepPlace(1), record.StepWaitNone)
 	})
 	t.Run("the gate's second task, on a branch of its own and needing none, waits for its join", func(t *testing.T) {
 		t.Parallel()
@@ -362,25 +370,24 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	}
 }
 
-// The one task of a plan of one starts at its first step at once, on the issue's own branch: it
-// needs none and takes that branch at its first start (record.Store.AssignTaskBranch), so the start
-// queues no task_branch row and its step waits for no join, the outcome of a task of several that
-// holds the issue's branch and needs none.
+// The task default of a plan of one starts at its first step at once, on the issue's own branch:
+// it needs none and takes that branch at its first start (record.Store.AssignTaskBranch), so the
+// start queues no task_branch row and its step waits for no join.
 //
 // It is the twin of TestEachStartOfATaskWaitsForItsJoin's last case on a plan of one task, and
 // ends no join after the start (firstStepRaw), so a step that waited is read waiting.
 //
-// The fault it catches is the one task of a plan of one waiting for a join (its control: the core's
-// startJoins answering true, under which a's start queues a task_branch row, starts nothing and
+// The fault it catches is the task default waiting for a join (its control: the core's
+// startJoins answering true, under which its start queues a task_branch row, starts nothing and
 // waits, and the assertions of the rows, the starts and the wait each fail).
-func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
+func TestDefaultTaskWithoutNeedsStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting})
+		planTask{id: "default", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting})
 
 	firstStepRaw(t, pool, engine, root.Key)
 
@@ -391,10 +398,35 @@ func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 		t.Errorf("the implementer's starts of %s = %+v, want a's one", root.Key, starts)
 	}
 	tasks := tasksOf(t, pool, engine, root.Key)
-	if branch := tasks["a"].BranchOf(root.Key); branch != claim.IssueBranch(root.Key) {
-		t.Errorf("task a works on %s, want the issue's own branch %s", branch, claim.IssueBranch(root.Key))
+	if branch := tasks["default"].BranchOf(root.Key); branch != claim.IssueBranch(root.Key) {
+		t.Errorf("default works on %s, want the issue's own branch %s", branch, claim.IssueBranch(root.Key))
 	}
-	assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)
+	assertWaits(t, tasks, "default", stepPlace(1), record.StepWaitNone)
+}
+
+func TestReAdmittedDefaultStartsWithoutResettingItsBranch(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 2)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	spec := planTask{id: "default", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting}
+	seedTasks(t, pool, root.Key, 1, spec)
+	seedTasks(t, pool, root.Key, root.Generation, spec)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, 1, "default"))
+		return err
+	})
+	execSQL(t, pool, `update issues set readmitted_generation = 2, readmitted_seq = 10 where key = $1`, root.Key)
+	firstStepRaw(t, pool, engine, root.Key)
+	if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+		t.Errorf("task branch rows of re-admitted default = %v, want none", rows)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
+		t.Errorf("implementer starts of re-admitted default = %+v, want one", starts)
+	}
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "default", stepPlace(1), record.StepWaitNone)
 }
 
 // The first join's writer leaves on the issue the caller holds the running steps a fresh read of the

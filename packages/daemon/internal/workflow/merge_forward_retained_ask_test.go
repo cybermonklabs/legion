@@ -62,6 +62,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 					planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
 					planTask{id: "b", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"impl-b", "test-b", "rev-b"}, state: record.TaskRunning, place: stepPlace(1)},
 					planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+				seedTaskBranch(t, pool, key, "a", claim.TaskBranch(key, "a"))
 				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
 				mirrorChild(t, pool, cwChild, key, "todo", 1)
 				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
@@ -205,12 +206,15 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 			ask.Head = ownTaskHeadA
 			ask.Earlier = []record.LandedMergeForward{{Head: "head-before", Landed: ownTaskHeadA}}
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: claim.IssueBranch(root.Key), HeadSHA: ownTaskHeadA, Base: "main", Failing: []string{}, MergeForward: &ask})
+				Branch: claim.TaskBranch(root.Key, "a"), HeadSHA: ownTaskHeadA, Base: "main", Failing: []string{}, MergeForward: &ask})
 
 			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
 				if err != nil {
 					return err
+				}
+				if pr == nil {
+					t.Fatal("task a has no pull request for its retained ask")
 				}
 				runs, err := engine.store.Runs(ctx, tx, []string{s.issue.Key})
 				if err != nil {

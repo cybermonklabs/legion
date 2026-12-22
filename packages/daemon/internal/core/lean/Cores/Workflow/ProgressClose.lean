@@ -91,10 +91,9 @@ approval (the settle's pass, `Step.lean`). -/
 def WorkUnstood (s : State) (t : Task) : Prop :=
   (rowHere s t).completed = 0 ∧ ((rowHere s t).decision.state ≠ DecisionApproved ∨ (rowHere s t).decision.person = true)
 
-/-- The inputs a task's own attestation reads (`attesterInputs`) are tasks that passed at a recorded head; the task's own
-id needs only its head (`attesterCovered`, `Attest.lean`). -/
+/-- An attester checks each target at a recorded head, and requires every target other than itself to have passed. -/
 def InputsHeaded (s : State) (t : Task) : Prop :=
-  ∀ id ∈ attesterInputs s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
+  ∀ id ∈ attestationTargets s.tasks t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
     (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)
 
 /-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20", the done-attester rerun).** An open
@@ -106,8 +105,8 @@ passed its steps, the task waits for that input (`WaitsFor.throughFinished`), so
 After-cutover PR: stale evidence, its done-attester rerun incl. on main (`infra-6532/reach-rules` 383d1656). -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
-    AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
-    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true)
+    AttestReach s t.id x ∧ x ∈ attestationTargets s.tasks u ∧ attesterCovered s u = false ∧ Finished u = true ∧
+    (∀ w ∈ s.tasks, w.id ∈ attestationTargets s.tasks u → w.id ≠ u.id → stepsPassed w = true)
 
 /-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean`): true
 where it fails. -/
@@ -249,7 +248,7 @@ and its gate wait forever, and a finished input with no head gives no `WaitsFor`
 handler as an engine write (`infra-6532/review-handler`: a hand-off needs a head). -/
 def HeadsRecorded (s : State) : Prop :=
   ∀ t, OpenAttesting s t → ∀ u ∈ s.tasks,
-    (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
+    (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attestationTargets s.tasks t ∧
       (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
 
 /-- **SHARED stall (row "mainGate stall and the close over an unmerged head").** An open task whose own work is on main

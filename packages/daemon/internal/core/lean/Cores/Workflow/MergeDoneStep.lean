@@ -46,8 +46,7 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
     have hsh : DoneOnly.shape
         (MergedNeverBack.joinedOf ((MergedNeverBack.keepEvidence x kept).s.tasks.getD ti default) r) =
         DoneOnly.shape ((MergedNeverBack.keepEvidence x kept).s.tasks.getD ti default) := by
-      obtain ⟨e1, e2, e3⟩ := MergedNeverBack.shape_eq h1
-      simp only [DoneOnly.shape, e1, e2, e3]
+      exact (Workflow.joinedOf_ok _ r).1
     have hhd : (MergedNeverBack.joinedOf ((MergedNeverBack.keepEvidence x kept).s.tasks.getD ti default) r).passedHead =
         ((MergedNeverBack.keepEvidence x kept).s.tasks.getD ti default).passedHead := by
       have h1' := h1
@@ -391,11 +390,7 @@ theorem pre_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc : 
     rw [closeOwed_eq]
     exact KeepsMain.mk (KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm) rfl
   | keep _ _ _ ih => exact KeepsMain.keepAttestations ih
-  | merger _ _ ih =>
-    unfold mergerCompleted
-    dsimp only
-    rw [emit_eq]
-    exact KeepsMain.mk ih rfl
+  | merger _ _ _ ih => exact KeepsMain.mergerCompleted ih
   | plain f hq hp ih =>
     rw [emit_eq]
     exact KeepsMain.mk ih rfl

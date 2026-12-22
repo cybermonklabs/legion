@@ -64,13 +64,13 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
     (ho : ∀ o ∈ b.owed, o ∈ a.owed) (hr : ∀ r ∈ b.openRuns, r ∈ a.openRuns)
     (hidle : ∀ t ∈ a.tasks, (t.«at» = t.«at» → (t.id, t.«at») ∉ Q) → Idle t → IdleCarried a t → IdleCarried b t) :
     Core Q b := by
-  obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, ⟨c9, c11⟩, c10⟩, hN, hL, hO⟩ := h
+  obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, c9, c10⟩, hN, hL, hO⟩ := h
   have htv : b.tasks.map view = a.tasks.map view := by rw [ht]
   refine ⟨?_, noHolds_tasks htv hl hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
   · unfold Contract0 Contract
     dsimp only
     refine ⟨by rw [ht]; exact c1, by rw [hk]; exact c2, Int64.le_refl 0, by rw [ht]; exact c4, by rw [ht]; exact c5,
-      by rw [hw]; exact c6, ?_, ?_, ⟨?_, noMergeWaits_sub c11 fun w hm => by rw [← hw]; exact hm⟩,
+      by rw [hw]; exact c6, ?_, ?_, ?_,
       by rw [ht]; exact c10⟩
     · intro o hom r hrm h1 h2 h3 h4
       rw [hg]

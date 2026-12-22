@@ -185,7 +185,7 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 		want, was  string
 	}{{1, two, one}, {2, one, two}} {
 		sent, _, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
-			supervise.Delivery{Task: stored, Phase: phase.Implementing, Generation: tc.generation})
+			supervise.Delivery{Task: stored, PlanTask: "a", Phase: phase.Implementing, Generation: tc.generation})
 		if err != nil {
 			t.Fatalf("the send-time read of the return's stored start task at generation %d: %v", tc.generation, err)
 		}
@@ -238,7 +238,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	r.waitsForTheSlot(holding, "version 2 of "+waiting+"'s plan")
 
 	r.on(holding)
-	r.github.open(claim.IssueBranch(holding), r.number)
+	r.openImplementerPullRequest(holder.token)
 	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Merging)
 	r.on(waiting)
@@ -292,9 +292,15 @@ func (r *ownerStepsRig) acceptingWaitsAfterItsMerge(one, two string) (plan, chil
 		t.Fatalf("%s's owner was already told acceptance while its start waited: %+v", r.key, told)
 	}
 	r.github.merged(r.number)
-	r.waitProcessed(r.publishMergeOf(r.number, r.key, stepRecordsHead, "main"))
-	if pr := r.pullRequest(); pr == nil || pr.State != record.PullRequestMerged {
-		t.Fatalf("%s's pull request after its merge = %+v, want it recorded merged", r.key, pr)
+	now := time.Now().UTC()
+	pull := rigGitHubPull{
+		repository: liveRepo, number: r.number, branch: claim.TaskBranch(r.key, "a"),
+		head: stepRecordsHead, base: "main", updatedAt: now, mergedAt: now,
+		merged: true, merge: "merge-" + stepRecordsHead,
+	}
+	r.waitProcessed(publishRigPull(&r.liveProof, pull, r.key, "", "closed", fmt.Sprintf("pr-%d-merged", r.number)))
+	if pr := r.d.state().Issues[r.key].PullRequest; pr == nil || pr.Number != r.number || pr.State != string(record.PullRequestMerged) {
+		t.Fatalf("%s's pull request after its merge = %+v, want #%d recorded merged", r.key, pr, r.number)
 	}
 	r.waitPhase(phase.AwaitingChildren)
 	r.textVersion(plan, one, two, 2)

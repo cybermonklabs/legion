@@ -3298,7 +3298,9 @@ const legionAnsweredPause = z.object({
  * `added`, the ids of the tasks the version adds over the version in force, in the plan's order:
  * every task of a generation's first version, an empty list for a version that adds none, never
  * null, and the same list for a registration of the version in force given again. A task carries
- * `attests` when it names explicit targets, each by task ID. A plan whose content the daemon does not take is answered
+ * `attests` when it names explicit targets, each by task ID. A re-added task carries
+ * `unverifiedRefs` while a read of its earlier work is still needed before its branch can be
+ * prepared. A plan whose content the daemon does not take is answered
  * `409 PLAN_REFUSED`, whose `error` holds its reasons in order, the first reasons of each kind of
  * cause and one more that counts the rest of that kind; the body's `reasons` lists the same reasons
  * by task, which `LegionErrorResponse` strips. An issue whose experiment's group runs the project's
@@ -3319,6 +3321,7 @@ export const LegionPlanRegisterResponse = z.object({
             steps: z.array(nonEmptyString).optional(),
             needs: planTaskIDs,
             attests: planTaskIDs,
+            unverifiedRefs: z.array(nonEmptyString).optional(),
             running: z
               .array(
                 z.object({

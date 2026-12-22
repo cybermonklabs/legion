@@ -23,7 +23,8 @@ A function that moves a task calls into every group, so [Step.lean](Step.lean), 
 | `held.go`, `words_held.go` (the held implementation's resume) | [Held.lean](Held.lean); `pullRequestEvent` in [Step.lean](Step.lean) |
 | `tree.go`, `words_tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean); the three constants `standing` reads in [Stepping.lean](Stepping.lean) |
 
-[Codec.lean](Codec.lean) and Go's `leancopy/codec.go` encode every one of the 40 structures, every field in Go's order, so the comparison compares the whole state and every effect.
+[Codec.lean](Codec.lean) and Go's `leancopy/codec.go` encode every field in Go's order, so the comparison compares the whole state and every effect.
+Each taken merge owes completion only for its own task and given entry. The receipt records that task, and a completion clears only its debt. A take ends its task; only the last take enters verifying.
 [Link.lean](Link.lean) exports the load, the step, the round trip and the two planted comparison faults of [Faults/Compare.lean](Faults/Compare.lean).
 Every definition is structural, so `decide` evaluates a concrete step.
 
@@ -65,7 +66,7 @@ Every definition is structural, so `decide` evaluates a concrete step.
 - [LegacyWaits.lean](LegacyWaits.lean): the loader contract on the rows the deploy's migration converts (`Migrated`, the owner's direction applied by LEGION at 2026-12-18 18:18Z: the one-time conversion of the waits for an agent the release before #10082 left on their rows alone is a migration, not application code; with LEGION's 20:37Z and 20:46Z agreements; cited to `20261218200127_legacy_agent_waits` at `infra-3570/cof-next` 9b1fa1c3). Each running task that waits for its agent stands at a place its line holds, a step or its retro at `after(Retro)`, and holds a start of exactly the shape the boot's adoption at 272041d9 produced (`MigratedHold`, built by `migratedWait`), with the loader's role (`record.PlaceRole`: `implementer` at the retro) and claim (`claimAt`: the owner's architect's where the owner does the retro). Under it: `migrated_backed` (every such task has its held start, `HoldContract.backed`), `migrated_released` (the hand-on releases it when its agent is free at its turn), `migrated_no_loop` (no reconciling pass withdraws a migrated start). Over the migration as the copy reads it (`migrateRows`): `migrate_refuses` (a retro wait at no place its line holds, anywhere, makes it write nothing) and `migrate_keeps` (otherwise it clears every other wait at no place, and keeps every wait at a place its line holds, held). [LegacyWaitsTable.lean](LegacyWaitsTable.lean) holds the table cases: agent free, agent busy, two waits on one agent, the reconciling pass, the place-0 retro refused, and the retro at a place its line holds held and released, for the implementer and the owner. The planted faults [Faults/LegacyWaitUnconverted.lean](Faults/LegacyWaitUnconverted.lean) are the unconverted row, which no run of agent-available facts and start work points releases (`never_released`), a hold at no step, the cleared retro (the migration's (B) at a56b9307, stuck: `retro_cleared_stuck`), the place-0 wait let through, and the place-0 retro cleared (stuck: `place0_cleared_stuck`); the first two are refuted against `backed` without the contract or its step clause, the next two against `MigrationKeeps`, the last against `MigrationRefuses`, with controls.
 - [StartHandedOff.lean](StartHandedOff.lean): S2's table cases of a start handed to the core, kernel-checked on the copy's `step`. They are: a free hand-off starts at once; a busy one waits; the same hand-off twice opens one wait; an owed start is not checked again; one live start per answer; and a run stored under an agent-named claim waits, with its control. The planted faults [Faults/StartAlwaysWaits.lean](Faults/StartAlwaysWaits.lean) (today's always-wait) and [Faults/StartWhileBusy.lean](Faults/StartWhileBusy.lean) (the busy read dropped) refute `AwaitAgentOwesFreeStart` and `AwaitAgentHoldsStart` (C5Answers.lean). Each has a control on which it is the copy.
 - [StartOneDecider.lean](StartOneDecider.lean): S2's statements over every state. `no_double_start`: a hand-off makes at most one start of its task. `no_lost_start`: a hand-off that is not refused, held or already owed answers with an owe or a wait. `owed_start_not_checked_again`.
-- [StartAgentExclusive.lean](StartAgentExclusive.lean): at most one live start per agent at a hand-off (`handoff_decides_one_live_start`, `handoff_keeps_one_live_start`), the merger's hand-off among them, with no contract on how many tasks a plan merges: a merge reserves no agent, so its hand-off changes no other task's live start (`owes_merge_keeps`). That is also the guarantee's limit on this core, since it says nothing of a merger's agent: `MergerHandOff.two_starts_owed` owes one merger agent two starts, of two merges of one plan, and `MergerHandOff.owed_beside_live_start` owes a merger's start while a non-merge start of its agent is live. p-several-merges strengthens it: there a merge reserves its merger's agent. It holds over states whose running agents are a whole snapshot (`RunningSnapshot`, the loader's contract under "The input's contracts"). `SnapshotFault.snapshot_without_y_breaks` is the state that contract excludes.
+- [StartAgentExclusive.lean](StartAgentExclusive.lean): at most one live start per agent at a hand-off (`handoff_decides_one_live_start`, `handoff_keeps_one_live_start`) under the running snapshot contract. A merge reads other tasks at their merges for its merger's agent, not the running snapshot used by non-merge steps. A second merge on the same agent waits until the first leaves its merge; a merge that starts no merger neither holds nor waits for that agent. `MergerHandOff.owed_beside_live_start` checks that a non-merge start of the same identity does not hold a merger.
 - [StartAgentStep.lean](StartAgentStep.lean): the per-agent invariant `AgentInv` (the loader's contract, the occupants of live starts apart, distinct task ids) carried through a move's entry (`move_entry_keeps`, from the `Entry` spec) and through changes that start nothing (`Calm`, `calm_keeps`). `StaleEntry.*` are rule 8c's table cases under LEGION's decision of 2026-12-16: a report behind its role's entry sends the entry again only to a task that runs at that place and waits for nothing (`runsFreeAt`, Step.lean). A task waiting for its agent, its children or an attestation is refused with nothing owed. The copy before that decision is [Faults/StaleEntryReowes.lean](Faults/StaleEntryReowes.lean), which owes a waiting task's entry while another task holds its agent.
 - [SupersedingRules.lean](SupersedingRules.lean) and the lost-role fixes of LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3: a step whose role or model is gone fails to start, and the start the core owes stays with no run). Two fixes and one reading. (1) A task that leaves a place moots each start still owed to it there, `no_longer_wanted`, in the same step (`leftFrom` of Stepping.lean, called by `returnWork` and `returnInput`; `moveOn` moots unconditionally, since a move on always leaves). `Leaves` and `LeavesFor` (Proofs.lean) are the closed forms, which `MovesOnFrom`, `Returns`, `ReturnsFrom` and `InputReturn` all enter from; `Leaves_owed` says Owed then holds no start of the task at the place it left, and `moveOn_leaves_place`, `returnWork_leaves_place` and `returnInput_leaves_place` say it at each move site. (2) Rule 7a: a report read against a run whose entry is below a start owed at that task's place and role is refused `HANDOFF_RUN_SUPERSEDED`, its key unspent, as main, whose stop ends that run, never takes it (`report_superseded`, `clause4a` of R9; `supersedingEntry` of Stepping.lean, read by `supersedingEntry_eq_iff` and `supersedingEntry_gt_iff`). (3) `runsAt` counts only a task that runs its step (`runsStep`, `runsStep_iff`, `CaseRules.RunsItsStep`): not one waiting for its agent, and not one whose owed start there is above the run the record holds; `runsAt_before` keeps every answer a task that runs its step gave. Rule 8 reads `runsAt`; rule 9a reads the reporting task's own `runsStep` (below). C5's `StepMootOK` gains one cause, `LeaveCause`: a `no_longer_wanted` moot comes only where the event enters the owed task at another place. The planted faults are in [Faults/OweLeavesPlace.lean](Faults/OweLeavesPlace.lean): `refutes_a` (the copy as at #10082's 0d2156a2, which takes the stale report and leaves the owe behind, refuted by R9's rule 7a) and `refutes_b` (rule 9a's run read by any running task at the role, a refused start among them, refuted by R9's clause 3a), with the controls `control_current_a`, `control_current_b` and `control_owe_stays`. The step-wide invariant `OwesAtStanding` (no open owe of a task at a place it does not stand at, after any step) is being proved stacked on this step; the section "No start stays owed at the place a move leaves" in Proofs.lean holds its statement, the functions it must cover and the walk it mirrors (`KeepsPast` of DoneKeptWalk.lean).
 - Rule 9a checks an active task's report against its selected place and current run (`CaseRules.PlacedAt`). An exact entry selects the run's recorded place when the task's line still assigns that place to the run's role. [ProgressReportFrame.lean](ProgressReportFrame.lean) bounds a named return by that place. Rule 9a makes it agree with the current place for a current report at an active step; place zero is exempt.
@@ -173,12 +174,13 @@ with the fix the release starts the held start the ready task queued behind (`Ac
 (`regression_ok`, `regression_hold`, `preFix_refuted`). A task awaiting children keeps its agent start parked and
 has no next move; its task state is excluded by `NoHolds` (`Holds.agent_held_cx`).
 
-The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`, its
-part `NoMergeWaits` among them: no held start is a merge's, which every core event keeps (`waitAgent_keeps`), every
-engine write the copy models and every write of the close keep (`write_noMergeWaits`,
-`Writes.closeAct_noMergeWaits`), and the loader reads from the core's own waits (`Progress.lean` cites the Go); without
-it a re-admission breaks the ledger outside PR-9's configuration (`Stalls.readmit_needs_noMergeWaits`);
-`Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
+The loader's contract `InvL` uses `ContractL`, which omits `OwesApart` from the proof's `Contract`.
+Both admit waits at merges. An ordinary held start names the phase the task stands at (`Writes.heldStart_phase`).
+Modeled writes preserve recorded waiter phases (`write_waiterPhaseFromPrior`), and close writes preserve the
+whole waiter list (`Writes.closeAct_keepsWaiters`). Readmission queues a carried merge wait as a pending
+start (`Stalls.readmit_merge_keeps_ledger`); it does not silently lose that start.
+`InvL` also requires `Occupants` where no hold stands and `Ledger []` where neither a hold nor a PR-9 state stands.
+The other premises are `Kept` and the contract on
 acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
 admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
 controller told once, and counts as M1). Three configurations the Go
@@ -296,32 +298,16 @@ which the loader reads as place 0, `corerun/workflowcore/line.go:76-100`) it rai
 any other wait at place 0; main writes neither, and a count before the deploy confirms it. So the loader gives no
 such row (`Migrated`, [LegacyWaits.lean](LegacyWaits.lean)).
 
-A plan the loader gives, for any event but the delivery of an owe, of an issue whose merge is still ahead has one sink
-(`OneSink`, [Progress.lean](Progress.lean)): of a state in which a task runs at a place of its line that is no merge
-(`MergeAhead`), exactly one task is needed by no task (`sinks`). It rests on three things, none a count of stored rows.
-Intake refuses a plan with more than one sink (`plan.Supported`, cause `manySinks`), and every writer of a plan stores
-exactly a version intake took, or the one task of the default steps, so no writer of this release stores a plan of two
-or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink, and `CarryPlan`
-copies rows into the next generation: the daemon holds such an issue while its change has not merged and no one
-sink takes its merge (`record.HoldPlanSinks`, `record.NeedsUnrecorded`, `record.ChangeUnmerged`,
-`record.MergingTaskOf`), at merging included. The load refuses it (`record.SinksHold`, `corerun/workflowcore/load.go`),
-and so do the boot, the first step and a re-admission's carry (`workflow/plan_sinks.go`), until its architect registers
-a version, which records the needs, as intake requires.
-[`TestTheLoaderRefusesAPlanOfTwoSinks`](../../../../corerun/workflowcore/merge_contract_test.go) backs that part. A plan
-whose needs are recorded loads, whatever its sinks
-([`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`](../../../../corerun/workflowcore/merge_contract_test.go)), so for it the
-contract rests on intake and the writers, not on the load: rows of such a plan with several sinks, written past the
-writers, would load. The loader gives a plan of several sinks otherwise only of an issue in verifying or at done (LEGION,
-2026-12-20: there the change has merged), or of one whose one sink at its merge takes the merge with every other sink
-done, where no task runs at a place that is no merge; the case "two merging tasks at the merge" of
-`TestTheLoaderKeepsTheMergeContract` loads one. So the contract asks one sink only where the merge is still ahead. The
-one exception is the delivery of an owe
-(`EventDelivered`): the load gives it the state of a held issue, plan and all, since it closes the owe its effect id
-names and steps no work of the issue, and a refused delivery would leave the owe open with nothing to close it;
-[`TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough`](../../../../corerun/workflowcore/merge_contract_test.go) loads
-one. A premise built on this contract is of the state an event other than a delivery is stepped from. Its controls
-(`ProgressStated.lean`): `oneSink_refutes_two_sinks` (it fails of two sinks before the merge), `oneSink_one_sink` and
-`oneSink_two_sinks_at_merge`.
+The loader admits new plans with several independent tasks. The plan-sinks hold applies to older versions
+marked as having unrecorded needs (`record.StoredPlan.NeedsUnrecorded`), not to all plans with several sinks.
+The daemon holds a marked version while its change remains unmerged, except when one task stands at its
+merge and the other tasks are done (`record.HeldPlanTakesMerge`). A new version records the plan's needs
+and is not marked. `EventDelivered` still loads a held issue so it can close the named owe without stepping
+the issue's work.
+
+[`TestTheLoaderRefusesAPlanOfTwoSinks`](../../../../corerun/workflowcore/merge_contract_test.go) checks the
+marked case; [`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`](../../../../corerun/workflowcore/merge_contract_test.go)
+checks the unmarked case. The existing `OneSink` proof premise describes a narrower set of states than this loader admits.
 
 The running agents are a whole snapshot (`RunningSnapshot`, [StartAgentExclusive.lean](StartAgentExclusive.lean)).
 The loader gives one `AgentOccupant` for each running step the record holds (`corerun/workflowcore/load.go:99-107`,

@@ -150,7 +150,8 @@
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
-        "PullNumber": 7
+        "PullNumber": 7,
+        "Forward": { "From": "", "To": "", "Carries": false }
       }
     ],
     "Runs": [
@@ -1027,7 +1028,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1176,7 +1178,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1325,7 +1328,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,

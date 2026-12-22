@@ -55,7 +55,7 @@ theorem starts_takeMerge_le (i : String) (st : Stepping) (t : Task) (step : Line
     (ended : Notice) : starts i (takeMerge st t step claim ended) ≤ starts i st := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
-    count_tellEnded]
+    count_tellEnded, count_forget]
   kinds
   repeat' split
   all_goals omega
@@ -283,7 +283,8 @@ theorem wrong_owe (sp : StartSpec) (st : Stepping) (kind : EffectKind) (o : Owe)
 theorem wrong_takeMerge (sp : StartSpec) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : count (wrongStart sp) (takeMerge st t step claim ended) = count (wrongStart sp) st := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded,
+    count_forget]
   wrong_kinds
 
 theorem wrong_waitAgent (sp : StartSpec) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
@@ -620,7 +621,9 @@ theorem opensAfter_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim
     (h : OpensAfter st.effects) : OpensAfter (takeMerge st t step claim ended).effects := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens
+  refine opensAfter_emit _ _ (by simp [EffectTakeMerge, EffectOweTask, EffectAwaitAgent])
+    (opensAfter_tellEnded _ _ ?_)
+  exact opensAfter_forget st t.id h
 
 theorem opensAfter_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
     {reason : String} {kids : List OpenChild} (h : OpensAfter st.effects) :

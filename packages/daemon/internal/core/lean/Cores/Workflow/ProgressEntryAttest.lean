@@ -26,7 +26,8 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The read and the tells -/
 
-theorem fr_queueAttestationRead (st : Stepping) (s : State) (t : Task) : Fr st (queueAttestationRead st s t) := by
+theorem fr_queueAttestationRead (st : Stepping) (s : State) (t : Task) (scoped : Bool := false) :
+    Fr st (queueAttestationRead st s t scoped) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -169,20 +170,19 @@ theorem finishAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : K
 
 /-! ## `mergeAttested` -/
 
-/-- `mergeAttested`'s stepping is `finishAttested`'s, then, where the task is not on main, the read of the task's head,
-whatever the gate answers: `SettleAttest.mergeAttested_reads`. -/
+/-- The finish followed by the read, if the scoped judgement asks for it. -/
 theorem mergeAttested_snd (st : Stepping) (ti : Nat) :
     (mergeAttested st ti).2 =
-      if onMain ((finishAttested st).s.tasks.getD ti default) = true then finishAttested st
-      else queueAttestationRead (finishAttested st) (finishAttested st).s
-        ((finishAttested st).s.tasks.getD ti default) :=
+      (let F := finishAttested st; let t := F.s.tasks.getD ti default;
+        if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F) :=
   SettleAttest.mergeAttested_reads st ti
 
 theorem attestKR_mergeAttested (st : Stepping) (ti : Nat) : AttestKR st (mergeAttested st ti).2 := by
   rw [mergeAttested_snd]
+  dsimp only
   split
+  · exact (attestKR_finishAttested st).trans (fr_queueAttestationRead _ _ _ true).attestKR
   · exact attestKR_finishAttested st
-  · exact (attestKR_finishAttested st).trans (fr_queueAttestationRead _ _ _).attestKR
 
 theorem grows_mergeAttested (st : Stepping) (ti : Nat) : Grows st (mergeAttested st ti).2 :=
   (attestKR_mergeAttested st ti).1

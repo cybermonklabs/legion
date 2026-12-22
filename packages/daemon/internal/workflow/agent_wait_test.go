@@ -221,7 +221,7 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 // it, and the log says that it waits, for agent k: the line the fact's settle writes where the
 // workflow core holds the start it was handed on its one wait (giveStarts), which names the step
 // and its agent and not the step that holds the agent, since the core alone reads that. x's step
-// passes, on stepRoot's #42 on the issue's branch, which x took: in that transaction y's step
+// passes, on #42 on legion/LEGION-208.x: in that transaction y's step
 // starts, for agent k. y's step passes, on its own pull request: z starts.
 //
 // The fault it catches is one agent on two steps at one time (its control: the key taken off y's
@@ -255,6 +255,8 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 		t.Fatalf("the log of the first step = %q, want the line of a step that waits for its agent: task y at step 1, agent k", line)
 	}
 
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+		Branch: plan.TaskBranch(root.Key, "x"), HeadSHA: "head", Failing: []string{}})
 	taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -389,6 +391,7 @@ func TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter(t *testing.T) {
 			firstStep(t, pool, engine, root.Key)
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitAgent)
 
+			seedTaskPRs(t, pool, root.Key, "x")
 			taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 
 			tasks := tasksOf(t, pool, engine, root.Key)
@@ -441,8 +444,8 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 // agent k, x, a tester's, has passed, and a, `implementer:k`, which needs x and comes before m in
 // task id order, waits for k. z, a reviewer's, needs a and m. x needs p, an implementation task
 // already done, whose head head-p the store records (seedTasks), so the plan is one Legion takes
-// (assertSupportedPlan). p worked on a branch of its own (seedTaskBranch), so m, the first task to
-// start, takes the issue's branch and stepRoot's #42 at head.
+// (assertSupportedPlan). p worked on a branch of its own (seedTaskBranch), and m works on
+// legion/LEGION-208.m with its pull request at head-m (seedTaskPRs).
 func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -458,6 +461,7 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	assertSupportedPlan(t, pool, root.Key, root.Generation)
 	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "m")
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -547,7 +551,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		// The run that actually started m names k, independent of the number of plan tasks.
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
+			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head-m", HandoffRecord: "k-m", HandoffVersion: 1}
 
 		mustTake(t, "k's completion", complete(t, pool, engine, "k-implemented", completed))
 
@@ -810,6 +814,7 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 		firstStep(t, pool, engine, root.Key)
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", stepPlace(1), record.StepWaitNone)
 
+		seedTaskPRs(t, pool, root.Key, "x")
 		taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 
 		assertWaits(t, tasksOf(t, pool, engine, root.Key), "x", stepPlace(2), record.StepWaitNone)
@@ -824,6 +829,10 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 		root := stepRoot(t, pool, phase.Reviewing)
 		seedKeyed(t, pool, root.Key, root.Generation,
 			keyedTask{id: "w", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+		branch := plan.TaskBranch(root.Key, "w")
+		seedTaskBranch(t, pool, root.Key, "w", branch)
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+			Branch: branch, HeadSHA: "head", Failing: []string{}})
 
 		ownersMoveBack(t, pool, engine, root.Key, "w", "the owner sends the work back")
 

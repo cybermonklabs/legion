@@ -14,8 +14,7 @@ import (
 )
 
 // implementerTesterReviewer is a plan whose task b, on a branch of its own, runs an implementer, a
-// tester and a reviewer; a runs an implementer on the issue's own branch, and c, the plan's one
-// last task, needs both and runs a tester.
+// tester and a reviewer; a runs an implementer on its own branch, and c needs both and runs a tester.
 var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 	steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "tester"}}
@@ -25,8 +24,8 @@ var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 // offers, which makes the task's copy beside the issue's (`<key>.<part>`), commits there and pushes.
 // The tester's and the reviewer's tasks then name that same directory on their working copy line,
 // and the command each runs in its own turn answers that directory and makes no other copy: the
-// pod's clone holds one worktree of the branch, the rig made one copy of it, and that copy stands
-// on the implementer's pushed commit. No send asked the runtime to adopt a working copy.
+// pod's clone holds one worktree on b's branch, at the implementer's pushed commit. No send asked
+// the runtime to adopt a working copy.
 //
 // The fault it catches: a release whose send changes a working copy for each step, or whose later
 // roles each get a copy of their own, so the tester or the reviewer works somewhere the
@@ -84,13 +83,14 @@ func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 			t.Fatalf("a run of `legion working-copy --branch %s` answered %q, want the copy its implementer made, %s", branch, run, dir)
 		}
 	}
+	other, otherMade := r.pod.copies[claim.TaskBranch(r.key, "a")]
 	copies := len(r.pod.copies)
 	r.pod.mu.Unlock()
 	if runs < 3 {
 		t.Fatalf("the roles of b ran `legion working-copy --branch %s` %d times, want one run in the turn of each of its implementer, tester and reviewer", branch, runs)
 	}
-	if copies != 1 {
-		t.Fatalf("the rig made %d task copies, want the one of %s", copies, branch)
+	if copies != 2 || !otherMade || other.dir == dir {
+		t.Fatalf("the rig made %d task copies, with a's at %q; want one for a and one for b at %s", copies, other.dir, dir)
 	}
 	located, err := workspace.Location(sandbox.TreeRoot, r.issueRepo(), r.key)
 	if err != nil {

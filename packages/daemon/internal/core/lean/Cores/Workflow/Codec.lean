@@ -296,7 +296,7 @@ instance : Wire Task where
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
-      readComparedKnown, pullRepo, pullNumber, forward, attestationTargets, waitingForNeeds, recordLeft,
+      readComparedKnown, pullRepo, pullNumber, attestationTargets, forward, waitingForNeeds, recordLeft,
       firstStepAvailability, onIssueBranch⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 

@@ -697,7 +697,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	CoreObligationOwnerNotice,
-	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice, TaskRefKeptNotice,
 }
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the

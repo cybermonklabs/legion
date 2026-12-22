@@ -85,6 +85,7 @@ def staleJoin (pull : String) : Stepping :=
           joinedInputs := [{ key := "head:a", head := "a2" }], pullState := PullRequestOpen, pullHead := "a2" },
         { (default : Task) with
           id := "i", line := [testStep], «at» := 1, state := TaskPassed, needs := ["a"], passedHead := "i1",
+          attestationTargets := some ["a"],
           joinedHead := "i1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1, pullState := pull,
           pullHead := "i1" }],
       runs := [

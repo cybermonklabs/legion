@@ -1,4 +1,4 @@
-import Cores.Workflow.GateRules
+import Cores.Workflow.Step
 
 /-!
 # The engine's review handler, as a write the runner applies (INFRA-6532)
@@ -734,8 +734,6 @@ def reviewFact (s : State) («at» : Core.Time) (v : ReviewFact) : State :=
 
 namespace ReviewHandler
 
-open SettleAttest
-
 /-! ## The route: the reviewer's own request for changes before it completes -/
 
 def implStep : LineStep :=
@@ -757,6 +755,7 @@ then the merge. It stands at its review. -/
 def reviewer : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
+    attestationTargets := some ["a"],
     joinedHead := "m1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "m1" }
 
@@ -800,7 +799,7 @@ theorem handler_leaves_unstood :
     (rowAt afterReview.rows "m" 1 Reviewer).decision.person = false ∧
     (rowAt afterReview.rows "m" 1 Reviewer).reviewedHead = "m1" ∧
     (rowAt afterReview.rows "m" 1 Reviewer).reviews = [{ claim := "LEG-9/reviewer", head := "m1", entry := 1 }] ∧
-    ¬ WorkStandsDoc afterReview (afterReview.tasks.getD 1 default) ∧
+    ¬ SettleAttest.WorkStandsDoc afterReview (afterReview.tasks.getD 1 default) ∧
     (afterReview.tasks.getD 0 default).state = TaskRunning ∧ (afterReview.tasks.getD 0 default).«at» = 1 ∧
     (evidenceOf afterReview.evidence "a" "m" 1).1.verdict = VerdictFail ∧
     afterReview.movedAt = 200 := by
