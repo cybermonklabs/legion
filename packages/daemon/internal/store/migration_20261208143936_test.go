@@ -177,13 +177,14 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // step runs change step_starts in place (they rename agent to claim, add each run's columns and key
 // a row by its run), so each run they find keeps the commits its start and its end named, and the
 // record reads them (record.Run.StartCommit and EndCommit). A rollback to main runs the way back of
-// each migration main does not hold, newest first: the sign-off moment's, which drops its column,
-// the generation bounds', which puts back the step runs' check, the legacy reviewer runs', which
-// deletes its version row alone, then the step runs'. The step-run way back folds step_starts back
-// to one row for each place, the latest run of each, and touches neither commit column, so each
-// row keeps its commits there, and the four run again with no error; the roll forward applies the
-// four again, and each run reads its commits once more. A rollback past the step commits runs those
-// four ways back, then the step-commits way back, as
+// each migration main does not hold, newest first: the obsolete holds', which deletes the queued
+// prompts the release before refuses and its version row and puts back no hold, the sign-off
+// moment's, which drops its column, the generation bounds', which puts back the step runs' check,
+// the legacy reviewer runs', which deletes its version row alone, then the step runs'. The
+// step-run way back folds step_starts back to one row for each place, the latest run of each, and
+// touches neither commit column, so each row keeps its commits there, and the four run again with
+// no error; the roll forward applies the four again, and each run reads its commits once more. A
+// rollback past the step commits runs those four ways back, then the step-commits way back, as
 // docs/rollbacks/20261207052831_step_runs.md#release-rollback-order orders the releases rather than
 // their migration stamps. The step-run way back folds the rows and keeps their commits; the
 // step-commits way back drops the commits. The roll forward applies the five in stamp order, as a
@@ -269,7 +270,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
+		execAll(t, store, wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease),
+			wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
 			wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
@@ -288,6 +290,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	execAll(t, store, wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease))
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))

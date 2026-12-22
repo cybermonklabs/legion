@@ -18,6 +18,10 @@ import (
 // way back to the release before a step's return to itself became a move (phase.IsMovePair).
 const obsoleteHoldsVersion = 20261222065143
 
+// obsoleteHoldsRelease names the release whose way back the header of 20261222065143_obsolete_holds
+// carries, as a failure to read that block names it.
+const obsoleteHoldsRelease = "the release that releases obsolete holds"
+
 // movePairBeforeSameStep is the preceding release's phase.IsMovePair, which its
 // validateOutboxPayload holds a hook prompt's move to: two different phases of its line or step,
 // or step-step. A phase of the line paired with itself is no move there, so that release refuses
@@ -97,7 +101,7 @@ func TestTheObsoleteHoldsWayBackDeletesQueuedSameStepHookPrompts(t *testing.T) {
 		before[q.row.ID], _ = read(q.row.ID)
 	}
 
-	block := wayBackOf(t, obsoleteHoldsVersion, "the release that releases obsolete holds")
+	block := wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease)
 	for run := 1; run <= 2; run++ {
 		if _, err := st.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("way back run %d: %v", run, err)
