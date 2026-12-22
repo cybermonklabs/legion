@@ -23,13 +23,14 @@ import (
 //
 // At serving shutdown, Dispatch sets one exit deadline 25 s after shutdown starts, before the
 // HTTP drain. Waits that a stalled NATS write can hold end by that deadline. Dispatch then
-// waits at most 2 s each for the agent-stream connection and the publisher to close, in that
-// order, leaving 1 s for process exit. Each close that reaches its bound logs the client name.
+// waits at most 2 s each for the agent-stream connection, beside which the read of catch-up's
+// served key closes within the same 2 s, and the publisher to close, in that order, leaving 1 s
+// for process exit. Each close that reaches its bound logs the client name.
 const stopGrace = 30 * time.Second
 
 const natsExitCloseBound = 2 * time.Second
 
-// shutdownExitReserve leaves time for both NATS closes and 1 s for exit.
+// shutdownExitReserve leaves time for both bounded waits of the NATS closes and 1 s for exit.
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
 // closeNATSOnExit lets a healthy client flush as it closes, but does not wait past the bound

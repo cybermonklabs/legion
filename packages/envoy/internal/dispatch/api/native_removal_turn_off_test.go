@@ -53,7 +53,7 @@ func insertLiveProcess(t *testing.T, database *store.Store, setting string) stri
 // value off starts, which writes the turn-off record where the turn-on record exists.
 func writeTurnOffRecordAtStart(t *testing.T, served *store.Store, logger *slog.Logger) {
 	t.Helper()
-	latch := NewLatch(served.Pool, false, false, turnOnRecordCommit, clock.Real())
+	latch := NewLatch(served.Pool, false, false, turnOnRecordCommit, clock.Real(), nil)
 	latch.logger = logger
 	if _, err := latch.Start(t.Context()); err != nil {
 		t.Fatalf("start a latch whose setting is off: %v", err)
@@ -236,7 +236,7 @@ func TestTheTurnOffCommandChecksEveryProcessAndTheTurnOffRecord(t *testing.T) {
 			turnedOff.RecordCommit != rows[0].RecordCommit {
 			t.Fatalf("the turn-off command answered %+v, want the turn-offs' new row %+v", turnedOff, rows[0])
 		}
-		got := turnOffHealthz(t, NewLatch(database.Pool, false, false, turnOnRecordCommit, clock.Real()), database)
+		got := turnOffHealthz(t, NewLatch(database.Pool, false, false, turnOnRecordCommit, clock.Real(), nil), database)
 		if got.Step || got.Record != turnOnRecordAbsent {
 			t.Fatalf("/healthz native_removal after the turn-off = %+v, want the step off and the record absent", got)
 		}
@@ -433,7 +433,7 @@ func requireTurnOffRecord(t *testing.T, database *store.Store, latch *Latch, wan
 func TestTheLatchsTicksStartAtMostAMinuteApart(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC))
-	latch := NewLatch(closedPool(t), false, false, "", fake)
+	latch := NewLatch(closedPool(t), false, false, "", fake, nil)
 	latch.logger = slog.New(slog.DiscardHandler)
 	var ticks atomic.Int32
 	begun := make(chan int32, 8)

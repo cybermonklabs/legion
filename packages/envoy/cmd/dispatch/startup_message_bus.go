@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -80,6 +81,33 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
+	// The latch's repair of a restore reads catch-up's served key over a connection of its own,
+	// which envoybus.ConnectCatchupServed makes in the foreground, so only a process whose setting
+	// is on, the only one that repairs, opens it. A connect that fails, as against a bus that does
+	// not answer at boot, leaves the process with no read: it serves, and its repair reports
+	// read_failed until a start connects. The connection closes beside the agent-stream connection,
+	// within that close's bound (closeNATSOnExit), so shutdown's exit reserve still holds.
+	var servedReader api.ServedReader
+	if natsClient != nil && boot.NativeRemovalStep {
+		reader, err := envoybus.ConnectCatchupServed("dispatch-catchup-served", envoyConfig.Envoy.NatsURLs, env.lookup)
+		if err != nil {
+			slog.Error("dispatch: connect the read of catch-up's served key; this process repairs no restore of the native removal step's turn-on record", "error", err)
+		} else {
+			servedReader = api.NewBusServedReader(reader)
+			closeAgentStream := closeStream
+			closeStream = func() {
+				closed := make(chan struct{})
+				// Per-process shutdown worker.
+				go func() {
+					defer close(closed)
+					closeNATSOnExit("catchup-served", func() { _ = reader.Close() })
+				}()
+				closeAgentStream()
+				<-closed
+			}
+		}
+	}
+
 	// A person's targeted message to a session that neither the listener's registry nor its
 	// known-session store holds is queued on that session's own subject, published through the
 	// NATS client. With test hooks and no NATS it goes to an in-process recorder the e2e harness
@@ -100,6 +128,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.presence = presence
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
+	state.servedReader = servedReader
 	returned = true
 	return closeStream, closeNATS
 }

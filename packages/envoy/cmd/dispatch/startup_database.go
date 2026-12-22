@@ -79,7 +79,9 @@ func (startup *startupState) openDatabase() {
 	// reads no inbox prefix, so it has none set. Its turn-on record, read here, decides what a start
 	// beside it refuses (turnOnRecordRefusal); a read that fails refuses nothing: the process serves,
 	// /healthz names the failed read, and each removal answers 503 from its own read of the record.
-	latch := api.NewLatch(database.Pool, boot.NativeRemovalStep, false, buildCommit, clock.Real())
+	// Start also makes the latch's first repair of a restore, before the process serves, and answers
+	// the record as that repair leaves it.
+	latch := api.NewLatch(database.Pool, boot.NativeRemovalStep, false, buildCommit, clock.Real(), startup.servedReader)
 	if recorded, err := latch.Start(ctx); err != nil {
 		slog.Warn("dispatch: read the native removal step's turn-on record at start", "error", err)
 	} else if err := turnOnRecordRefusal(boot, recorded); err != nil {

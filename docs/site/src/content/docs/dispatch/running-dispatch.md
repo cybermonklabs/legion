@@ -477,7 +477,7 @@ A group set in part, a kind other than `anthropic`, an http endpoint outside the
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}},"turn_off_record":"absent"}}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false,"turned_on_at":null,"record":"absent","step":false,"pending":[],"unproven_session_removals":{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}},"turn_off_record":"absent","served_read":null}}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -543,7 +543,12 @@ balancer's or Kubernetes' readiness probe at it.
   a read of the turn-off record that the database probe makes after its read of the turn-on record,
   or `read_failed` when that read or the `schema_version` read failed, with the error in the
   server's log alone: a server whose value is `off` writes the turn-off record while the turn-on
-  record exists. [The native removal step](#the-native-removal-step) says more.
+  record exists. `served_read` is the last answer of the server's read of catch-up's `served` key,
+  `{"answer": …, "at": …}`, where `setting` is `true` and the answer's own read finds no turn-on
+  record, and `null` otherwise, also before the server's first read: `answer` is `served`,
+  `absent`, or `read_failed` for a read that failed or took more than a second, or for a server
+  with no read, with the error in the server's log alone, and `at` is the read's time.
+  [The native removal step](#the-native-removal-step) says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -723,10 +728,11 @@ one more than 10 minutes old starts a new span. Two things a reader of `/healthz
 
 ### Turning the native removal step on
 
-No start writes the turn-on record. A server whose `DISPATCH_NATIVE_REMOVAL_STEP` is `on` tries
-to write it on each minute tick once it serves, after the tick's heartbeat, and writes it only
-once every fact of the turn-on holds, each judged against 00:00 UTC of the last complete UTC day
-before the try, on the database's clock:
+No start writes the turn-on record but the repair of a restore ([After a restore of the
+database](#after-a-restore-of-the-database)). A server whose `DISPATCH_NATIVE_REMOVAL_STEP` is
+`on` tries to write it on each minute tick once it serves, after the tick's heartbeat, and writes
+it only once every fact of the turn-on holds, each judged against 00:00 UTC of the last complete
+UTC day before the try, on the database's clock:
 
 - `DISPATCH_INBOX_PREFIX` is set;
 - for each kind of credential, the last subscriber `DELETE` that named a session it does not prove
@@ -778,6 +784,26 @@ reads both facts again itself. A missing flag or `DATABASE_URL` exits 2.
 Each server's `/healthz` then reports `record: "absent"` and `step: false`. The turn-off record
 stays until a later turn-on's write deletes it. A stack where the step never turned on holds no
 record, and setting its value to `off` needs no turn-off command.
+
+### After a restore of the database
+
+A restore of Dispatch's database to a time before the turn-on loses the turn-on record. Where the
+value is `on` and the database holds neither the turn-on record nor the turn-off record, each
+server reads whether catch-up has served on the stack, from catch-up's `served` key in
+`envoy_context_records`, at its start, before it serves, and on each minute tick, so within a
+sweep interval of a restore under a running server too. Each read waits at most a second. Once a
+read answers `served`, the server writes the record again in the transaction of the turn-on, which
+reads the live server processes again and writes nothing beside one of a build before the step's
+protocol, with no wait for the other facts of the turn-on; a removal then asks catch-up. Until
+then the step is off, a removal answers as with the step off, and `/healthz` reports each read in
+`native_removal.served_read`. A server whose value is `on` makes the read over a NATS connection of
+its own, which it connects before it serves; one whose connect fails, as against a NATS that does
+not answer at its start, logs the failure at `ERROR` and has no read until it restarts. A server
+with no read, NATS turned off among them, logs that once, at `INFO`, and reports `read_failed`.
+
+With the value `off`, or where the turn-off record exists, a server repairs nothing: the step stays
+off, and with the value `on` the record waits for the facts of the turn-on, as at a first turn-on.
+So does a restore on a stack where catch-up never served.
 
 ## Metrics
 

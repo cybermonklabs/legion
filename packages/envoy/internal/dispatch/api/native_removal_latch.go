@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -98,6 +99,8 @@ const (
 // read found the record, so no answer reports the step on beside a pending fact.
 // UnprovenSessionRemovals is the copy of the record of unproven session removals that the latch's
 // minute tick last read. TurnOffRecord comes from the caller's read of the turn-off record.
+// ServedRead is the latch's last read of catch-up's served key (repair) where the setting is on and
+// the answer's own read of the turn-on record found none, and nil otherwise, also before any read.
 type NativeRemovalState struct {
 	Setting                 bool                    `json:"setting"`
 	TurnedOnAt              *time.Time              `json:"turned_on_at"`
@@ -106,6 +109,7 @@ type NativeRemovalState struct {
 	Pending                 TurnOnPending           `json:"pending"`
 	UnprovenSessionRemovals UnprovenSessionRemovals `json:"unproven_session_removals"`
 	TurnOffRecord           string                  `json:"turn_off_record"`
+	ServedRead              *ServedRead             `json:"served_read"`
 }
 
 // The facts of the native removal step's turn-on, each as TurnOnFact.Fact names it where it does
@@ -150,9 +154,10 @@ type turnOnHooks struct {
 
 // Latch is one process's latch of the native removal step: the only holder of the setting
 // (DISPATCH_NATIVE_REMOVAL_STEP), the read of the turn-on record at start, and the minute tick,
-// which writes the record once the turn-on's facts hold (TurnOn); where the setting is off, the
-// start and each tick write the turn-off record (writeTurnOffRecord). A nil *Latch is the latch of
-// a process whose setting is off.
+// which writes the record once the turn-on's facts hold (TurnOn); where the setting is on, the
+// start and each tick repair a restore that lost the record on catch-up's served key (repair), and
+// where it is off they write the turn-off record (writeTurnOffRecord). A nil *Latch is the latch
+// of a process whose setting is off.
 type Latch struct {
 	pool           *store.Pool
 	setting        bool
@@ -170,25 +175,42 @@ type Latch struct {
 	// reports: the minute tick's last read of it, and nil until a read succeeds and while the last
 	// one failed, so /healthz adds no statement of its own for it.
 	unprovenRemovals atomic.Pointer[UnprovenSessionRemovals]
-	// pending is the list TurnOn last answered, which /healthz reports: nil before its first try.
+	// pending is the list TurnOn or the repair last answered, which /healthz reports: nil before
+	// the first try.
 	pending atomic.Pointer[TurnOnPending]
+	// served is the read of catch-up's served key the repair makes, nil in a process with no NATS,
+	// and servedRead its last answer, which /healthz reports: nil before the first read.
+	served     ServedReader
+	servedRead atomic.Pointer[ServedRead]
+	// noServedReader logs once that a latch with no read repairs no restore.
+	noServedReader sync.Once
 }
 
 // NewLatch is the latch of a process on pool whose setting is setting, whose DISPATCH_INBOX_PREFIX
-// is set where inboxPrefixSet says, built from commit, whose tick waits on clk.
-func NewLatch(pool *store.Pool, setting, inboxPrefixSet bool, commit string, clk clock.Clock) *Latch {
-	return &Latch{pool: pool, setting: setting, inboxPrefixSet: inboxPrefixSet, commit: commit, clock: clk}
+// is set where inboxPrefixSet says, built from commit, whose tick waits on clk, and whose repair of
+// a restore reads catch-up's served key through served, nil in a process with no NATS.
+func NewLatch(pool *store.Pool, setting, inboxPrefixSet bool, commit string, clk clock.Clock, served ServedReader) *Latch {
+	return &Latch{pool: pool, setting: setting, inboxPrefixSet: inboxPrefixSet, commit: commit, clock: clk, served: served}
 }
 
 // Start reads the turn-on record at the process's start, once the database is migrated, and
-// answers that read. Where the setting is off it then writes the turn-off record, which it writes
-// only beside the turn-on record (writeTurnOffRecord), and logs a failed write, which refuses no
-// start. Its caller judges from the answer what a start beside the record refuses.
+// answers that read. Where the setting is on and the read found no record, it runs the first pass
+// of the repair of a restore (repair), and answers the record as that pass leaves it: openDatabase
+// calls Start before the process serves, so the pass's bounded read of catch-up's served key
+// comes before any removal. Where the setting is off it writes the turn-off record instead, which
+// it writes only beside the turn-on record (writeTurnOffRecord), and logs a failed write, which
+// refuses no start. Its caller judges from the answer what a start beside the record refuses.
 func (l *Latch) Start(ctx context.Context) (TurnOnState, error) {
 	state, err := ReadTurnOnRecord(ctx, l.pool)
 	if !l.setting {
 		if err := l.writeTurnOffRecord(ctx); err != nil {
 			l.log().Warn("dispatch: write the native removal step's turn-off record at start", "error", err)
+		}
+		return state, err
+	}
+	if err == nil && !state.On() {
+		if _, tried := l.repair(ctx); tried {
+			state, err = ReadTurnOnRecord(ctx, l.pool)
 		}
 	}
 	return state, err
@@ -204,8 +226,9 @@ func (l *Latch) ReadStep(ctx context.Context, q store.Queryer) (TurnOnState, err
 // turn-on record and of the turn-off record its caller made for that answer. A read that failed or
 // never ran reports read_failed, and for the turn-on record the step off and no time, never a
 // record absent that it did not read. The record of unproven session removals is the minute tick's
-// copy, unread where it holds none. The pending list is TurnOn's last answer where the setting is
-// on and read found no record, and empty otherwise.
+// copy, unread where it holds none. The pending list is the last answer of TurnOn or the repair, and
+// served_read the repair's last read of catch-up's served key, each where the setting is on and
+// read found no record, and empty and null otherwise.
 func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 	answer := NativeRemovalState{Setting: l != nil && l.setting, Pending: TurnOnPending{},
 		UnprovenSessionRemovals: UnprovenSessionRemovals{State: unprovenRemovalsUnread}}
@@ -231,6 +254,9 @@ func (l *Latch) Healthz(read RecordRead) NativeRemovalState {
 		}
 		if pending := l.pending.Load(); l.setting && !answer.Step && pending != nil && len(*pending) > 0 {
 			answer.Pending = *pending
+		}
+		if l.setting && answer.Record == turnOnRecordAbsent {
+			answer.ServedRead = l.servedRead.Load()
 		}
 	}
 	return answer
@@ -267,9 +293,10 @@ const latchStatementTimeout = 5 * time.Second
 
 // tick is one pass of the minute tick: the heartbeat of the record of unproven session removals
 // (writeUnprovenRemovalsHeartbeat), then, where the setting is off, the turn-off record's write
-// (writeTurnOffRecord), then a try of the turn-on record's write (TurnOn), which reads that
-// heartbeat's span, then the copy of the record that /healthz reports, read again. A failure of any
-// is logged, and a failed read leaves the copy unread.
+// (writeTurnOffRecord), and where it is on, the repair of a restore (repair), then, unless the
+// repair tried the record's write, a try of that write (TurnOn), which reads that heartbeat's span,
+// then the copy of the record that /healthz reports, read again. A failure of any is logged, and a
+// failed read leaves the copy unread.
 func (l *Latch) tick(ctx context.Context) {
 	if l.hooks.tickBegun != nil {
 		l.hooks.tickBegun()
@@ -285,8 +312,10 @@ func (l *Latch) tick(ctx context.Context) {
 			l.log().Warn("dispatch: write the native removal step's turn-off record", "error", err)
 		}
 	}
-	if _, err := l.TurnOn(ctx); err != nil {
-		l.log().Warn("dispatch: try the native removal step's turn-on", "error", err)
+	if _, tried := l.repair(ctx); !tried {
+		if _, err := l.TurnOn(ctx); err != nil {
+			l.log().Warn("dispatch: try the native removal step's turn-on", "error", err)
+		}
 	}
 	reading, cancel := context.WithTimeout(ctx, latchStatementTimeout)
 	read, err := ReadUnprovenRemovals(reading, l.pool)

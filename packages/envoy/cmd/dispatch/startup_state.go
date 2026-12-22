@@ -55,6 +55,9 @@ type startupState struct {
 	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
+	// servedReader is the latch's read of catch-up's served key, which connectMessageBus makes
+	// where NATS is on and DISPATCH_NATIVE_REMOVAL_STEP is on, and nil otherwise.
+	servedReader api.ServedReader
 
 	database           *store.Store
 	mergeWindow        []string

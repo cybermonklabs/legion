@@ -46,7 +46,7 @@ type latchFrame struct {
 // the setting off, and which builds no NativeRemoval.
 func newLatchFrame(t *testing.T, database, served *store.Store) latchFrame {
 	t.Helper()
-	return newLatchFrameWith(t, database, served, NewLatch(served.Pool, false, false, "", clock.Real()), nil)
+	return newLatchFrameWith(t, database, served, NewLatch(served.Pool, false, false, "", clock.Real(), nil), nil)
 }
 
 // newLatchFrameWith is newLatchFrame with latch as the server's latch and remover as its
@@ -164,7 +164,7 @@ func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 	got := healthzObject(t, frame.latch.Healthz(RecordRead{State: state, Read: true, TurnOffRead: true}))
 	want := map[string]any{
 		"setting": false, "turned_on_at": recorded.TurnedOnAt.UTC().Format(time.RFC3339Nano), "record": "present", "step": true,
-		"turn_off_record": "absent",
+		"turn_off_record": "absent", "served_read": nil,
 	}
 	unread, _ := got["unproven_session_removals"].(map[string]any)
 	pending, listed := got["pending"].([]any)
@@ -293,7 +293,7 @@ func TestTheLatchTicksOnlyOnceTheProcessServes(t *testing.T) {
 	closed.Close()
 	testwait.Bubble(t, func(t testing.TB) {
 		fake := clocktest.New(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC))
-		latch := NewLatch(store.NewPool(closed), false, false, "", fake)
+		latch := NewLatch(store.NewPool(closed), false, false, "", fake, nil)
 		latch.logger = slog.New(slog.DiscardHandler)
 		serving := make(chan struct{})
 		ctx, cancel := context.WithCancel(t.Context())
@@ -389,7 +389,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		remover := &fakeRemoval{}
-		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real()), remover)
+		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real(), nil), remover)
 		frame.served.removalHooks.beforeCompletion = func(context.Context, pendingRemoval) {
 			if len(frame.listener.unsubscribeCalls()) == 1 {
 				writeTurnOnRecord(t, database)
@@ -425,7 +425,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 
 		stepOn := storetest.Open(t)
 		writeTurnOnRecord(t, stepOn)
-		frame := newLatchFrameWith(t, stepOn, stepOn, NewLatch(stepOn.Pool, false, false, "", clock.Real()), &fakeRemoval{})
+		frame := newLatchFrameWith(t, stepOn, stepOn, NewLatch(stepOn.Pool, false, false, "", clock.Real(), nil), &fakeRemoval{})
 		frame.listener.mu.Lock()
 		frame.listener.refuseInterest = func(w http.ResponseWriter) bool {
 			w.WriteHeader(http.StatusInternalServerError)

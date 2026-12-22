@@ -16,11 +16,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // latchTestCommit is the commit the turn-on records these rows write name.
@@ -219,6 +221,27 @@ func TestARecordedProcessStartsReportsAndRefuses(t *testing.T) {
 			process.WaitExit(t, "SIGTERM")
 		}
 	})
+
+	// A process whose setting is on and that finds no record reads catch-up's served key at its
+	// start, before it serves, and /healthz reports the read's answer: absent, from a bucket
+	// envoy_context_records made before the process starts and holding no served key.
+	t.Run("reports_its_served_read", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		_, natsURL := testnats.Start(t)
+		testnats.CreateKeyValueOn(t, testnats.Connect(t, natsURL), &natsgo.KeyValueConfig{Bucket: native.ContextRecordsBucket})
+		process := startLatchProcess(t, database.Pool.Config().ConnString(), "on", natsURL, false, nil)
+		process.waitHealthy(t)
+		answer := process.readNativeRemoval(t)
+		answer.require(t, true, nil, "absent", false)
+		var served *struct {
+			Answer string     `json:"answer"`
+			At     *time.Time `json:"at"`
+		}
+		if err := json.Unmarshal(answer.NativeRemoval["served_read"], &served); err != nil || served == nil || served.Answer != "absent" || served.At == nil {
+			t.Fatalf("/healthz native_removal.served_read = %s (%v), want the answer absent with its time:\n%s", answer.NativeRemoval["served_read"], err, answer.body)
+		}
+	})
 }
 
 // recordedTurnOn is the native removal step's turn-on record as its table holds it.
@@ -326,8 +349,9 @@ func (p *dispatchProcess) requireNativeRemoval(t *testing.T, setting bool, turne
 
 // require requires the answer's native_removal object to hold exactly setting, turned_on_at at
 // turnedOnAt, or null where it is nil, record, step and an empty pending list, beside the record of
-// unproven session removals, which unproven_removals_test.go reads, and turn_off_record, whose
-// value differs by row and which the api package's tests read.
+// unproven session removals, which unproven_removals_test.go reads, and turn_off_record and
+// served_read, whose values differ by row and which the api package's tests and
+// reports_its_served_read read.
 func (a nativeRemovalAnswer) require(t *testing.T, setting bool, turnedOnAt *time.Time, record string, step bool) {
 	t.Helper()
 	a.requirePending(t, setting, turnedOnAt, record, step)
@@ -356,12 +380,13 @@ func (a nativeRemovalAnswer) requirePending(t *testing.T, setting bool, turnedOn
 	sameTime := (got.TurnedOnAt == nil) == (turnedOnAt == nil) && (turnedOnAt == nil || got.TurnedOnAt.Equal(*turnedOnAt))
 	_, unproven := a.NativeRemoval["unproven_session_removals"]
 	_, turnOff := a.NativeRemoval["turn_off_record"]
+	_, served := a.NativeRemoval["served_read"]
 	listed, hasPending := a.NativeRemoval["pending"]
 	facts := make([]string, 0, len(got.Pending))
 	for _, entry := range got.Pending {
 		facts = append(facts, entry.Fact)
 	}
-	if len(a.NativeRemoval) != 7 || !unproven || !turnOff || !hasPending || string(listed) == "null" ||
+	if len(a.NativeRemoval) != 8 || !unproven || !turnOff || !served || !hasPending || string(listed) == "null" ||
 		got.Setting != setting || !sameTime || got.Record != record || got.Step != step || !slices.Equal(facts, pending) {
 		t.Fatalf("/healthz native_removal = %s, want setting %t, turned_on_at %v, record %s, step %t and pending %q:\n%s",
 			encoded, setting, turnedOnAt, record, step, pending, a.body)

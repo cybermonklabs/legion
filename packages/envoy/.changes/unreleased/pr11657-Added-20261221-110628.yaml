@@ -12,6 +12,14 @@ body: |-
   lapsed row among them. The
   two-build harness gains the pre-step build (`DISPATCH_PRE_STEP_BUILD`, `PRE_STEP_COMMIT` in
   `scripts/dispatch-build-pins.txt`, built as `//packages/envoy/scripts:dispatch_pre_step_release`).
+  After a restore that lost the turn-on record, such a server writes it again, in the same
+  transaction and with no wait for the other facts, where its database holds no turn-off record
+  and its read of catch-up's `served` key answers served: it reads the key through
+  `envoybus.ConnectCatchupServed`, over a NATS connection of its own, at its start before it serves
+  and on each minute tick, each read within a second. `/healthz`'s `native_removal` gains
+  `served_read`, the last read's answer (`served`, `absent` or `read_failed`) and its time, where
+  the value is on and no turn-on record exists. `api.NewLatch` takes that read, nil with NATS
+  disabled.
 time: 2026-12-21T11:06:28Z
 custom:
   Issue: pr11657

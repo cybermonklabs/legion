@@ -1290,7 +1290,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 // the ones nothing filled as null, outbox_publisher false - a process with NATS disabled publishes
 // nothing - idempotency_keys true, the binary's own fact, and native_removal with the setting off,
 // no latch's, and its reads of the turn-on record and of the turn-off record failed, no database
-// having answered, with no fact pending.
+// having answered, with no fact pending and no read of catch-up's served key.
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
@@ -1303,7 +1303,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false,
 		"idempotency_keys": true, "native_removal": map[string]any{
-			"setting": false, "turned_on_at": nil, "record": "read_failed", "step": false, "pending": []any{}, "turn_off_record": "read_failed",
+			"setting": false, "turned_on_at": nil, "record": "read_failed", "step": false, "pending": []any{}, "turn_off_record": "read_failed", "served_read": nil,
 			"unproven_session_removals": map[string]any{
 				"state": "unread", "started_at": nil, "span_started_at": nil,
 				"kinds": map[string]any{"transition": nil, "tmux": nil, "other": nil},
@@ -1324,14 +1324,15 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 // off and no database answering: the setting is the process's configuration, read by no probe,
 // and beside it the read of the turn-on record that never ran is named failed, with no time and
 // the step off, whatever the setting, and so is the read of the turn-off record, no fact pending,
-// since no tick has tried the record's write, and the record of unproven session removals, which
-// no tick has read, unread. With a database, the probe's callback reads the turn-off record on each
-// request: absent, and present once a process of the value off would have written it.
+// since no tick has tried the record's write, served_read null, since no repair has read catch-up's
+// served key, and the record of unproven session removals, which no tick has read, unread. With a
+// database, the probe's callback reads the turn-off record on each request: absent, and present
+// once a process of the value off would have written it.
 func TestHealthzReportsTheNativeRemovalSetting(t *testing.T) {
 	t.Parallel()
 	for _, setting := range []bool{true, false} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, api.NewLatch(nil, setting, false, "", clock.Real())).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil, api.NewLatch(nil, setting, false, "", clock.Real(), nil)).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health struct {
 			NativeRemoval map[string]json.RawMessage `json:"native_removal"`
 		}
@@ -1343,7 +1344,7 @@ func TestHealthzReportsTheNativeRemovalSetting(t *testing.T) {
 			"record": json.RawMessage(`"read_failed"`), "step": json.RawMessage("false"), "pending": json.RawMessage("[]"),
 			"unproven_session_removals": json.RawMessage(
 				`{"state":"unread","started_at":null,"span_started_at":null,"kinds":{"transition":null,"tmux":null,"other":null}}`),
-			"turn_off_record": json.RawMessage(`"read_failed"`),
+			"turn_off_record": json.RawMessage(`"read_failed"`), "served_read": json.RawMessage("null"),
 		}
 		if !reflect.DeepEqual(health.NativeRemoval, want) {
 			t.Errorf("healthz native_removal with the setting %t = %s, want %s", setting, health.NativeRemoval, want)
@@ -1352,7 +1353,7 @@ func TestHealthzReportsTheNativeRemovalSetting(t *testing.T) {
 
 	database := storetest.Open(t)
 	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil,
-		api.NewLatch(database.Pool, false, false, "", clock.Real()))
+		api.NewLatch(database.Pool, false, false, "", clock.Real(), nil))
 	turnOffRecord := func() string {
 		t.Helper()
 		response := httptest.NewRecorder()

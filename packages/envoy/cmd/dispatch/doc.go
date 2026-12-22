@@ -98,6 +98,12 @@
 // turn-on record, and read_failed where it failed or the schema read failed first, with the error
 // in the log alone.
 //
+// served_read is the latch's last answer of its read of catch-up's served key (api.ServedRead),
+// where setting is on and this answer's own read finds no turn-on record, and null otherwise, also
+// before the first read: answer is served, absent, or read_failed for a read that failed or passed
+// its 1-second bound, or for a process with no read, with the error in the log alone, and at is the
+// read's time on the latch's clock.
+//
 // GET /livez needs no credential.
 //
 // It returns 204 with no body and reads no dependency. It checks only whether the process answers.
@@ -115,9 +121,10 @@
 // catch-up over NATS. A process whose setting is off and that finds the record logs a warning
 // naming the record's time and commit, and serves with the step on. A read of the record that fails
 // at start is logged and refuses no start: /healthz then names the failed read, and each removal
-// answers 503 from its own read. No start writes the turn-on record. A process whose setting is off
-// writes the turn-off record, where it is absent, at its start and on each minute tick, and only
-// while the turn-on record exists; the write of a new turn-on record deletes it.
+// answers 503 from its own read. No start writes the turn-on record but the repair of a restore
+// (below). A process whose setting is off writes the turn-off record, where it is absent, at its
+// start and on each minute tick, and only while the turn-on record exists; the write of a new
+// turn-on record deletes it.
 //
 // Once the registry admits it and before it serves, a process writes the start time of the record
 // of unproven session removals unless one is there, within 5 seconds; a failure is logged and the
@@ -134,6 +141,17 @@
 // pending, and stops nothing. With the setting off it never writes. Once the record exists,
 // Dispatch's database refuses the registration of a build below the step's protocol, so such a
 // process exits before it serves.
+//
+// A process whose setting is on repairs a restore that lost the turn-on record: where the database
+// holds neither the turn-on record nor the turn-off record, it reads catch-up's served key, over a
+// NATS connection of its own (envoybus.ConnectCatchupServed), at its start before it serves
+// (api.Latch.Start) and on each minute tick before its try of the write, each read within a second
+// on the wall clock. On served it writes the record in the write's transaction, which reads the
+// live processes below the step's protocol again and judges no other fact of the turn-on, and the
+// tick then tries no write of its own; on any other answer it writes nothing. A process with NATS
+// disabled has no read, and neither has one whose connect of it failed at start, which logs that
+// failure at ERROR: it logs once, at INFO, that it has no read, and reports read_failed. With the
+// setting off, or beside the turn-off record, it repairs nothing.
 //
 // # GitHub read attempts in readiness
 //

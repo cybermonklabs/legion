@@ -90,8 +90,9 @@ func readRecordingSince(t *testing.T, database *store.Store) *recordingSince {
 }
 
 // servingLatch is one server's latch of the native removal step as a process runs it: the start
-// time's insert once the process serves (RecordStartTime), then Run on a fake clock with serving
-// closed, whose ticks the test makes by moving that clock to the latch's wait.
+// time's insert once the process serves (RecordStartTime), Start where latchOptions.start says, then
+// Run on a fake clock with serving closed, whose ticks the test makes by moving that clock to the
+// latch's wait.
 type servingLatch struct {
 	latch *Latch
 	fake  *clocktest.Fake
@@ -101,14 +102,18 @@ type servingLatch struct {
 // latchOptions is how a test's server runs its latch: its setting, whether its
 // DISPATCH_INBOX_PREFIX is set, the logger its failures go to, the hooks of its turn-on write, the
 // fake clock it waits on, where the test shares one between two latches (nil: a clock of its own),
-// and the time its facts and heartbeat take in place of the database's now() (Latch.factsAt; nil:
-// now()).
+// the time its facts and heartbeat take in place of the database's now() (Latch.factsAt; nil:
+// now()), its read of catch-up's served key (nil: a process with no NATS), and whether it starts as
+// a process does, Start before Run, where a restart's row needs Start's read of the record and its
+// repair.
 type latchOptions struct {
 	setting, inboxPrefixSet bool
 	logger                  *slog.Logger
 	hooks                   turnOnHooks
 	fake                    *clocktest.Fake
 	at                      *time.Time
+	served                  ServedReader
+	start                   bool
 }
 
 // startServingLatch starts a server's latch on database with the setting at setting, logging to
@@ -128,10 +133,15 @@ func startLatchWith(t *testing.T, database *store.Store, options latchOptions) *
 	if fake == nil {
 		fake = clocktest.New(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC))
 	}
-	latch := NewLatch(database.Pool, options.setting, options.inboxPrefixSet, turnOnRecordCommit, fake)
+	latch := NewLatch(database.Pool, options.setting, options.inboxPrefixSet, turnOnRecordCommit, fake, options.served)
 	latch.logger = options.logger
 	latch.hooks = options.hooks
 	latch.factsAt = options.at
+	if options.start {
+		if _, err := latch.Start(t.Context()); err != nil {
+			t.Fatalf("start the latch: %v", err)
+		}
+	}
 	serving := make(chan struct{})
 	close(serving)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -342,7 +352,7 @@ func TestAPersonScopedRemovalOfANamedSessionRecordsAskerPerson(t *testing.T) {
 		if stepOn {
 			writeTurnOnRecord(t, database)
 		}
-		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real()), &fakeRemoval{})
+		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real(), nil), &fakeRemoval{})
 		person := personalTokenHolding(t, database, model.ScopePerson)
 
 		for _, version := range []string{"v1", "v2"} {
