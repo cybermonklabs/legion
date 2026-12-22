@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A Bazel run that loses its PostgreSQL service must fail rather than cache skipped tests, through
@@ -23,7 +25,7 @@ func TestBazelDaemonTestRequiresPostgres(t *testing.T) {
 	for name := range helpers {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			child := exec.Command(os.Args[0], "-test.run=^TestBazelDaemonTestRequiresPostgres$", "-test.count=1")
+			child := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestBazelDaemonTestRequiresPostgres$", "-test.count=1")
 			child.Env = append(os.Environ(), "DAEMON_TEST_MISSING_POSTGRES_CHILD="+name, "LEGION_TEST_PG_DSN=")
 			if os.Getenv("TEST_SRCDIR") == "" {
 				child.Env = append(child.Env, "TEST_SRCDIR="+t.TempDir(), "GO_TEST_RUN_FROM_BAZEL=")

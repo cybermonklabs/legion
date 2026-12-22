@@ -457,7 +457,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return unknownCheck(check)
 	}
 	return nil
@@ -820,7 +820,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		checksAtTheCut(ctx, checks)
 	} else {
 		for index := range checks {
-			reader.answer(ctx, &checks[index])
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
 		}
 	}
 	body.Checks = checks

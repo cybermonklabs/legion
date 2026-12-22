@@ -11,11 +11,13 @@ import {
   AGENT_INPUT_REFUSED,
   AGENT_INPUT_SEGMENT,
   AGENT_INPUT_VERSION,
+  ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
   ENVOY_CATCHUP_PREFIX,
   ENVOY_CATCHUP_VERB_MAX_BYTES,
   ENVOY_CATCHUP_VERB_PATTERN,
+  ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_SUBJECT,
@@ -29,8 +31,9 @@ import {
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
-  ENVOY_ROLE_CATCHUP_VERB,
+  ENVOY_ROLE_DEAD_LETTER_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_INBOX_PREFIX,
@@ -63,9 +66,10 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
-// sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// The prefixes and literal subjects of the native families, the catch-up, role service and reply
+// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
+// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
@@ -74,16 +78,20 @@ const (
 	SessionLivePrefix = ${JSON.stringify(ENVOY_SESSION_LIVE_PREFIX)}
 	AuthorityRecordPrefix = ${JSON.stringify(ENVOY_AUTHORITY_RECORD_PREFIX)}
 	AuthorityPassSubject = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
+	AuthorityIndexSubject = ${JSON.stringify(ENVOY_AUTHORITY_INDEX_SUBJECT)}
 	ContextPrefix = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
 	ContextSyncToken = ${JSON.stringify(ENVOY_CONTEXT_SYNC_TOKEN)}
 	ContextSyncSubject = ${JSON.stringify(ENVOY_CONTEXT_SYNC_SUBJECT)}
 	RetirePrefix = ${JSON.stringify(ENVOY_RETIRE_PREFIX)}
 	CopyFencePrefix = ${JSON.stringify(ENVOY_COPY_FENCE_PREFIX)}
 	DeadLetterPrefix = ${JSON.stringify(ENVOY_DEAD_LETTER_PREFIX)}
+	RoleDeadLetterPrefix = ${JSON.stringify(ENVOY_ROLE_DEAD_LETTER_PREFIX)}
 	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
+	RoleServicePrefix = ${JSON.stringify(ENVOY_ROLE_SERVICE_PREFIX)}
 	SessionInboxPrefix = ${JSON.stringify(ENVOY_SESSION_INBOX_PREFIX)}
 	DaemonInboxPrefix = ${JSON.stringify(ENVOY_DAEMON_INBOX_PREFIX)}
 	AgentInputCutSubject = ${JSON.stringify(AGENT_INPUT_CUT_SUBJECT)}
+	CatchupVisibilitySubject = ${JSON.stringify(ENVOY_CATCHUP_VISIBILITY_SUBJECT)}
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
 	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
@@ -131,11 +139,6 @@ var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
 const CatchupVerbMaxBytes = ${ENVOY_CATCHUP_VERB_MAX_BYTES}
 
 var catchupVerbPattern = ${goRegexp(ENVOY_CATCHUP_VERB_PATTERN)}
-
-// RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
-// service subject of the context that sends it (RoleCatchupSubject). Generated from
-// ENVOY_ROLE_CATCHUP_VERB.
-const RoleCatchupVerb = ${JSON.stringify(ENVOY_ROLE_CATCHUP_VERB)}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

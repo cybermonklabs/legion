@@ -14,6 +14,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -96,6 +98,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubBundles), so a tick over an issue pod reads its two Apps' installations and not
 // each of its roles'.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
+	ctx = githubrate.WithCaller(ctx, runtime.CredentialRefreshCaller)
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion
 	// and acme/legion are one call — and records a mint that failed as "" beside one that worked,
