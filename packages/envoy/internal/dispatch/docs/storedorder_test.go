@@ -183,6 +183,9 @@ func TestStoredOrderChecker(t *testing.T) {
 			marks.Set(txn, "m1", map[string]any{"kind": "comment"})
 		}), false)
 		history.version(history.markdown(), marked)
+		// Version 2 is stored as a delta of version 3: the checker hashes the text it reconstructs
+		// (versions.TextOf), which a read of its null markdown would take for no text at all.
+		turnIntoDelta(t, history.database, history.artifactID, 2)
 		report := history.check(time.Time{})
 		if !report.Clean() || report.Base != 1 || report.UpdatesChecked != 2 || report.UpdatesSkipped != 0 || report.VersionsChecked != 2 || report.VersionsSkipped != 1 {
 			t.Fatalf("report = %+v, want a clean check of two updates and two versions, the fixture version skipped", report)
@@ -384,24 +387,36 @@ func TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells(t *te
 		renderer *int
 		stored   string
 		clean    bool
+		delta    bool
 	}{
-		{"another renderer version's spelling of the fold's tree", &another, respelledLooseList, true},
-		{"an unstamped version's spelling of the fold's tree", nil, respelledLooseList, true},
-		{"another renderer version's version of other text", &another, "- first\n- second\n\n- fourth\n", false},
+		{"another renderer version's spelling of the fold's tree", &another, respelledLooseList, true, false},
+		{"an unstamped version's spelling of the fold's tree", nil, respelledLooseList, true, false},
+		{"another renderer version's version of other text", &another, "- first\n- second\n\n- fourth\n", false, false},
+		// The respelled version is stored as a delta of a later one, which the check reconstructs
+		// (versions.TextOf) before it renders it again; its null markdown would read as no text.
+		{"another renderer version's spelling stored as a delta", &another, respelledLooseList, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			history := newCraftedHistory(t, looseList)
 			history.version(test.stored, 1)
+			versionsAfterFixture := 1
+			if test.delta {
+				history.version(test.stored, 1)
+				versionsAfterFixture = 2
+			}
 			if _, err := history.database.Pool.Exec(context.Background(), `
 				update artifact_versions set renderer_version = $2
-				where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
-			`, history.artifactID, test.renderer); err != nil {
-				t.Fatalf("stamp the version's renderer version: %v", err)
+				where artifact_id = $1 and number > (select max(number) from artifact_versions where artifact_id = $1) - $3
+			`, history.artifactID, test.renderer, versionsAfterFixture); err != nil {
+				t.Fatalf("stamp the versions' renderer version: %v", err)
+			}
+			if test.delta {
+				turnIntoDelta(t, history.database, history.artifactID, 2)
 			}
 			report := history.check(time.Time{})
 			if test.clean {
-				if !report.Clean() || report.VersionsChecked != 1 {
-					t.Fatalf("report = %+v, want a clean check of the one version", report)
+				if !report.Clean() || report.VersionsChecked != versionsAfterFixture {
+					t.Fatalf("report = %+v, want a clean check of the %d versions", report, versionsAfterFixture)
 				}
 				return
 			}
