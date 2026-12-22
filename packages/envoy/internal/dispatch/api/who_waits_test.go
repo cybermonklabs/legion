@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// One expression decides whose list an ask is in: askedOfPersonExpression, the person somebody
-// handed the ask to, else the assignee of its issue, else the default assignee of its project,
+// One expression decides whose list an ask is in: inboxsql.AskedOfPersonExpression, the person
+// somebody handed the ask to, else the assignee of its issue, else the default assignee of its project,
 // which every project names. The Go half of dispatch://INFRA-1576's c-one-expression-decides is
 // this file's TestOneExpressionDecidesWhoWaits, which reads every answer for the same ask and the
 // same person, beside the code-rule analyzer askedofexpr (internal/lint/askedofexpr), which holds
