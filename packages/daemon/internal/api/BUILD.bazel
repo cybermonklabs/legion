@@ -122,6 +122,7 @@ go_library(
         "contract_20261220224631_merged-work-verifies.go",
         "contract_20261221081853_child-start-after-signoff.go",
         "contract_20261222070037_several-merges.go",
+        "contract_20261222074312_task-pull-request-views.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

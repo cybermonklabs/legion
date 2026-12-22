@@ -108,18 +108,9 @@ func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) 
 	}
 }
 
-// C implements, and its reviewer reviews it; C merges, so it works the pull request the issue links
-// (worksLinks). C's own pull request merged as the issue's work. A maintainer requests changes on
-// the linked pull request. The spec's work on main: the fail returns nothing, whatever pull request
-// the review rejected, as the core refuses a rejection of a task on main before it reads anything
-// (core/workflow's rejectedAttestation). So C stays at its reviewer, no pass counted, and its reviewer
-// is told once that the failure is main's, of the linked pull request at the head the review read.
-// With C's own pull request open, the control, the rejection of the linked pull request is of other
-// work and sends C back to its implementer, its pass counted, and nothing is told.
-//
-// The fault it catches is the rejection of a linked pull request applied to an implementing task
-// whatever its own pull request, which sends merged work back.
-func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testing.T) {
+// A rejection of a linked pull request that no plan run names cannot decide the task's round,
+// whether the task's own pull request is open or already on main.
+func TestARejectionOfAnUnnamedLinkedPullRequestDoesNotDecideTheRound(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {
 		name := "its own pull request merged"
@@ -148,20 +139,9 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 			mustTake(t, "the request for changes on "+linkedPR, apply("linked-rejection", rejectLinked))
 			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
 			told := ownOnMainTells(t, f)
-			if !merged {
-				if c.Place != stepPlace(1) || c.Counts.Pass != before.Counts.Pass+1 || len(told) != 0 {
-					t.Fatalf("its own pull request open, after the rejection of %s C = place %+v, pass %d (was %d), told %q; "+
-						"want it sent back to its implementer, one pass counted, nothing told", linkedPR, c.Place, c.Counts.Pass, before.Counts.Pass, told)
-				}
-				return
-			}
-			if c.Place != before.Place || c.State != before.State || c.StepWait != before.StepWait || c.Counts.Pass != before.Counts.Pass {
-				t.Fatalf("C, its own work on main, after the rejection of %s = place %+v (was %+v), state %s (was %s), waits %q (was %q), "+
-					"pass %d (was %d); want it as it was", linkedPR, c.Place, before.Place, c.State, before.State, c.StepWait, before.StepWait,
-					c.Counts.Pass, before.Counts.Pass)
-			}
-			if len(told) != 1 || !strings.Contains(told[0], linkedPR+" at head head-6990") || !strings.Contains(told[0], "Nothing was sent back") {
-				t.Fatalf("C's reviewer was told %q; want once that the failure of %s at head head-6990 is main's, nothing sent back", told, linkedPR)
+			if c.Place != before.Place || c.State != before.State || c.StepWait != before.StepWait || c.Counts.Pass != before.Counts.Pass || len(told) != 0 {
+				t.Fatalf("after the rejection of the unnamed %s, C = %+v, told %q; want the same place, state, wait and pass count as %+v, and no notice",
+					linkedPR, c, told, before)
 			}
 		})
 	}

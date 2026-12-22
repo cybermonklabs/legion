@@ -716,6 +716,39 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 	return runs, nil
 }
 
+// PlanRunPullRequests includes superseded attempts: a later attempt naming different work does
+// not release a pull request of its plan.
+func (s *Postgres) PlanRunPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]RunPullRequest, bool, error) {
+	rows, err := tx.Query(ctx, `select distinct r.pr_repo, r.pr_number
+		from issues i
+		left join step_starts r on r.issue = i.key and r.generation = i.generation and r.plan_version > 0
+			and r.pr_repo is not null and r.pr_number is not null
+		where i.key = $1 and exists (
+			select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation
+		)`, issue)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the pull requests named by %s's plan runs: %w", issue, err)
+	}
+	defer rows.Close()
+	var pulls []RunPullRequest
+	var planned bool
+	for rows.Next() {
+		planned = true
+		var repo *string
+		var number *int
+		if err := rows.Scan(&repo, &number); err != nil {
+			return nil, false, fmt.Errorf("read a pull request named by %s's plan runs: %w", issue, err)
+		}
+		if repo != nil && number != nil {
+			pulls = append(pulls, RunPullRequest{Repo: *repo, Number: *number})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("read the pull requests named by %s's plan runs: %w", issue, err)
+	}
+	return pulls, planned, nil
+}
+
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
 // last. The generation is selected before the run, so a later generation at the same place cannot
