@@ -270,6 +270,11 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 			if len(rows) < 2 {
 				t.Fatalf("the outbox holds %d asks, want the two queued rows", len(rows))
 			}
+			for _, row := range rows[:2] {
+				if want := rowCreatedAt(t, rig.pool, row.ID); !row.CreatedAt.Equal(want) {
+					t.Fatalf("ask %d is dated %v in the rig, want its stored time %v", row.ID, row.CreatedAt, want)
+				}
+			}
 
 			if tc.unheld {
 				rig.listener.setAbsent(rig.roleTopic(claim.RoleImplementer))

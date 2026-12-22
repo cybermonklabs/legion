@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -46,7 +48,7 @@ const stopTickInterval = 20 * time.Millisecond
 func stoppedWorkerDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	cfg := workflowConfig(t, workflowNATS(t))
+	cfg := workflowConfigOn(t, workflowNATS(t), stoppedWorkerDispatch)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.ControllerWakeInterval = stopTickInterval
 	rt := fake.NewRuntime()
@@ -60,6 +62,44 @@ func stoppedWorkerDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = stopTickInterval
 	return pool, cfg, o, rt
+}
+
+// A stop can leave a notice for an architect this fixture has not started.
+// Dispatch accepts its keyed fallback post; every other route stays strict.
+func stoppedWorkerDispatch(t *testing.T, project string) string {
+	t.Helper()
+	return workflowDispatchWith(t, project, func(w http.ResponseWriter, r *http.Request) bool {
+		path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
+		issue, route, hasRoute := strings.Cut(path, "/")
+		if !ok || !hasRoute || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, project+"-") {
+			return false
+		}
+		switch {
+		case r.Method == http.MethodGet && route == "events":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodPost && route == "messages":
+			key := r.Header.Get(dispatch.IdempotencyKeyHeader)
+			var id int64
+			var body struct {
+				Body string `json:"body"`
+			}
+			_, keyErr := fmt.Sscanf(key, "legion-"+project+"-outbox-%d", &id)
+			decodeErr := json.NewDecoder(r.Body).Decode(&body)
+			if keyErr != nil || id <= 0 || key != messageKey(project, id) ||
+				decodeErr != nil || !strings.Contains(body.Body, record.MessageMarker(id)) {
+				t.Errorf("fallback on %s did not carry its original row: key %q, body %q, key error %v, decode error %v",
+					issue, key, body.Body, keyErr, decodeErr)
+				w.WriteHeader(http.StatusBadRequest)
+				return true
+			}
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+			w.WriteHeader(http.StatusCreated)
+		default:
+			return false
+		}
+		return true
+	})
 }
 
 // controllerTicks is how many controller ticks this database has recorded. Each tick's event id
