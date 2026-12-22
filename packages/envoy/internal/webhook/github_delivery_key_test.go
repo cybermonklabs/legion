@@ -137,7 +137,8 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 		}
 	})
 
-	// CI settlement and Event Streams have producers outside the webhook route.
+	// Raw CI copies are off in these handlers and have their own delivery-key test. Event
+	// Streams come from cipher, not the webhook route.
 	covered := map[string]bool{contracts.GithubCIKind: true, contracts.GithubEventStreamsKind: true}
 	for _, topic := range published {
 		for _, token := range strings.Split(topic, ".")[4:] {

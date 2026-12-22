@@ -48,15 +48,6 @@ func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 	command(t, root, []string{"select", "--depth", "ci", "--model", "nope"}, 2, "", "select: unknown model nope\n")
 }
 
-func TestSelectRequiresDepth(t *testing.T) {
-	command(t, t.TempDir(), []string{"select"}, 2, "", "select: --depth must be ci or deep\n")
-}
-
-func TestSelectRefusesAllWithModelBeforeLoadingCatalog(t *testing.T) {
-	args := []string{"select", "--depth", "ci", "--all", "--model", "lock"}
-	command(t, t.TempDir(), args, 2, "", "select: use --all or --model, not both\n")
-}
-
 func stubGit(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()

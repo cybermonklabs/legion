@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The writer of this release's one-time rename pass: the daemon writes
@@ -106,6 +107,9 @@ type RenameCandidate struct {
 // summed by table are what the rename pass logs as left once it has run, the count each pair
 // waits on to be zero before it can leave `repository_renames`.
 func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys []string) ([]RenameCandidate, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	byIssue := map[string]*RenameCandidate{}
 	for _, read := range []struct {
 		table RenameTable
