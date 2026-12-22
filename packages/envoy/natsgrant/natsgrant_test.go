@@ -158,7 +158,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -224,6 +224,20 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withUnfilteredDeliveryCreate is dispatch, a Dispatch set of the merge-base fixture, with the
+// create of the delivery intake's durable that names no filter right after the one that does: the
+// durable has several filter subjects, and the create of such a consumer names none in its subject.
+func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
+	t.Helper()
+	const filtered = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
+	after := slices.Index(dispatch.Publish, filtered)
+	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no %s", filtered)
+	return set{
+		Publish:   slices.Insert(slices.Clone(dispatch.Publish), after+1, strings.TrimSuffix(filtered, ".>")),
 		Subscribe: dispatch.Subscribe,
 	}
 }
