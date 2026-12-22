@@ -318,14 +318,13 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 // (dispatch://INFRA-3320, R8). The text carries no shape's label, so a task still carries the
 // label of its own shape alone.
 func ArchitectStartTask(start ArchitectStart) string {
-	lead := start.Decided
 	carried := start.Carried && start.Root.Phase != phase.Admitted
 	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
-		return lead
+		return start.Decided
 	}
 	var task strings.Builder
-	if lead != "" {
-		task.WriteString(lead)
+	if start.Decided != "" {
+		task.WriteString(start.Decided)
 		task.WriteString("\n\n")
 	}
 	switch {
@@ -583,9 +582,9 @@ func gatedDocuments(steps []record.DesignStep) string {
 // only where it named decisions, and whose text was those decisions alone, so it is rewritten into
 // the decisions and the resting roots alone.
 func NarrowRootTask(start ArchitectStart, entry int64, decided string) string {
-	start.Decided = decided
 	if entry == 0 {
-		return start.Decided
+		return decided
 	}
+	start.Decided = decided
 	return ArchitectStartTask(start)
 }
