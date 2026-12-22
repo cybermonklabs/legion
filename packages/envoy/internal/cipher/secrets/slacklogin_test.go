@@ -1093,6 +1093,76 @@ func TestSlackLoginRetriesOnlyExplicitRateLimitAfterNamedWait(t *testing.T) {
 	}
 }
 
+func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing.T) {
+	f := newSlackFixture(t)
+	var budgetSpent atomic.Bool
+	f.minter.Retry.Now = func() time.Time {
+		if budgetSpent.Load() {
+			return time.Now().Add(23 * time.Second)
+		}
+		return time.Now()
+	}
+	f.serveRefresh = func(n int, w http.ResponseWriter) {
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		if budgetSpent.Load() {
+			panic(http.ErrAbortHandler) // A resend gets no definitive answer.
+		}
+		writeSlackPair(w, n)
+	}
+	waiting, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	f.minter.Retry.Sleep = func(ctx context.Context, _ time.Duration) error {
+		close(waiting)
+		select {
+		case <-resume:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	mint := startSlackMint(t, f.minter, f.req)
+	awaitSlackEvent(t, waiting)
+
+	ctx := t.Context()
+	if err := f.db.InTx(ctx, func(tx secretstore.Tx) error {
+		if err := lockSlackSource(ctx, tx, f.req.Source); err != nil {
+			return err
+		}
+		release()
+		waitSlack(t, 5*time.Second, func() bool {
+			var blocked bool
+			if err := tx.QueryRow(ctx, `select exists (
+				select 1 from pg_locks where locktype='advisory' and not granted
+					and pg_backend_pid() = any(pg_blocking_pids(pid))
+			)`).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			return blocked
+		})
+		// Advance only after PostgreSQL sees the retry waiting for this transaction.
+		budgetSpent.Store(true)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := awaitSlackEvent(t, mint)
+	expectSlackError(t, result.value, result.err, ErrMintUpstream)
+	f.expectForms("xoxe-1-test")
+	if row := f.row(); row.marker || row.refused != "" || row.count != 0 {
+		t.Fatal("a retry skipped for lack of time did not leave an unclaimed chain")
+	}
+	budgetSpent.Store(false)
+	f.minter = f.replica()
+	f.expectMint(slackAccess2)
+	f.expectForms("xoxe-1-test", "xoxe-1-test")
+}
+
 func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)

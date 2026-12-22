@@ -457,7 +457,7 @@ func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, requ
 		)`, key.source, key.seed, claimID).Scan(&current); err != nil {
 			return err
 		}
-		if current && ctx.Err() == nil {
+		if current && retryFits(ctx, 0, m.Retry.now()) {
 			body, headers, err = m.refreshAttempt(client, request, attempt)
 			sent = true
 		}
