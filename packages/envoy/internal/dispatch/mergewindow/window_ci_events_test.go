@@ -80,7 +80,9 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 		laneEnvelope(t, contracts.GithubStatusKind, "success", "lane-status-success", legacyStatus(head, repository, 8001, "success", "2026-12-19T05:00:00Z")),
 		laneEnvelope(t, contracts.GithubStatusKind, "pending", "lane-status-pending", legacyStatus(head, repository, 8002, "pending", "2026-12-19T05:03:00Z")),
 	)
-	fed, err := record.Read(t.Context(), mergewindowtest.Repo, head)
+	// The feed's record, read straight from the database: the window's reader (record) is what a
+	// control empties, and the feed itself must still be whole for the control to say anything.
+	fed, err := cievents.Read(t.Context(), database.Pool, mergewindowtest.Repo, head)
 	if err != nil || !fed.Known || !fed.Whole() {
 		t.Fatalf("the record of %s holds no whole head after the feed (known %t, gaps %+v): %v", short, fed.Known, fed.Missing, err)
 	}

@@ -339,14 +339,20 @@ func deliverApprovalRun(t *testing.T, r *WindowReconcile, number int, head strin
 			lane.status = "in_progress"
 		}
 		messages = append(messages, windowLaneEnvelope(t, lane, delivery()))
+		// Every run's suite completes with a GitHub creation time, so the record knows when each
+		// run's evidence was made (the lane's activation rule reads a run's time from its suite);
+		// only a GitHub Actions suite has a workflow run.
+		suite, slug, suiteConclusion := lane.id+100000, "github-actions", "success"
+		if lane.app != 15368 {
+			slug, suiteConclusion = fmt.Sprintf("app-%d", lane.app), lane.conclusion
+		}
+		messages = append(messages, ciEnvelope(contracts.GithubCheckSuite, delivery(), fmt.Sprintf(`{"action":"completed","check_suite":{"id":%d,`+
+			`"head_sha":%q,"head_branch":"feature-%d","status":"completed","conclusion":%q,"latest_check_runs_count":1,`+
+			`"created_at":"2026-01-01T00:05:00Z","updated_at":"2026-01-01T00:20:00Z","app":{"id":%d,"slug":%q},"pull_requests":[{"number":%d}]},`+
+			`"repository":{"id":%d,"full_name":"acme/widgets"}}`, suite, head, number, suiteConclusion, lane.app, slug, number, windowLaneRepoIDs["acme/widgets"])))
 		if lane.app != 15368 {
 			continue
 		}
-		suite := lane.id + 100000
-		messages = append(messages, ciEnvelope(contracts.GithubCheckSuite, delivery(), fmt.Sprintf(`{"action":"completed","check_suite":{"id":%d,`+
-			`"head_sha":%q,"head_branch":"feature-%d","status":"completed","conclusion":"success","latest_check_runs_count":1,`+
-			`"created_at":"2026-01-01T00:05:00Z","updated_at":"2026-01-01T00:20:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":%d}]},`+
-			`"repository":{"id":%d,"full_name":"acme/widgets"}}`, suite, head, number, number, windowLaneRepoIDs["acme/widgets"])))
 		messages = append(messages, ciEnvelope(contracts.GithubWorkflowRun, delivery(), fmt.Sprintf(`{"action":"completed","workflow_run":{"id":%d,`+
 			`"run_attempt":1,"check_suite_id":%d,"head_sha":%q,"path":".github/workflows/%s.yaml","event":"pull_request",`+
 			`"head_branch":"feature-%d","status":"completed","conclusion":"success","run_started_at":"2026-01-01T00:10:00Z",`+
