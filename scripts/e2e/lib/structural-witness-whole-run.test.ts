@@ -141,6 +141,7 @@ interface WholeRun {
     scripts: { path: string; blob: string; hash_of_the_file_that_ran: unknown }[];
     row_selection: string;
     regressions: unknown[] | null;
+    compare_rows: unknown[] | null;
     check_run: boolean;
     not_a_check_run_because: string[];
   };
@@ -405,7 +406,7 @@ test("the driver refuses a TMPDIR inside its checkout, where its worktree and in
   expect(readdirSync(inside)).toEqual([]);
 });
 
-test("a run of every row hands each Job no --grep, and passes where no row passes at the merge base alone", () => {
+test("a run of every row hands each Job no --grep, records compare-rows.ts's provenance and runs, and passes where no row passes at the merge base alone", () => {
   const repo = moduleScratch("whole-run-all-rows");
   const [mergeBase, head] = driverRepository(repo);
   const result = wholeRun(repo, moduleScratch("whole-run-all-rows-work"), head, mergeBase, {
@@ -421,6 +422,55 @@ test("a run of every row hands each Job no --grep, and passes where no row passe
   }
   expect(result.summary?.row_selection).toBe("all");
   expect(result.summary?.regressions).toEqual([]);
+  const path = "packages/dispatch/e2e/witness/compare-rows.ts";
+  const committed = git(repo, "rev-parse", `${head}:${path}`);
+  expect(result.out).toContain(
+    `row verdicts:  ${path} (blob ${committed}, the file that runs hashes to ${committed})`
+  );
+  expect(result.summary?.scripts.find((script) => script.path === path)).toEqual(
+    expect.objectContaining({ blob: committed, hash_of_the_file_that_ran: committed })
+  );
+  expect(result.summary?.compare_rows).toEqual([
+    { processes: 1, pairs: 0, exit: null },
+    { processes: 2, pairs: 0, exit: null },
+  ]);
+});
+
+test("a run of every row refuses a commit with no compare-rows.ts, or one where it does not load", () => {
+  const path = "packages/dispatch/e2e/witness/compare-rows.ts";
+  const without = Object.fromEntries(
+    Object.entries(driverCheckout(driver)).filter(([file]) => file !== path)
+  );
+  const missing = moduleScratch("driver-rows-missing");
+  const unloadable = moduleScratch("driver-rows-unloadable");
+  for (const [repo, checkout, refusal] of [
+    [
+      missing,
+      without,
+      (head: string) =>
+        `${path} is not committed at ${head}, so no commit holds the judgement of the rows the merge base records only`,
+    ],
+    [
+      unloadable,
+      { ...without, [path]: 'import "./no-such-module";\n' },
+      (head: string) => `bun ${path} does not load in the worktree of ${head} (exit 1)`,
+    ],
+  ] as const) {
+    const [mergeBase, head] = repository(repo, [{ "README.md": "base\n" }, checkout]) as [
+      string,
+      string,
+    ];
+    const result = runDriver(
+      repo,
+      scratch(`${repo.split("/").at(-1)}-work`),
+      head,
+      mergeBase,
+      ["--dry-run", "--rows", "all"],
+      { kubectl: 'echo "job.batch/structural-witness created (server dry run)"', gcloud: "exit 0" }
+    );
+    expect(result.out).toContain(refusal(head));
+    expect(result.code).toBe(2);
+  }
 });
 
 test("a run of every row is no check run, and reads as c-ordinary's, though a row of the check's fails on both sides", () => {

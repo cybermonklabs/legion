@@ -4,12 +4,12 @@
 
 import type { Duplicate, Extra, Loss } from "./judge";
 
-/** One side's row: its title, Playwright's status, and the directory its witness record was kept
- *  in, null where its last result attaches none. */
+/** One side's row: its title, Playwright's status, and the directory each witness record its last
+ *  result attaches was kept in, null for one whose path leaves its Job's results. */
 export interface RowSide {
   readonly title: string;
   readonly status: string;
-  readonly records: string | null;
+  readonly records: readonly (string | null)[];
 }
 
 /** A merge-base row of class `recorded only` and the head's row of its title, which `title` is,

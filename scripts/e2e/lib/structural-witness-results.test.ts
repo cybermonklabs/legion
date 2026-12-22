@@ -529,11 +529,15 @@ test("a run of every row hands compare-rows.ts each recorded-only pair with each
     [firstTitle, secondTitle].map((title, row) => ({
       processes: 1,
       title,
-      head: { title, status: "unexpected", records: row === 0 ? collected("head", 0) : null },
-      base: { title: recordedOnly(title), status: "expected", records: collected("base", row) },
+      head: { title, status: "unexpected", records: row === 0 ? [collected("head", 0)] : [] },
+      base: { title: recordedOnly(title), status: "expected", records: [collected("base", row)] },
     }))
   );
   expect(JSON.parse(readFileSync(join(work, "out", "compare", "rows-2.json"), "utf8"))).toEqual([]);
+  expect(result.summary.compare_rows).toEqual([
+    { processes: 1, pairs: 2, exit: 0 },
+    { processes: 2, pairs: 0, exit: null },
+  ]);
   expect(result.out).toContain(`  ${regressionVerdict.line}`);
   expect(result.out).toContain(`  ${noJudgementVerdict.line}`);
   expect(result.out).toContain("  regressions: 2");
@@ -559,6 +563,27 @@ test("a run of every row hands compare-rows.ts each recorded-only pair with each
   expect(result.code).toBe(1);
 });
 
+test("a run of every row hands compare-rows.ts no directory of an attached record whose path would leave the Job's results", () => {
+  const work = scratch("all-rows-recorded-outside");
+  const named = rows(100, 2).map(recordedOnly);
+  const outside = [
+    "/work/src/packages/dispatch/e2e/../../../../etc/attachments/witness-record-0.json",
+    "/elsewhere/row-1-chromium/attachments/witness-record-1.json",
+  ];
+  const attached = (title: string) => outside[named.indexOf(title)];
+  judge(
+    work,
+    changing(recordedOnlyRun(), "base-1-1", {
+      files: { "collect-report.json": JSON.stringify(report(named, "expected", attached)) },
+    }),
+    { rows: "all", reader: { verdicts: [noRegressionVerdict, noRegressionVerdict] } }
+  );
+  const pairs: { base: { records: unknown } }[] = JSON.parse(
+    readFileSync(join(work, "out", "compare", "rows-1.json"), "utf8")
+  );
+  expect(pairs.map((pair) => pair.base.records)).toEqual([[null], [null]]);
+});
+
 test("a run of every row could not run where compare-rows.ts leaves a recorded-only row unjudged, and lists it", () => {
   const result = judge(scratch("all-rows-recorded-unjudged"), recordedOnlyRun(), {
     rows: "all",
@@ -579,18 +604,34 @@ test("a run of every row could not run where compare-rows.ts leaves a recorded-o
   expect(result.code).toBe(2);
 });
 
-test("a run of every row could not run where compare-rows.ts fails, and lists none of the rows it was to judge", () => {
-  const result = judge(scratch("all-rows-recorded-reader-fails"), recordedOnlyRun(), {
-    rows: "all",
-    reader: { verdicts: [], stderr: "the pairs could not be read", code: 1 },
-  });
-  expect(result.out).toContain(
-    "  1 process(es): the rows of class recorded only not judged, since compare-rows.ts exited 1 (the pairs could not be read )"
-  );
-  expect(result.summary.regressions).toEqual([]);
-  expect(result.summary.unjudged).toEqual([]);
-  expect(result.summary.verdict).toBe("could not run");
-  expect(result.code).toBe(2);
+test("a run of every row could not run where compare-rows.ts fails, quotes its error, and lists none of the rows it was to judge", () => {
+  const uncaught = [
+    '1 | throw new Error("the pairs could not be read");',
+    "    ^",
+    "error: the pairs could not be read",
+    "      at /checkout/compare-rows.ts:1:7",
+  ].join("\n");
+  for (const [name, stderr, quoted] of [
+    ["text", "the pairs could not be read", "the pairs could not be read"],
+    ["uncaught", uncaught, "error: the pairs could not be read"],
+  ] as const) {
+    const result = judge(scratch(`all-rows-recorded-reader-fails-${name}`), recordedOnlyRun(), {
+      rows: "all",
+      reader: { verdicts: [], stderr, code: 1 },
+    });
+    const reason = `compare-rows.ts exited 1 (${quoted})`;
+    expect(result.out).toContain(
+      `  1 process(es): the rows of class recorded only not judged, since ${reason}`
+    );
+    expect(result.summary.compare_rows).toEqual([
+      { processes: 1, pairs: 2, exit: 1, reason },
+      { processes: 2, pairs: 0, exit: null },
+    ]);
+    expect(result.summary.regressions).toEqual([]);
+    expect(result.summary.unjudged).toEqual([]);
+    expect(result.summary.verdict).toBe("could not run");
+    expect(result.code).toBe(2);
+  }
 });
 
 test("a run of every row could not run where compare-rows.ts exits 0 with no verdict, a verdict of a kind the driver does not read, or a line that is no JSON, and lists none of the rows it was to judge", () => {
@@ -641,8 +682,9 @@ test("a run of every row judges no row of a process count where a shard's copy o
   expect(result.code).toBe(3);
 });
 
-test("a run of every row judges no row of a process count where a shard of either side ran no whole set of rows, and leaves the verdict to the row coverage", () => {
-  const late = judge(scratch("all-rows-late"), changing(bothSides(), "head-1-1", { late: true }), {
+test("a run of every row judges no row of a process count where a shard of either side ran no whole set of rows, leaves the verdict to the row coverage, and links no records for its comparison", () => {
+  const lateWork = scratch("all-rows-late");
+  const late = judge(lateWork, changing(bothSides(), "head-1-1", { late: true }), {
     rows: "all",
   });
   expect(late.out).toContain(
@@ -650,6 +692,8 @@ test("a run of every row judges no row of a process count where a shard of eithe
   );
   expect(late.out).not.toContain("unmatched row:");
   expect(late.summary.unmatched).toEqual([]);
+  expect(existsSync(join(lateWork, "out", "compare", "base-1"))).toBe(false);
+  expect(existsSync(join(lateWork, "out", "compare", "base-2", "base-2-1"))).toBe(true);
   expect(late.summary.verdict).toBe("no verdict");
   expect(late.code).toBe(3);
   const unreported = judge(

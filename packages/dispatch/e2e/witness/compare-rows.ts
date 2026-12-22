@@ -73,25 +73,38 @@ import { surfacesWithRollback } from "./rows";
 /** How long the reads of a pair's Markdown may take, each Markdown read once. */
 const PAIR_BUDGET_MS = 60_000;
 
-/** The one witness record kept in `directory`, or why there is none to judge, as a clause that
+/** The one witness record a row's last result attaches, from the directory of each it attaches
+ *  (null for one outside its Job's results), or why there is none to judge, as a clause that
  *  follows the row it names. */
-function readRecord(directory: string | null): WitnessRecord | string {
-  if (directory === null) return "whose result attaches no witness record";
+function readRecord(directories: readonly (string | null)[]): WitnessRecord | string {
+  const [directory, ...more] = directories;
+  if (directory === undefined) return "whose result attaches no witness record";
+  if (directories.includes(null)) {
+    return "whose result attaches a witness record outside its Job's results";
+  }
+  if (directory === null || more.length > 0) {
+    return `whose result attaches ${directories.length} witness records, not one`;
+  }
   let files: string[];
   try {
     files = recordFiles(directory);
   } catch (error) {
     return `whose output directory cannot be read (${String(error)})`;
   }
-  const [file, ...more] = files;
-  if (file === undefined || more.length > 0) {
+  const [file, ...others] = files;
+  if (file === undefined || others.length > 0) {
     return `whose output directory holds ${files.length} witness records, not one`;
   }
+  let read: unknown;
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as WitnessRecord;
+    read = JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
     return `whose witness record cannot be read (${String(error)})`;
   }
+  if (typeof read !== "object" || read === null || Array.isArray(read)) {
+    return "whose witness record is no object";
+  }
+  return read as WitnessRecord;
 }
 
 /** The run-specific values an error text can hold, each matched in its own form only, with what

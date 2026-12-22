@@ -131,8 +131,8 @@ function kept(...records: readonly WitnessRecord[]): string {
   return at;
 }
 
-/** The pair of a merge-base row that passed with `base` and a head row of `status` with `head`;
- *  null for a directory that holds no record. */
+/** The pair of a merge-base row that passed with `base` and a head row of `status` with `head`,
+ *  each attaching one record; null for a directory that holds no record. */
 function pair(
   base: WitnessRecord | null,
   head: WitnessRecord | null,
@@ -141,11 +141,11 @@ function pair(
 ): RowPair {
   return {
     base: {
-      records: base === null ? kept() : kept(base),
+      records: [base === null ? kept() : kept(base)],
       status: "expected",
       title: recordedOnly(title),
     },
-    head: { records: head === null ? kept() : kept(head), status, title },
+    head: { records: [head === null ? kept() : kept(head)], status, title },
     processes: 1,
     title,
   };
@@ -439,17 +439,19 @@ test("compare-rows: a merge-base row with no judgement or no one record, and a p
     why: "whose record holds no judgement",
   });
   const twice = pair(record({}), record({}));
-  const doubledBase = { ...twice, base: { ...twice.base, records: kept(record({}), record({})) } };
-  expect(await judgeRowPair(doubledBase)).toEqual(
-    expect.objectContaining({
-      kind: "unjudged",
-      why: "whose output directory holds 2 witness records, not one",
-    })
-  );
-  const unattached = { ...twice, base: { ...twice.base, records: null } };
-  expect(await judgeRowPair(unattached)).toEqual(
-    expect.objectContaining({ kind: "unjudged", why: "whose result attaches no witness record" })
-  );
+  const nullRecord = kept();
+  writeFileSync(join(nullRecord, "witness-0.json"), "null");
+  for (const [records, why] of [
+    [[kept(record({}), record({}))], "whose output directory holds 2 witness records, not one"],
+    [[], "whose result attaches no witness record"],
+    [[kept(record({})), kept(record({}))], "whose result attaches 2 witness records, not one"],
+    [[kept(record({})), null], "whose result attaches a witness record outside its Job's results"],
+    [[nullRecord], "whose witness record is no object"],
+  ] as const) {
+    expect(await judgeRowPair({ ...twice, base: { ...twice.base, records } })).toEqual(
+      expect.objectContaining({ kind: "unjudged", why })
+    );
+  }
   expect(await judgeRowPair(pair(record({}), null))).toEqual({
     head: "expected",
     kind: "unjudged",

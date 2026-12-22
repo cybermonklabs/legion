@@ -132,15 +132,19 @@
 # HEAD, measure-merge-base.ts writing witness/merge-base-results.ts, which expectations.ts imports,
 # an untracked file of the checkout, such as a root bunfig.toml whose preload bun would run, and a
 # file its index marks assume-unchanged or skip-worktree reach no comparison. It refuses to run
-# where the worktree cannot be made, the install fails, or either script does not load there, and,
-# under --rows all, a commit that holds no compare-rows.ts. Right before each comparison and each
-# run of compare-rows.ts it checks the worktree again: its HEAD must be --commit, each script's `git
-# hash-object` its blob there, and `git status --porcelain --untracked-files=all` must list no file
-# of it; where one of these does not hold, that comparison or judgement could not run. summary.json
-# records the worktree's path and commit, each script with its blob and hash, and, for each
-# comparison, when the worktree was checked and, where the check failed, why. The one other program
-# bun runs for the driver, the HMAC of each Job's seal, runs from the driver's own directory, so no
-# bunfig.toml where the driver started preloads into it.
+# where the worktree cannot be made, the install fails, or either script does not load there (run
+# with no arguments, each loads the modules it imports statically and prints its usage; the
+# Markdown engine compare-rows.ts reads with starts at its first Markdown read, so a pair whose
+# Markdown it cannot read is unjudged), and, under --rows all, a commit that holds no
+# compare-rows.ts. Right before each comparison and each run of compare-rows.ts it checks the
+# worktree again: its HEAD must be --commit, each script's `git hash-object` its blob there, and
+# `git status --porcelain --untracked-files=all` must list no file of it; where one of these does
+# not hold, that comparison or judgement could not run. summary.json records the worktree's path
+# and commit, each script with its blob and hash, for each comparison when the worktree was checked
+# and, where the check failed, why, and, under --rows all, each count's run of compare-rows.ts
+# (compare_rows): its pairs, its exit, and why it fell short. The one other program bun runs for
+# the driver, the HMAC of each Job's seal, runs from the driver's own directory, so no bunfig.toml
+# where the driver started preloads into it.
 #
 # A Job holds no checkout of this file: the script each Job runs is the text of the blobs at
 # --commit of scripts/e2e/lib/host-tools.sh, scripts/e2e/lib/dispatch-driver.sh and
@@ -317,8 +321,9 @@
 # did not run, the row selection (row_selection, all where --rows all) and, where --rows all, each
 # row that regresses at the head from the merge base (regressions), each row of the merge base that
 # matches no row of the head (unmatched), each row of the merge base that asserts main's result
-# and fails there (stale) and each row of class recorded only that could not be judged, with why
-# (unjudged), the grep, the cache, and the start and end times.
+# and fails there (stale), each row of class recorded only that could not be judged, with why
+# (unjudged), and each count's run of compare-rows.ts, with its pairs, exit and why it fell short
+# (compare_rows), the grep, the cache, and the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -341,9 +346,9 @@
 #
 #   0  every control passed and skipped nothing in every Job, every row passed in every Job (where
 #      --rows all, every row that passed at the merge base passed at the head, but a row the merge
-#      base classes recorded only, whose head's record held nothing the merge base's did not and,
-#      where it held no judgement, whose head row passed; and every row of the merge base matched
-#      one of the head and, where of that class, recorded a judgement) and
+#      base classes recorded only, whose head's record held a judgement and nothing the merge
+#      base's did not; every row of the merge base matched one of the head, passed there where of
+#      class lost as at main or lost to a limit, and recorded a judgement where recorded only) and
 #      none skipped but, on the base side, exactly the report rows its listing holds, every Job kept
 #      its witness records, every shard's record is the commit and script this driver named, the
 #      shards together ran every row each file lists, and compare-controls.ts exited 0 for each
@@ -791,16 +796,23 @@ if [ -e "$out" ]; then
 fi
 
 compare_script=packages/dispatch/e2e/witness/compare-controls.ts
-compare_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$compare_script") ||
-  structural_witness_refuse "$compare_script is not committed at $commit, so no commit holds the comparison this driver runs"
-# compare-rows.ts judges the rows of a run of every row that the merge base classes recorded only,
-# so only such a run needs it.
 rows_script=packages/dispatch/e2e/witness/compare-rows.ts
-rows_blob=""
-if [ "$row_selection" = all ]; then
-  rows_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$rows_script") ||
-    structural_witness_refuse "$rows_script is not committed at $commit, so no commit holds the judgement of the rows the merge base records only"
-fi
+# The scripts that run from the worktree below, each {path, blob, label}, where label names it on
+# the banner, and, once the worktree is checked, hash: compare-controls.ts, and compare-rows.ts,
+# which judges the rows of a run of every row that the merge base classes recorded only, so only
+# such a run needs it.
+worktree_scripts_json='[]'
+# structural_witness_worktree_script <path> <label> <what no commit holds without it>
+structural_witness_worktree_script() {
+  local blob
+  blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$1") ||
+    structural_witness_refuse "$1 is not committed at $commit, so no commit holds $3"
+  worktree_scripts_json=$(jq -c --arg path "$1" --arg blob "$blob" --arg label "$2" \
+    '. + [{path: $path, blob: $blob, label: $label}]' <<< "$worktree_scripts_json")
+}
+structural_witness_worktree_script "$compare_script" comparison "the comparison this driver runs"
+[ "$row_selection" != all ] ||
+  structural_witness_worktree_script "$rows_script" "row verdicts" "the judgement of the rows the merge base records only"
 
 # The libraries each Job's script begins with, in this order, before its checkout could hold them:
 # host_tools, with which the drivers' one isolation of homes, caches and inherited settings
@@ -915,37 +927,38 @@ if ! (cd "$compare_tree" && bun install --frozen-lockfile --ignore-scripts) > "$
   structural_witness_refuse "bun install --frozen-lockfile --ignore-scripts failed in the worktree of $commit; its last 40 lines are above"
 fi
 
-# compare-controls.ts and compare-rows.ts with no arguments load every module they import and then
-# print their usage and exit 2, so a worktree that cannot run them is refused before any Job starts.
-declare -A script_blob=([$compare_script]=$compare_blob)
-[ -z "$rows_blob" ] || script_blob[$rows_script]=$rows_blob
-for script in "${!script_blob[@]}"; do
+# compare-controls.ts and compare-rows.ts with no arguments load every module they import statically
+# and then print their usage and exit 2, so a worktree that cannot load them is refused before any
+# Job starts. The Markdown engine compare-rows.ts reads with (markdownTree in surfaces.ts) starts
+# only at its first Markdown read, so a worktree whose engine cannot start passes here, and each
+# pair whose Markdown it could not read is unjudged.
+while IFS=$'\t' read -r script _; do
   script_rc=0
   (cd "$compare_tree" && bun "$script") > "$work/script-usage" 2>&1 || script_rc=$?
   if [ "$script_rc" -ne 2 ] || ! grep -q "^usage: bun e2e/witness/${script##*/}" "$work/script-usage"; then
     cat "$work/script-usage" >&2
     structural_witness_refuse "bun $script does not load in the worktree of $commit (exit $script_rc)"
   fi
-done
+done < <(jq -r '.[] | [.path, .blob] | @tsv' <<< "$worktree_scripts_json")
 
 # structural_witness_tree_fault: why the worktree is no longer the commit's tree for the comparison
 # and the judgement of the rows to run from, or nothing: its HEAD is another commit,
 # compare-controls.ts or compare-rows.ts is not its blob there, or git status lists a file of it;
 # the install's node_modules are files git ignores.
 structural_witness_tree_fault() {
-  local head hash status script
+  local head hash status script blob
   head=$(git -C "$compare_tree" rev-parse --verify --quiet HEAD) || head=""
   if [ "$head" != "$commit" ]; then
     echo "the worktree $compare_tree has HEAD [$head], not $commit"
     return 0
   fi
-  for script in "${!script_blob[@]}"; do
+  while IFS=$'\t' read -r script blob; do
     hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$script" 2> /dev/null) || hash=""
-    if [ "$hash" != "${script_blob[$script]}" ]; then
-      echo "$script in the worktree $compare_tree hashes to [$hash], not to its blob ${script_blob[$script]} at $commit"
+    if [ "$hash" != "$blob" ]; then
+      echo "$script in the worktree $compare_tree hashes to [$hash], not to its blob $blob at $commit"
       return 0
     fi
-  done
+  done < <(jq -r '.[] | [.path, .blob] | @tsv' <<< "$worktree_scripts_json")
   status=$(git -C "$compare_tree" status --porcelain --untracked-files=all 2>&1) || {
     echo "git status failed in the worktree $compare_tree: ${status//$'\n'/; }"
     return 0
@@ -955,9 +968,11 @@ structural_witness_tree_fault() {
 }
 tree_fault=$(structural_witness_tree_fault)
 [ -z "$tree_fault" ] || structural_witness_refuse "after its install, $tree_fault"
-compare_hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$compare_script")
-rows_hash=""
-[ -z "$rows_blob" ] || rows_hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$rows_script")
+while IFS=$'\t' read -r script _; do
+  worktree_scripts_json=$(jq -c --arg path "$script" \
+    --arg hash "$(git -C "$compare_tree" hash-object -- "$compare_tree/$script")" \
+    'map(if .path == $path then . + {hash: $hash} else . end)' <<< "$worktree_scripts_json")
+done < <(jq -r '.[] | [.path, .blob] | @tsv' <<< "$worktree_scripts_json")
 
 # ---------------------------------------------------------------------------------------------
 # The in-Job script. Each Job's command writes this text to /work/job.sh and runs it, after the text
@@ -1734,8 +1749,8 @@ echo "== structural-witness-job"
 echo "driver:        $repository $driver_path at $driver_commit (blob $driver_blob, the file that runs hashes to $driver_hash)"
 echo "in-Job script: sha256 $job_script_sha256 (${job_libraries[*]}, then the heredoc IN_JOB_SCRIPT of the driver)"
 jq -r '.[] | "library:       \(.path) (blob \(.blob), which the in-Job script holds)"' <<< "$job_libraries_json"
-echo "comparison:    $compare_script (blob $compare_blob, the file that runs hashes to $compare_hash)"
-[ -z "$rows_blob" ] || echo "row verdicts:  $rows_script (blob $rows_blob, the file that runs hashes to $rows_hash)"
+jq -r '.[] | [.label, "\(.path) (blob \(.blob), the file that runs hashes to \(.hash))"] | @tsv' <<< "$worktree_scripts_json" |
+  while IFS=$'\t' read -r label line; do printf '%-15s%s\n' "$label:" "$line"; done
 echo "Job files:     $(jq -r 'map("\(.path) \(.blob)") | join(", ")' <<< "$job_files_json")"
 echo "commit:        $commit"
 echo "base:          $base ($base_from)"
@@ -2447,16 +2462,17 @@ structural_witness_count_kept() {
 # structural_witness_part_rows_of <Job dir>: one JSON array of the rows of the Job's report of its
 # rows, each {key, title, status, class, records}: key the title without the merge base's
 # ` [main: <class>]`, and class that class, or null; records the directory under the Job's
-# results/collect of the witness record the row's last result attaches, or null where it attaches
-# none. The attachment's path is the record's in the Job, whose results keep the record under
-# results/collect by its path under packages/dispatch.
-# shellcheck disable=SC2016 # $named, $dir and $collected are jq's own variables
+# results/collect of each witness record the row's last result attaches. The attachment's path is
+# the record's in the Job, whose results keep the record under results/collect by its path under
+# packages/dispatch; a path that is not under packages/dispatch, or whose directory there holds a
+# `..`, `.` or empty segment, would leave results/collect, and stands as null.
+# shellcheck disable=SC2016 # $named and $collected are jq's own variables
 part_rows_filter="$specs_filter"'
   [titles[]
    | (.title | capture("^(?<key>.*?)(?: \\[main: (?<class>[^\\]]*)\\])?$")) as $named
-   | ((.records | if length == 1 then .[0] | capture("/packages/dispatch/(?<dir>.+)/attachments/[^/]+$").dir else empty end) // null) as $dir
    | {key: $named.key, title, status: .statuses[0], class: $named.class,
-      records: (if $dir == null then null else "\($collected)/\($dir)" end)}]'
+      records: [.records[] | (capture("/packages/dispatch/(?<dir>.+)/attachments/[^/]+$").dir // null)
+        | if . != null and (split("/") | all(. != ".." and . != "." and . != "")) then "\($collected)/\(.)" else null end]}]'
 structural_witness_part_rows_of() {
   jq -c --arg collected "$1/results/collect" "$part_rows_filter" "$1/collect-report.json"
 }
@@ -2508,10 +2524,19 @@ verdicts_filter='$found[0] as $found
      unmatched: $found.unmatched,
      stale: $found.stale,
      unjudged: [$verdicts[] | select(.kind == "unjudged") | del(.kind)]}'
+# structural_witness_rows_run <processes> <pairs> <exit> <reason>: summary.json's record of a process
+# count's run of compare-rows.ts over its pairs, whose exit is null where it did not run and whose
+# reason is absent where empty.
+structural_witness_rows_run() {
+  jq -cn --argjson processes "$1" --argjson pairs "$2" --arg exit "$3" --arg reason "$4" \
+    '{processes: $processes, pairs: $pairs, exit: (if $exit == "" then null else ($exit | tonumber) end)}
+     + (if $reason == "" then {} else {reason: $reason} end)'
+}
 regressions='[]'
 unmatched='[]'
 stale='[]'
 unjudged='[]'
+rows_runs=()
 if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
   echo "== the rows that regress at the head from the merge base"
@@ -2547,14 +2572,18 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
     jq -c '.recorded' "$rows_found" > "$pairs"
     : > "$verdicts"
     pair_count=$(jq length "$pairs")
+    rows_exit=""
+    rows_fault=""
     if [ "$pair_count" != 0 ]; then
       # A change of the worktree since the start would reach compare-rows.ts, so it is checked now.
       rows_fault=$(structural_witness_tree_fault)
       if [ -z "$rows_fault" ]; then
         rows_exit=0
-        (cd "$compare_tree" && bun "$rows_script" "$pairs") > "$verdicts" 2> "$out/compare/rows-$processes.err" || rows_exit=$?
+        rows_err=$out/compare/rows-$processes.err
+        (cd "$compare_tree" && bun "$rows_script" "$pairs") > "$verdicts" 2> "$rows_err" || rows_exit=$?
         if [ "$rows_exit" -ne 0 ]; then
-          rows_fault="compare-rows.ts exited $rows_exit ($(tail -n 3 "$out/compare/rows-$processes.err" | tr '\n' ' '))"
+          # Bun prints the source line of an uncaught error before the error, and its stack after.
+          rows_fault="compare-rows.ts exited $rows_exit ($(grep -m 1 '^error: ' "$rows_err" || grep -m 1 . "$rows_err" || true))"
         elif ! rows_fault=$(jq -rn --argjson pairs "$pair_count" "$verdicts_check_filter" "$verdicts" 2>&1); then
           rows_fault="compare-rows.ts printed a line that is no JSON ($(head -n 1 <<< "$rows_fault"))"
         fi
@@ -2565,6 +2594,7 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
         : > "$verdicts"
       fi
     fi
+    rows_runs+=("$(structural_witness_rows_run "$processes" "$pair_count" "$rows_exit" "$rows_fault")")
     found+=("$(jq -nc --slurpfile found "$rows_found" --slurpfile verdicts "$verdicts" "$verdicts_filter")")
   done
   # The lists, with what each regression's record differs in, can outgrow one argument, so jq reads
@@ -2608,15 +2638,6 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
   echo "== compare-controls.ts, from the worktree $compare_tree of $commit"
   for processes in 1 2; do
-    for side in head base; do
-      mkdir -p "$out/compare/$side-$processes"
-      for part in "${parts[@]}"; do
-        [[ $part == "$side-$processes-"* ]] || continue
-        if [ -n "${collected_part[$part]:-}" ] && [ -d "$out/jobs/$part/results/collect" ]; then
-          ln -s "$out/jobs/$part/results/collect" "$out/compare/$side-$processes/$part"
-        fi
-      done
-    done
     comparison_reason=""
     case "$(structural_witness_count_kept "$processes")" in
       short)
@@ -2633,6 +2654,13 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
       comparisons+=("$(structural_witness_comparison "$processes" "" "$comparison_reason" "")")
       continue
     fi
+    for side in head base; do
+      mkdir -p "$out/compare/$side-$processes"
+      for part in "${parts[@]}"; do
+        [[ $part == "$side-$processes-"* ]] || continue
+        ln -s "$out/jobs/$part/results/collect" "$out/compare/$side-$processes/$part"
+      done
+    done
     # A change of the worktree since the start would reach the comparison, so it is checked now.
     checked_at=$(date -u +%FT%TZ)
     tree_fault=$(structural_witness_tree_fault)
@@ -2673,8 +2701,7 @@ ended_at=$(date -u +%FT%TZ)
 jq -n \
   --arg repository "$repository" --arg driver_path "$driver_path" --arg driver_commit "$driver_commit" \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
-  --arg compare_script "$compare_script" --arg compare_blob "$compare_blob" --arg compare_hash "$compare_hash" \
-  --arg rows_script "$rows_script" --arg rows_blob "$rows_blob" --arg rows_hash "$rows_hash" \
+  --argjson worktree_scripts "$worktree_scripts_json" \
   --argjson job_libraries "$job_libraries_json" \
   --arg compare_tree "$compare_tree" --arg compare_tree_at "$compare_tree_at" --arg install_log "$out/compare-install.log" \
   --argjson job_files "$job_files_json" --argjson checkout_paths "$checkout_paths_json" \
@@ -2693,6 +2720,7 @@ jq -n \
   --slurpfile jobs <(for part in "${parts[@]}"; do cat "$out/jobs/$part/verdict.json"; done) \
   --argjson coverage "$(printf '%s\n' "${coverage[@]}" | jq -sc '.')" \
   --argjson comparisons "$(if [ "${#comparisons[@]}" -gt 0 ]; then printf '%s\n' "${comparisons[@]}" | jq -sc '.'; else echo '[]'; fi)" \
+  --argjson compare_rows "$(if [ "${#rows_runs[@]}" -gt 0 ]; then printf '%s\n' "${rows_runs[@]}" | jq -sc '.'; else echo '[]'; fi)" \
   --arg verdict "$run_verdict" --argjson exit "$run_exit" \
   --arg cache "$cache" --argjson cache_pins "$cache_pins_json" --argjson cache_read_unpinned "$cache_read_unpinned" \
   '{check_run: $check_run, not_a_check_run_because: $not_check_run,
@@ -2702,10 +2730,8 @@ jq -n \
              hash_of_the_file_that_ran: $driver_hash},
     in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
                     within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_libraries | map(.path) | join(", "))", sha256_written: $script_sha},
-    scripts: ([{repository: $repository, path: $compare_script, commit: $commit, blob: $compare_blob,
-                ran_in: "the worktree of the commit this driver made at its start (checkout.comparison)", hash_of_the_file_that_ran: $compare_hash}]
-              + (if $rows_blob == "" then [] else [{repository: $repository, path: $rows_script, commit: $commit, blob: $rows_blob,
-                  ran_in: "the worktree of the commit this driver made at its start (checkout.comparison)", hash_of_the_file_that_ran: $rows_hash}] end)
+    scripts: ([$worktree_scripts[] | {repository: $repository, path, commit: $commit, blob,
+                ran_in: "the worktree of the commit this driver made at its start (checkout.comparison)", hash_of_the_file_that_ran: .hash}]
               + [$job_libraries[] | {repository: $repository, path, commit: $commit, blob,
                   ran_in: "the script each Job runs, which begins with the text of the blob of each library at the commit (git cat-file blob)", hash_of_the_file_that_ran: .blob}]
               + [$job_files[] as $file | {repository: $repository, path: $file.path, commit: $commit, blob: $file.blob,
@@ -2728,6 +2754,7 @@ jq -n \
     unmatched: (if $row_selection == "all" then $unmatched[0] else null end),
     stale: (if $row_selection == "all" then $stale[0] else null end),
     unjudged: (if $row_selection == "all" then $unjudged[0] else null end),
+    compare_rows: (if $row_selection == "all" then $compare_rows else null end),
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,

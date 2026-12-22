@@ -272,6 +272,9 @@ interface Verdict {
     unmatched?: { processes: number; title: string; base: string }[] | null;
     stale?: { processes: number; title: string; class: string; base: string }[] | null;
     unjudged?: Listed<"unjudged">[] | null;
+    compare_rows?:
+      | { processes: number; pairs: number; exit: number | null; reason?: string }[]
+      | null;
   };
 }
 
@@ -526,11 +529,19 @@ export const judging =
       `mkdir -p "$work"`,
       `compare_script=${quoted(compare)}`,
       `rows_script=${quoted(rowsScript)}`,
-      `rows_blob=${options.rows === "all" ? blob : ""} rows_hash=${options.rows === "all" ? blob : ""}`,
+      `worktree_scripts_json=${quoted(
+        JSON.stringify(
+          [compare, ...(options.rows === "all" ? [rowsScript] : [])].map((path) => ({
+            path,
+            blob,
+            hash: blob,
+          }))
+        )
+      )}`,
       `job_script_sha256=${scriptSha}`,
       "cache='' cache_pins_json='{}'",
       `repository=o/r driver_path=scripts/e2e/structural-witness-job.sh driver_commit=${commit}`,
-      `driver_blob=${blob} driver_hash=${blob} compare_blob=${blob} compare_hash=${blob}`,
+      `driver_blob=${blob} driver_hash=${blob}`,
       `job_libraries_json='[]' job_files_json='[]' base_from=--base image=example/image@sha256:${"0".repeat(64)}`,
       `checkout_paths_json='["packages/dispatch"]'`,
       `shards_one=${shards.find((shard) => shard.processes === 1)?.shards ?? 1}`,
