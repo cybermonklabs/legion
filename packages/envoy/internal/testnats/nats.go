@@ -114,13 +114,14 @@ func init() {
 // TestMain: os.Exit(testnats.Main(m)). A TestMain that composes with another fixture's Main calls
 // MainRun instead.
 func Main(m *testing.M) int {
-	return MainRun(m.Run)
+	return MainRun(func() int { return testwait.Run(m) })
 }
 
 // MainRun runs the package's tests through run, then shuts the shared server down and removes its
 // store if a test started it, and returns the exit code. A package whose tests use URL calls it
-// from TestMain, directly or composed with another fixture's Main:
-// os.Exit(storetest.Run(func() int { return testnats.MainRun(m.Run) })).
+// from TestMain, directly or composed with another fixture's Main, with a run that runs the tests
+// through testwait.Run:
+// os.Exit(storetest.Run(func() int { return testnats.MainRun(func() int { return testwait.Run(m) }) })).
 func MainRun(run func() int) int {
 	mainRuns = true
 	code := run()
@@ -144,7 +145,7 @@ func MainRun(run func() int) int {
 func URL(t testing.TB) string {
 	t.Helper()
 	if !mainRuns {
-		t.Fatal("testnats: the package's TestMain must return testnats.Main(m) or testnats.MainRun(m.Run), which shuts the shared NATS server down")
+		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
 	}
 	return sharedServer(t).url(t)
 }
@@ -2031,8 +2032,7 @@ func Context(t testing.TB) context.Context {
 }
 
 // waitForJetStream retries a real JetStream operation until the end of a wait on a server's own
-// fact (until, testDeadline), rather than trusting a successful core-NATS connect. Kept separate
-// so its transient boundary has a direct unit test.
+// fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	until(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {
