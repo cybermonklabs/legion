@@ -160,8 +160,8 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 			return out, err
 		}
 		req, images, imagesChanged := routeImages(req, route)
-		if window > 0 && (imagesChanged || (i > 0 && images > 0)) {
-			// Images may cost different tokens on this route than on the primary.
+		if window > 0 && ((i > 0 && images > 0) || (imagesChanged && size > window)) {
+			// Keep the primary's metered estimate unless omitting images can rescue an oversized request.
 			size = RequestTokens(req, route.Model.Endpoint.Kind)
 		}
 		skip := window > 0 && size > window
