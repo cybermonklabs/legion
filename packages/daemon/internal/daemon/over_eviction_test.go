@@ -328,7 +328,7 @@ func (r *overRig) running(issue string, role claim.Role) claim.Token {
 		r.t.Fatalf("admit %s: %v", c.Token, err)
 	}
 	defer release()
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: c.Token}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: c.Token, From: supervise.AutomaticLaunch()}); err != nil {
 		r.t.Fatalf("launch %s: %v", c.Token, err)
 	}
 	machine.Wait()
