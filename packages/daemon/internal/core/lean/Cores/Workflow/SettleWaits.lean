@@ -319,9 +319,10 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
       rw [← getD_id (hx.1.1.2.2.1.trans hids.symm) n]
       exact taskIndex_nodup hxN hxl
-    have hrej (carried : Bool) :
+    have hrej (carried : Bool) (hEntry : ((finishAttested st).s.tasks.getD n default).wait = WaitAttestation ∨
+        implements ((finishAttested st).s.tasks.getD n default) = false) :
         Inv st (finishAttested st).s.tasks (n + 1) (rejoinAttester x n carried) ∧ Waits st (rejoinAttester x n carried) :=
-      ⟨rejoin_step hx.1 (fun _ _ _ _ => hW.2 n), hx.2.frame (rejoin_frame x n carried).1 fun _ hw => by
+      ⟨rejoin_step hx.1 (hW.2 n) hEntry, hx.2.frame (rejoin_frame x n carried).1 fun _ hw => by
         rcases rejoin_task x n hxl carried with h | ⟨h, -⟩ | ⟨-, -, -, h⟩
         · exact h
         · rw [h] at hw; exact absurd hw (by decide)
@@ -331,7 +332,8 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, hrej false⟩
+    · rename_i hIdle
+      exact ⟨_, rfl, hrej false (Or.inr (idle_rejoin_implements hIdle))⟩
     split
     · exact ⟨_, rfl, hx.1.skip, hx.2⟩
     rename_i hB
@@ -345,7 +347,7 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
-      | with_reducible exact hrej _
+      | with_reducible exact hrej _ (Or.inl hw)
       | exact ⟨(move_step hx.1 hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.1.len _ _,
           (hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)).acceptedMove _ _ _⟩
 

@@ -57,7 +57,7 @@ def UnjoinedIn (p : Stepping → Stepping) : Prop :=
 theorem unjoined_in : UnjoinedIn settlePass := by
   intro st hN ha hl j hj hR hok
   obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
-  obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Rejoins.unjoined hR) hok
+  obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Rejoins.unjoined hR) (by simpa [rejoinPlace, hR.1] using hok)
   exact ⟨fun hv => ⟨(h1 hv).1, m, hm, (h1 hv).2⟩, h2⟩
 
 /-- The rule over a pass `p` without the guard for a verifying: each such task is rejoined whether or not a task
