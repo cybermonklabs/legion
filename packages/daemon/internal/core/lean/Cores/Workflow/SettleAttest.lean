@@ -1554,6 +1554,33 @@ theorem specialMoveOf_some {st X : Stepping} {k : Nat} {out : Stepping}
     · exact Option.some.inj ho
     · contradiction
 
+theorem specialMoveOf_none {st X : Stepping} {k : Nat}
+    (ha : X.s.attests = true) (ho : specialMoveOf st X k = none) :
+    let (c, n, w) := moveInputs st X k
+    let W := if w.result == "" then { w with result := ResultPassed } else w
+    moveOn X k c n w = moveOnPrimary X k c n W ∧ ((passAttested X k).1 = false → w.role ≠ "") := by
+  generalize hInputs : moveInputs st X k = inputs
+  obtain ⟨c, n, w⟩ := inputs
+  let W := if w.result == "" then { w with result := ResultPassed } else w
+  dsimp only
+  have hCI : moveOnCI X k c n W = deferCITransition X k 0 c W := by
+    unfold moveOnCI
+    cases deferCITransition X k 0 c W <;> simp [parksCIPass, ha]
+  simp only [specialMoveOf, hInputs, Prod.fst, Prod.snd] at ho
+  change (match deferCITransition X k 0 c W with
+    | some y => some y
+    | none => if w.role == "" && !(passAttested X k).1 then some (moveOnPrimary X k c n W) else none) =
+    none at ho
+  cases hd : deferCITransition X k 0 c W with
+  | some y => simp only [hd, Option.some_ne_none] at ho
+  | none =>
+    refine ⟨?_, ?_⟩
+    · rw [SettleFrame.moveOn_cases]
+      change (match moveOnCI X k c n W with | some y => y | none => moveOnPrimary X k c n W) = _
+      rw [hCI, hd]
+    · intro hpass hrole
+      simp [hd, hpass, hrole] at ho
+
 def SpecialAt (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
   ∃ y, specialMoveOf st (settleAt st k) k = some y ∧
     DoneOrSame (y.s.tasks.getD k default) (x.s.tasks.getD k default) ∧ y.effects <+: x.effects
