@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -1076,14 +1077,18 @@ func (s *server) storeArtifact(
 	}
 	var documentMarkdown string
 	// documentReadBack is the rendering this write stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
+	// Ledger.ReadBackOf), which the advice's blocks read in place of parsing the same markdown
+	// again (documentBlocksFor).
 	var documentReadBack *pmdoc.Node
 	var documentChanges model.ReferenceChanges
 	// indexedBlocks is what the block index stated in the node and tuple store, which waits for
 	// the event this upload queues below: that event is the cause every node and tuple of the
 	// pass carries, and no tuple may be updated once appended.
 	var indexedBlocks graphstore.Uncaused
+	// repaired says the document's write replaced a live tree outside the Proof schema, which the
+	// write knows under its own locks (docs.WrittenText.Repaired): a repair, counted once it
+	// commits apart from the replacements that name no token (noteDocumentRepair).
+	var repaired bool
 	// A first upload under a name the owner holds nothing under replaces nothing, so a token names
 	// a version that is not there: the caller read something this owner does not hold, or another
 	// writer has taken the name since. The caller believed its write was conditional, so it is
@@ -1101,8 +1106,8 @@ func (s *server) storeArtifact(
 		// it was before #3000, and counted once it commits (noteUnguardedReplacement): the refusal
 		// of a missing token comes back once every deployed client sends one (INFRA-4980). A
 		// repair - a live tree outside the Proof schema, which has no token for anyone to name -
-		// names none by design. A role file converted above has no live document tree to replace,
-		// so its text is seeded, as a new document's is.
+		// names none by design, and is counted apart (noteDocumentRepair). A role file converted
+		// above has no live document tree to replace, so its text is seeded, as a new document's is.
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
 		if err != nil {
 			// The document service knows the tree a token missed and nothing of this route's
@@ -1112,6 +1117,7 @@ func (s *server) storeArtifact(
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
+		repaired = written.Repaired
 	} else {
 		// An upload over a file or an image that already exists names the token of the version
 		// it is replacing, as a document's does, checked here under the owner's lock against the
@@ -1259,12 +1265,17 @@ func (s *server) storeArtifact(
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
 	}
-	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
+	// A conversion seeds a live tree instead of replacing either kind of content unchecked. A
+	// repair names no token by design, and is counted apart from the replacements a refusal of a
+	// missing token would refuse.
 	if !created && !converted && input.precondition == nil {
-		if kind == "doc" {
-			s.noteUnguardedReplacement(artifact)
-		} else {
+		switch {
+		case kind != "doc":
 			s.noteUnguardedFileReplacement(artifact)
+		case repaired:
+			s.noteDocumentRepair(artifact)
+		default:
+			s.noteUnguardedReplacement(artifact)
 		}
 	}
 	if kind == "doc" {
@@ -1345,7 +1356,7 @@ type artifactText struct {
 	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
 	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
 	// release before answered every document, and the document marks it optional to a reader.
-	Asks []model.TextAsk `json:"asks,omitzero"`
+	Asks []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
 	// DeleteCount is how many times the document has been deleted (artifact_deletions'
 	// delete_count), read after the text (documentDeleteCount) and answered for every document, 0
 	// for one never deleted: the dashboard reads it with the text it admits a document by, and
@@ -1435,6 +1446,7 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	if wantsDisplayTrees(r) {
 		reader := s.readDisplayTrees(r.Context(), true)
 		reader.text(&answer.MarkdownTree, answer.Markdown)
+		shapeTextAsks(reader, answer.Asks)
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -1455,6 +1467,28 @@ func textNotFound(err error) error {
 // textNotFoundMessage is the words of every 404 ARTIFACT_TEXT_NOT_FOUND: the document is gone,
 // and the edits the browser saved of it are kept for the person to copy or discard.
 const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
+
+// shapeTextAsks registers the stored texts each ask entry of a document's text carries with
+// reader: the words an answer gave and each label it chose (registerSelectedLabels), which
+// fills the entry of SelectedTrees at its own index so a reader draws a chosen option from the
+// tree of exactly the label beside it. Both are stored texts - the ask's own answer text and an
+// option's label, whose trees the write of the ask stored - so they go through the request's
+// own reader.
+//
+// With no reader every entry stays as it stood, so a caller that asked for no trees reads the
+// bytes it read before.
+func shapeTextAsks(reader *displayTreeReader, asks []displaymodel.TextAskWithTrees) {
+	if reader == nil {
+		return
+	}
+	for index := range asks {
+		entry := &asks[index]
+		reader.textOf(&entry.AnswerTree, entry.Answer)
+		if entry.Selected != nil {
+			registerSelectedLabels(reader, *entry.Selected, &entry.SelectedTrees)
+		}
+	}
+}
 
 // readsAsks reports whether this request said that it reads the asks member of the text routes'
 // answer: `Dispatch-Asks: 1` (contracts.DispatchAsksHeader) and nothing else. Such a reader is
@@ -1547,7 +1581,8 @@ func textBlocks(blocks []model.ArtifactBlock) *[]model.ArtifactBlock {
 // version versionOfText names beside its markdown.
 func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *int, unsettled bool) artifactText {
 	return artifactText{
-		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		Asks: displaymodel.TextAsksWithTrees(text.Asks), Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version,
+		Blocks: blocks,
 	}
 }
 
@@ -1958,7 +1993,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	// A document's version is read with its Markdown, which is nil for a version that stores a
 	// file's bytes instead; a version of a file or an image stores bytes.
 	var version model.Version
-	var stored *string
+	var stored *versions.Stored
 	if artifact.Kind == "doc" {
 		var err error
 		if version, stored, err = s.loadVersion(ctx, pool, artifact.ID, number); err != nil {
@@ -1967,7 +2002,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 	}
 	if stored != nil {
-		markdown := *stored
+		markdown := stored.Text
 		if download {
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
@@ -2000,8 +2035,9 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
-			// from, so the answer carries that text, its digest and its size.
-			rendered, listed, err := docs.VersionBlocks(markdown)
+			// from, so the answer carries that text, its digest and its size. The version is
+			// admitted by the schema version it declares before it is parsed (docs.VersionBlocks).
+			rendered, listed, err := docs.VersionBlocks(*stored)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -2074,43 +2110,20 @@ func (s *server) versionName(ctx context.Context, artifact model.Artifact, numbe
 	return versionFilename(artifact.Name, true, number, newer), nil
 }
 
-// storedVersion is what one version of a document stores, as the change set and the footnote read
-// read it: its Markdown, nil for a version that stores none, and whether the version stores a
-// file's bytes instead, in its row or by its hash in the file store, which a document holds from
-// before a Markdown upload made the file or the image it was that document (storeArtifact). A
-// version that stores neither has no type its row records.
-type storedVersion struct {
-	markdown *string
-	file     bool
-}
-
-// versionsMarkdown is what each of numbers that the document has stores, by number, in one read
-// (storedVersion); a number the document has no version of has no entry. It reads whether a
-// version holds bytes or a hash and never the bytes, which are a whole file's. The change set
-// reads its two versions here (twoVersionsMarkdown), and the footnote read the version a pin names
-// (documentMarkdownAt).
-func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]storedVersion, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select number, markdown, content is not null or sha256 is not null from artifact_versions
-		where artifact_id = $1::uuid and number = any($2::int[])
-	`, artifactID, numbers)
-	if err != nil {
-		return nil, err
+// versionHoldsBytes reports whether version number of the document artifactID, a row that holds
+// no document text (versions.Stored.File), stores a file's bytes, in its row or by its hash in the
+// file store: one a document holds from before a Markdown upload made the file or the image it
+// was that document (storeArtifact). A row that holds neither names no type. It reads whether the
+// row holds bytes or a hash and never the bytes, which are a whole file's.
+func (s *server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
+	var holds bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select content is not null or sha256 is not null from artifact_versions
+		where artifact_id = $1::uuid and number = $2
+	`, artifactID, number).Scan(&holds); err != nil {
+		return false, err
 	}
-	defer rows.Close()
-	stored := make(map[int]storedVersion, len(numbers))
-	for rows.Next() {
-		var number int
-		var version storedVersion
-		if err := rows.Scan(&number, &version.markdown, &version.file); err != nil {
-			return nil, err
-		}
-		stored[number] = version
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return stored, nil
+	return holds, nil
 }
 
 // deref is the string a nullable column holds, or "".
@@ -2725,7 +2738,7 @@ func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Arti
 }
 
 // artifactHead is what a /api/v2 row says of an artifact's versions (artifactV2) in place of the
-// versions themselves: the number, the time and the size (model.VersionSize, the size every
+// versions themselves: the number, the time and the size (versions.SizeOf, the size every
 // version read reports) of its newest version, each nil for an artifact with no version and the
 // size nil for a version that records none, and how many versions it holds
 // (artifactHeadsStatement).
@@ -2750,11 +2763,11 @@ func (head artifactHead) newest() int {
 // (artifact_id, number) index, and the count it keeps (model.KeptVersionCount). An artifact with
 // no version answers a null newest version and the count 0. It reads no version but the newest,
 // so a /api/v2 row costs the same for a document of one version and of a thousand.
-const artifactHeadsStatement = `
+var artifactHeadsStatement = `
 		select artifacts.id::text, newest.number, newest.created_at, newest.size, ` + model.KeptVersionCount + `
 		from artifacts
 		left join lateral (
-			select v.number, v.created_at, ` + model.VersionSize + ` as size
+			select v.number, v.created_at, ` + versions.SizeOf("v") + ` as size
 			from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 		) newest on true
 		where artifacts.id = any($1::uuid[])
@@ -3334,14 +3347,14 @@ func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactT
 
 // versionColumns is the column list a version read selects over artifact_versions aliased v, in
 // the order scanned into model.Version: number, named, summary, authors, created_at, size, mime,
-// sha256. The size never reads a document's markdown (model.VersionSize).
-const versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + model.VersionSize + `, v.mime, v.sha256`
+// sha256. The size never reads a document's text (versions.SizeOf).
+var versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
 // artifactVersionsStatement reads the versions of every artifact in $1 at once, so a list of
 // artifacts costs one statement rather than one per artifact. Ordering by the artifact first
 // leaves each artifact's own versions in `order by v.number`, the order one artifact's read
 // answers; scanVersionsByArtifact keys them by the artifact id the columns end on.
-const artifactVersionsStatement = `
+var artifactVersionsStatement = `
 		select ` + versionColumns + `, v.artifact_id::text
 		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
 	`
@@ -3461,32 +3474,25 @@ func loadVersionRow(ctx context.Context, q queryer, artifact model.Artifact, num
 	return versions[0], nil
 }
 
-// loadVersion reads one version of a document with its markdown, which the content route answers,
-// so its size is that markdown's length rather than a second read of the column. The markdown is
-// nil for a version that stores a file's bytes instead, one a document holds from before an upload
-// made it a document (storeArtifact), and the version is then read for no more than that.
-func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *string, error) {
-	var version model.Version
-	var authors []byte
-	var markdown *string
-	if err := q.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, v.markdown
-		from artifact_versions v where v.artifact_id = $1 and v.number = $2
-	`, artifactID, number).Scan(
-		&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt,
-		&version.MIME, &version.SHA256, &markdown,
-	); err != nil {
+// loadVersion reads one version of a document with its text and metadata in one statement
+// (versions.Version), the text which the content route answers, so its size is that text's length
+// rather than a second read of the column. The stored row is nil for a version that stores a
+// file's bytes instead (versions.Stored.File), one a document holds from before an upload made it
+// a document (storeArtifact). The row carries the schema version the version declares, which
+// admits it before a parse of its text (docs.VersionBlocks).
+func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *versions.Stored, error) {
+	metadata, stored, err := versions.Version(ctx, q, artifactID, number)
+	if err != nil {
 		return model.Version{}, nil, err
 	}
-	if markdown == nil {
-		return version, nil, nil
+	version, err := docs.VersionOf(metadata)
+	if err != nil {
+		return model.Version{}, nil, err
 	}
-	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		return model.Version{}, nil, fmt.Errorf("decode version authors: %w", err)
+	if stored.File {
+		return model.Version{}, nil, nil
 	}
-	size := len(*markdown)
-	version.Size = &size
-	return version, markdown, nil
+	return version, &stored, nil
 }
 
 // artifactKind is what an upload is stored as - doc, image or file - and the type a file or an
@@ -3883,7 +3889,10 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 // Deps.TestHooksEnabled is set, so a browser-test harness can truncate its database between
 // scenarios with no document the previous scenario had open still writing to it. It answers only
 // once every process has closed its documents (runTestHookEverywhere): a room still open on
-// another process would write to the tables the harness truncates next.
+// another process would write to the tables the harness truncates next. It stops the settlements
+// still armed on a timer rather than running them (docs.Service.Quiesce), so a document that owed
+// one still owes it afterwards, and a test that needs the document settled loads its room, whose
+// load arms the settlement again.
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

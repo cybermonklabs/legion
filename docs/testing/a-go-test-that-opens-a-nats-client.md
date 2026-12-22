@@ -20,7 +20,9 @@ A `go test` outside Bazel names one running server in `LEGION_TEST_NATS_URL` and
 A test whose subject is a published release itself takes `StartContainer(t, release, users...)`: 2.15.4 (`testnats.Release`, the clustered hub's) or 2.10.29.
 Those containers run through the Testcontainers NATS module in one helper process per test binary, `//packages/envoy/internal/testnats/cmd/natsimage`, which the target holds in its `data` and names in `LEGION_TEST_NATS_IMAGE_HELPER`; it owns their start, its wait, their ports, their logs and their removal, and takes each release's image from `LEGION_TEST_NATS_IMAGE_<release>` when a target sets it.
 The helper exists because the daemon's test binaries start themselves: a binary that linked testcontainers-go would pay its package init at each start of a child (`.github/scripts/testcontainers_links.py`), and this way it pays it once, in the helper.
-Such a test needs the host's Docker socket, so its rows run in a part of their own outside the sandbox (`testnats_container_test`, `daemon_nats_grant_servers_test`); a sandboxed service owner runs in a network namespace of its own.
+Such a test's rows run in a `requires-docker` part of their own (`bazel/sh/defs.bzl`).
+Both `testnats_container_test` and `daemon_nats_grant_servers_test` load `//bazel/images:ci_nats_2_15_4_alpine` and name its loaded tag (`bazel/images/tags.bzl`) in `LEGION_TEST_NATS_IMAGE_2_15_4`, so they run in the sandbox and Bazel can reuse their results.
+A sandboxed service owner runs in a network namespace of its own, unless it is `requires-docker`, as `daemon_nats_grant_servers_test` with its Postgres is: that owner runs in the runner's, where Docker answers (`bazel/go/services.bzl`'s `service_test_tags`).
 
 A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.4, as CI's jobs run their NATS service.
 The `nats` service gives the test `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `nats_jetstream` and `nats_jetstream_pool` give `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`.

@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
+//nolint:paralleltest // SetTransport owns the process-wide HTTP client.
 func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
-	// Not parallel: SetTransport owns the process-wide HTTP client.
 	for _, row := range []struct {
 		name, suffix, outcome string
 		zero, missing         bool
@@ -49,7 +49,7 @@ func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
 			counter := githubrate.NewCounter()
 			counter.Register("invented-token", "101")
 			counter.SetReceiptStream(stream)
-			SetTransport(counter.Transport(nil))
+			SetTransport(counter.Transport(base, nil))
 			t.Cleanup(func() { SetTransport(nil) })
 			var data any
 			err := (Client{Token: "invented-token", API: GraphQLEndpoint(base)}).GraphQL(t.Context(), "query { rateLimit { cost } }", nil, &data)
