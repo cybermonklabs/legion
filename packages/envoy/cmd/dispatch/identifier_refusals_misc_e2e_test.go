@@ -302,6 +302,11 @@ func famMiscRunStructuredMember(t *testing.T, h *identifierRefusalsHarness) {
 			auxH.Terminate(t)
 			auxH.WaitExit(t, "stop structured-member aux H")
 			identifierRecordRoutesHit(t, h.Inputs.Head.Role, "structured-member-aux", auxH.Output.String())
+			if h.Rig.holdsFill(upgraded.DatabaseURL) {
+				if err := identifierFillPassRefusal("structured-member-aux", auxH.Output.String()); err != nil {
+					t.Errorf("%v", err)
+				}
+			}
 		}()
 
 		readAns := auxH.send(t, http.MethodGet, "/api/v1/issues/"+seed.ClaimIssueKey, "", http.Header{"X-Dispatch-User": {idRefPersonEmail}})
@@ -646,6 +651,8 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 			// with this subtest.
 			db := storetest.Empty(h.ownerT(t))
 			reference := famMiscReference(t, db, "_ref")
+			h.Rig.holdFillOn(db)
+			h.Rig.holdFillOn(reference)
 			appBase := famMiscStartGitHubOn(t, h, entry.ID, h.Inputs.Base.Role, h.Inputs.Base, db, entry.TestHook)
 			if !entry.TestHook {
 				famMiscAwaitOutboxHold(t, appBase)
@@ -792,16 +799,37 @@ func famMiscNameDeferredWrites(terms *identifierDeferredTermsMark, errorf func(s
 
 // started records, on s's database, the window of s's own start-up writes as build's set-up
 // (identifierRoleStack.setupXacts: its sign-in, which writes the person's people row, its token
-// mints, the seed project and the listener sessions).
-func (l *famMiscWriterLog) started(s *identifierRoleStack, build string) {
+// mints, the seed project and the listener sessions). It first fails t where s's display tree fill
+// was not held from before its launch, or a pass of it ran (famMiscFillRefusal).
+func (l *famMiscWriterLog) started(t *testing.T, s *identifierRoleStack, build string) {
+	t.Helper()
+	var output strings.Builder
+	for _, process := range append(slices.Clone(s.relaunched), s.Process) {
+		output.WriteString(process.Output.String())
+	}
+	if err := famMiscFillRefusal(s.Role, s.fillHeld(), output.String()); err != nil {
+		t.Fatalf("mixed-build: %v", err)
+	}
 	l.record(s.DatabaseURL, famMiscWriterWindow{build: build, step: famMiscSignInStep + s.Role, xacts: s.setupXacts, time: s.setupTime})
+}
+
+// famMiscFillRefusal is why role, a mixed-build stack whose processes logged output, may not begin
+// its set-up, given whether its database's duty holder holds the display tree fill (held): a fill
+// no hold kept from running since before the launch, or a pass of it that ran, leaves display trees
+// on one side that the other lacks by the hour alone (identifierFillDuty). It answers nil where
+// neither holds.
+func famMiscFillRefusal(role string, held bool, output string) error {
+	if !held {
+		return fmt.Errorf("stack %s serves a database whose display tree fill (lease %s) no hold keeps from running since before its launch", role, identifierFillDuty)
+	}
+	return identifierFillPassRefusal(role, output)
 }
 
 // setUp records s's start (started) and creates project there, with its revision row and event,
 // recording that window too as build's set-up, so a row either wrote is classed by its writer.
 func (l *famMiscWriterLog) setUp(t *testing.T, s *identifierRoleStack, build, project string) {
 	t.Helper()
-	l.started(s, build)
+	l.started(t, s, build)
 	l.wrote(t, "mixed-build set-up of project "+project, s, famMiscWriterWindow{build: build, step: "set-up of project " + project}, func() {
 		famKeyedCreateProject(t, s, project)
 	})
@@ -859,6 +887,69 @@ func (l *famMiscWriterLog) recordClosed(t *testing.T, label string, s *identifie
 		t.Fatalf("%s: %v", label, err)
 	}
 	l.record(s.DatabaseURL, w)
+}
+
+// TestFamMiscStartRefusesAFillNotHeldOrRun holds a mixed-build stack's start check
+// (famMiscFillRefusal) to its two failures, and a stop on a database that holds the fill
+// (identifierRoleStack.stop) to the second: a stack whose fill is held and whose fill ticks were
+// skipped, beside another lease's pass, passes; a fill no hold keeps from running fails naming the
+// stack; a fill pass its process logged as run fails naming the stack and the line; and a stack that
+// stops on a database that holds the fill fails where its process, or one it relaunched from,
+// logged such a pass, and not on a database no family marked.
+func TestFamMiscStartRefusesAFillNotHeldOrRun(t *testing.T) {
+	t.Parallel()
+	const (
+		ran     = `time=2026-12-22T12:00:04.909Z level=INFO msg="dispatch duty: leased pass ran" lease=text-tree-fill due=2026-12-22T12:00:03.361053297Z period=2026-12-22T12:00:00Z`
+		skipped = `time=2026-12-22T12:00:04.002Z level=INFO msg="dispatch duty: leased pass skipped" lease=text-tree-fill`
+		other   = `time=2026-12-22T12:00:04.002Z level=INFO msg="dispatch duty: leased pass ran" lease=block-index due=2026-12-22T12:00:03.5Z period=2026-12-22T12:00:00Z`
+	)
+	if err := famMiscFillRefusal("B-mixed-plain-own", true, skipped+"\n"+other+"\n"); err != nil {
+		t.Fatalf("a held fill whose ticks were skipped, beside another lease's pass, must pass: %v", err)
+	}
+	err := famMiscFillRefusal("B-mixed-plain-own", false, skipped+"\n")
+	if err == nil || !strings.Contains(err.Error(), "stack B-mixed-plain-own serves a database whose display tree fill (lease text-tree-fill) no hold keeps from running") {
+		t.Fatalf("a fill not held must fail naming the stack: %v", err)
+	}
+	t.Logf("must-fail control a fill not held: %v", err)
+	err = famMiscFillRefusal("B-mixed-plain-own", true, skipped+"\n"+ran+"\n")
+	if err == nil || !strings.Contains(err.Error(), "stack B-mixed-plain-own ran a display tree fill pass on a database that holds the fill: "+ran) {
+		t.Fatalf("a fill pass that ran must fail naming the stack and the line: %v", err)
+	}
+	t.Logf("must-fail control a fill pass that ran: %v", err)
+	rig := &identifierSharedRig{}
+	rig.holdFillOn("postgres://control/held")
+	stopped := func(database string, process *dispatchProcess, relaunched ...*dispatchProcess) int {
+		stack := &identifierRoleStack{Role: "H-upgraded", Input: identifierRoleInput{Role: "B"}, Rig: rig, DatabaseURL: database, Process: process, relaunched: relaunched}
+		return identifierRunSoftly(t, func(tb testing.TB) { stack.stop(tb) })
+	}
+	if failures := stopped("postgres://control/held", identifierExitedProcess(skipped, ran)); failures != 1 {
+		t.Fatalf("a stop on a database that holds the fill must fail once on its fill pass: failures=%d", failures)
+	}
+	if failures := stopped("postgres://control/held", identifierExitedProcess(skipped), identifierExitedProcess(ran)); failures != 1 {
+		t.Fatalf("a stop on a database that holds the fill must fail once on a fill pass of a process it relaunched from: failures=%d", failures)
+	}
+	if failures := stopped("postgres://control/unmarked", identifierExitedProcess(skipped, ran)); failures != 0 {
+		t.Fatalf("a stop on a database no family marked must not judge its fill: failures=%d", failures)
+	}
+	t.Logf("must-fail control a fill pass on a held database at the stop, in its process and in one it relaunched from")
+}
+
+// TestIdentifierUpgradedDatabaseHoldsTheFillInEveryRun holds the helper that marks the upgraded
+// database (holdUpgradedFill) to every run: called in a run that holds no mixed-build family it still
+// marks the upgraded database, and in one that took B-own's copy it marks the copy too.
+func TestIdentifierUpgradedDatabaseHoldsTheFillInEveryRun(t *testing.T) {
+	t.Parallel()
+	h := &identifierRefusalsHarness{Rig: &identifierSharedRig{}, UpgradedDB: "postgres://control/upgraded"}
+	h.holdUpgradedFill()
+	if !h.Rig.holdsFill(h.UpgradedDB) || h.Rig.holdsFill("") {
+		t.Fatalf("a run without the mixed-build family must still hold the fill on the upgraded database, and on no copy it did not take: %v", h.Rig.fillHeld)
+	}
+	h = &identifierRefusalsHarness{Rig: &identifierSharedRig{}, UpgradedDB: "postgres://control/upgraded", upgradedReference: "postgres://control/upgraded_ref"}
+	h.holdUpgradedFill()
+	if !h.Rig.holdsFill(h.UpgradedDB) || !h.Rig.holdsFill(h.upgradedReference) {
+		t.Fatalf("a run that took B-own's copy must hold the fill on the upgraded database and the copy: %v", h.Rig.fillHeld)
+	}
+	t.Logf("must-fail control the upgraded database's mark in a run without mixed-build: %v", h.Rig.fillHeld)
 }
 
 // TestFamMiscDeferredWindowWaitsMarksAndNames holds a mixed-build writer window
@@ -8844,6 +8935,8 @@ func famMiscMixedHookPair(t *testing.T, h *identifierRefusalsHarness, writers *f
 	t.Helper()
 	db := storetest.Empty(t)
 	reference := famMiscReference(t, db, "_ref")
+	h.Rig.holdFillOn(db)
+	h.Rig.holdFillOn(reference)
 	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-hook", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
 	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-hook", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
 	writers.setUp(t, headStack, "H", headProject)
@@ -8887,6 +8980,7 @@ var famMiscMixedGroupEntries = map[string]bool{
 func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, writers *famMiscWriterLog, builders map[string]registeredEntryBuilder, headProject, baseProject string, entries []identifierInventoryEntry) (head, base, own famMiscBuild, seeds map[string]famMiscSeeded) {
 	t.Helper()
 	db := storetest.Empty(t)
+	h.Rig.holdFillOn(db)
 	seeds = func() map[string]famMiscSeeded {
 		w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role+"-mixed-groups", h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db})
 		defer w.stop(t)
@@ -8917,13 +9011,14 @@ func famMiscMixedGroupPair(t *testing.T, h *identifierRefusalsHarness, writers *
 		return built
 	}()
 	reference := famMiscReference(t, db, "_ref")
+	h.Rig.holdFillOn(reference)
 	baseStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: db})
 	famMiscAwaitOutboxHold(t, baseStack)
 	headStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-mixed-groups", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db})
 	ownStack := startIdentifierRoleStackWith(t, h.Inputs.Base.Role+"-mixed-groups-own", h.Inputs.Base, h.Rig, identifierStackOptions{DatabaseURL: reference})
-	writers.started(baseStack, "B")
-	writers.started(headStack, "H")
-	writers.started(ownStack, "B")
+	writers.started(t, baseStack, "B")
+	writers.started(t, headStack, "H")
+	writers.started(t, ownStack, "B")
 	return famMiscBuild{name: "H", stack: headStack, beside: []*identifierRoleStack{baseStack}, project: headProject},
 		famMiscBuild{name: "B", stack: baseStack, beside: []*identifierRoleStack{headStack}, project: baseProject, holdsOutbox: true, startedFirst: true},
 		famMiscBuild{name: "B-own", stack: ownStack, project: baseProject}, seeds
@@ -9064,7 +9159,9 @@ func (b famMiscBuild) serving() []*identifierRoleStack {
 // An entry that is neither has no disposition, and fails.
 func famMiscRunNoControl(t *testing.T, m famMiscMixed, head, base famMiscBuild, entries []identifierInventoryEntry) {
 	h, builders, settler := m.h, m.builders, m.settler
-	w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{})
+	db := storetest.Empty(t)
+	h.Rig.holdFillOn(db)
+	w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db})
 	defer w.stop(t)
 	const warningProject = "FMXW"
 	famKeyedCreateProject(t, w, warningProject)

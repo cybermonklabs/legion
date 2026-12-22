@@ -5291,8 +5291,9 @@ const recoveryPruneInterval = time.Minute
 // recoveryFillLease is the display tree fill's lease and recoveryFillPeriod the period one pass of
 // it serves (texttreefill.go:68-71 at H and R). A pass records its period in two rows of
 // duty_passes, the period's own (recoveryFillPeriodKey) and the lease's name's, and a tick finds its
-// period served by either (duty/exclusive.go:172-188 at W, :171-187 at H and R; readPeriod,
-// recordPass and passKey).
+// period served by either (readPeriod and recordPass, duty/exclusive.go:173-181 at W and :172-180
+// at H and R, with their docs at :100-103 and :167-171 at H; passKey, :184-188 at W and :183-187 at
+// H and R).
 const (
 	recoveryFillLease  = "text-tree-fill"
 	recoveryFillPeriod = time.Hour
