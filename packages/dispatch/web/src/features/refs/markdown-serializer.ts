@@ -8,6 +8,7 @@ import {
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
+import { HELD_IMAGE_SOURCE } from "./held-markdown";
 import type { MarkdownEngine } from "./markdown-engine";
 import {
   buildDispatchReference,
@@ -62,7 +63,7 @@ function pictureSerializer(schema: Schema, held = false): DOMSerializer {
           const spec = image(node);
           // Setting an image's source can fetch even before its node reaches the page.
           if (held && Array.isArray(spec) && spec[0] === "img") {
-            return ["img", { ...spec[1], src: null }];
+            return ["img", { ...spec[1], [HELD_IMAGE_SOURCE]: spec[1]?.src, src: null }];
           }
           return spec;
         }

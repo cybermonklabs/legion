@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
@@ -11,6 +11,7 @@ import { paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
@@ -471,6 +472,18 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  const reading = useTextReferences(
+    resolveReferences ? referenceText : "",
+    resolveReferences ? source : undefined,
+    { wholeText },
+    knownIssueKeys
+  );
+  const held = useContext(ReferenceReadsHeld);
+  const startedHeld = useRef(held).current;
+  const { keys, prefixes, questions } = reading.written.needs;
+  // Answers to these reads can change which anchors a previously held body draws.
+  const retainBlocks =
+    preservePaintedNodes || (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
   // Preserving paints build off-page, without the live root's timing attribute. Mark the built
   // text block before reconciliation attaches it, on both the small and sliced build paths.
   const markPreservedBlock = useCallback(
@@ -479,15 +492,9 @@ function PaintedBody({
   );
   const sliceOptions = inline
     ? {}
-    : preservePaintedNodes
+    : retainBlocks
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
-  const reading = useTextReferences(
-    resolveReferences ? referenceText : "",
-    resolveReferences ? source : undefined,
-    { wholeText },
-    knownIssueKeys
-  );
   const references = resolveReferences ? reading : undefined;
   // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
   // reads the page's reads wait until this body has drawn the links of its current references -
@@ -547,7 +554,7 @@ function PaintedBody({
     tree,
     inline ? paintInlineMarkdown : paintBlock,
     {
-      decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
+      decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       pictures: variant,
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       ...sliceOptions,

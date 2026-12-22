@@ -378,6 +378,58 @@ test("the read mark watches the newest conversation alone, and only while the ta
   }
 });
 
+test.each([
+  ["keeps focus on a plain link", true],
+  ["keeps 14 selected characters on a plain link", false],
+] as const)(
+  "a held Conversation card %s and keeps code scroll when near",
+  async (_label, focus) => {
+    const viewport = installIntersectionObserver();
+    const stub = stubLists({
+      messages: [
+        thread(
+          message("held-link", {
+            body: "[External link text](https://example.test/viewport-focus)\n\n```\nA code block\n```",
+            created_at: "2026-09-09T00:00:00Z",
+          })
+        ),
+        ...Array.from({ length: 21 }, (_, index) =>
+          thread(message(`new-${index}`, { created_at: "2026-09-09T00:05:00Z" }))
+        ),
+      ],
+    });
+    const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+    try {
+      const link = await screen.findByRole("link", { name: "External link text" });
+      const card = viewport.observed().find((element) => element.contains(link));
+      const pre = card?.querySelector("pre");
+      const text = link.firstChild;
+      const selection = document.getSelection();
+      if (!card || !pre || !text || !selection)
+        throw new Error("missing held content or selection");
+      if (focus) {
+        link.focus();
+        expect(link).toHaveFocus();
+      }
+      selection.setBaseAndExtent(text, 0, text, 14);
+      const selected = selection.toString();
+      expect(selected).toHaveLength(14);
+      pre.scrollLeft = 35;
+      await act(async () => viewport.show(card));
+      expect(link.isConnected).toBe(true);
+      if (focus) expect(link).toHaveFocus();
+      expect(selection.anchorNode === text).toBe(true);
+      expect(selection.toString()).toBe(selected);
+      expect(card.querySelector("pre") === pre).toBe(true);
+      expect(pre.scrollLeft).toBe(35);
+    } finally {
+      view.unmount();
+      stub.restore();
+      viewport.restore();
+    }
+  }
+);
+
 test("a held Conversation card waits until near to read its GitHub snippet and pull request", async () => {
   const viewport = installIntersectionObserver();
   const blob = "https://github.com/acme/conversation/blob/main/file.ts#L1-L3";

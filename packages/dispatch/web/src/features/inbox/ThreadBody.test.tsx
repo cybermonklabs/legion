@@ -629,6 +629,45 @@ for (const kind of ["snippet", "pull request"] as const) {
   });
 }
 
+test("a near Inbox reply reads its snippet without replacing a focused link", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const href = "https://github.com/acme/focus/blob/main/guide.ts#L1";
+  const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "32" },
+    snippet: {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      lines: ["const afterFocus = true;"],
+      path: "guide.ts",
+    },
+  });
+  restores.push(snippet);
+  spy("getIssue", { closed_at: null });
+  const data = cachedThread("comment-1", `${href}\n\n[Plain link](https://example.test/plain)`);
+  serveCommentThread([data.comment, ...data.replies]);
+  renderCard(commentRow());
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const anchor = await screen.findByRole("link", { name: href });
+  const plain = await screen.findByRole("link", { name: "Plain link" });
+  const card = viewport.observed().find((el) => el.contains(anchor));
+  if (!(card instanceof HTMLElement)) throw new Error("missing held reply");
+  anchor.focus();
+  expect(anchor).toHaveFocus();
+  expect(snippet).not.toHaveBeenCalled();
+  await act(async () => viewport.show(card));
+  expect(snippet).toHaveBeenCalledTimes(1);
+  expect(anchor.isConnected).toBe(true);
+  expect(anchor).toHaveFocus();
+  const code = await screen.findByText("const afterFocus = true;");
+  expect(code.closest("figure")?.querySelector("a")).toBeNull();
+  expect(within(card).getAllByRole("link", { name: href })).toEqual([anchor]);
+  await user.tab();
+  expect(plain).toHaveFocus();
+  expect(code.isConnected).toBe(true);
+  expect(anchor.isConnected).toBe(true);
+});
+
 test("an offscreen earlier reply does not load a Markdown image until near", async () => {
   const viewport = installIntersectionObserver();
   restores.push({ mockRestore: viewport.restore });
