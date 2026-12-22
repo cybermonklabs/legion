@@ -37,8 +37,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { APP_QUERY_DEFAULTS } from "./query-client";
 import type {
   DeliveryLiveView,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
+  DeliveryLiveWindow,
   DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
@@ -59,6 +58,48 @@ export const whoAmIQuery = () =>
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
   });
+
+const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
+const inboxRowTimes = new WeakMap<InboxRow, number>();
+
+/** The answer time of the exact row a card draws, including a row held while another read lands. */
+export function inboxRowSnapshotAt(row: InboxRow): number | undefined {
+  return inboxRowTimes.get(row);
+}
+
+/** An Inbox answer is sorted by activity. Compare each row with its previous answer by id,
+ *  not position, so a reply that moves one question doesn't redraw the questions it passed. */
+function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
+  const answeredAt = inboxAnswerTimes.get(incoming);
+  if (previous === undefined) {
+    if (answeredAt !== undefined) {
+      for (const row of incoming) {
+        if (!inboxRowTimes.has(row)) inboxRowTimes.set(row, answeredAt);
+      }
+    }
+    return incoming;
+  }
+  if (previous === incoming) return incoming;
+  let byId: Map<string, InboxRow> | undefined;
+  let unchanged = previous.length === incoming.length;
+  const rows = incoming.map((row, index) => {
+    const atIndex = previous[index];
+    let before: InboxRow | undefined = atIndex;
+    if (atIndex?.id !== row.id) {
+      byId ??= new Map(previous.map((item) => [item.id, item]));
+      before = byId.get(row.id);
+    }
+    const shared = replaceEqualDeep(before, row);
+    if (shared !== before) {
+      // A local patch is not a newer read of the thread. Carry the original snapshot time.
+      const time = answeredAt ?? (before === undefined ? undefined : inboxRowTimes.get(before));
+      if (time !== undefined) inboxRowTimes.set(shared, time);
+    }
+    unchanged &&= shared === atIndex;
+    return shared;
+  });
+  return unchanged ? previous : rows;
+}
 
 /** The prefix of every read of the one Inbox read, `GET /api/v2/me/inbox`, and of its count: an
  *  event that moves an Inbox row or the reader's ask or thread counts refreshes it whole
@@ -174,11 +215,17 @@ export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
       let asks: InboxRow[] | undefined;
       try {
         asks = inboxAsksOf((await readMyInbox(client, waitingOn)).answer);
+        inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
       }
     },
+    // The event scheduler coalesces this list's visibility reads with event-driven reads.
+    refetchOnWindowFocus: false,
+    meta: { refreshAfterSettle: true },
+    structuralSharing: (previous, incoming) =>
+      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
 
 /** The exact key of every read of the Inbox's asks: the reader's own list, read yet or not, and
@@ -445,6 +492,7 @@ export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
     queryFn: async ({ client }) => inboxThreadsOf(await readMyInbox(client)),
+    refetchOnWindowFocus: false,
   });
 
 /** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
@@ -532,6 +580,42 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
+  });
+
+/** How often a shown project Delivery or Pipeline tab reads its numbers again. They come from
+ *  telemetry views that no Dispatch event announces, so the tab asks on this interval, which
+ *  TanStack runs only while the page is visible. */
+const PROJECT_FLOW_POLL_MS = 60_000;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** One project's Delivery numbers over `window` (`GET /api/v2/projects/{key}/delivery`), as the
+ *  project page's Delivery tab draws them. A preset is keyed by its days and sent as the window
+ *  ending at the moment of each read, so every interval read covers the latest days; a custom
+ *  range is sent as it is. The key's first part is no `"project"`, so a project's issue events
+ *  leave it alone (`api/event-refresh.ts`): the interval keeps it current. */
+export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
+  queryOptions({
+    queryKey: ["project-flow", project, "delivery", window],
+    queryFn: () => {
+      if ("from" in window) return api.getProjectDelivery(project, window);
+      const to = Date.now();
+      return api.getProjectDelivery(project, {
+        from: new Date(to - window.preset * DAY_MS).toISOString(),
+        to: new Date(to).toISOString(),
+      });
+    },
+    refetchInterval: PROJECT_FLOW_POLL_MS,
+  });
+
+/** One project's Pipeline numbers for the seven UTC days ending today
+ *  (`GET /api/v2/projects/{key}/pipeline`), as the project page's Pipeline tab draws them. Kept
+ *  current by the interval, as `projectDeliveryQuery` is. */
+export const projectPipelineQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-flow", project, "pipeline"],
+    queryFn: () => api.getProjectPipeline(project),
+    refetchInterval: PROJECT_FLOW_POLL_MS,
   });
 
 /** Every project with the person it defaults to, one row per project: every project names one,
@@ -750,16 +834,14 @@ const GITHUB = {
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
 interface DeliveryLiveBodies {
   readonly timeline: DeliveryTimelineWithMeasures;
-  readonly measures: DeliveryMeasuresResponse;
-  readonly pipeline: DeliveryPipelineResponse;
   /** One issue's Legion state, `GET /api/v1/issues/{key}/legion`'s body: not a delivery view,
    *  but served by the same hub, so `api/legion-issue.ts` subscribes it through `subscribeLive`. */
   readonly legion_issue: LegionIssueResponse;
 }
 
 /** The live view's answer, which is the body of the GET route its kind mirrors. Only the views
- *  this page subscribes — timeline, measures and pipeline — are keyed here; the socket serves
- *  other kinds this page does not read. */
+ *  the app subscribes — the timeline and an issue's Legion state — are keyed here; the socket
+ *  serves other kinds the app does not read. */
 function subscribeLive<K extends keyof DeliveryLiveBodies>(
   context: QueryFunctionContext,
   view: DeliveryLiveView & { readonly kind: K }
@@ -785,30 +867,12 @@ export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline
     queryFn: (context) => subscribeLive(context, view),
   });
 
-/** The measures panel's own read for a brushed window, live, under `["delivery"]` beside the
- *  timeline and by the same search and facets. */
-export const deliveryMeasuresQuery = (view: DeliveryLiveView & { kind: "measures" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "measures", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
 /** One deploy-repository run with every job it ran, read by GET. A live delta that changes the
  *  run invalidates this key, so an open drill-down reads it again. */
 export const deliveryRunQuery = (id: number) =>
   queryOptions({
     queryKey: ["delivery", "run", id],
     queryFn: () => api.getDeliveryRun(id),
-  });
-
-/** The Pipeline page, live, by `at` so a pinned day is its own subscription. */
-export const deliveryPipelineQuery = (view: DeliveryLiveView & { kind: "pipeline" }) =>
-  queryOptions({
-    ...LIVE,
-    queryKey: ["delivery", "pipeline", view],
-    queryFn: (context) => subscribeLive(context, view),
   });
 
 /** The delivery timeline's configuration record, or `null` until someone sets it: the Settings

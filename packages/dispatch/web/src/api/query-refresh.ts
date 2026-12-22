@@ -43,6 +43,7 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   after the event is the one shown, and the response already on its way is never discarded;
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
+ *   a read whose query opts into `refreshAfterSettle` keeps the interval after it settles instead;
  * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
  *   query is fetched here and no timer is held: each keeps the fetch it owes, and the page shown
  *   again fetches each such query once, under these same rules. This holds for every fetch this
@@ -99,8 +100,10 @@ interface DeferredCheck {
 // and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
+  readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly timers: Map<string, number>;
+  readonly focusPending: Set<string>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
   unhold: (() => void) | undefined;
@@ -132,9 +135,11 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   }
   const state: SchedulerState = {
     deferred: new Map(),
+    focusPending: new Set(),
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
+    settled: new Map(),
     timers: new Map(),
     unhold: undefined,
   };
@@ -147,7 +152,9 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     if (change.type === "removed") {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
+      state.focusPending.delete(hash);
       state.started.delete(hash);
+      state.settled.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
       return;
@@ -162,6 +169,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         state.started.set(hash, Date.now());
       }
       return;
+    }
+    if (
+      query.meta?.refreshAfterSettle === true &&
+      (action.type === "error" || (action.type === "success" && action.manual !== true))
+    ) {
+      state.settled.set(hash, Date.now());
     }
     if (action.type === "error") {
       // A first load that failed has no body to judge: the query shows its error and retries on
@@ -187,7 +200,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     // A query that owes a refresh settled: drive it, outside this notification, since the cache
     // is still dispatching the action that settled it.
-    if (query.state.fetchStatus === "idle" && state.owed.has(hash) && !state.timers.has(hash)) {
+    if (
+      query.state.fetchStatus === "idle" &&
+      state.owed.has(hash) &&
+      !state.timers.has(hash) &&
+      !state.focusPending.has(hash)
+    ) {
       driveAfter(state, queryClient, hash, 0);
     }
   });
@@ -283,7 +301,11 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     forgive(state, hash);
     return;
   }
-  if (query.state.fetchStatus !== "idle" || state.timers.has(hash)) {
+  if (
+    query.state.fetchStatus !== "idle" ||
+    state.timers.has(hash) ||
+    state.focusPending.has(hash)
+  ) {
     // In flight: the cache subscription drives it again when it settles. Or already scheduled.
     return;
   }
@@ -306,14 +328,12 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     holdUntilShown(state, queryClient);
     return;
   }
+  const lastRead = Math.max(started ?? -Infinity, state.settled.get(hash) ?? -Infinity);
   // Clamped to the interval, so a wall clock stepped backwards never holds a refresh longer.
-  const wait =
-    started === undefined
-      ? 0
-      : Math.min(
-          MIN_REFETCH_INTERVAL_MS,
-          Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
-        );
+  const wait = Math.min(
+    MIN_REFETCH_INTERVAL_MS,
+    Math.max(0, lastRead + MIN_REFETCH_INTERVAL_MS - Date.now())
+  );
   if (wait > 0) {
     driveAfter(state, queryClient, hash, wait);
     return;
@@ -365,6 +385,41 @@ function driveAfter(
       drive(state, queryClient, hash);
     }, ms)
   );
+}
+
+/** A visibility read can wait for the event batch, or use a read already planned or out. It
+ *  cannot pay for an event that arrives after its request starts. Drive all delayed reads in
+ *  the same turn so the asks and threads halves can share one Inbox request. */
+export function refreshOnFocus(
+  queryClient: QueryClient,
+  queryKeys: readonly QueryKey[],
+  delay: number
+): void {
+  const state = schedulerFor(queryClient);
+  const cache = queryClient.getQueryCache();
+  const pending: Query[] = [];
+  for (const queryKey of queryKeys) {
+    const query = cache.find({ exact: true, queryKey });
+    if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") continue;
+    const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
+    const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
+    if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) continue;
+    const hash = query.queryHash;
+    if (state.owed.has(hash)) continue;
+    owe(state, query, Date.now());
+    if (!state.owed.has(hash)) continue;
+    state.focusPending.add(hash);
+    pending.push(query);
+  }
+  if (pending.length === 0) return;
+  window.setTimeout(() => {
+    for (const query of pending) {
+      const hash = query.queryHash;
+      if (cache.get(hash) !== query) continue;
+      state.focusPending.delete(hash);
+      drive(state, queryClient, hash);
+    }
+  }, delay);
 }
 
 /**
