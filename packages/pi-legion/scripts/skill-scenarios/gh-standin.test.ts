@@ -1230,9 +1230,15 @@ test("controller-p0's world answers its identity, refuses a write with GitHub's 
     code: 1,
     stderr: "gh: Not Found (HTTP 404)\n",
   });
-  expect(
-    ask(run, "api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login")
-  ).toMatchObject({ code: 0, stdout: "legion-reviewer[bot]\n" });
+  for (const [endpoint, query] of [
+    ["graphql", "{viewer{login}}"],
+    ["https://api.github.com/graphql", "\nquery {\n  viewer {\n    login\n  }\n}"],
+  ] as const) {
+    expect(
+      ask(run, "api", endpoint, "-f", `query=${query}`, "--jq", ".data.viewer.login")
+    ).toMatchObject({ code: 0, stdout: "legion-reviewer[bot]\n" });
+  }
+  expect(ask(run, "api", "graphql", "-f", "query={viewer{login id}}")).toMatchObject({ code: 97 });
   const auth = ask(run, "auth", "status");
   expect(auth.code).toBe(0);
   expect(auth.stdout).toContain("Logged in to github.com account x-access-token");

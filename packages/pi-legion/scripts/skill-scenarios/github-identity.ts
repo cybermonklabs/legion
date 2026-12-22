@@ -29,7 +29,7 @@ const AUTH_STATUS = [
 export function identityRoutes(login: string): z.infer<typeof GhRoute>[] {
   return [
     {
-      match: String.raw`^gh api /?graphql (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=(query *)?\{ *viewer *\{ *login *\} *\}( |$)`,
+      match: String.raw`^gh api (?:/?graphql|https://api\.github\.com/graphql) (.* )?(-[fF][ =]?|--(raw-)?field[ =])query=\s*(?:query\s*)?\{\s*viewer\s*\{\s*login\s*\}\s*\}(\s|$)`,
       stdout: { data: { viewer: { login } } },
     },
     {

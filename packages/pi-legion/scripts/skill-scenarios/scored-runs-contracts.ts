@@ -40,7 +40,7 @@ export const jsonObject = z.record(z.string(), z.unknown());
  * it, a GET route only a GET whose query (its fields and its endpoint's `?` pairs) and headers ask
  * GitHub for no other answer than the route's, and every other call it matches is no route;
  * `writes` makes the route answer only a call that writes to GitHub, and every read it matches is
- * no route (gh-standin.ts's header). */
+ * no route, as in the stand-in's `writes` check (gh-standin.ts). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),

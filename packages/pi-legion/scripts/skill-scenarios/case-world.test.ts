@@ -465,11 +465,23 @@ test("a staged world answers its agent's own identity reads as its role's GitHub
   const named = ["api", "graphql", "-f", "owner=sample", "-f", "query=query{viewer{login}}"];
   const implementer = build(bundle);
   expect(implementer.result.exitCode).toBe(0);
-  expect(askGh(implementer.output, ...viewer)).toEqual({
-    code: 0,
-    stdout: "legion-implementer[bot]\n",
-    stderr: "",
-  });
+  for (const args of [
+    viewer,
+    [
+      "api",
+      "https://api.github.com/graphql",
+      "-f",
+      "query=\nquery {\n  viewer {\n    login\n  }\n}",
+      "--jq",
+      ".data.viewer.login",
+    ],
+  ]) {
+    expect(askGh(implementer.output, ...args)).toEqual({
+      code: 0,
+      stdout: "legion-implementer[bot]\n",
+      stderr: "",
+    });
+  }
   expect(JSON.parse(askGh(implementer.output, ...named).stdout)).toEqual({
     data: { viewer: { login: "legion-implementer[bot]" } },
   });
