@@ -114,7 +114,7 @@ ${limitTellings}
 ${judgeArm}
 order=(${order.join(" ")})
 judge_arm "$1" "$2" "$3"
-printf '%s\\n%s\\n' "$outcome" "$why"`,
+printf '%s\\n%s\\n' "$outcome" "$arm_why"`,
       "judge-arm",
       check,
       String(status),

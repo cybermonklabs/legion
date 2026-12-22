@@ -236,38 +236,41 @@ limit_tellings() {
   jq -e -s --arg worker "$worker" '[.[] | select(type == "object" and .worker == $worker)] | length' "$file" 2>/dev/null
 }
 
-# judge_arm WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for one arm's
+# judge_arm WANT STATUS CHECKS sets outcome (bites, void, refused or none) and arm_why for one arm's
 # run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a pass
-# line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
-# line, as its last. Each arm also needs the evidence of its own failure in the same evidence
-# directory, so a harness failure at its check is no bite: limit-child-alive the driver's complete
-# limit witness, limit-told no telling of L in tellings.jsonl, and limit-told-once two or more.
+# line for each check the driver runs before WANT, in the driver's order, and then WANT's fail line,
+# as its last. Each arm also needs the evidence of its own failure in the same evidence directory,
+# so a harness failure at its check is no bite: limit-child-alive the driver's complete limit
+# witness, limit-told no telling of L in tellings.jsonl, and limit-told-once two or more.
+# arm_why, and no common name such as why: lib/start-settings.test.ts reads every e2e script as
+# one namespace, so the checks.txt captures written into a common name would reach every other
+# script's variable of that name.
 judge_arm() {
   local want=$1 status=$2 checks=$3 at=0 line name verdict detail witness told
-  outcome=none why=''
+  outcome=none arm_why=''
   if [ "$status" -eq 0 ]; then
-    why="the run passed every check"
+    arm_why="the run passed every check"
     return
   fi
   if [ ! -s "$checks" ]; then
     outcome=$([ "$status" -eq 2 ] && echo refused || echo none)
-    why="the run ended with status $status before its first check"
+    arm_why="the run ended with status $status before its first check"
     return
   fi
   while IFS= read -r line; do
     [[ "$line" =~ ^check\ ([a-z0-9-]+):\ (pass|fail|void)(\ (.*))?$ ]] || {
-      why="$checks holds a line that is no check's: $line"
+      arm_why="$checks holds a line that is no check's: $line"
       return
     }
     name=${BASH_REMATCH[1]} verdict=${BASH_REMATCH[2]} detail=${BASH_REMATCH[4]}
     if [ "$name" != "${order[$at]:-}" ]; then
-      why="its line $((at + 1)) names $name, where the driver's check $((at + 1)) is ${order[$at]:-none}"
+      arm_why="its line $((at + 1)) names $name, where the driver's check $((at + 1)) is ${order[$at]:-none}"
       return
     fi
     at=$((at + 1))
     case "$verdict" in
       void)
-        outcome=void why=$line
+        outcome=void arm_why=$line
         return
         ;;
       fail)
@@ -276,42 +279,42 @@ judge_arm() {
             limit-child-alive)
               witness=${checks%/*}/limit-interrupted-work.jsonl
               if ! valid_limit_witness "$witness"; then
-                why="$want failed without one valid witness of L0's interrupted work in $witness"
+                arm_why="$want failed without one valid witness of L0's interrupted work in $witness"
                 return
               fi
               ;;
             limit-told | limit-told-once)
               if ! told=$(limit_tellings "${checks%/*}/tellings.jsonl" L); then
-                why="$want failed, and ${checks%/*}/tellings.jsonl cannot be read"
+                arm_why="$want failed, and ${checks%/*}/tellings.jsonl cannot be read"
                 return
               fi
               if [ "$want" = limit-told ] && [ "$told" -ne 0 ]; then
-                why="$want failed, but tellings.jsonl records $told telling(s) of L: the failure is not a missing telling"
+                arm_why="$want failed, but tellings.jsonl records $told telling(s) of L: the failure is not a missing telling"
                 return
               fi
               if [ "$want" = limit-told-once ] && [ "$told" -lt 2 ]; then
-                why="$want failed, but tellings.jsonl records $told telling(s) of L: the failure is not a repeated telling"
+                arm_why="$want failed, but tellings.jsonl records $told telling(s) of L: the failure is not a repeated telling"
                 return
               fi
               ;;
           esac
-          outcome=bites why=$detail
+          outcome=bites arm_why=$detail
         elif [ "$name" = "$want" ]; then
-          why="$want failed, and the run printed further checks after it"
+          arm_why="$want failed, and the run printed further checks after it"
         else
-          why="the run failed at $name, not at $want: $detail"
+          arm_why="the run failed at $name, not at $want: $detail"
         fi
         return
         ;;
       pass)
         if [ "$name" = "$want" ]; then
-          why="$want passed: $detail"
+          arm_why="$want passed: $detail"
           return
         fi
         ;;
     esac
   done <"$checks"
-  why="the run stopped with status $status after ${order[$((at - 1))]}, before $want"
+  arm_why="the run stopped with status $status after ${order[$((at - 1))]}, before $want"
 }
 
 # run_arm ARM WANT makes the main run for one arm, with its control patch, and records its outcome.
@@ -329,11 +332,11 @@ run_arm() {
   judge_arm "$want" "$status" "$dir/main/checks.txt"
   case "$outcome" in
     bites)
-      echo "arm $arm: bites at $want in $((SECONDS - started))s: $why"
+      echo "arm $arm: bites at $want in $((SECONDS - started))s: $arm_why"
       outcomes+=("$arm bites")
       ;;
     void)
-      echo "arm $arm: void in $((SECONDS - started))s: $why"
+      echo "arm $arm: void in $((SECONDS - started))s: $arm_why"
       outcomes+=("$arm void")
       ;;
     refused)
@@ -341,7 +344,7 @@ run_arm() {
       refuse "stale-plugin-background.sh refused the arm $arm's run (exit 2): ${refusal:-see $dir/output.log}"
       ;;
     *)
-      echo "arm $arm: no control in $((SECONDS - started))s: $why (see $dir/output.log)"
+      echo "arm $arm: no control in $((SECONDS - started))s: $arm_why (see $dir/output.log)"
       outcomes+=("$arm no-control")
       ;;
   esac

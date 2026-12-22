@@ -279,41 +279,45 @@ valid_interruption_witness() {
   ' "$interruption" >/dev/null 2>&1
 }
 
-# judge_arm ARM WANT STATUS CHECKS sets outcome (bites, void, refused or none) and why for the arm
-# ARM's run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds a
-# pass line for each check the driver runs before WANT, in the driver's order, and then WANT's fail
-# line, as its last, with what that failure must show beyond its check's name. race-child-alive,
-# and unfixed's boot-hold, need the driver's complete interruption witness of that check in the
-# same evidence directory: m-sweep's boot-hold needs none, since the claim that takes its free
-# credit can be M, which has no child. d-generation's fail line must carry H's row read at its
-# current generation with no running work, since the route answers 204 even for a report it drops.
+# judge_arm ARM WANT STATUS CHECKS sets outcome (bites, void, refused or none) and arm_why for the
+# arm ARM's run, which exited with STATUS and whose driver wrote CHECKS: it bites when CHECKS holds
+# a pass line for each check the driver runs before WANT, in the driver's order, and then WANT's
+# fail line, as its last, with what that failure must show beyond its check's name.
+# race-child-alive, and unfixed's boot-hold, need the driver's complete interruption witness of that
+# check in the same evidence directory: m-sweep's boot-hold needs none, since the claim that takes
+# its free credit can be M, which has no child. d-generation's fail line must carry H's row read at
+# its current generation with no running work, since the route answers 204 even for a report it
+# drops.
+# arm_why, and no common name such as why: lib/start-settings.test.ts reads every e2e script as
+# one namespace, so the checks.txt captures written into a common name would reach every other
+# script's variable of that name.
 judge_arm() {
   local arm=$1 want=$2 status=$3 checks=$4 at=0 line name verdict detail interruption current='' read_generation=''
   local cleared='(^| )row-after-old-report answered=[0-9]+ current=([0-9]+) generation=([0-9]+) state=[^ ]+ running=false( |$)'
-  outcome=none why=''
+  outcome=none arm_why=''
   if [ "$status" -eq 0 ]; then
-    why="the run passed every check"
+    arm_why="the run passed every check"
     return
   fi
   if [ ! -s "$checks" ]; then
     outcome=$([ "$status" -eq 2 ] && echo refused || echo none)
-    why="the run ended with status $status before its first check"
+    arm_why="the run ended with status $status before its first check"
     return
   fi
   while IFS= read -r line; do
     [[ "$line" =~ ^check\ ([a-z0-9-]+):\ (pass|fail|void)(\ (.*))?$ ]] || {
-      why="$checks holds a line that is no check's: $line"
+      arm_why="$checks holds a line that is no check's: $line"
       return
     }
     name=${BASH_REMATCH[1]} verdict=${BASH_REMATCH[2]} detail=${BASH_REMATCH[4]}
     if [ "$name" != "${order[$at]:-}" ]; then
-      why="its line $((at + 1)) names $name, where the driver's check $((at + 1)) is ${order[$at]:-none}"
+      arm_why="its line $((at + 1)) names $name, where the driver's check $((at + 1)) is ${order[$at]:-none}"
       return
     fi
     at=$((at + 1))
     case "$verdict" in
       void)
-        outcome=void why=$line
+        outcome=void arm_why=$line
         return
         ;;
       fail)
@@ -322,13 +326,13 @@ judge_arm() {
           case "$arm:$want" in
             *:race-child-alive)
               if ! valid_interruption_witness "$interruption" race-child-alive R; then
-                why="$want failed without one valid original-child interruption witness in $interruption"
+                arm_why="$want failed without one valid original-child interruption witness in $interruption"
                 return
               fi
               ;;
             unfixed:boot-hold)
               if ! valid_interruption_witness "$interruption" boot-hold; then
-                why="$want failed without one valid boot-hold interruption witness in $interruption"
+                arm_why="$want failed without one valid boot-hold interruption witness in $interruption"
                 return
               fi
               ;;
@@ -337,28 +341,28 @@ judge_arm() {
                 current=${BASH_REMATCH[2]} read_generation=${BASH_REMATCH[3]}
               fi
               if [[ -z $current || $current != "$read_generation" ]]; then
-                why="$want failed without H's row read at its current generation with no running work: $detail"
+                arm_why="$want failed without H's row read at its current generation with no running work: $detail"
                 return
               fi
               ;;
           esac
-          outcome=bites why=$detail
+          outcome=bites arm_why=$detail
         elif [ "$name" = "$want" ]; then
-          why="$want failed, and the run printed further checks after it"
+          arm_why="$want failed, and the run printed further checks after it"
         else
-          why="the run failed at $name, not at $want: $detail"
+          arm_why="the run failed at $name, not at $want: $detail"
         fi
         return
         ;;
       pass)
         if [ "$name" = "$want" ]; then
-          why="$want passed: $detail"
+          arm_why="$want passed: $detail"
           return
         fi
         ;;
     esac
   done <"$checks"
-  why="the run stopped with status $status after ${order[$((at - 1))]}, before $want"
+  arm_why="the run stopped with status $status after ${order[$((at - 1))]}, before $want"
 }
 
 # run_arm ARM WANT makes the main run for one arm, with its fixed side, and records its outcome.
@@ -382,11 +386,11 @@ run_arm() {
   judge_arm "$arm" "$want" "$status" "$dir/main/checks.txt"
   case "$outcome" in
     bites)
-      echo "arm $arm: bites at $want in $((SECONDS - started))s: $why"
+      echo "arm $arm: bites at $want in $((SECONDS - started))s: $arm_why"
       outcomes+=("$arm bites")
       ;;
     void)
-      echo "arm $arm: void in $((SECONDS - started))s: $why"
+      echo "arm $arm: void in $((SECONDS - started))s: $arm_why"
       outcomes+=("$arm void")
       ;;
     refused)
@@ -394,7 +398,7 @@ run_arm() {
       refuse "stale-plugin-background.sh refused the arm $arm's run (exit 2): ${refusal:-see $dir/output.log}"
       ;;
     *)
-      echo "arm $arm: no control in $((SECONDS - started))s: $why (see $dir/output.log)"
+      echo "arm $arm: no control in $((SECONDS - started))s: $arm_why (see $dir/output.log)"
       outcomes+=("$arm no-control")
       ;;
   esac

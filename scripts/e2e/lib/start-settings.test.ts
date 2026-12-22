@@ -2231,9 +2231,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "judge_arm in stale-plugin-background-controls.sh takes its local name from the check-name capture of a checks.txt line (:269-274) and compares it with the driver's order and the arm's expected check (:275, :286, :312, :320); it names a check, not a credential.",
+        why: "judge_arm in stale-plugin-background-controls.sh takes its local name from the check-name capture of a checks.txt line (:308-312) and compares it with the driver's order and the arm's expected check (:313, :324, :350, :358); it names a check, not a credential.",
         refused: [
-          ...[275, 286, 312, 320].map(
+          ...[313, 324, 350, 358].map(
             (line) =>
               "scripts/e2e/stale-plugin-background-controls.sh:" +
               line +
@@ -2242,9 +2242,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "stale-plugin-background-limit-controls.sh's judge_arm takes its local name from the check-name capture of a checks.txt line (:225-229) and compares it with the driver's order and the arm's expected check (:230, :241, :266, :274); it names a check, not a credential.",
+        why: "stale-plugin-background-limit-controls.sh's judge_arm takes its local name from the check-name capture of a checks.txt line (:261-265) and compares it with the driver's order and the arm's expected check (:266, :277, :302, :310); it names a check, not a credential.",
         refused: [
-          ...[230, 241, 266, 274].map(
+          ...[266, 277, 302, 310].map(
             (line) =>
               "scripts/e2e/stale-plugin-background-limit-controls.sh:" +
               line +
@@ -2485,73 +2485,34 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2079, :2167), and two of its refusals add to a wait's reason (:2047, :2316): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. judge_arm in stale-plugin-background-controls.sh:269-274 captures a check name in BASH_REMATCH[1] and its detail in BASH_REMATCH[4], then writes both into its global why (:276, :306, :311, :315, :321). The reader propagates that provenance through shared names to other scripts' why and forwarded diagnostic arguments; those scripts do not read judge_arm's runtime value. model_base_url_refusal (lib/model-endpoint.sh:17-25) returns fixed URL-shape messages to claude-backend-tmux.sh:1199-1200, clean-session-stop-tmux.sh:653-654, envoy-session-delivery.sh:562-563, envoy-session-states.sh:721-722, install-key-file-model-route.sh:127-128, multi-task-release.sh:1046-1047, nats-callout-sessions.sh:266-267, :295-296 and single-node-acceptance.sh:699-700. The remaining uses of why in nats-callout-sessions.sh test and report the session-channel probe's diagnostics (:953-972); shared-clone-kind.sh:303-312 reports loose-ref counts or a failed listing. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:250-255, install-model-gateway.sh:321-329), not its stdout key. These messages supply no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2086, :2174), and two of its refusals add to a wait's reason (:2054, :2323): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. forward-count.sh:106-107 reads an operator-dispatch error; the installers read only the key command's preflight stderr (install-key-file-model-route.sh:258-266, install-model-gateway.sh:321-333), not its stdout key. These messages supply no secret-named setting.",
         refused: [
           ...[2047, 2316].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
-              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}" "${!pid_var}" "${!instance_var}"'
+              ': "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
           ),
           ...[2079, 2167].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
-              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}" "${!pid_var}" "${!instance_var}"'
+              ': "${joined%; }": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"'
           ),
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${BASH_REMATCH[4]}" "${!2}" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/nats-callout-sessions.sh:238: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${BASH_REMATCH[4]}" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${BASH_REMATCH[4]}" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
-          ...[1129, 1130].map(
-            (line) =>
-              "scripts/e2e/claude-backend-tmux.sh:" +
-              line +
-              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
-          ),
-          ...[639, 640].map(
-            (line) =>
-              "scripts/e2e/clean-session-stop-tmux.sh:" +
-              line +
-              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
-          ),
-          'scripts/e2e/envoy-session-delivery.sh:563: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
-          ...[618, 619].map(
-            (line) =>
-              "scripts/e2e/envoy-session-states.sh:" +
-              line +
-              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
-          ),
-          'scripts/e2e/lib/install-key-file-model-route.sh:128: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
-          ...[1046, 1047].map(
-            (line) =>
-              "scripts/e2e/multi-task-release.sh:" +
-              line +
-              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
-          ),
-          ...[261, 262, 290, 291, 925, 926, 929, 937, 939, 940, 943].map(
-            (line) =>
-              "scripts/e2e/nats-callout-sessions.sh:" +
-              line +
-              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
-          ),
-          'scripts/e2e/shared-clone-kind.sh:312: "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"',
-          ...[699, 700].map(
-            (line) =>
-              "scripts/e2e/single-node-acceptance.sh:" +
-              line +
-              ': "$why": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]}"'
-          ),
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/nats-callout-sessions.sh:238: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
         ],
       },
       {
         why: "fail's jq reason and substitution (:154), and mset's JSON value (:356), write diagnostic JSON to manifest.json, not service settings. The reader merges callers by function name across scripts, so shared fail diagnostic taint reaches the jq words and mset's second argument; its first argument is a JSON path read separately by position.",
         refused: [
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!pid_var}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "${BASH_REMATCH[4]}" "${!instance_var}" "$*"',
-          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}" "${BASH_REMATCH[4]}"',
-          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}" "${BASH_REMATCH[4]}"',
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$(jq -nc --arg step \\"$step\\" --arg reason \\"$1\\" \'{step: $step, reason: $reason}\')": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!pid_var}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "${!instance_var}" "$*"',
+          'scripts/e2e/relay-too-large-sessions.sh:154: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/relay-too-large-sessions.sh:356: "$2": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
         ],
       },
       {
