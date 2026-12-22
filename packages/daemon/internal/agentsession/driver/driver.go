@@ -32,9 +32,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/compact"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/clock"
@@ -56,7 +58,7 @@ const (
 	DefaultOutputTokens = 16384
 	// DefaultDepth is the recursion limit of a root session created with none.
 	DefaultDepth = 3
-	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the serving model's
+	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the first listed model's
 	// context window.
 	CompactAtWindow = -1
 	windowShare     = 0.85
@@ -106,10 +108,12 @@ type Config struct {
 	ModelTime    time.Duration
 	OutputTokens int
 	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
-	// before the model call. CompactAtWindow is 85% of the serving model's context window, where
+	// before the model call. CompactAtWindow is 85% of the first listed model's context window, where
 	// the deployment knows it; 0 compacts only on a client's request, or when a reply is cut by
 	// the context window.
 	CompactAt int
+	// CompactionOrder is used when a session's definition does not name an order.
+	CompactionOrder []compact.Name
 	// ShakeMinBytes is the smallest tool output a shake clears.
 	ShakeMinBytes int
 	// CostLimit is the most a turn's model calls may cost, in US dollars, before the driver ends
@@ -175,11 +179,12 @@ func (noPublisher) PublishChildEnd(context.Context, ChildEnd) error { return nil
 
 // Driver holds the leases of the sessions that have work and drives each one.
 type Driver struct {
-	cfg       Config
-	live      LiveSink
-	publisher ChildEndPublisher
-	extra     []tools.Tool
-	tools     *tools.Registry
+	cfg        Config
+	live       LiveSink
+	publisher  ChildEndPublisher
+	extra      []tools.Tool
+	tools      *tools.Registry
+	compaction compact.Runner
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
@@ -229,7 +234,18 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if len(cfg.CompactionOrder) > 0 {
+		order, err := compact.Order(agentdef.Definition{}, cfg.CompactionOrder, "")
+		if err != nil {
+			return nil, err
+		}
+		cfg.CompactionOrder = order
+	}
 	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}}
+	d.compaction.Methods = map[compact.Name]compact.Method{
+		compact.Name(event.MethodShake): compact.NewShake(reqctx.ShakeOptions{MinBytes: cfg.ShakeMinBytes}),
+		compact.Name(event.MethodSoft):  compact.NewSoft(),
+	}
 	for _, opt := range opts {
 		opt(d)
 	}

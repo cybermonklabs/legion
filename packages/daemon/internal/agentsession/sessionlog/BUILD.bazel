@@ -5,7 +5,9 @@ go_library(
     name = "sessionlog",
     srcs = [
         "append.go",
+        "frames.go",
         "log.go",
+        "newest.go",
         "pg.go",
         "read.go",
         "registry.go",
@@ -34,6 +36,7 @@ go_test(
     srcs = [
         "actors_test.go",
         "contract_test.go",
+        "frames_test.go",
         "log_test.go",
     ],
     deadline = 180,  # keep

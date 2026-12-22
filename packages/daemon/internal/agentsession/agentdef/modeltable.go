@@ -49,7 +49,7 @@ func (a *API) UnmarshalYAML(node *yaml.Node) error {
 
 // TableModel is one model of a provider: its price in USD per million tokens, whether it reads
 // images and how many one request may carry, whether its provider compacts its context remotely,
-// its context window in tokens, 0 where the table does not know it, and whether it takes tool
+// its context window and output limit in tokens (zero if unknown), and whether it takes tool
 // changes (agentloop.Model.ToolChanges) on the platform its provider serves it from (ModelEntry).
 type TableModel struct {
 	Price struct {
@@ -62,6 +62,7 @@ type TableModel struct {
 	ImageLimit       int  `yaml:"image_limit"`
 	RemoteCompaction bool `yaml:"remote_compaction"`
 	ContextWindow    int  `yaml:"context_window"`
+	OutputLimit      int  `yaml:"output_limit"`
 	ToolChanges      bool `yaml:"tool_changes"`
 }
 
@@ -84,12 +85,19 @@ func ReadModelTable(path string) (ModelTable, error) {
 	return t, nil
 }
 
-// Validate refuses a table with a provider that names no api. Decoding already refuses an api
-// agentloop.Call does not call (API); an absent key leaves it empty, which only this sees.
+// Validate refuses a table with a provider that names no api, or a model with a negative
+// output_limit. Decoding already refuses an api agentloop.Call does not call (API); an absent
+// key leaves it empty, which only this sees.
 func (t ModelTable) Validate() error {
 	for _, name := range slices.Sorted(maps.Keys(t.Providers)) {
-		if t.Providers[name].API == "" {
+		provider := t.Providers[name]
+		if provider.API == "" {
 			return fmt.Errorf("provider %s names no api, one of %q", name, callableAPIs)
+		}
+		for _, id := range slices.Sorted(maps.Keys(provider.Models)) {
+			if provider.Models[id].OutputLimit < 0 {
+				return fmt.Errorf("model %s/%s: output_limit must be nonnegative", name, id)
+			}
 		}
 	}
 	return nil
@@ -109,7 +117,7 @@ func (t ModelTable) Deployment() (Deployment, error) {
 			provider.Models[id] = ModelEntry{
 				Price:  agentloop.Price{Input: m.Price.Input, Output: m.Price.Output, CacheWrite: m.Price.CacheWrite, CacheRead: m.Price.CacheRead},
 				Vision: m.Vision, ImageLimit: m.ImageLimit, RemoteCompaction: m.RemoteCompaction, ContextWindow: m.ContextWindow,
-				ToolChanges: m.ToolChanges,
+				ToolChanges: m.ToolChanges, OutputLimit: m.OutputLimit,
 			}
 		}
 		d.Providers[name] = provider

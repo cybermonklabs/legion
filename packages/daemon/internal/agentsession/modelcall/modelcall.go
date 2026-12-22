@@ -126,20 +126,26 @@ const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/model
 // more than the route's known context window.
 var ErrContextWindow = errors.New("the request is larger than this model's context window")
 
-// Call tries routes in order until one answers, sending each the request build makes for it: a
-// reply's opaque items go only to the API kind and model that wrote them, so two routes' requests
-// can differ. inputTokens is the caller's estimate of the request's input tokens (0 for unknown):
-// a route whose deployment entry names a context window smaller than it is skipped, as an attempt
-// with ErrContextWindow and the code context_overflow, with no request and no span, and the call
-// goes on to the next route. After each attempt, and before the next, it hands the attempt to
-// record, so the attempt is in the log before another model is called; an error from build or
-// record ends the call with that error, since a driver that lost its lease must call no more. A
-// context overflow a model answers and a cancelled context end the call at once: another model
-// would not fit the context either, and nobody waits for the reply. A refusal, a provider failure
-// and a request the route's model cannot take, such as tool changes it cannot render
-// (agentloop.ErrToolChangeUnsupported), fall through to the next route as provider_error, and the
-// last attempt's code is the turn's.
-func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
+// RouteRequestTokens estimates an assembled request after applying the route's image limits.
+func RouteRequestTokens(req Request, route Route) int {
+	req, _, _ = routeImages(req, route)
+	return RequestTokens(req, route.Model.Endpoint.Kind)
+}
+
+// Call tries routes in order until one answers. A reply's opaque items go only to the provider,
+// API kind and model that wrote them, so build renders each route's own request. inputTokens is
+// the caller's estimate of the input tokens (0 for unknown). If a route's known window is too
+// small, it records ErrContextWindow and context_overflow without a request or span, then tries
+// the next route. A build error also records an attempt without sending a request. Each attempt
+// is recorded before the next route is called. A record error ends the call because a driver
+// that lost its lease must call no more. A provider's context overflow or a cancelled context
+// ends the call at once: another model would not fit either, or nobody waits for the reply.
+// Refusals, provider failures and requests a route cannot render (such as unsupported tool
+// changes) fall through to the next route. If no route answers, the last attempt supplies the
+// turn code.
+// buildErrors holds consecutive preflight failures from the start of routes. They are replayed
+// in order before applying context-window checks, which use the first buildable request's size.
+func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error, buildErrors ...error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
 	}
@@ -153,14 +159,27 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 	}
 	var out Outcome
 	for i, route := range routes {
-		window := route.Entry.ContextWindow
-		size := inputTokens
-		req, err := build(route)
-		if err != nil {
-			return out, err
+		var req Request
+		var buildErr error
+		if i < len(buildErrors) {
+			buildErr = buildErrors[i]
+		} else if ctx.Err() == nil {
+			req, buildErr = build(route)
 		}
-		req, images, imagesChanged := routeImages(req, route)
-		if window > 0 {
+		var a Attempt
+		if buildErr != nil {
+			a = Attempt{Route: route, Err: fmt.Errorf("build the request: %w", buildErr)}
+			a.Code = code(ctx, a)
+		} else if err := ctx.Err(); err != nil {
+			a = Attempt{Route: route, Err: err, Code: event.CodeCancelled}
+		}
+		window, size := route.Entry.ContextWindow, inputTokens
+		var images int
+		var imagesChanged bool
+		if a.Err == nil {
+			req, images, imagesChanged = routeImages(req, route)
+		}
+		if window > 0 && a.Err == nil {
 			switch {
 			case imagesChanged && size > window:
 				// Omitting images can make an otherwise oversized request sendable.
@@ -170,12 +189,11 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 				size = max(size, RequestTokens(req, route.Model.Endpoint.Kind))
 			}
 		}
-		skip := window > 0 && size > window
-		var a Attempt
+		skip := a.Err == nil && window > 0 && size > window
 		if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
 				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
-		} else {
+		} else if a.Err == nil {
 			a = c.attempt(ctx, tracer, call, route, req)
 		}
 		out.Attempts = append(out.Attempts, a)
@@ -277,6 +295,14 @@ func failure(a Attempt) string {
 	return fmt.Sprintf("%s: %s", a.Result.Fault, a.Result.Detail)
 }
 
+// RecordedUsage maps provider token counts and cost to the persisted event schema.
+func RecordedUsage(u agentloop.Usage) event.Usage {
+	return event.Usage{
+		Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
+		Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered,
+	}
+}
+
 // ReplyEvent is the model_reply event that records attempt a of a turn's step, whose request held
 // the log up to requestSeq: its items and raw provider output when it answered, and its fault, with
 // no items, when it did not, so no partial reply is saved. Its model is the route's model id, the
@@ -294,12 +320,8 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 		ServedModel: a.ServedModel(),
 		APIVersion:  a.Route.APIVersion,
 		Items:       []event.Item{},
-		Usage: event.Usage{
-			Input: r.Step.Usage.Input, Output: r.Step.Usage.Output, CacheWrite: r.Step.Usage.CacheWrite,
-			CacheRead: r.Step.Usage.CacheRead, Reasoning: r.Step.Usage.Reasoning, CostUSD: r.Step.Usage.CostUSD,
-			Metered: r.Step.Usage.Metered,
-		},
-		Finish: r.Step.Finish,
+		Usage:       RecordedUsage(r.Step.Usage),
+		Finish:      r.Step.Finish,
 	}
 	var raw []byte
 	if a.Answered() {

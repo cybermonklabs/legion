@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/agentloop/toolchange.go b/packages/envoy/agentloop/toolchange.go
+index aa854fb..360b8d3 100644
+--- a/packages/envoy/agentloop/toolchange.go
++++ b/packages/envoy/agentloop/toolchange.go
+@@ -182,7 +182,7 @@ func (req CallRequest) toolSystems(changes []ToolChange) []toolSystem {
+ // choice requires a tool call.
+ func allowedTools(kind Kind, names []string, choice ToolChoiceType) (json.RawMessage, error) {
+ 	if len(names) == 0 {
+-		return json.RawMessage(`"none"`), nil
++		return json.RawMessage(`{"type":"allowed_tools","mode":"auto","tools":[]}`), nil
+ 	}
+ 	mode := "auto"
+ 	if choice == ToolChoiceRequired || choice == ToolChoiceTool {

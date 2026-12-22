@@ -17,6 +17,6 @@ diff --git a/packages/daemon/internal/agentsession/sessionlog/append.go b/packag
 +			}
 +		}
 +
- 		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in})
+ 		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in}, 0)
  		if err != nil {
  			return err

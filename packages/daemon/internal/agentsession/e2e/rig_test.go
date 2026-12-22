@@ -166,10 +166,20 @@ type rig struct {
 
 func newRig(t *testing.T, m mode, spans ...testwait.Span) *rig {
 	t.Helper()
-	return newRigWithModel(t, m, nil, spans...)
+	return newRigWithFixtures(t, m, nil, nil, spans...)
+}
+
+func newRigWithScenario(t *testing.T, m mode, scenario func(*rig) string) *rig {
+	t.Helper()
+	return newRigWithFixtures(t, m, scenario, nil)
 }
 
 func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...testwait.Span) *rig {
+	t.Helper()
+	return newRigWithFixtures(t, m, nil, wrap, spans...)
+}
+
+func newRigWithFixtures(t *testing.T, m mode, scenario func(*rig) string, wrap func(string) string, spans ...testwait.Span) *rig {
 	t.Helper()
 	r := &rig{t: t, ctx: testwait.Context(t, spans...), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
@@ -187,7 +197,11 @@ func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...te
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir, wrap == nil)
+	var scenarioPath string
+	if scenario != nil {
+		scenarioPath = scenario(r)
+	}
+	r.model = startMockModel(t, r.dir, scenarioPath, wrap == nil)
 	modelURL, modelSpec := r.model.url, "vision: true"
 	if wrap != nil {
 		modelURL = wrap(modelURL)

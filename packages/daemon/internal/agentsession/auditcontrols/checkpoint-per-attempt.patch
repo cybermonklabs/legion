@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/agentsession/driver/compact.go b/packages/daemon/internal/agentsession/driver/compact.go
+--- a/packages/daemon/internal/agentsession/driver/compact.go
++++ b/packages/daemon/internal/agentsession/driver/compact.go
+@@ -127,6 +127,16 @@
+ 		return err
+ 	}
+ 	ev.Raw = res.Raw
++	if len(attempts) > 1 && len(res.Frames) == 0 {
++		checkpoints := make([]event.Event, 0, len(attempts))
++		for range attempts {
++			checkpoints = append(checkpoints, ev)
++		}
++		if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, checkpoints...); err != nil {
++			return err
++		}
++		return s.catchUp()
++	}
+ 	if _, err := s.log().WriteFramed(s.ctx(), s.id, s.lease.epoch, ev, res.Frames); err != nil {
+ 		return fmt.Errorf("write %s: %w", ev.Kind, err)
+ 	}

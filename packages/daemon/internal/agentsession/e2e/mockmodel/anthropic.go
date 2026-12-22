@@ -23,6 +23,9 @@ type request struct {
 		Description string          `json:"description"`
 		Schema      json.RawMessage `json:"input_schema"`
 	} `json:"tools"`
+	Compaction struct {
+		Type string `json:"type"`
+	} `json:"compaction"`
 }
 
 type message struct {
@@ -40,10 +43,10 @@ type block struct {
 }
 
 // blocks is a message's content as blocks: a plain string is one text block.
-func (m message) blocks() []block {
+func (m message) blocks(textType string) []block {
 	var text string
 	if json.Unmarshal(m.Content, &text) == nil {
-		return []block{{Type: "text", Text: text}}
+		return []block{{Type: textType, Text: text}}
 	}
 	var bs []block
 	_ = json.Unmarshal(m.Content, &bs)
@@ -51,10 +54,10 @@ func (m message) blocks() []block {
 }
 
 // text is the message's own text blocks joined, without the text inside its tool results.
-func (m message) text() string {
+func (m message) text(textType string) string {
 	var parts []string
-	for _, b := range m.blocks() {
-		if b.Type == "text" && b.Text != "" {
+	for _, b := range m.blocks(textType) {
+		if b.Type == textType && b.Text != "" {
 			parts = append(parts, b.Text)
 		}
 	}
@@ -65,14 +68,14 @@ func (r request) contextFault(window int) string {
 	if window == 0 {
 		return ""
 	}
-	system := (message{Content: r.System}).text()
+	system := (message{Content: r.System}).text("text")
 	n := utf8.RuneCountInString(system)
 	for _, m := range r.Messages {
-		n += utf8.RuneCountInString(m.text())
+		n += utf8.RuneCountInString(m.text("text"))
 	}
 	tokens := (n + 3) / 4
 	for _, m := range r.Messages {
-		tokens += imageTokens(m.blocks())
+		tokens += imageTokens(m.blocks("text"))
 	}
 	for _, tool := range r.Tools {
 		tokens += (utf8.RuneCountInString(tool.Name) + utf8.RuneCountInString(tool.Description) + utf8.RuneCount(tool.Schema) + 3) / 4
@@ -93,7 +96,7 @@ func imageTokens(blocks []block) int {
 		case "image":
 			tokens += 800
 		case "tool_result":
-			tokens += imageTokens((message{Content: b.Content}).blocks())
+			tokens += imageTokens((message{Content: b.Content}).blocks("text"))
 		}
 	}
 	return tokens
@@ -114,12 +117,12 @@ func (r request) imageFault(limits map[string]int) string {
 					wide = true
 				}
 			case "tool_result":
-				visit((message{Content: b.Content}).blocks())
+				visit((message{Content: b.Content}).blocks("text"))
 			}
 		}
 	}
 	for _, m := range r.Messages {
-		visit(m.blocks())
+		visit(m.blocks("text"))
 	}
 	if limit, ok := limits[r.Model]; ok && count > limit {
 		return fmt.Sprintf("image count %d exceeds this model's limit of %d", count, limit)
@@ -145,7 +148,7 @@ func (r request) promptAndStep() (string, int) {
 		if m.Role != "user" {
 			continue
 		}
-		if text := m.text(); text != "" {
+		if text := m.text("text"); text != "" {
 			at, prompt = i, text
 		}
 	}
@@ -167,6 +170,10 @@ func failure(w http.ResponseWriter, fail string) {
 	case "rate_limit":
 		code, kind = http.StatusTooManyRequests, "rate_limit_error"
 		w.Header().Set("retry-after", "1")
+	case "bad_request":
+		code, kind = http.StatusBadRequest, "invalid_request_error"
+	case "unavailable":
+		code = http.StatusServiceUnavailable
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -221,17 +228,10 @@ func stream(w http.ResponseWriter, model string, inputBytes int, st Step, step i
 	if st.Fail == "cut" && st.Text == "" {
 		out = append([]map[string]any{{"type": "text", "text": "a reply that breaks off"}}, out...)
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
+	sseHeaders(w)
 	flusher, _ := w.(http.Flusher)
 	send := func(name string, data map[string]any) {
-		data["type"] = name
-		encoded, _ := json.Marshal(data)
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, encoded)
-		if flusher != nil {
-			flusher.Flush()
-		}
+		sseEvent(w, flusher, name, data)
 	}
 	send("message_start", map[string]any{"message": map[string]any{
 		"id": fmt.Sprintf("msg_mock_s%d", step), "type": "message", "role": "assistant", "model": model, "content": []any{},
@@ -242,17 +242,10 @@ func stream(w http.ResponseWriter, model string, inputBytes int, st Step, step i
 		case "text":
 			send("content_block_start", map[string]any{"index": i, "content_block": map[string]any{"type": "text", "text": ""}})
 			text := b["text"].(string)
-			half := len(text) / 2
-			for half > 0 && half < len(text) && text[half]&0xC0 == 0x80 {
-				half++
-			}
+			half := textMidpoint(text)
 			send("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "text_delta", "text": text[:half]}})
 			if st.Fail == "cut" {
-				if hijacker, ok := w.(http.Hijacker); ok {
-					if conn, _, err := hijacker.Hijack(); err == nil {
-						_ = conn.Close()
-					}
-				}
+				cutStream(w)
 				return
 			}
 			send("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "text_delta", "text": text[half:]}})

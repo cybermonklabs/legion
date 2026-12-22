@@ -4,7 +4,9 @@ go_library(
     name = "reqctx",
     srcs = [
         "compact.go",
+        "readable.go",
         "reqctx.go",
+        "tokens.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/reqctx",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -13,6 +15,7 @@ go_library(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/envoy/agentloop",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -21,6 +24,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "log_test.go",
+        "readable_test.go",
         "reqctx_test.go",
     ],
     embed = [":reqctx"],

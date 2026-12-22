@@ -159,11 +159,13 @@ type CompactionFailed struct {
 // after the newest checkpoint.
 const ReasonNothingToCompact = "nothing_to_compact"
 
-// Attempt is one compaction method that fell through, why, and what it spent.
+// Attempt records a compaction method's outcome and model spend.
 type Attempt struct {
-	Method Method `json:"method"`
-	Reason string `json:"reason"`
-	Usage  Usage  `json:"usage"`
+	Method      Method `json:"method"`
+	Outcome     string `json:"outcome,omitempty"`
+	Detail      string `json:"detail,omitempty"`
+	TokensAfter int    `json:"tokens_after,omitempty"`
+	Usage       *Usage `json:"usage,omitempty"`
 }
 
 // CompactRequested is the body of KindCompactRequested: a client asks for a compaction by Method,
@@ -267,21 +269,30 @@ func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method      Method       `json:"method"`
-	CoversToSeq int64        `json:"covers_to_seq"`
-	CoreState   []byte       `json:"core_state"`
-	WindowHead  *WindowHead  `json:"window_head,omitempty"`
-	WindowItems []Item       `json:"window_items"`
-	Provider    *ProviderRef `json:"provider,omitempty"`
-	// Attempts records the tried methods whose result did not become this checkpoint.
-	Attempts []Attempt `json:"attempts,omitempty"`
+	Method       Method       `json:"method"`
+	CoversToSeq  int64        `json:"covers_to_seq"`
+	CoreState    []byte       `json:"core_state"`
+	WindowHead   *WindowHead  `json:"window_head,omitempty"`
+	WindowItems  []Item       `json:"window_items"`
+	Provider     *ProviderRef `json:"provider,omitempty"`
+	AfterItems   []Item       `json:"after_items,omitempty"`
+	OpensWith    Method       `json:"opens_with,omitempty"`
+	Frames       int          `json:"frames,omitempty"`
+	TokensBefore int          `json:"tokens_before,omitempty"`
+	TokensAfter  int          `json:"tokens_after,omitempty"`
+	Attempts     []Attempt    `json:"attempts,omitempty"`
 	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
 	// what it spent so far, compaction included.
 	Turn *CheckpointTurn `json:"turn,omitempty"`
 	// Totals are the session's sums up to CoversToSeq.
 	Totals CheckpointTotals `json:"totals"`
-	// Usage is what the method that wrote this checkpoint spent.
-	Usage Usage `json:"usage"`
+	// Usage is the compaction's total model spend, including its attempts.
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// RemoteItem reports whether the checkpoint's Raw carries a remote compaction item.
+func (c Checkpoint) RemoteItem() bool {
+	return c.Method == MethodRemote || c.OpensWith == MethodRemote
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
@@ -301,10 +312,13 @@ type ToolSpec struct {
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
 type CheckpointTurn struct {
-	Turn    int           `json:"turn"`
-	Model   string        `json:"model"`
-	Usage   Usage         `json:"usage"`
-	Refusal RefusalStreak `json:"refusal,omitzero"`
+	Turn     int           `json:"turn"`
+	Model    string        `json:"model"`
+	Provider string        `json:"provider,omitempty"`
+	API      string        `json:"api,omitempty"`
+	ModelID  string        `json:"model_id,omitempty"`
+	Usage    Usage         `json:"usage"`
+	Refusal  RefusalStreak `json:"refusal,omitzero"`
 }
 
 type RefusalStreak struct {
@@ -320,7 +334,7 @@ type CheckpointTotals struct {
 }
 
 // ProviderRef is the provider call a remote compaction came from, so its item is replayed only
-// to the same API kind and model.
+// to the same provider, API kind and requested model.
 type ProviderRef struct {
 	Provider    string   `json:"provider"`
 	API         string   `json:"api"`

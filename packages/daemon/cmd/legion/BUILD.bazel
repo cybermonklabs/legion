@@ -43,6 +43,7 @@ go_library(
         "gitcredential_fork.go",
         "harness.go",
         "harness_client.go",
+        "harness_compact.go",
         "harness_config.go",
         "harness_driver.go",
         "harness_tracing.go",
@@ -90,6 +91,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/compact",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",

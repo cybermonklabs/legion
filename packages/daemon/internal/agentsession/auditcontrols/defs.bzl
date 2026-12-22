@@ -2,8 +2,8 @@
 
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
 load("//bazel/tools:defs.bzl", "image_attributes")
-load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 load("//packages/daemon/cmd/legion:cli-test-env.bzl", "LEGION_TEST_ENV")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -18,8 +18,10 @@ _E2E_ENV = {
 
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
+    "compact": struct(label = _HARNESS + "compact:compact_test", attrs = {"size": "small", "env": {"LEGION_HARNESS_E2E_MOCKMODEL": _E2E_ENV["LEGION_HARNESS_E2E_MOCKMODEL"]}}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_compaction": struct(label = _HARNESS + "e2e:e2e_compaction_test", attrs = {"size": "medium", "deadline": 300, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_run": struct(label = _HARNESS + "e2e:e2e_memory_turns_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_split": struct(label = _HARNESS + "e2e:e2e_memory_turns_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
@@ -56,6 +58,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         image = image_attributes(target.images)
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
+
     # Controls run one witness, not the full baseline. The two memory witnesses
     # take 307/336 seconds; other service-backed witnesses use medium.
     if test.startswith("e2e_memory_turns_"):
@@ -65,7 +68,8 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     else:
         attrs.update(size = "small", deadline = 60)
     if test.startswith("e2e"):
-        attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
+        if test != "e2e_compaction":
+            attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
         check = "check_" + patch.removesuffix(".patch").replace("-", "_")
         if not native.existing_rule(check):
             if library:

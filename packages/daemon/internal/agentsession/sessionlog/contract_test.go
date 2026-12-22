@@ -162,6 +162,24 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		t.Fatalf("the reader read the chunks %q, %v", out, err)
 	}
 
+	framed := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSnapcompact, CoversToSeq: 7, Frames: 1,
+	})
+	frame := []byte{0, 0xff, 1}
+	frameSeq, err := drv.WriteFramed(ctx, sid, epoch, framed, [][]byte{frame})
+	if err != nil || frameSeq != 8 {
+		t.Fatalf("the driver wrote a framed checkpoint at %d: %v", frameSeq, err)
+	}
+	for _, role := range []string{"driver", "gateway", "reader"} {
+		frames, err := logins[role].Frames(ctx, sid, frameSeq)
+		if err != nil || len(frames) != 1 || !bytes.Equal(frames[0], frame) {
+			t.Fatalf("the %s read frames %v, %v; want one frame %v", role, frames, err, frame)
+		}
+	}
+	if _, err := exe.Frames(ctx, sid, frameSeq); !isPermissionDenied(err) {
+		t.Fatalf("the executor's read of checkpoint frames: %v, want permission denied", err)
+	}
+
 	if _, _, err := rd.AppendInput(ctx, sid, testOwner, input(t, "d2", true, "x"), AppendOpts{}); !isPermissionDenied(err) {
 		t.Fatalf("the reader's append: %v, want permission denied", err)
 	}
@@ -511,7 +529,7 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c2"}), AppendOpts{})
 	asked := unfinished(t, l, compact)
 	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCompactionFailed, event.AuthorDriver,
-		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
+		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Outcome: "failed", Detail: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
 	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))

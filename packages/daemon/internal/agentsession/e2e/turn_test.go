@@ -646,7 +646,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		for _, tc := range []struct {
 			name, model, order, first, second string
 		}{
-			{"shake leaves the request too large", "mock/large-window", "", strings.Repeat("alpha part ", 1640), strings.Repeat("bravo part ", 1640)},
+			{"shake leaves the request too large", "mock/large-window", "compaction: [shake, soft]\n", strings.Repeat("alpha part ", 1640), strings.Repeat("bravo part ", 1640)},
 			{"summary fits the larger fallback", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("fallback text ", 450), "Trigger soft compaction."},
 			{"summary leaves room for output", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("short text ", 75), strings.Repeat("fallback text ", 220)},
 			{"summary bounds the covered transcript", "mock/large-window", "compaction: [soft]\n", strings.Repeat("long supplied context ", 1380), "Trigger soft compaction."},
@@ -691,7 +691,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			}
 		})
 		t.Run("tools count toward compaction", func(t *testing.T) {
-			sid := openSession(t, "mock/tool-compaction", "")
+			sid := openSession(t, "mock/tool-compaction", "compaction: [shake, soft]\n")
 			for i, text := range []string{strings.Repeat("abcd", 1000), strings.Repeat("efgh", 970)} {
 				got, err := send(t, sid, acp.TextBlock(text))
 				if err != nil || got.Code != string(event.CodeDone) {
@@ -707,7 +707,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			t.Error("the tools-sized margin stopped compaction before soft")
 		})
 		t.Run("no compaction fits the first route", func(t *testing.T) {
-			sid := session(t, "[mock/small-window, mock/large-window]", "")
+			sid := session(t, "[mock/small-window, mock/large-window]", "compaction: [shake, soft]\n")
 			for i, text := range []string{strings.Repeat("Ordinary prompt. ", 40), strings.Repeat("fallback text ", 450)} {
 				got, err := send(t, sid, acp.TextBlock(text))
 				if err != nil || got.Code != string(event.CodeDone) || (i == 1 && got.Model != "large-window") {
@@ -722,15 +722,13 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			if last.Method != event.MethodSoft {
 				t.Fatalf("kept %s checkpoint, want the shorter soft checkpoint", last.Method)
 			}
-			var ineffectiveShake bool
+			var ineffectiveShake, chosenSoft bool
 			for _, attempt := range last.Attempts {
-				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake && strings.Contains(attempt.Reason, "left the request"))
-				if attempt.Method == event.MethodSoft {
-					t.Error("the chosen soft method also appears as a rejected attempt")
-				}
+				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake && attempt.Outcome == "too_little")
+				chosenSoft = chosenSoft || (attempt.Method == event.MethodSoft && attempt.Outcome == "chosen" && attempt.TokensAfter > 0)
 			}
-			if !ineffectiveShake {
-				t.Error("the checkpoint does not explain why shake was skipped")
+			if !ineffectiveShake || !chosenSoft {
+				t.Errorf("checkpoint must record the ineffective shake and the chosen soft result: %+v", last.Attempts)
 			}
 			follow(t, sid, 3)
 		})

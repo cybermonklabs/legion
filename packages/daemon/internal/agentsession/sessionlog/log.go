@@ -38,6 +38,8 @@ type Log interface {
 	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
 	// that already has one appends nothing and answers the first result's seq.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
+	// WriteFramed appends one fenced checkpoint and its frames in the same transaction.
+	WriteFramed(ctx context.Context, sid uuid.UUID, epoch int64, ev event.Event, frames [][]byte) (int64, error)
 	// WriteChunks stores a driver-side call's exact output as its chunks from, from+1, ..., fenced
 	// by epoch as Write is. A chunk already stored under (call, n) stays; a call this session
 	// never planned is refused with ErrNotPlanned.
@@ -55,6 +57,10 @@ type Log interface {
 	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
 	// unfinished inputs and calls at or before that seq. It never reads all events.
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
+	// Newest reads the newest event of kind whose seq is at most atOrBefore.
+	Newest(ctx context.Context, sid uuid.UUID, kind event.Kind, atOrBefore int64) (event.Event, bool, error)
+	// Frames reads the PNG bytes of a checkpoint, in frame number order.
+	Frames(ctx context.Context, sid uuid.UUID, checkpointSeq int64) ([][]byte, error)
 	// Range reads the events with from <= seq <= to, in order.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.

@@ -75,8 +75,9 @@ type Gateway struct {
 	opts            Options
 	checkPromptSize bool
 
-	mu      sync.Mutex
-	streams map[uuid.UUID]map[*stream]struct{}
+	mu                sync.Mutex
+	streams           map[uuid.UUID]map[*stream]struct{}
+	compactionWaiters map[uuid.UUID]map[chan struct{}]struct{}
 }
 
 // New is a Gateway on log. It follows the log's commits until ctx ends: the streams of every
@@ -89,7 +90,11 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
-	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
+	g := &Gateway{
+		log: log, opts: opts,
+		streams:           make(map[uuid.UUID]map[*stream]struct{}),
+		compactionWaiters: make(map[uuid.UUID]map[chan struct{}]struct{}),
+	}
 	for _, provider := range opts.Deployment.Providers {
 		for _, model := range provider.Models {
 			g.checkPromptSize = g.checkPromptSize || model.ContextWindow > 0
@@ -118,7 +123,7 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 	}
 }
 
-// kick moves the streams of sid, or every stream for uuid.Nil.
+// kick wakes the session's readers, or all readers after a redial (uuid.Nil).
 func (g *Gateway) kick(sid uuid.UUID) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -129,6 +134,13 @@ func (g *Gateway) kick(sid uuid.UUID) {
 		for s := range streams {
 			s.kickNow()
 		}
+	}
+	if sid != uuid.Nil {
+		kickCompactionWaiters(g.compactionWaiters[sid])
+		return
+	}
+	for _, waiters := range g.compactionWaiters {
+		kickCompactionWaiters(waiters)
 	}
 }
 

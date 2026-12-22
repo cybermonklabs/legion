@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/compact/handoff.go b/packages/daemon/internal/agentsession/compact/handoff.go
+index f39ba51..85308af 100644
+--- a/packages/daemon/internal/agentsession/compact/handoff.go
++++ b/packages/daemon/internal/agentsession/compact/handoff.go
+@@ -53,7 +53,6 @@ func (m handoff) Run(ctx context.Context, in Input) (Result, error) {
+ 		Input:        []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: handoffDocument}}}},
+ 		Tools:        w.Tools,
+ 		ToolChoice:   w.ToolChoice,
+-		ToolChanges:  []agentloop.ToolChange{{After: len(history), Allowed: []string{}}},
+ 		OutputTokens: handoffOutputTokens,
+ 		Time:         w.Time,
+ 	})

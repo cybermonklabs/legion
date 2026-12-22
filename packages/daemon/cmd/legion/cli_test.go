@@ -114,7 +114,7 @@ var legionCommands = [][]string{
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
-	{"harness"}, {"harness", "run"}, {"harness", "gateway"}, {"harness", "driver"}, {"harness", "executor"}, {"harness", "migrate"}, {"harness", "client"},
+	{"harness"}, {"harness", "run"}, {"harness", "gateway"}, {"harness", "driver"}, {"harness", "executor"}, {"harness", "migrate"}, {"harness", "client"}, {"harness", "compact"},
 	{"working-copy"},
 }
 

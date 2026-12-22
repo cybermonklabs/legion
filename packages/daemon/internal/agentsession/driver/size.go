@@ -13,10 +13,9 @@ import (
 // metered model reply of the window says what its own request held, cache reads and writes
 // included, and an answered reply's output is sent back as history. Events the reply's request
 // did not carry are estimated from their text and images, not signatures, encrypted payloads
-// or anything else absent from the request. With no such reply, estimate the entire window.
-// Both the compaction trigger and the route selection use this estimate.
-func (s *session) requestTokens() int {
-	sizing := s.imageEstimate()
+// or anything else absent from the request. With no such reply, estimate the rendered request.
+func (s *session) requestTokens(req modelcall.Request, route modelcall.Route) int {
+	sizing := imageEstimate{kind: route.Model.Endpoint.Kind, vision: route.Entry.Vision}
 	evs := s.window.Events
 	n, from, metered := -1, 0, -1
 	for i := len(evs) - 1; i >= 0 && n < 0; i-- {
@@ -37,10 +36,7 @@ func (s *session) requestTokens() int {
 		}
 	}
 	if n < 0 {
-		n = 0
-		if cp := s.window.Checkpoint; cp != nil {
-			n = windowHeadTokens(cp.WindowHead) + sizing.itemTokens(cp.WindowItems)
-		}
+		return modelcall.RouteRequestTokens(req, route)
 	}
 	for i := from; i < len(evs); i++ {
 		if i != metered {
@@ -50,35 +46,12 @@ func (s *session) requestTokens() int {
 	return n
 }
 
-// apiKind is the API the first route calls, whose image rule the estimate follows.
-func (s *session) apiKind() agentloop.Kind {
-	if len(s.routes) == 0 {
-		return ""
-	}
-	return s.routes[0].Model.Endpoint.Kind
-}
-
-func windowHeadTokens(head *event.WindowHead) int {
-	if head == nil {
-		return 0
-	}
-	n := modelcall.TextTokens(head.SystemPrompt)
-	for _, tool := range head.Tools {
-		n += modelcall.ToolTokens(tool.Name, tool.Description, tool.Schema)
-	}
-	return n
-}
-
 type imageEstimate struct {
 	kind   agentloop.Kind
 	vision bool
 }
 
-func (s *session) imageEstimate() imageEstimate {
-	return imageEstimate{kind: s.apiKind(), vision: len(s.routes) == 0 || s.routes[0].Entry.Vision}
-}
-
-func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
+func (s imageEstimate) imageTokens(data, mediaType string) int {
 	if !s.vision {
 		if mediaType == "" {
 			if url, ok := strings.CutPrefix(data, "data:"); ok {
@@ -87,7 +60,8 @@ func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
 		}
 		return modelcall.NoVisionImageTokens(mediaType)
 	}
-	return modelcall.ImageTokens(data, detail, s.kind)
+	// Replay sends the image without the content item's detail hint.
+	return modelcall.ImageTokens(data, "", s.kind)
 }
 
 // eventTokens is what a request carries of one event: the items of an input or an answered reply,
@@ -108,7 +82,7 @@ func (s imageEstimate) eventTokens(ev event.Event) int {
 			for _, c := range r.Result.Content {
 				switch {
 				case c.Type == "image" && c.Data != "":
-					n += s.imageTokens(c.Data, "", c.MimeType)
+					n += s.imageTokens(c.Data, c.MimeType)
 				default:
 					n += modelcall.TextTokens(c.Text)
 				}
@@ -125,11 +99,11 @@ func (s imageEstimate) itemTokens(items []event.Item) int {
 	n := 0
 	for _, item := range items {
 		n += modelcall.TextTokens(item.Name) + modelcall.TextTokens(item.Arguments)
-		for _, parts := range []event.Parts{item.Content, item.Output, item.Summary} {
+		for _, parts := range [3]event.Parts{item.Content, item.Output, item.Summary} {
 			for _, p := range parts {
 				n += modelcall.TextTokens(p.Text) + modelcall.TextTokens(p.Refusal)
 				if p.ImageURL != "" {
-					n += s.imageTokens(p.ImageURL, p.Detail, "")
+					n += s.imageTokens(p.ImageURL, "")
 				}
 			}
 		}

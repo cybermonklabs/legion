@@ -5,6 +5,7 @@ go_library(
     name = "driver",
     srcs = [
         "children.go",
+        "compact.go",
         "driver.go",
         "effects.go",
         "facts.go",
@@ -19,6 +20,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/compact",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/modelcall",
@@ -37,7 +39,10 @@ go_test(
     name = "driver_test",
     size = "medium",  # keep
     srcs = [
+        "compact_test.go",
         "driver_test.go",
+        "facts_test.go",
+        "newwindow_test.go",
         "rig_test.go",
     ],
     # The tools of every test run under the legion-toolwrap binary the executor starts.
@@ -51,6 +56,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/compact",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/reqctx",

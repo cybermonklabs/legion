@@ -36,13 +36,17 @@ func (SDK) Model(baseURL, modelID string, client *http.Client) provider.Language
 
 // Options makes the call stateless: store false, and the reasoning's encrypted content returned
 // so the next call can carry it.
-func (SDK) Options(reasoningEffort string) provider.ProviderOption {
+func (SDK) Options(reasoningEffort string, compactionTrigger bool) provider.ProviderOption {
 	store := false
-	return openai.OpenAIResponsesOptions{
+	options := openai.OpenAIResponsesOptions{
 		ReasoningEffort: reasoningEffort,
 		Store:           &store,
 		Include:         []string{"reasoning.encrypted_content"},
 	}
+	if compactionTrigger {
+		options.CompactionTrigger = &compactionTrigger
+	}
+	return options
 }
 
 func (SDK) ReasoningOptions(itemID, encrypted string) provider.ProviderOptions {
@@ -65,4 +69,23 @@ func (SDK) Meta(metadata provider.ProviderMetadata) (phase, itemID string, encry
 		_ = json.Unmarshal(raw, &meta)
 	}
 	return meta.Phase, meta.ItemID, meta.ReasoningEncryptedContent
+}
+
+func (SDK) CompactionMeta(metadata provider.ProviderMetadata) (itemID string, encrypted *string, ok bool) {
+	var meta openai.OpenAIPartOptions
+	raw, ok := metadata["openai"]
+	if !ok || json.Unmarshal(raw, &meta) != nil || meta.ItemID == "" {
+		return "", nil, false
+	}
+	return meta.ItemID, meta.EncryptedContent, true
+}
+
+func (SDK) CompactionPart(itemID, encrypted string) provider.ContentPart {
+	return provider.ContentPart{
+		Type: provider.ContentPartTypeCustom,
+		Kind: "openai.compaction",
+		ProviderOptions: provider.BuildProviderOptions(openai.OpenAIPartOptions{
+			ItemID: itemID, EncryptedContent: &encrypted,
+		}),
+	}
 }

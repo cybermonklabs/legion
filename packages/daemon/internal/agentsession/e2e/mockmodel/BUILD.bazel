@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "anthropic.go",
         "main.go",
+        "responses.go",
         "scenario.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel",

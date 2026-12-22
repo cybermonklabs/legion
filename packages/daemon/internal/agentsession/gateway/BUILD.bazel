@@ -5,6 +5,7 @@ go_library(
     name = "gateway",
     srcs = [
         "admission.go",
+        "compact.go",
         "conn.go",
         "convert.go",
         "errors.go",

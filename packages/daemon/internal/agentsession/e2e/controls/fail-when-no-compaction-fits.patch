@@ -1,11 +1,11 @@
---- a/packages/daemon/internal/agentsession/driver/model.go
-+++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -281,7 +281,7 @@
- 		attempts = append(attempts, event.Attempt{Method: method, Usage: usage,
- 			Reason: fmt.Sprintf("left the request at about %d tokens, above the compaction size %d", size, at)})
+--- a/packages/daemon/internal/agentsession/compact/runner.go
++++ b/packages/daemon/internal/agentsession/compact/runner.go
+@@ -51,7 +51,7 @@
+ 		tried = append(tried, a)
  	}
--	if haveCheckpoint {
-+	if haveCheckpoint && best.attempt == len(attempts) {
- 		if best.attempt < len(attempts) {
- 			attempts = slices.Delete(attempts, best.attempt, best.attempt+1)
- 		}
+-	if best < 0 || ctx.Err() != nil {
++	if best < 0 || res.TokensAfter > headroom || ctx.Err() != nil {
+ 		return "", Result{}, tried, false
+ 	}
+ 	tried[best].Outcome, tried[best].Detail = "chosen", "above headroom"
+ 	return name, res, tried, true

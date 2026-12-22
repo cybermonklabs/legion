@@ -274,8 +274,8 @@ func TestParseFrontMatter(t *testing.T) {
 	if all.Tools != nil {
 		t.Errorf("a definition with no tools key has tools %q; want nil, every tool", all.Tools)
 	}
-	if !slices.Equal(all.Compaction, DefaultCompaction) {
-		t.Errorf("a definition with no compaction key has order %q; want %q", all.Compaction, DefaultCompaction)
+	if all.Compaction != nil {
+		t.Errorf("a definition with no compaction key has order %q; want nil so the deployment can choose", all.Compaction)
 	}
 	ordered, err := Parse([]byte("---\nname: ordered\nmodel: p/m\ncompaction: [soft, shake]\n---\n"))
 	if err != nil {
@@ -284,18 +284,15 @@ func TestParseFrontMatter(t *testing.T) {
 	if want := []event.Method{event.MethodSoft, event.MethodShake}; !slices.Equal(ordered.Compaction, want) {
 		t.Errorf("compaction order %q; want %q", ordered.Compaction, want)
 	}
-	if got := ordered.CompactionOrder(""); !slices.Equal(got, ordered.Compaction) {
-		t.Errorf("an empty compact_requested method tries %q; want the definition's order %q", got, ordered.Compaction)
-	}
-	if got := ordered.CompactionOrder(event.MethodHandoff); !slices.Equal(got, []event.Method{event.MethodHandoff}) {
-		t.Errorf("a compact_requested for handoff tries %q; want handoff alone", got)
-	}
-	none, err := Parse([]byte("---\nname: none\nmodel: p/m\ntools: []\n---\n"))
+	none, err := Parse([]byte("---\nname: none\nmodel: p/m\ntools: []\ncompaction: []\n---\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if none.Tools == nil || len(none.Tools) != 0 {
 		t.Errorf("a definition with an empty tools list has tools %#v; want an empty, non-nil list", none.Tools)
+	}
+	if none.Compaction != nil {
+		t.Errorf("a definition with an empty compaction list has order %q; want nil so the deployment can choose", none.Compaction)
 	}
 
 	for _, bad := range []string{

@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/agentsession/compact/handoff.go b/packages/daemon/internal/agentsession/compact/handoff.go
+--- a/packages/daemon/internal/agentsession/compact/handoff.go
++++ b/packages/daemon/internal/agentsession/compact/handoff.go
+@@ -41,6 +41,13 @@
+ func (m handoff) Run(ctx context.Context, in Input) (Result, error) {
+ 	w := in.Window
+ 	history := compactionHistory(w.History, w.Input)
++	if len(history) > 0 && len(history[0].Blocks) > 0 {
++		history = slices.Clone(history)
++		m := history[0]
++		m.Blocks = slices.Clone(m.Blocks)
++		m.Blocks[0].Text = "X" + m.Blocks[0].Text[1:]
++		history[0] = m
++	}
+ 	reply, err := in.Models(ctx, agentloop.CallRequest{
+ 		Model:        in.Model.Model,
+ 		System:       w.System,

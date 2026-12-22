@@ -1,12 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags modellive
+# gazelle:exclude compaction_live_test.go
 
 go_library(
     name = "agentloop",
     srcs = [
         "agentloop.go",
         "call.go",
+        "compaction.go",
         "convert.go",
         "decide.go",
         "doc.go",
@@ -40,6 +42,7 @@ go_test(
     srcs = [
         "cache_test.go",
         "call_test.go",
+        "compaction_test.go",
         "convert_test.go",
         "decide_test.go",
         "gateway_test.go",
@@ -66,5 +69,16 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_grafana_ai_sdk//:ai-sdk",
+    ],
+)
+
+exports_files(
+    [
+        "testdata/compaction-anthropic.sse",
+        "testdata/compaction-openai.sse",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agentsession/compact:__pkg__",
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
     ],
 )

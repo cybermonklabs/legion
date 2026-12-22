@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/convert.go b/packages/daemon/internal/agentsession/gateway/convert.go
+--- a/packages/daemon/internal/agentsession/gateway/convert.go
++++ b/packages/daemon/internal/agentsession/gateway/convert.go
+@@ -30,5 +30,5 @@
+ 	hasContent := false
+ 	for i, b := range blocks {
+-		if clientFrameURI(b) {
++		if false && clientFrameURI(b) {
+ 			return event.Input{}, acp.NewInvalidParams(legionacp.ErrorData{
+ 				Code:   legionacp.ErrInternalFrameURI,

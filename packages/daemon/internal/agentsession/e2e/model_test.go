@@ -16,18 +16,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// mockModel is the mockmodel command serving testdata/scenario.yaml on a loopback port, recording
-// each request it answers.
+// mockModel is the mockmodel command serving a test scenario on loopback, optionally recording
+// its requests.
 type mockModel struct {
 	url    string
 	record string
 }
 
-func startMockModel(t *testing.T, dir string, record bool) *mockModel {
+func startMockModel(t *testing.T, dir, scenario string, record bool) *mockModel {
 	t.Helper()
-	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	if scenario == "" {
+		path, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		scenario = path
 	}
 	m := &mockModel{}
 	logFile, err := os.Create(filepath.Join(dir, "mockmodel.log"))
@@ -74,19 +77,21 @@ func startMockModel(t *testing.T, dir string, record bool) *mockModel {
 
 // modelRequest is one request the mock model recorded.
 type modelRequest struct {
-	N        int             `json:"n"`
-	Received time.Time       `json:"received"`
-	Answered time.Time       `json:"answered"`
-	Delay    time.Duration   `json:"delay_ns"`
-	Model    string          `json:"model"`
-	Prompt   string          `json:"prompt"`
-	Step     int             `json:"step"`
-	Rule     string          `json:"rule"`
-	Calls    []string        `json:"calls"`
-	Request  json.RawMessage `json:"request"`
+	N            int             `json:"n"`
+	Received     time.Time       `json:"received"`
+	Answered     time.Time       `json:"answered"`
+	Delay        time.Duration   `json:"delay_ns"`
+	Model        string          `json:"model"`
+	Prompt       string          `json:"prompt"`
+	Step         int             `json:"step"`
+	Rule         string          `json:"rule"`
+	Calls        []string        `json:"calls"`
+	Request      json.RawMessage `json:"request"`
+	RequestBytes []byte          `json:"request_bytes"`
+	Canceled     bool            `json:"canceled"`
 }
 
-// requests is every request the mock model answered so far, in the order it answered them.
+// requests returns the records written so far, including canceled requests.
 func (m *mockModel) requests(t *testing.T) []modelRequest {
 	t.Helper()
 	data, err := os.ReadFile(m.record)

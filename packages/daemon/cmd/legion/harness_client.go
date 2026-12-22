@@ -310,12 +310,10 @@ func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientR
 	}
 	var token string
 	if flags.connect != "" {
-		raw, err := os.ReadFile(flags.tokenFile)
+		var err error
+		token, err = readHarnessClientToken(flags.tokenFile)
 		if err != nil {
-			return fail("read the token: %v", err)
-		}
-		if token = string(bytes.TrimSpace(raw)); token == "" {
-			return fail("the token file %s is empty", flags.tokenFile)
+			return fail("%v", err)
 		}
 	}
 	link, err := flags.dial(ctx, stderr)
@@ -339,26 +337,44 @@ func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientR
 	return code
 }
 
-// drive initializes the connection, authenticates over --connect, then sends each request once the
-// one before it has its result.
-func (f clientFlags) drive(ctx context.Context, conn *acp.Connection, token string, requests []clientRequest, fail func(string, ...any) int) int {
+func readHarnessClientToken(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read the token: %w", err)
+	}
+	token := string(bytes.TrimSpace(raw))
+	if token == "" {
+		return "", fmt.Errorf("the token file %s is empty", path)
+	}
+	return token, nil
+}
+
+func (f clientFlags) initialize(ctx context.Context, conn *acp.Connection, token string) error {
 	init := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
 	if f.legion {
 		if err := init.ClientCapabilities.Meta.Set(legionacp.KeyExtensions, map[string]int{"version": legionacp.Version}); err != nil {
-			return fail("initialize: %v", err)
+			return fmt.Errorf("initialize: %w", err)
 		}
 	}
 	if _, err := acp.SendRequest[json.RawMessage](conn, ctx, acp.AgentMethodInitialize, init); err != nil {
-		return fail("initialize: %v", err)
+		return fmt.Errorf("initialize: %w", err)
 	}
 	if f.connect != "" {
 		auth := acp.AuthenticateRequest{MethodId: legionacp.AuthMethodToken}
 		if err := auth.Meta.Set(legionacp.KeyToken, token); err != nil {
-			return fail("authenticate: %v", err)
+			return fmt.Errorf("authenticate: %w", err)
 		}
 		if _, err := acp.SendRequest[json.RawMessage](conn, ctx, acp.AgentMethodAuthenticate, auth); err != nil {
-			return fail("authenticate with the token of %s: %v", f.tokenFile, err)
+			return fmt.Errorf("authenticate with the token of %s: %w", f.tokenFile, err)
 		}
+	}
+	return nil
+}
+
+// drive sends each request only after it has the preceding request's result.
+func (f clientFlags) drive(ctx context.Context, conn *acp.Connection, token string, requests []clientRequest, fail func(string, ...any) int) int {
+	if err := f.initialize(ctx, conn, token); err != nil {
+		return fail("%v", err)
 	}
 	results := make([]json.RawMessage, 0, len(requests))
 	for i, r := range requests {

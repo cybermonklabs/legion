@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
+# gazelle:exclude compaction_live_test.go
+
 # The long tests, each a part of its own with a deadline of its own.
 # keep
 STEP_TESTS = [
@@ -33,6 +35,8 @@ E2E_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/cmd/legion-toolwrap",
     "//packages/daemon/internal/agentsession/e2e/historyfixture",
     "//packages/daemon/internal/agentsession/e2e/mockmodel",
+    "//packages/envoy/agentloop:testdata/compaction-anthropic.sse",
+    "//packages/envoy/agentloop:testdata/compaction-openai.sse",
 ]
 
 # keep
@@ -44,9 +48,15 @@ TOOLUSER_ENV = E2E_ENV | CREDENTIAL_ENV | {
 
 # keep
 exports_files(
-    ["testdata/credential-fixtures.json"],
+    [
+        "testdata/covered-events.txt",
+        "testdata/credential-fixtures.json",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
+
+# keep
+COMPACTION_TESTS = ["TestCompactionMethods"]
 
 go_test(
     name = "e2e_test",
@@ -54,6 +64,7 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "compaction_test.go",
         "footprint_test.go",
         "model_test.go",
         "recovery_test.go",
@@ -64,7 +75,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
+        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS + COMPACTION_TESTS),
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = E2E_DATA,  # keep
@@ -169,6 +180,21 @@ go_test_part(
         ("a10", "^(run|split)$$", "^a10$$", "medium", 240),
     ]
 ]
+
+# The uncached worker took 52.713 seconds; the local real-binary run took 133.815 seconds.
+# keep
+go_test_part(
+    name = "e2e_compaction_test",
+    size = "medium",
+    of = "e2e_test",
+    args = [
+        "-test.run",
+        anchored(COMPACTION_TESTS),
+    ],
+    deadline = 300,
+    services = ["postgres"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
 
 # keep
 go_control_test(
@@ -283,7 +309,7 @@ go_control_test(
     name = "control_e2e_accept_ineffective_shake",
     size = "small",
     driver = "controls.sh",
-    library = "//packages/daemon/internal/agentsession/driver",
+    library = "//packages/daemon/internal/agentsession/compact",
     patch = "controls/accept-ineffective-shake.patch",
 )
 
@@ -328,7 +354,7 @@ go_control_test(
     name = "control_e2e_fail_when_no_compaction_fits",
     size = "small",
     driver = "controls.sh",
-    library = "//packages/daemon/internal/agentsession/driver",
+    library = "//packages/daemon/internal/agentsession/compact",
     patch = "controls/fail-when-no-compaction-fits.patch",
 )
 
@@ -379,10 +405,7 @@ go_control_run_test(
     message = "the peer must not read the owner's session",
     patch = "controls/authenticate-first-caller.patch",
     services = ["postgres"],
-    tags = [
-        "nightly-harness-control",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
     test = ":e2e_test",
 )
 
@@ -397,18 +420,18 @@ _A18_CONTROLS = [
     ("accept-oversized-prompt", "gateway", "unshrinkable_text", "^unshrinkable_text$", "refused prompt committed"),
     ("ignore-route-image-limits", "modelcall", "plain", "^(plain|limited)$", "model received 2 images, want 0"),
     ("ignore-anthropic-many-image-limit", "modelcall", "Anthropic_many-image_history", "^Anthropic_many-image_history$", "image 21 ended"),
-    ("accept-ineffective-shake", "driver", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$", "prompt 2 ended context_overflow"),
+    ("accept-ineffective-shake", "compact", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$", "prompt 2 ended context_overflow"),
     ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$", "prompt 2 ended context_overflow"),
     ("unbound-summary-transcript", "reqctx", "summary_bounds_the_covered_transcript", "^summary_bounds_the_covered_transcript$", "prompt 2 ended context_overflow"),
     ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_(image_count|request_bytes)_across_turns$", "third request had 101 images"),
     ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$", "request with image=false ended context_overflow"),
-    ("fail-when-no-compaction-fits", "driver", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$", "prompt 2 ended context_overflow"),
+    ("fail-when-no-compaction-fits", "compact", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$", "prompt 2 ended context_overflow"),
     ("treat-all-images-as-wide", "modelcall", "Anthropic_small_images_past_twenty", "^Anthropic_small_images_past_twenty$", "the 21st small-image request carried 20 images"),
     ("ignore-summary-output-tokens", "driver", "summary_leaves_room_for_output", "^summary_leaves_room_for_output$", "prompt 2 ended context_overflow"),
     ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "image fallback ended context_overflow on \"image-window\""),
 ]
 
-# Rebuild each end-to-end mutant only in the nightly job. The compile checks above stay in ordinary CI.
+# Rebuilt mutants run one admission witness; compile checks run separately.
 # keep
 [
     go_control_run_test(
@@ -421,10 +444,7 @@ _A18_CONTROLS = [
         message = message,
         patch = "controls/" + patch + ".patch",
         services = ["postgres"],
-        tags = [
-            "nightly-harness-control",
-            "x86_64",
-        ],
+        tags = ["x86_64"],
         test = ":e2e_test",
         test_args = [
             "-test.run=^TestAcceptedInputsStaySendable$/^(run|split)$/" + cases,

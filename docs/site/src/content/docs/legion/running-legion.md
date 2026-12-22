@@ -1898,6 +1898,36 @@ A role whose settings name no model runs on the `default` line.
 A role whose `roles.<name>.model` or whose plan's role block names a `model` runs on that model, in
 place of the `default` line.
 
+### Compact a `legion harness` session
+
+The session owner or an operator can ask its gateway to compact the current window:
+
+```sh
+legion harness compact --session <uuid> --gateway 127.0.0.1:<port> --token-file <file>
+```
+
+The token file identifies the caller and must match a caller configured on the gateway.
+The command waits for the outcome to commit.
+It exits 0 for a checkpoint and prints the method, the last sequence it covers, estimated tokens before and after, frame count, and the outcome of each attempted method.
+If no method produces a checkpoint, it prints `compaction_failed` with the attempts and exits 1.
+
+The command uses the agent definition's `compaction` order, then `harness.compaction.order` if the definition sets none, then `shake, remote, snapcompact, handoff, soft`.
+Use `--method` to try exactly one of these methods or `new_window`; `new_window` is never tried by default.
+The original events remain readable by range after compaction.
+
+#### Remote compaction
+
+In the model table passed to `legion harness run` or `legion harness driver` through `--models-file`, set `remote_compaction: true` only for a model whose provider supports it.
+For OpenAI Responses, remote compaction requires at least 20,000 output tokens.
+Set `output_limit` to the model's actual output limit; `0` or omission means unknown.
+If `--output-tokens` is lower than 20,000, the driver raises it for this request only when the model table confirms the model can accept that limit.
+
+If a window already opens with that same provider and model's OpenAI Responses compaction item, the driver skips `remote` and tries the next configured method.
+This prevents each new checkpoint from copying the previous checkpoint's readable history.
+Use a compaction order with a fallback: an order of `[remote]` alone records `compaction_failed` in this case and ends an active turn with `context_overflow`.
+Anthropic remote compaction can run again because its summary replaces the readable history.
+Forcing `--method remote` a second time on that OpenAI window fails unless another method has replaced its native opening.
+
 ## Check and start the daemon
 
 Validate the file first. `legion config check` makes every refusal boot would make from the

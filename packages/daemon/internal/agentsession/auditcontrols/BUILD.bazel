@@ -366,4 +366,89 @@ audit_control(
     test = "e2e_tooluser",
 )
 
+[
+    audit_control(
+        "control_audit_" + patch.replace("-", "_"),
+        library,
+        target,
+        case,
+        message,
+    )
+    for patch, library, target, case, message in [
+        (
+            "compare-served-model",
+            _HARNESS + "reqctx",
+            "e2e_compaction",
+            "TestCompactionMethods/run/remote_openai",
+            "the next model request compacted again:",
+        ),
+        (
+            "replay-to-any-model",
+            _HARNESS + "reqctx",
+            "e2e_compaction",
+            "TestCompactionMethods/run/foreign_provider_item",
+            "foreign route saw a native item",
+        ),
+        (
+            "shake-clears-nothing",
+            _HARNESS + "reqctx",
+            "e2e_compaction",
+            "TestCompactionMethods/run/shake",
+            'did not contain "was cleared at a compaction"',
+        ),
+        (
+            "checkpoint-per-attempt",
+            _HARNESS + "driver",
+            "e2e_compaction",
+            "TestCompactionMethods/run/default_order_falls_through",
+            "compaction committed 5 checkpoints; want exactly one",
+        ),
+        (
+            "register-extra-method",
+            _HARNESS + "agentdef",
+            "e2e_compaction",
+            "TestCompactionMethods/run/offered_methods_match",
+            "an undocumented compaction method is offered",
+        ),
+        (
+            "accept-client-frame-uri",
+            _HARNESS + "gateway",
+            "gateway",
+            "TestClientCannotSubmitAnInternalFrameURI",
+            "refused frame URIs committed",
+        ),
+        (
+            "omit-withdrawal",
+            _HARNESS + "compact",
+            "compact",
+            "TestHandoffWithdrawsEveryTool/openai-responses",
+            'want "none"',
+        ),
+        ("empty-allowlist", "//packages/envoy/agentloop", "compact", "TestHandoffWithdrawsEveryTool/openai-responses", 'want "none"'),
+        (
+            "mutate-earlier-request-byte",
+            _HARNESS + "compact",
+            "compact",
+            "TestHandoffWithdrawsEveryTool/openai-responses",
+            "the handoff request's prefix changed",
+        ),
+    ]
+]
+
+[
+    audit_control(
+        name = "control_audit_" + patch.replace("-", "_"),
+        data_override = _HARNESS + "e2e:testdata/covered-events.txt",
+        data_override_env = "LEGION_TEST_COMPACTION_HISTORY_FAULT_FILE",
+        filter = "TestCompactionMethods/run/covered_contents_unchanged",
+        library = "",
+        message = message,
+        test = "e2e_compaction",
+    )
+    for patch, message in [
+        ("blank-covered-tool-result", "a covered event's contents changed"),
+        ("delete-covered-tool-result", "history range jumped"),
+    ]
+]
+
 audit_inventory()

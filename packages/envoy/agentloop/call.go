@@ -63,6 +63,8 @@ type CallRequest struct {
 	// ToolChanges limit the tools the model may call from a point in the conversation on,
 	// without changing Tools (ToolChange; doc.go, "Fewer tools").
 	ToolChanges []ToolChange
+	// Compact asks for provider compaction instead of a normal reply.
+	Compact *CompactRequest
 	// Final is the JSON schema the reply must be exactly one object of, held to the strict subset
 	// as a Run's Final is, and read back as CallResult.Value where the reply calls no tool. On
 	// anthropic-messages and azure-anthropic a call that offers the model a tool carries no
@@ -71,7 +73,8 @@ type CallRequest struct {
 	// NoCache turns this package's cache marks off, as on a Run.
 	NoCache bool
 	// OutputTokens is the most tokens the reply may hold, and Time the bound of the whole call,
-	// its one retry included. Both are required.
+	// its one retry included. Both are required except that a Responses compaction may leave
+	// OutputTokens unset. If specified there it must be at least OpenAICompactionMinOutputTokens.
 	OutputTokens int
 	Time         time.Duration
 	// StreamLimit is the most bytes of the response the call reads, and ReplyLimit the most
@@ -131,20 +134,36 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err := req.validate(); err != nil {
 		return CallResult{}, err
 	}
+	compacting := req.Compact != nil
+	forced := false
+	if compacting {
+		// The SDK checks the reply for a forced tool call or a Final object.
+		// A compaction reply returns neither.
+		forced = req.ToolChoice.Type == ToolChoiceRequired || req.ToolChoice.Type == ToolChoiceTool
+		if forced {
+			req.ToolChoice = ToolChoice{}
+		}
+		req.Final = nil
+	}
 	plan, err := req.toolPlan()
 	if err != nil {
 		return CallResult{}, err
+	}
+	if compacting && (plan.choice.Type == ToolChoiceTool || plan.choice.Type == ToolChoiceRequired) {
+		forced = true
+		plan.choice = ToolChoice{}
 	}
 	c, err := newCaller(callSpec{
 		model: req.Model, system: req.System, history: req.History, input: req.Input,
 		noCache: req.NoCache, final: req.Final, outputTokens: req.OutputTokens, time: req.Time,
 		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
-		onText: req.OnText, onWait: req.OnWait, log: req.Log, clock: req.Clock, base: req.base, blocks: true,
-		places: len(plan.systems) > 0,
+		onText: req.OnText, onWait: req.OnWait, log: req.Log, clock: req.Clock, base: req.base, single: true,
+		places: len(plan.systems) > 0, compact: req.Compact,
 	})
 	if err != nil {
 		return CallResult{}, err
 	}
+	c.transport.compactionDropsChoice = forced
 	// The newest message takes the fourth mark, as a Run's first call gives it (run.prepareStep).
 	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
@@ -203,31 +222,50 @@ func (c *caller) callResult(result Result, stream *aisdk.StreamTextResult, req C
 	reason := c.lastReason()
 	out := CallResult{Step: result.Steps[0], FinishRaw: reason.Raw}
 	out.Fault, out.Detail = c.replyFault(1, "call", req.OutputTokens)
+	if out.Fault != FaultProviderError && anthropicKind(c.kind) && !attachAnthropicCompaction(&out.Step) {
+		return CallResult{Fault: FaultProviderError, Detail: "the provider's compaction blocks did not match its stream"}
+	}
 	switch {
 	case out.Fault == FaultProviderError:
 		return CallResult{Fault: out.Fault, Detail: out.Detail}
 	case out.Fault != "":
 	case reason.Unified == provider.FinishReasonOther && reason.Raw == "":
 		return CallResult{Fault: FaultProviderError, Detail: "the stream ended before the provider said why the reply ended"}
+	case anthropicKind(c.kind) && reason.Raw == "compaction":
+		// A whole summary can arrive on the start event, with no text delta to count.
+		if c.replyLimit > 0 && replyBytes(out.Step.Blocks) > c.replyLimit {
+			return CallResult{Fault: FaultTooLarge, Detail: fmt.Sprintf("a model call's reply passed its limit of %d bytes", c.replyLimit)}
+		}
 	case reason.Unified != provider.FinishReasonToolCalls && req.Final != nil:
 		out.Value, out.Fault, out.Detail = finalValue(stream, result.Text)
 	}
 	return out
 }
 
-// validate is whether the request is one Call can make at all: it has its output token and time
-// bounds, a model it can call (callable), tools that are each named once, a tool choice of a
-// known type that names, for ToolChoiceTool, a tool the call offers, and finds, for
-// ToolChoiceRequired, a tool to call, and tool changes that each follow a message the call holds,
-// in order, and allow only tools the call offers. With tool changes, a forced choice must fit the
-// newest of them: ToolChoiceRequired needs a tool it keeps, and ToolChoiceTool names the one tool
-// it keeps, or it keeps every tool.
+// validate checks the request's bounds and model (callable). It requires unique tool names
+// and a known tool choice: ToolChoiceTool names an offered tool, and ToolChoiceRequired needs
+// at least one offered tool. Tool changes follow messages in order and allow only offered tools.
+// A forced choice must fit the newest change: ToolChoiceRequired needs a tool it keeps, and
+// ToolChoiceTool names the one tool it keeps or the change keeps every tool.
+//
+// Compaction is accepted on openai-responses, anthropic-messages and azure-anthropic.
+// An openai-responses compaction may leave OutputTokens unset. If set, it must be at
+// least 20,000 (OpenAICompactionMinOutputTokens).
 func (req CallRequest) validate() error {
-	if req.OutputTokens <= 0 || req.Time <= 0 {
+	kind := req.Model.Endpoint.Kind
+	responsesCompact := req.Compact != nil && kind == OpenAIResponses
+	switch {
+	case req.Time <= 0, req.OutputTokens < 0, req.OutputTokens == 0 && !responsesCompact:
 		return errors.New("agentloop: the call has no output token or time bound")
+	case responsesCompact && req.OutputTokens > 0 && req.OutputTokens < OpenAICompactionMinOutputTokens:
+		return fmt.Errorf("agentloop: the Responses API requires max_output_tokens of at least %d with compaction_trigger, got %d",
+			OpenAICompactionMinOutputTokens, req.OutputTokens)
 	}
 	if err := callable(req.Model); err != nil {
 		return err
+	}
+	if req.Compact != nil && !anthropicKind(kind) && !responsesCompact {
+		return fmt.Errorf("agentloop: the %s protocol does not support provider compaction", kind)
 	}
 	named := make(map[string]bool, len(req.Tools))
 	for _, t := range req.Tools {

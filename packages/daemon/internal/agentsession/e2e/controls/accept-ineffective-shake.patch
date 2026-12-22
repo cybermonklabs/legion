@@ -1,10 +1,10 @@
---- a/packages/daemon/internal/agentsession/driver/model.go
-+++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -272,6 +272,6 @@
- 		size := base + sizing.itemTokens(items)
- 		current := candidate{method, items, usage, size, len(attempts)}
--		if at <= 0 || size <= at {
-+		if true || at <= 0 || size <= at {
- 			best, haveCheckpoint = current, true
- 			break
- 		}
+--- a/packages/daemon/internal/agentsession/compact/runner.go
++++ b/packages/daemon/internal/agentsession/compact/runner.go
+@@ -36,6 +36,6 @@
+ 			} else {
+ 				a.TokensAfter = candidate.TokensAfter
+-				if in.Threshold <= 0 || a.TokensAfter <= headroom {
++				if method == Name(event.MethodShake) || in.Threshold <= 0 || a.TokensAfter <= headroom {
+ 					a.Outcome = "chosen"
+ 					return method, candidate, append(tried, a), true
+ 				}

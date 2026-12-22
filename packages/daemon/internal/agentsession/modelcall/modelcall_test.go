@@ -352,6 +352,59 @@ func TestEachRouteGetsItsOwnRequest(t *testing.T) {
 	}
 }
 
+func TestCallContinuesAfterRequestBuildError(t *testing.T) {
+	t.Parallel()
+	first := newStandIn(t, status(529, "overloaded_error", "unexpected request"))
+	second := newStandIn(t, textAndCall("m2"))
+	_, routes := deployment(t, first, second)
+	sentinel := errors.New("invalid checkpoint")
+	var recorded []Attempt
+	out, err := Client{}.Call(t.Context(), routes, 0, func(r Route) (Request, error) {
+		if r.Model.ID == "m1" {
+			return Request{}, sentinel
+		}
+		return request(), nil
+	}, func(a Attempt) error {
+		recorded = append(recorded, a)
+		return nil
+	})
+	if err != nil || out.Answer == nil || out.Answer.Route.Model.ID != "m2" {
+		t.Fatalf("Call = %+v, %v; want m2's answer", out, err)
+	}
+	if len(recorded) != 2 || recorded[0].Route.Model.ID != "m1" || recorded[0].Code != event.CodeProviderError || !errors.Is(recorded[0].Err, sentinel) {
+		t.Fatalf("recorded %+v; want m1's build fault, then m2's answer", recorded)
+	}
+	if n := first.requests(); n != 0 {
+		t.Fatalf("m1 received %d requests although its build failed", n)
+	}
+}
+
+func TestCancelledRequestBuildDoesNotTryTheNextRoute(t *testing.T) {
+	t.Parallel()
+	first := newStandIn(t, status(529, "overloaded_error", "unexpected request"))
+	second := newStandIn(t, status(529, "overloaded_error", "unexpected request"))
+	_, routes := deployment(t, first, second)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var built []string
+	var recorded []Attempt
+	out, err := Client{}.Call(ctx, routes, 0, func(r Route) (Request, error) {
+		built = append(built, r.Model.ID)
+		cancel()
+		return Request{}, errors.New("invalid checkpoint")
+	}, func(a Attempt) error {
+		recorded = append(recorded, a)
+		return nil
+	})
+	if err != nil || out.Code != event.CodeCancelled || out.Answer != nil ||
+		len(recorded) != 1 || recorded[0].Code != event.CodeCancelled || !slices.Equal(built, []string{"m1"}) {
+		t.Fatalf("cancelled build: outcome %+v, err %v, built %v, recorded %+v; want only m1's cancelled attempt", out, err, built, recorded)
+	}
+	if first.requests() != 0 || second.requests() != 0 {
+		t.Fatal("a model received a request after the local build was cancelled")
+	}
+}
+
 // TestCallSkipsUnrenderableRoute limits a call to two of its three tools over a route whose model
 // has neither tool-change feature, then one whose deployment entry says it takes tool changes: the
 // first attempt fails with the refusal's text before its model gets any request, and the second

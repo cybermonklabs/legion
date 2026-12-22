@@ -21,9 +21,8 @@
 //
 //	go test -count=1 -tags modellive ./agentloop/ -run TestLive -v
 //
-// What the run prints is the evidence a person reads, so each test logs the reply it got, how many
-// model calls it took, what it consumed and what it cost. None of them logs the key, the gateway's
-// address or the model id.
+// The tests log evidence of the calls, such as the reply, the model and the token counts. They
+// do not log the key or the gateway address.
 
 package agentloop
 

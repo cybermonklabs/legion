@@ -40,6 +40,9 @@ type harnessConfig struct {
 	StdioActor   string            `yaml:"stdio_actor"`
 	RecordDir    string            `yaml:"record_dir"`
 	OutputDir    string            `yaml:"output_dir"`
+	Compaction   struct {
+		Order []string `yaml:"order"`
+	} `yaml:"compaction"`
 	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
 	Toolwrap string `yaml:"toolwrap"`
 	Executor struct {
@@ -121,6 +124,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"executor-call-timeout", cfgDuration(cfg.Driver.ExecutorCallTimeout)},
 		{"tool-env", cfgEnv(cfg.ToolEnv)},
 		{"compact-at", cfgInt(cfg.CompactAt)},
+		{"compaction-order", cfg.Compaction.Order},
 		{"output-tokens", cfgInt(cfg.OutputTokens)},
 		{"cost-limit", cfgFloat(cfg.CostLimit)},
 		{"record-dir", cfgString(cfg.RecordDir)},

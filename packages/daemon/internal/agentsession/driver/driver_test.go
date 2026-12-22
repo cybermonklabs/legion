@@ -1816,9 +1816,7 @@ func TestAContextWindowCutCompactsAndRetriesTheStep(t *testing.T) {
 	}
 }
 
-// A method that falls through is recorded on the checkpoint the next method writes: a soft
-// compaction whose summary model fails leaves `attempts` [soft, with its reason], and shake writes
-// the checkpoint. Control: a driver that drops the attempts writes a checkpoint with none.
+// A checkpoint records the failed soft attempt and the shake that produced it.
 func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -1841,8 +1839,9 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen
 	})
 	cp := decode[event.Checkpoint](t, ev)
-	if cp.Method != event.MethodShake || len(cp.Attempts) != 1 || cp.Attempts[0].Method != event.MethodSoft ||
-		!strings.Contains(cp.Attempts[0].Reason, "no model wrote the summary") {
+	if cp.Method != event.MethodShake || len(cp.Attempts) != 2 || cp.Attempts[0].Method != event.MethodSoft ||
+		cp.Attempts[0].Outcome != "failed" || !strings.Contains(cp.Attempts[0].Detail, "no model wrote the summary") ||
+		cp.Attempts[1].Method != event.MethodShake || cp.Attempts[1].Outcome != "chosen" {
 		t.Fatalf("the checkpoint is %s with attempts %+v, want shake after soft fell through on the summary model", cp.Method, cp.Attempts)
 	}
 }
@@ -1995,7 +1994,7 @@ func TestMeteredSizeCountsInputCommittedDuringTheCall(t *testing.T) {
 
 func TestNonVisionToolImageUsesTheMarkerSize(t *testing.T) {
 	raw := strings.Repeat("AAAA", 1<<18)
-	n := (imageEstimate{}).imageTokens(raw, "", "")
+	n := (imageEstimate{}).imageTokens(raw, "")
 	if n <= 0 || n > 100 {
 		t.Fatalf("tool image marker estimated at %d tokens, want 1–100", n)
 	}
@@ -2092,6 +2091,180 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 	}
 	if n := len(r.model.seen()); n != 2 {
 		t.Fatalf("the model was asked %d times, want 2: compaction by shake calls no model", n)
+	}
+}
+
+func TestRemoteCheckpointFitsWithoutCompactingAgain(t *testing.T) {
+	t.Parallel()
+	t.Run("native opening fits", func(t *testing.T) {
+		checkRemoteCheckpointSize(t, "m1", 300, false)
+	})
+	t.Run("readable fallback requires compaction", func(t *testing.T) {
+		checkRemoteCheckpointSize(t, "m2", 2000, true)
+	})
+}
+
+func checkRemoteCheckpointSize(t *testing.T, modelID string, contextWindow int, wantCompaction bool) {
+	t.Helper()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	// Shake keeps the readable opening while avoiding a separate model call for a summary.
+	r.agents["coder"] = []byte(fmt.Sprintf("---\nname: coder\nmodel: fake/%s\ncompaction: [shake]\n---\nYou code.\n", modelID))
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return say("answered"), nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	ctx := testwait.Context(t)
+	epoch, err := r.log.Acquire(ctx, sid, "seed-checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method:      event.MethodRemote,
+		Provider:    &event.ProviderRef{Provider: "fake", API: string(agentloop.OpenAIResponses), ModelID: "m1"},
+		WindowItems: []event.Item{event.Text(event.RoleUser, strings.Repeat("fallback", 256))},
+		WindowHead:  &event.WindowHead{SystemPrompt: "You code."},
+		AfterItems:  []event.Item{event.Text(event.RoleUser, "copied tail")},
+	})
+	checkpoint.Raw = []byte(`{"type":"compaction","id":"cmp_1","encrypted_content":"opaque"}`)
+	if _, err := r.log.Write(ctx, sid, epoch, checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.log.Release(ctx, sid, epoch); err != nil {
+		t.Fatal(err)
+	}
+	r.start("driver", func(c *Config) {
+		c.CompactAt = 200
+		fake := c.Deployment.Providers["fake"]
+		fake.Models = map[string]agentdef.ModelEntry{modelID: {ContextWindow: contextWindow}}
+		c.Deployment.Providers["fake"] = fake
+	})
+	r.send(sid, "wake", "continue")
+	ended := decode[event.TurnEnded](t, r.await(sid, "the resumed turn to end", turnEnded(1)))
+	compacted := false
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindCompactionFailed {
+			t.Errorf("compaction failed at seq %d: %s", ev.Seq, ev.Body)
+		}
+		if ev.Kind == event.KindCheckpoint && ev.Seq > 1 {
+			compacted = true
+			if cp := decode[event.Checkpoint](t, ev); cp.Method != event.MethodShake {
+				t.Errorf("checkpoint at seq %d used %s; want shake", ev.Seq, cp.Method)
+			}
+		}
+		if ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Fault != nil {
+			t.Errorf("the first route was not called successfully: %s", ev.Body)
+		}
+	}
+	if compacted != wantCompaction {
+		t.Errorf("compaction = %v; want %v", compacted, wantCompaction)
+	}
+	asked := r.model.seen()
+	if ended.Code != event.CodeDone || len(asked) != 1 {
+		t.Fatalf("turn ended %s after %d model calls; want one call and a completed turn", ended.Code, len(asked))
+	}
+	req := asked[0]
+	if wantCompaction {
+		if req.model != modelID || !strings.Contains(req.userText(), "fallback") {
+			t.Fatalf("the fallback model did not receive the readable opening: %+v", req)
+		}
+		return
+	}
+	if req.model != modelID || len(req.msgs) != 3 || len(req.msgs[0].Blocks) != 1 ||
+		req.msgs[0].Blocks[0].Kind != agentloop.CompactionBlock || !strings.Contains(req.userText(), "copied tail") {
+		t.Fatalf("the resumed model did not get the native checkpoint and its copied tail: %+v", req)
+	}
+}
+
+func TestOpenAILowDetailItemCountsTheImageSent(t *testing.T) {
+	t.Parallel()
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewGray(image.Rect(0, 0, 768, 1024))); err != nil {
+		t.Fatal(err)
+	}
+	item := event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
+		{Type: "input_image", ImageURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData.Bytes()), Detail: "low"},
+	}}
+	if got := (imageEstimate{kind: agentloop.OpenAIResponses, vision: true}).itemTokens([]event.Item{item}); got != 765 {
+		t.Fatalf("the sent 768×1024 OpenAI image estimates %d tokens; want 765", got)
+	}
+}
+
+func TestBuildErrorAfterCheckpointEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		compactAt int
+		fallback  bool
+		firstBad  bool
+	}{
+		{"automatic compaction off", 0, false, false},
+		{"automatic compaction on", 200, false, false},
+		{"unbuildable fallback", 200, true, false},
+		{"unbuildable first with valid fallback", 200, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, rigOptions{lease: 2 * time.Second})
+			routes := []string{"fake/m1"}
+			nativeModel, wantCalls := "m1", 0
+			if c.fallback {
+				routes = append(routes, "fake/m2")
+				nativeModel, wantCalls = "m2", 1
+			}
+			wantCode := event.CodeProviderError
+			if c.firstBad {
+				nativeModel, wantCode = "m1", event.CodeDone
+			}
+			r.agent("coder", "You code.", routes...)
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if c.firstBad && req.model == "m2" {
+					return say("eligible fallback answered"), nil
+				}
+				return failed("first provider unavailable"), nil
+			}
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+			ctx := testwait.Context(t)
+			epoch, err := r.log.Acquire(ctx, sid, "seed-checkpoint")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+				Method:      event.MethodRemote,
+				Provider:    &event.ProviderRef{Provider: "fake", API: string(agentloop.OpenAIResponses), ModelID: nativeModel},
+				WindowItems: []event.Item{event.Text(event.RoleUser, "fallback")},
+				WindowHead:  &event.WindowHead{SystemPrompt: "You code."},
+			})
+			checkpoint.Raw = []byte(`{"type":"not-a-compaction"}`)
+			if _, err := r.log.Write(ctx, sid, epoch, checkpoint); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.log.Release(ctx, sid, epoch); err != nil {
+				t.Fatal(err)
+			}
+			r.start("driver", func(cfg *Config) {
+				cfg.CompactAt = c.compactAt
+				if c.firstBad {
+					fake := cfg.Deployment.Providers["fake"]
+					fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 1}, "m2": {ContextWindow: 300}}
+					cfg.Deployment.Providers["fake"] = fake
+				}
+			})
+			r.send(sid, "wake", "continue")
+			ended := decode[event.TurnEnded](t, r.await(sid, "the resumed turn to end", turnEnded(1)))
+			calls := r.model.seen()
+			if ended.Code != wantCode || len(calls) != wantCalls {
+				t.Fatalf("turn ended %s after %d model calls; want %s after %d calls", ended.Code, len(calls), wantCode, wantCalls)
+			}
+			if c.firstBad && (calls[0].model != "m2" || !strings.Contains(calls[0].userText(), "fallback")) {
+				t.Fatalf("the usable fallback did not receive the readable request: %+v", calls[0])
+			}
+			reply := decode[event.ModelReply](t, r.await(sid, "the build failure to be recorded", func(ev event.Event) bool {
+				return ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Model == nativeModel
+			}))
+			if reply.Fault == nil || !strings.Contains(reply.Fault.Detail, "not-a-compaction") {
+				t.Fatalf("model_reply did not record the invalid checkpoint: %+v", reply.Fault)
+			}
+		})
 	}
 }
 

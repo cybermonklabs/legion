@@ -13,6 +13,40 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func TestHarnessConfigCompactionOrder(t *testing.T) {
+	t.Parallel()
+	r := newHarnessDirsRig(t)
+	cfg := writeFile(t, "order.yaml", "harness:\n  compaction:\n    order: [soft, shake]\n")
+	var f driverFlags
+	c := &cobra.Command{Use: "driver"}
+	f.register(c)
+	registerHarnessConfig(c, &f.models, nil)
+	args := append([]string{"--config", cfg}, r.runFlags[:4]...)
+	if err := c.ParseFlags(args); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PreRunE(c, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.config(r.log, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if order := got.CompactionOrder; len(order) != 2 || order[0] != "soft" || order[1] != "shake" {
+		t.Fatalf("driver compaction order = %q; want [soft shake]", order)
+	}
+
+	bad := writeFile(t, "bad-order.yaml", "harness:\n  compaction:\n    order: [bogus]\n")
+	args = append([]string{"harness", "driver", "--config", bad, "--postgres-dsn-file", r.dsnFile}, r.runFlags[:4]...)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var stderr strings.Builder
+	code := run(ctx, append([]string{"legion"}, args...), io.Discard, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), `unknown compaction method "bogus"`) {
+		t.Fatalf("invalid compaction order: exit %d, stderr %q; want rejection naming bogus", code, stderr.String())
+	}
+}
+
 func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
 	t.Parallel()
 	cfgFile := writeFile(t, "dirs.yaml", "harness:\n  record_dir: /configured-records\n  output_dir: /configured-output\n  executor:\n    tool_user: configured-user\n")

@@ -39,7 +39,7 @@ func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, 
 	var seq int64
 	var dup bool
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in})
+		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in}, 0)
 		if err != nil {
 			return err
 		}
@@ -57,7 +57,7 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, nil, executorDoor, event.Actor{}, nil, AppendOpts{}, evs)
+		seqs, _, err = appendEvents(ctx, tx, sid, nil, executorDoor, event.Actor{}, nil, AppendOpts{}, evs, 0)
 		return err
 	})
 	if err != nil {
@@ -71,7 +71,7 @@ func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, &epoch, leaseDoor, event.Actor{}, nil, AppendOpts{}, evs)
+		seqs, _, err = appendEvents(ctx, tx, sid, &epoch, leaseDoor, event.Actor{}, nil, AppendOpts{}, evs, 0)
 		return err
 	})
 	if err != nil {
@@ -110,7 +110,7 @@ func (l *PG) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID
 // that lock, so no other append of the session runs between a check and its insert. It answers
 // each event's seq (0 for a chunk) and whether it was a repeat that appended nothing. The row's
 // head seq and summary are written back, and the commit notified, once, after the last event.
-func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, through door, actor event.Actor, operators []string, opts AppendOpts, evs []event.Event) ([]int64, []bool, error) {
+func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, through door, actor event.Actor, operators []string, opts AppendOpts, evs []event.Event, frameCount int) ([]int64, []bool, error) {
 	h, err := lockHead(ctx, tx, sid, epoch)
 	if err != nil {
 		return nil, nil, err
@@ -130,7 +130,7 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 			return nil, nil, fmt.Errorf("event %d (%s): %w: %w", i, ev.Kind, ErrWriter, err)
 		}
 		ev.Body = body
-		seqs[i], dups[i], err = h.apply(ctx, tx, through, actor, operators, opts, ev)
+		seqs[i], dups[i], err = h.apply(ctx, tx, through, actor, operators, opts, ev, frameCount)
 		if err != nil {
 			return nil, nil, fmt.Errorf("event %d (%s): %w", i, ev.Kind, err)
 		}
@@ -279,7 +279,7 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 // apply checks ev against what the log holds, inserts it under the next seq and updates the
 // summary. A repeated delivery, and a second result for a call, insert nothing and answer the
 // first entry's seq. A chunk is stored by (call, n) and answers seq 0.
-func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor event.Actor, operators []string, opts AppendOpts, ev event.Event) (int64, bool, error) {
+func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor event.Actor, operators []string, opts AppendOpts, ev event.Event, frameCount int) (int64, bool, error) {
 	switch ev.Kind {
 	case event.KindOutputChunk:
 		return 0, false, h.insertChunk(ctx, tx, ev)
@@ -318,12 +318,16 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	case event.KindCheckpoint:
 		var b struct {
 			CoversToSeq int64 `json:"covers_to_seq"`
+			Frames      int   `json:"frames"`
 		}
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
 			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 		}
 		if b.CoversToSeq < 0 || b.CoversToSeq > h.seq {
 			return 0, false, fmt.Errorf("%w: checkpoint covers seq %d of a log at seq %d", ErrWriter, b.CoversToSeq, h.seq)
+		}
+		if b.Frames != frameCount {
+			return 0, false, fmt.Errorf("%w: checkpoint names %d frames, got %d", ErrWriter, b.Frames, frameCount)
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {

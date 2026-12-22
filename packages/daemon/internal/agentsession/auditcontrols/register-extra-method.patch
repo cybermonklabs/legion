@@ -1,0 +1,10 @@
+diff --git a/packages/daemon/internal/agentsession/agentdef/agentdef.go b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -49,5 +49,5 @@
+ // compactionMethods are the methods a definition may name: every method but the first window's.
+ var compactionMethods = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff,
+-	event.MethodSoft, event.MethodNewWindow}
++	event.MethodSoft, event.MethodNewWindow, event.Method("undocumented")}
+ 
+ // ValidCompactionMethod excludes the opening checkpoint, which is not a compaction.

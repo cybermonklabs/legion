@@ -36,16 +36,16 @@ func Open(head event.WindowHead, coreState []byte) (event.Event, error) {
 	return Checkpoint(event.MethodOpen, 0, nil, coreState, head)
 }
 
-// covered is the part of w the compaction at coversTo replaces.
-func covered(w Window, coversTo int64) Window {
-	out := Window{Checkpoint: w.Checkpoint}
-	for i, ev := range w.Events {
-		if ev.Seq <= coversTo {
-			out.Events = append(out.Events, ev)
-			out.bodies = append(out.bodies, w.body(i))
-		}
+// Through restricts the visible tail without changing the checkpoint or its frame bindings.
+func (w Window) Through(seq int64) Window {
+	end := len(w.Events)
+	for end > 0 && w.Events[end-1].Seq > seq {
+		end--
 	}
-	return out
+	w.Events = w.Events[:end:end]
+	n := min(len(w.bodies), end)
+	w.bodies = w.bodies[:n:n]
+	return w
 }
 
 // ShakeOptions bound what a shake clears.
@@ -59,7 +59,7 @@ type ShakeOptions struct {
 // covered items as they stand, less the replies' reasoning, with each call output of MinBytes or
 // more replaced by a placeholder that names the event holding it.
 func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
-	items, err := Items(covered(w, coversTo), Target{})
+	items, err := Items(w.Through(coversTo), Target{})
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ const toolOutputLimit = 2048
 // revision. The events after coversTo follow the checkpoint word for word.
 // maxInputTokens is the budget for the summary input, including its instructions; zero leaves it unbounded.
 func Soft(ctx context.Context, w Window, coversTo int64, maxInputTokens int, sum Summarizer) ([]event.Item, error) {
-	part := covered(w, coversTo)
+	part := w.Through(coversTo)
 	items, err := Items(part, Target{})
 	if err != nil {
 		return nil, err
