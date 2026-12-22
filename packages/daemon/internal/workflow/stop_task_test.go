@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -28,16 +29,33 @@ func ownersStop(t *testing.T, issue record.Issue, task string) intake.TaskStoppe
 // stopped with.
 const stopsBy = "task a of LEGION-208 was stopped by its owner"
 
+func requireCancellationNotice(t *testing.T, pool *pgxpool.Pool, issue record.Issue, task, why string) record.Notice {
+	t.Helper()
+	want := record.NoticeTaskFinished{Task: task, Generation: issue.Generation, Ended: "cancelled"}
+	var got []record.Notice
+	for _, notice := range noticesOf(t, pool, issue.Key, record.TaskFinishedNotice) {
+		if notice.TaskFinished != nil && notice.TaskFinished.Task == task {
+			got = append(got, notice)
+		}
+	}
+	reason := fmt.Sprintf("Task %s of %s was cancelled: stopped (%s).", task, issue.Key, why)
+	if len(got) != 1 || *got[0].TaskFinished != want || got[0].Role != claim.RoleArchitect || got[0].Reason != reason {
+		t.Fatalf("task %s of %s has %v, want one architect notice for %+v: %q", task, issue.Key, got, want, reason)
+	}
+	if legacy := noticesOf(t, pool, issue.Key, "task-stopped"); len(legacy) != 0 {
+		t.Fatalf("task %s of %s also queued legacy stop notices: %+v", task, issue.Key, legacy)
+	}
+	return got[0]
+}
+
 // The owner's stop_task of a task that is not done, on an issue of no experiment's group (in the
 // group default every stop is refused, plan_experiment_test.go), stops it where it stands, in one
 // transaction: the task is stopped with its reason and keeps its place, its issue is held from the
 // phase of that place for the stopped task, keeping the slot of that phase and writing no Dispatch
 // status, the record of the running step ends stopped, and the process of the step's role is
-// stopped with its session kept (step_stop, whose source is the daemon's). The caller
-// is answered by its own call, and the architect the issue's notices reach is told in a
-// task-stopped notice that names who stopped the task (the daemon's notice executor publishes it
-// only to an architect that is not the one that stopped it). A merge GitHub still lands on a task
-// stopped at its merge puts the issue in `verifying`, where its close waits for its checks, as it
+// stopped with its session kept (step_stop). The architect receives one cancellation notice.
+// A merge GitHub still lands on a task stopped at its merge puts the issue in verifying,
+// where its close waits for its checks, as it
 // does an upgraded default task held from merging. A stopped task whose issue then leaves the
 // workflow is left, and keeps why it was stopped. An upgraded issue whose owner gave no plan has
 // only the default task, so a stop of another task changes nothing. A stop of a member of a
@@ -83,12 +101,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		if end := writes[len(writes)-1]; !isEnd(end) || end.Role != "tester" || resultOf(end) != "stopped" || end.ReturnedTo != nil {
 			t.Fatalf("the last step record write = %+v (result %q), want the tester's end, stopped", end, resultOf(end))
 		}
-		notices := noticesOf(t, pool, root.Key, "task-stopped")
-		want := record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: stop.By,
-			Reason: stopsBy + ", the architect legion-legion-legion-208-architect"}
-		if len(notices) != 1 || !reflect.DeepEqual(notices[0], want) {
-			t.Fatalf("the task-stopped notices = %+v, want the one %+v", notices, want)
-		}
+		requireCancellationNotice(t, pool, root, "a", stopsBy)
 
 		// A stop of a task already stopped changes nothing, and is no refusal (on an issue of no
 		// group; in the group default every stop is refused first).
@@ -173,12 +186,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 				t.Fatalf("the stop wrote the %s rows %+v, want none: no step runs at admitted, and the architect's claim is not the step's", op, rows)
 			}
 		}
-		notices := noticesOf(t, pool, root.Key, "task-stopped")
-		want := record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, StoppedBy: stop.By,
-			Reason: stopsBy + ", the architect legion-legion-legion-208-architect"}
-		if len(notices) != 1 || !reflect.DeepEqual(notices[0], want) {
-			t.Fatalf("the task-stopped notices = %+v, want the one %+v", notices, want)
-		}
+		requireCancellationNotice(t, pool, root, "a", stopsBy)
 	})
 
 	t.Run("at merging the merger stops, and a merge GitHub still lands takes the issue into verifying, as it takes an upgraded default plan's hold", func(t *testing.T) {

@@ -320,8 +320,7 @@ type SeedStep struct {
 	Step  DesignStep
 }
 
-// HeldRow is a due lifecycle row its lane cannot run yet: WaitsOn is the id of the row of its issue
-// under the live lease it waits behind (Store.HeldRows).
+// HeldRow is a due lifecycle row the lane cannot run yet. WaitsOn is the id of the row it waits for.
 type HeldRow struct {
 	OutboxRow
 	WaitsOn int64
@@ -707,7 +706,7 @@ var validNoticeKinds = []NoticeKind{
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	"task-stopped", "plan-not-taken", "retro-held",
+	"task-stopped", TaskFinishedNotice, "plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,

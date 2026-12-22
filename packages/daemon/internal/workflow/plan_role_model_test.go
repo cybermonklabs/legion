@@ -120,7 +120,7 @@ func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 // plan in force defines, while a step of that role is still to run, stops that task at its boot as
 // it stops one whose role the deployment no longer defines: the prober running at step 2 on m-b
 // is stopped (step_stop), the task stops with the reason that names the step, the role and the
-// model, and the owner is told once, in a task-stopped notice that names the prober. A restart
+// model, and the architect gets one task-finished notice that names the prober. A restart
 // whose settings still list m-b stops nothing.
 func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing.T) {
 	t.Parallel()
@@ -136,10 +136,7 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 	if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/prober"] != 1 {
 		t.Fatalf("step_stop rows %v, want one for the running prober", stops)
 	}
-	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != "prober" || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the prober's, with the reason", stopped)
-	}
+	requireCancellationNotice(t, pool, root, "a", why)
 
 	kept := migratedPool(t)
 	listed := proberAtStep2(t, kept, "m-b")
@@ -173,10 +170,7 @@ func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T)
 	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
 		t.Fatalf("task a = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
 	}
-	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != "prober" || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the prober's, with the reason", stopped)
-	}
+	requireCancellationNotice(t, pool, root, "a", why)
 }
 
 // Task-stop notices use the same safe configured list as plan refusals.
@@ -192,12 +186,9 @@ func TestATaskStopWithholdsTokenShapedConfiguredModels(t *testing.T) {
 	if task.State != record.TaskStopped || task.StoppedReason != why {
 		t.Fatalf("the stopped task = %+v, want reason %q", task, why)
 	}
-	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want the redacted reason", stopped)
-	}
+	stopped := requireCancellationNotice(t, pool, root, "a", why)
 	for i := 0; i+8 <= len(pasted); i++ {
-		if strings.Contains(task.StoppedReason+stopped[0].Reason, pasted[i:i+8]) {
+		if strings.Contains(task.StoppedReason+stopped.Reason, pasted[i:i+8]) {
 			t.Fatal("the task stop printed part of the fake token-shaped configured model")
 		}
 	}
