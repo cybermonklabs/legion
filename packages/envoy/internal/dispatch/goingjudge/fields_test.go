@@ -3,6 +3,7 @@ package goingjudge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -97,6 +98,20 @@ func TestJ1FieldTargetResolution(t *testing.T) {
 			t.Fatalf("an uncertain target must ask before completeness: plan=%+v ask=%+v err=%v", plan, ask, err)
 		}
 	})
+	t.Run("the confirmed subset does not cover a requested target", func(t *testing.T) {
+		rig := fieldRig{
+			t: t, input: Input{Words: "Move OPS-7 and OPS-8 to backlog."},
+			issues: []string{"OPS-7", "OPS-8"}, operations: []string{statusQuestion},
+			targetChoices: map[string]agentloop.Decision{
+				"OPS-8": choice("no-match", map[string]float64{"OPS-8": .01, "no-match": .99}),
+			},
+			completeTargets: []string{"OPS-7"}, unresolvedScope: true,
+		}
+		plan, ask, err := rig.run(.8)
+		if plan != nil || ask == nil || err != nil || !rig.scopeAsked || rig.completed {
+			t.Fatalf("a rejected target cannot leave a partial draft: plan=%+v ask=%+v err=%v", plan, ask, err)
+		}
+	})
 }
 
 const privateIssueTitle = "PRIVATE: embargoed UTF migration"
@@ -125,7 +140,7 @@ func TestJ1UnreadableFieldLead(t *testing.T) {
 				rig := fieldRig{
 					t: t, input: Input{Words: "Move OPS-7 and UTF-8 to backlog."},
 					issues: []string{"OPS-7", "UTF-8"}, operations: []string{statusQuestion},
-					issueAnswers: map[string]agentwire.CallAnswer{"UTF-8": answer.read}, unresolvedScope: true,
+					issueAnswers: map[string]agentwire.CallAnswer{"UTF-8": answer.read}, completeTargets: []string{"OPS-7"}, unresolvedScope: true,
 				}
 				plan, ask, err := rig.run(.8)
 				if plan != nil || ask == nil || err != nil || !rig.issueReads["UTF-8"] || !rig.scopeAsked || rig.completed {
@@ -139,6 +154,32 @@ func TestJ1UnreadableFieldLead(t *testing.T) {
 	}
 }
 
+func TestJ1IssueCandidateInternalFailureIsTechnicalAndRedacted(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer agentwire.CallAnswer
+		err    error
+	}{
+		{"canonical server error", agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: []byte(privateIssueTitle)}, nil},
+		{"adapter failure", agentwire.CallAnswer{Status: http.StatusNotFound}, errors.New(privateIssueTitle)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := fieldRig{
+				t: t, input: Input{Words: "Move OPS-7 to backlog; it duplicates OPS-8."},
+				issues: []string{"OPS-7", "OPS-8"}, operations: []string{statusQuestion},
+				issueAnswers: map[string]agentwire.CallAnswer{"OPS-8": tc.answer}, issueReadErr: tc.err,
+			}
+			plan, ask, err := rig.run(.8)
+			if plan != nil || ask != nil || err == nil || !rig.issueReads["OPS-8"] || rig.scopeAsked || rig.completed {
+				t.Fatalf("adapter failure must not be treated as an unavailable lead: plan=%+v ask=%+v err=%v", plan, ask, err)
+			}
+			if strings.Contains(err.Error(), privateIssueTitle) {
+				t.Fatalf("technical refusal exposed raw issue data: %v", err)
+			}
+		})
+	}
+}
+
 func TestJ1FieldScopeUsesTypedCompleteness(t *testing.T) {
 	for _, tc := range []struct {
 		name, words, want string
@@ -146,6 +187,7 @@ func TestJ1FieldScopeUsesTypedCompleteness(t *testing.T) {
 	}{
 		{"all describes the context", "Set OPS-7 to todo; all checks pass now.", `{"OPS-7":{"status":"todo"}}`, []string{"OPS-7"}},
 		{"each refers to a complete named set", "Move each of OPS-21 and OPS-31 to backlog.", `{"OPS-21":{"status":"backlog"},"OPS-31":{"status":"backlog"}}`, []string{"OPS-21", "OPS-31"}},
+		{"named issues keep request order", "Move OPS-31 and OPS-21 to backlog.", `{"OPS-21":{"status":"backlog"},"OPS-31":{"status":"backlog"}}`, []string{"OPS-31", "OPS-21"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := fieldRig{
@@ -234,6 +276,19 @@ func TestJ1AssigneeUsesPersonCandidates(t *testing.T) {
 	}
 }
 
+func TestJ1SelfAssignmentDoesNotGuessADirectoryAlias(t *testing.T) {
+	const me = "me@example.com"
+	rig := fieldRig{
+		t: t, input: Input{Words: "Assign OPS-7 and OPS-8 to me."},
+		issues: []string{"OPS-7", "OPS-8"}, operations: []string{assignQuestion},
+		mention: "me", people: jsonAnswer(`[{"name":"Me","email":"me@example.com"}]`), eligible: []string{me}, selected: me,
+	}
+	plan, ask, err := rig.run(.8)
+	if plan != nil || ask == nil || err != nil || !rig.scopeAsked || rig.peopleRead || rig.completed {
+		t.Fatalf("self-assignment without a vetted actor must ask without searching an alias: plan=%+v ask=%+v err=%v", plan, ask, err)
+	}
+}
+
 func TestJ1InvalidFieldJudgmentsBuildNoRows(t *testing.T) {
 	low := func(a agentloop.Decision) agentloop.Decision {
 		a.Probabilities[a.Choice], a.Probabilities["no-match"] = .55, .45
@@ -300,6 +355,7 @@ type fieldRig struct {
 	issues, operations    []string
 	omitField             string
 	issueAnswers          map[string]agentwire.CallAnswer
+	issueReadErr          error
 	targetChoices         map[string]agentloop.Decision
 	completeTargets       []string
 	declineOperation      string
@@ -375,7 +431,7 @@ func (r *fieldRig) readIssue(_ context.Context, tool string, args json.RawMessag
 	}
 	r.issueReads[key] = true
 	if answer, ok := r.issueAnswers[key]; ok {
-		return answer, nil
+		return answer, r.issueReadErr
 	}
 	return jsonAnswer(fieldIssueReads[key]), nil
 }
@@ -400,6 +456,18 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 		r.t.Fatalf("typed request lost the person's words: %s (%v)", req.State, err)
 	}
 	r.assertNoIneligiblePeople(string(req.State))
+	assertTargets := func() {
+		if r.completeTargets == nil {
+			return
+		}
+		keys := make([]string, 0, len(state.Targets))
+		for _, target := range state.Targets {
+			keys = append(keys, target.Key)
+		}
+		if !slices.Equal(keys, r.completeTargets) {
+			r.t.Fatalf("completeness received targets %v, want only confirmed targets %v", keys, r.completeTargets)
+		}
+	}
 	if strings.Contains(string(req.State), privateIssueTitle) {
 		r.t.Fatalf("judgment received evidence from an unreadable issue: %s", req.State)
 	}
@@ -449,6 +517,7 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 			answers[name] = noul(.99)
 		case "scope:named":
 			r.scopeAsked = true
+			assertTargets()
 			if r.unresolvedScope {
 				answers[name] = noul(0)
 				continue
@@ -456,15 +525,7 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 			answers[name] = noul(.99)
 		case "complete":
 			r.completed = true
-			if r.completeTargets != nil {
-				keys := make([]string, 0, len(state.Targets))
-				for _, target := range state.Targets {
-					keys = append(keys, target.Key)
-				}
-				if !slices.Equal(keys, r.completeTargets) {
-					r.t.Fatalf("completeness received targets %v, want only confirmed targets %v", keys, r.completeTargets)
-				}
-			}
+			assertTargets()
 			if r.declineOperation == prioQuestion {
 				if _, included := state.Fields["priority"]; included || len(state.Fields) != 1 || len(state.Fields["status"]) == 0 {
 					r.t.Fatalf("the completeness judgment must receive the partial status-only draft: %s", req.State)
@@ -558,6 +619,7 @@ func (r *fieldRig) assertDraft(plan *agentwire.PlanProposal, ask *Clarification,
 	// Compare effective fields regardless of whether the adapter groups
 	// independent updates on one issue; duplicate, extra or dependent rows fail.
 	changes := make(map[string]map[string]json.RawMessage)
+	var order []string
 	for _, row := range plan.Changes {
 		var args map[string]json.RawMessage
 		if err := json.Unmarshal(row.Arguments, &args); err != nil || row.Tool != fieldUpdate || len(row.Needs) != 0 || len(args) < 2 {
@@ -568,6 +630,7 @@ func (r *fieldRig) assertDraft(plan *agentwire.PlanProposal, ask *Clarification,
 			r.t.Fatalf("row target is not a requested issue: %s (%v)", row.Arguments, err)
 		}
 		if changes[key] == nil {
+			order = append(order, key)
 			changes[key] = make(map[string]json.RawMessage)
 		}
 		delete(args, "issue")
@@ -577,6 +640,13 @@ func (r *fieldRig) assertDraft(plan *agentwire.PlanProposal, ask *Clarification,
 			}
 			changes[key][field] = value
 		}
+	}
+	wantOrder := r.completeTargets
+	if wantOrder == nil {
+		wantOrder = r.issues
+	}
+	if !slices.Equal(order, wantOrder) {
+		r.t.Fatalf("draft target order %v, want %v", order, wantOrder)
 	}
 	got, err := json.Marshal(changes)
 	if err != nil {

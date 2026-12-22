@@ -82,15 +82,31 @@ type childCandidate struct {
 	Status string `json:"status"`
 }
 
+var errNoIssueEvidence = errors.New("issue read did not return usable current evidence")
+
 func (p planningRun) issueByKey(key string) (issueCandidate, error) {
-	var issue issueCandidate
 	answer, err := p.ports.ReadCandidates(p.ctx, readIssue, selector("issue", key))
-	if err := decodeEvidence(answer, err, &issue); err != nil {
-		return issueCandidate{}, fmt.Errorf("read issue candidate: %w", err)
+	if err != nil {
+		if canceled := p.ctx.Err(); canceled != nil {
+			return issueCandidate{}, canceled
+		}
+		return issueCandidate{}, errors.New("issue candidate adapter failed")
+	}
+	// The person-bound read uses 404 for both missing and hidden issues.
+	switch answer.Status {
+	case http.StatusNotFound:
+		return issueCandidate{}, errNoIssueEvidence
+	case http.StatusOK:
+	default:
+		return issueCandidate{}, fmt.Errorf("issue candidate read failed (HTTP %d)", answer.Status)
+	}
+	var issue issueCandidate
+	if err := decodeEvidence(answer, nil, &issue); err != nil {
+		return issueCandidate{}, errNoIssueEvidence
 	}
 	project, _, _ := strings.Cut(key, "-")
 	if issue.Key != key || issue.Project != project || strings.TrimSpace(issue.Title) == "" {
-		return issueCandidate{}, errors.New("issue read did not return the requested issue and its project")
+		return issueCandidate{}, errNoIssueEvidence
 	}
 	return issue, nil
 }
