@@ -245,10 +245,14 @@ const (
 // merge, and answers a refusal of each statement it refuses. It reads with the guard's reader and
 // list (ReadPlaced, AnySizeRefusal), so CI and the guard cannot differ on a form that needs no
 // catalog: each statement AnySizeRefusal refuses is refused with no waiver, a statement of a body
-// or an execute that is no data statement among them, unless admitted, the caller's list of landed
-// texts (store.AdmittedAnySize for Dispatch), admits the migration as written. An admitted text is
-// not judged, and each table it changes by DDL counts as a table of the base from it on, since
-// CheckAdded does not follow its bodies.
+// or an execute that is no data statement among them, but for what an entry of admitted, the
+// caller's list (store.AdmittedAnySize for Dispatch), lifts where it names the migration
+// (AdmittedTexts.Entry). A landed entry admits its text as written: the text is not judged, and
+// each table it changes by DDL counts as a table of the base from it on, since CheckAdded does not
+// follow its bodies. A new entry lifts only the refusal of its do bodies' DDL (BodyDDL): each such
+// statement is judged as a top-level statement, under the waiver before its do, and each table it
+// changes counts as a table of the base from it on, since a branch of the body decides whether it
+// ran; every other rule holds the whole text.
 //
 // Every name is public's: a relation of another schema or a temporary one is refused at any size,
 // so CheckAdded keeps one map of public's tables by name. The base's tables are those its text
@@ -310,11 +314,12 @@ func CheckAdded(base, head []Migration, admitted AdmittedTexts) []error {
 		if landed[migration.Version] {
 			continue
 		}
-		if admitted.Admits(migration) {
+		entry, listed := admitted.Entry(migration)
+		if listed && entry.Landed {
 			rule.admit(migration)
 			continue
 		}
-		rule.read(head, migration)
+		rule.read(head, migration, listed)
 	}
 	return rule.refusals
 }
@@ -567,10 +572,15 @@ func (r *addedRule) admit(migration Migration) {
 	}
 	for _, p := range placed {
 		r.land(p)
-		for _, touch := range Touches(p.Statement) {
-			if table := r.held(touch.Relation); table != nil {
-				table.hold()
-			}
+		r.holdTouched(p.Statement)
+	}
+}
+
+// holdTouched makes each table st changes by DDL a table of the base.
+func (r *addedRule) holdTouched(st Statement) {
+	for _, touch := range Touches(st) {
+		if table := r.held(touch.Relation); table != nil {
+			table.hold()
 		}
 	}
 }
@@ -607,11 +617,19 @@ func (r *addedRule) refuse(format string, args ...any) {
 
 // read judges each statement of migration, which head adds: the statements its text runs, then
 // those of the bodies of the functions it calls, each under the waiver that stands before it.
-func (r *addedRule) read(head []Migration, migration Migration) {
+// Where listed, a new entry of the list names migration, so each statement of its do bodies that
+// BodyDDL lifts is judged as a top-level statement, and each table it changes counts as a table
+// of the base from it on, since a branch of the body decides whether it ran.
+func (r *addedRule) read(head []Migration, migration Migration, listed bool) {
 	var define func(RelationName) []CreateFunction
 	err := eachStatement(migration.SQL, func(gap string, placed []Placed, calls []RelationName) {
 		waived := waiverIn(gap)
 		for _, p := range placed {
+			if listed && BodyDDL(p) {
+				r.judge(migration.Name, Placed{Statement: p.Statement}, waived)
+				r.holdTouched(p.Statement)
+				continue
+			}
 			r.judge(migration.Name, p, waived)
 		}
 		if len(calls) == 0 {
@@ -625,7 +643,7 @@ func (r *addedRule) read(head []Migration, migration Migration) {
 			r.refuse("%s: no check can follow what it calls: %v", migration.Name, err)
 		}
 		for _, f := range followed {
-			r.judge(migration.Name+" calls "+qualifiedName(f.Function)+", whose body", Placed{Statement: f.Statement, InBody: true, Template: f.Template}, waived)
+			r.judge(migration.Name+" calls "+qualifiedName(f.Function)+", whose body", Placed{Statement: f.Statement, InBody: true, Function: true, Template: f.Template}, waived)
 		}
 	})
 	if err != nil {

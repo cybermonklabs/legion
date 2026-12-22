@@ -20,8 +20,9 @@
 // Postgres's tokens, and the event store's files are ClickHouse's SQL.
 //
 // Dispatch's store, whose row of stores sets checkAdded, also holds each migration the change adds,
-// one whose version the base lacks, to pgmigrate.CheckAdded with Dispatch's list of the landed
-// texts it admits as written (store.AdmittedAnySize). CheckAdded reads the migration with the
+// one whose version the base lacks, to pgmigrate.CheckAdded with Dispatch's list of admitted texts
+// (store.AdmittedAnySize): it admits a landed text as written, and judges the do bodies' DDL of
+// a new entry's text as top-level statements. CheckAdded reads the migration with the
 // guard's statement reader, its do and function bodies included, and the body of each function or
 // procedure it calls that an earlier migration defines. It refuses, with no waiver, each form the
 // guard refuses at any size (pgmigrate.AnySizeRefusal), a statement of a body or an execute other
@@ -78,7 +79,7 @@ import (
 // it applied is refused here before a deployment refuses it. checkAdded marks a store whose added
 // migrations are held to pgmigrate.CheckAdded: Dispatch's alone, whose runner's guard refuses at
 // the step, on a large table, what that rule refuses before the merge. admitted is the store's
-// list of landed texts that CheckAdded admits as written, the one its runner's guard admits.
+// list of admitted texts, the one its runner's guard reads.
 var stores = []struct {
 	name, dir, former string
 	rule              pgmigrate.EditRule
@@ -169,7 +170,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 // checkStore loads the base's set of dir, every file of dir as the base commit holds it
 // (gitfs.Read), and this tree's, both with pgmigrate.Load, and compares them under the store's
 // rule; where checkAdded is set, it also holds the migrations this tree adds to
-// pgmigrate.CheckAdded, with admitted, the store's list of landed texts it admits as written. A
+// pgmigrate.CheckAdded, with admitted, the store's list of admitted texts. A
 // base that has no dir but has former, the store's directory before it moved, holds the set there.
 // Historical census companions are left out before Load reads the base, since they are no longer
 // valid migration files.

@@ -435,6 +435,7 @@ const (
 	anySize           = "which CI and the guard refuse at any size: no waiver admits it"
 	dynamicRoute      = "a body runs through `execute` only a `format` template in the plain shape that holds a data statement"
 	inBodyRoute       = "move the statement out of the body or the `execute` to the top level of a migration"
+	entryRoute        = "add the migration's entry to the list of admitted texts (store.AdmittedAnySize) with its version, its text's checksum and a reason the review reads"
 	pathRoute         = "give way to an object of `public` and names that need no path"
 	treeRoute         = "make the partition a partition of the tree's root"
 	backslashRoute    = "write the string as an `E'…'` literal with the backslash doubled"
@@ -505,11 +506,21 @@ func requireAdded(t *testing.T, base, added map[string]string, admitted Admitted
 // change, set logged and an identity column are refused there without the waiver and pass with it,
 // while a primary key and a unique key there need none. A trigger's execute function and the alter
 // role template run nothing the reader cannot read, and the forms the open pull requests write
-// pass. Above Dispatch's embedded set as the base, the forward
-// migration of the revert of 20261221081302 that store/README.md names, the three down files in
-// its order, passes by its checksum on the list of landed texts, under a version of its own; with
-// no list, or with one byte more, it is refused. A table the change creates counts as the base's
-// once that admitted text changes it, since CheckAdded does not follow its bodies.
+// pass. Above Dispatch's embedded set as the base, the forward migration of the revert of
+// 20261221081302 that store/README.md names, the three down files in its order, passes by the
+// checksum of its tokens on the list of landed texts, under a version of its own, its unreadable
+// execute and its body's DDL included, and so does the same text with a comment changed; with no
+// list, under an entry that is no landed text's, or with a statement changed, it is refused. A
+// table the change creates counts as the base's once that admitted text changes it, since
+// CheckAdded does not follow its bodies. A do body that computes a check's bound from t's rows and
+// adds the check through a plain-shape template is refused with both fixes, the top level or an
+// entry on the list, and passes with its entry, by its version and the checksum of its text, which
+// lifts only that refusal: the body's DDL is then judged as a top-level statement, so a %I for its
+// table, a plain build of t at top level and a unique constraint of t in the body without the
+// waiver are refused, and an entry of an earlier text or of another version lifts nothing. A
+// partition such a body creates counts as the base's, since a branch of the body decides whether
+// it ran. A function's body is never lifted: a listed text that defines one running DDL, and a
+// listed text that calls it, are refused.
 func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{"0001_t.up.sql": "create table t (c int, k int);\ncreate table r (c int);\nalter table r rename to r2;\ncreate table p (id int) partition by list (id);\n"}
@@ -522,8 +533,35 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		}
 		revert.Write(text)
 	}
+	sum := func(text string) string {
+		checksum, err := TokenChecksum(text)
+		if err != nil {
+			t.Fatalf("TokenChecksum: %v", err)
+		}
+		return checksum
+	}
 	const revertName = "29991231000000_text_trees_unpartitioned.up.sql"
-	revertList := AdmittedTexts{Checksum([]byte(revert.String())): 0}
+	revertList := AdmittedTexts{{Checksum: sum(revert.String()), Reason: "the revert's forward migration", Landed: true}}
+	revertComment := strings.Replace(revert.String(), "-- Rollback of 20261221081302", "-- The rollback of 20261221081302", 1)
+	revertChanged := strings.Replace(revert.String(), "drop table public.text_trees;", "drop table if exists public.text_trees;", 1)
+	if revertComment == revert.String() || revertChanged == revert.String() {
+		t.Fatalf("the down files no longer hold the comment or the statement the rows change")
+	}
+	revertRefused := []string{
+		"REFUSED " + revertName + " runs add constraint text_trees_legacy_versions %s on text_trees: ", "write the constraint out at the top level of a migration",
+		"REFUSED " + revertName + " runs drop table text_trees: ", inBodyRoute,
+	}
+	const boundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
+	const earlierBoundText = "do $$ declare b bigint; begin select count(*) + 1 into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); end $$;\n"
+	const namedBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table %I add constraint k check (c between 0 and %s)', 't', b); end $$;\n"
+	const boundAndBuildText = boundText + "create index t_c on t (c);\n"
+	const uniqueBoundText = "do $$ declare b bigint; begin select count(*) into b from t; execute format('alter table t add constraint k check (c between 0 and %s)', b); alter table t add constraint u unique (c); end $$;\n"
+	const partitionText = "do $$ declare n bigint; begin select coalesce(max(id), 0) + 1 into n from p; execute format('create table p_next partition of p for values in (%s)', n); end $$;\ncreate index p_next_id on p_next (id);\n"
+	const checkFunction = "create function ib_k() returns int language plpgsql as $f$ begin alter table t add constraint j check (c > 0); return 1; end $f$;\n"
+	const checkCall = "select ib_k();\n"
+	boundEntry := func(text string) AdmittedTexts {
+		return AdmittedTexts{{Version: 2, Checksum: sum(text), Reason: "k bounds c by the count of t's rows, which only a body can read"}}
+	}
 	const name, marker = "0002_added.up.sql", nonTransactionalMarker + "\n"
 	one := func(text string) map[string]string { return map[string]string{name: text} }
 	refusedAt := "REFUSED " + name + " "
@@ -681,8 +719,26 @@ func TestCheckAddedRefusesAMigrationThatBuildsAnIndexOfABaseTablePlainly(t *test
 		{name: "a temporary domain under a pg_catalog type's name", added: one("create domain pg_temp.text as pg_catalog.text;\n"), refused: []string{refusedAt + "runs ", anySize, pathRoute}},
 
 		{name: "the forward migration of the revert of 20261221081302 above the embedded set", base: embedded, added: map[string]string{revertName: revert.String()}, admitted: revertList},
-		{name: "the same with no list of landed texts", base: embedded, added: map[string]string{revertName: revert.String()}, count: -1, refused: []string{"REFUSED " + revertName + " runs ", anySize}},
-		{name: "the same with one byte more", base: embedded, added: map[string]string{revertName: revert.String() + "\n"}, admitted: revertList, count: -1, refused: []string{"REFUSED " + revertName + " runs ", anySize}},
+		{name: "the same with no list of landed texts", base: embedded, added: map[string]string{revertName: revert.String()}, count: -1, refused: revertRefused},
+		{name: "the same with a comment changed", base: embedded, added: map[string]string{revertName: revertComment}, admitted: revertList},
+		{name: "the same with a statement changed", base: embedded, added: map[string]string{revertName: revertChanged}, admitted: revertList, count: -1, refused: revertRefused},
+		{name: "the same under an entry that is no landed text's", base: embedded, added: map[string]string{revertName: revert.String()},
+			admitted: AdmittedTexts{{Checksum: sum(revert.String()), Reason: "the revert's forward migration"}}, count: -1,
+			refused: []string{revertRefused[0], revertRefused[1], "REFUSED " + revertName + " runs create index text_trees_version on text_trees, a table of its base", buildRoute}},
+		{name: "a do body's bound computed from rows, with no entry", added: one(boundText), refused: []string{refusedAt + "runs ", anySize, inBodyRoute, entryRoute}},
+		{name: "the same with the entry of an earlier text of its version", added: one(boundText), admitted: boundEntry(earlierBoundText), refused: []string{refusedAt + "runs ", anySize, entryRoute}},
+		{name: "the same with an entry of another version", added: one(boundText), admitted: AdmittedTexts{{Version: 3, Checksum: sum(boundText), Reason: "x"}}, refused: []string{refusedAt + "runs ", anySize, entryRoute}},
+		{name: "the same with its entry", added: one(boundText), admitted: boundEntry(boundText)},
+		{name: "the same with its entry and the template's table written as %I", added: one(namedBoundText), admitted: boundEntry(namedBoundText), refused: []string{refusedAt + "runs ", anySize, inBodyRoute}},
+		{name: "the same with its entry and a plain build of t at top level", added: one(boundAndBuildText), admitted: boundEntry(boundAndBuildText), refused: []string{refusedAt + "runs create index t_c on t,", buildRoute}},
+		{name: "the same with its entry and a unique constraint of t in the body, with no waiver", added: one(uniqueBoundText), admitted: boundEntry(uniqueBoundText),
+			refused: []string{refusedAt + "adds a unique constraint u to t, a table of its base", uniqueRoute, uniqueWaiverRoute}},
+		{name: "the same under the waiver", added: one(waiver + uniqueBoundText), admitted: boundEntry(waiver + uniqueBoundText)},
+		{name: "a plain build of a partition a listed do body creates", added: one(partitionText), admitted: boundEntry(partitionText),
+			refused: []string{refusedAt + "runs create index p_next_id on p_next, a table of its base", buildRoute}},
+		{name: "a listed function's body DDL and a listed call of the function", added: map[string]string{"0002_k.up.sql": checkFunction, "0003_call.up.sql": checkCall},
+			admitted: AdmittedTexts{{Version: 2, Checksum: sum(checkFunction), Reason: "x"}, {Version: 3, Checksum: sum(checkCall), Reason: "x"}}, count: 2,
+			refused: []string{"REFUSED 0002_k.up.sql runs ", "REFUSED 0003_call.up.sql calls ib_k, whose body runs ", inBodyRoute}},
 		{name: "a plain build on a table the change creates after the revert changes it", admitted: revertList, added: map[string]string{
 			"0002_text_trees.up.sql":           "create table text_trees (sum bytea, mode smallint, version int, tree bytea);\n",
 			revertName:                         revert.String(),
