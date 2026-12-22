@@ -1289,6 +1289,10 @@ func (c Claim) RuleHolds() bool {
 	return c.Holder().Holds()
 }
 
+func (c Claim) CanRecheckFailedLaunch(launch uint64) bool {
+	return c.State == StateFailed && c.Generation == launch && !c.RuleHolds()
+}
+
 // StepSuspends is whether a step preparation's suspension stands over this claim now: the claim is
 // suspended for its step's own agent with the mark (Claim.StepSuspended), or such a suspension is
 // held for its agent's turn (SuspensionHeldStep), which the claim reads StepSuspended false for
@@ -3422,6 +3426,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
+	}
+	if retry, ok := ev.(RequestRetry); ok && retry.RecheckFailedLaunch != nil && !m.claim.CanRecheckFailedLaunch(*retry.RecheckFailedLaunch) {
+		return fmt.Errorf("claim %s no longer has the failed launch %d: %w", m.claim.Token, *retry.RecheckFailedLaunch, ErrStartLeft)
 	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets

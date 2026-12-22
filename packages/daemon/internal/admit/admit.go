@@ -5000,38 +5000,7 @@ const (
 	raiseArchitectEntry
 )
 
-// OwesEntryWork is whether the entry sweep's own pass would do anything for the project, read as
-// every admission pass reads the project (reread) and answered by the two selections that pass
-// itself acts on: a role owed the work of the entry it stands on, a phase worker's on its step's
-// open run and a root architect's on its phases row (owedEntryRoles), and an
-// arm of the stall reading that holds for a root architect the selection holds (readSlotHolders
-// names the three kinds of root it holds), that no mark has told the controller yet, while a
-// controller is registered to be told (architectStalls, record.Store.ArchitectStallsUntold,
-// wakeStalledArchitects). It writes nothing, so
-// the entry sweep's gate (internal/daemon's applyEntrySweep) asks it in a read-only transaction
-// of its own, before any fact. The answer is a yes or a no rather than the selection, so no
-// caller outside this package depends on the shape of a row the pass reads. A root architect the
-// selection names is owed exactly as a phase worker is, so the gate opens for it as it opens for
-// any other role.
-//
-// The arms are read only where nothing is owed, and then they are exactly the arms the pass
-// reads: that pass reads them after its sends, and a pass with nothing owed sends nothing. A
-// stalled architect is owed nothing the pass sends, so a gate that read no arm would answer no
-// for every stall, and a quiet project's controller would hear of the stall only at the next fact
-// of the project, which can be its own hourly tick. The gate reads the project's pause once,
-// before anything else, and that read gives the arms their floor (readStallFloor). Past it the
-// arms add, after a pause, one read of the launches the pause held for architects
-// (readPauseLetOuts), and two statements, the read of the controller's registration and the read
-// of their marks, only where an arm holds: the one arm that reads the record for a root itself
-// (architectTookNothing) reads it only for a root its own terms already hold. While no
-// controller is registered the pass tells nobody of a stall (wakeStalledArchitects), so the gate
-// answers no for a stall alone then: a gate that answered yes would apply a fact a minute for as
-// long as no controller runs, each one a processed event that nothing prunes.
-//
-// A paused project owes nothing here (decision 11 of dispatch://INFRA-3759): the pass promotes
-// nothing while the pause stands (promoteHolds), so a fact the gate let through would do nothing,
-// one a minute for as long as the pause lasts. The resume applies a pass of its own, and the sweep
-// after it asks again.
+// The read-only gate avoids writing sweep facts for stalls whose actions have already run.
 func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) {
 	floor, paused, err := a.readStallFloor(ctx, tx)
 	if err != nil || paused {
@@ -5051,6 +5020,16 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
 	if err != nil || len(stalls) == 0 {
 		return false, err
+	}
+	keys := stallActionKeys(stalls)
+	acted, err := record.ArchitectStallActions(ctx, tx, architectStallActionSource, keys)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range keys {
+		if !acted[key] {
+			return true, nil
+		}
 	}
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
@@ -5159,6 +5138,7 @@ func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []reco
 type slotHolder struct {
 	phaseWorker
 	admittedAt time.Time
+	slotIndex  int
 }
 
 // slotReading is what one pass reads of the holders its selection names, once: the holders, each
@@ -5228,20 +5208,21 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	type candidate struct {
 		issue         record.Issue
 		admittedAt    time.Time
+		slotIndex     int
 		architectOnly bool
 	}
 	var candidates []candidate
 	seen := make(map[string]struct{}, len(slots))
-	take := func(issue record.Issue, admittedAt time.Time) {
+	take := func(issue record.Issue, admittedAt time.Time, slotIndex int) {
 		if _, already := seen[issue.Key]; already {
 			return
 		}
 		seen[issue.Key] = struct{}{}
-		candidates = append(candidates, candidate{issue: issue, admittedAt: admittedAt})
+		candidates = append(candidates, candidate{issue: issue, admittedAt: admittedAt, slotIndex: slotIndex})
 	}
 	for _, slot := range slots {
 		if issue, recorded := byKey[slot.Issue]; recorded {
-			take(issue, slot.AdmittedAt)
+			take(issue, slot.AdmittedAt, slot.Index)
 		}
 	}
 	for _, issue := range issues {
@@ -5252,7 +5233,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 			continue
 		}
-		take(issue, time.Time{})
+		take(issue, time.Time{}, -1)
 	}
 	for _, issue := range issues {
 		if issue.ReleasedForWaitAt == nil || !record.InWorkflow(issue) {
@@ -5265,7 +5246,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 			continue
 		}
 		seen[issue.Key] = struct{}{}
-		candidates = append(candidates, candidate{issue: issue, architectOnly: true})
+		candidates = append(candidates, candidate{issue: issue, architectOnly: true, slotIndex: -1})
 	}
 	if architectOf != "" {
 		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.issue.Key != architectOf })
@@ -5284,15 +5265,15 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		}
 	}
 	var keys []record.RoleRunKey
-	hold := func(held phaseWorker, admittedAt time.Time) {
-		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: admittedAt})
+	hold := func(held phaseWorker, c candidate) {
+		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: c.admittedAt, slotIndex: c.slotIndex})
 		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
 		if !c.architectOnly && architectOf == "" {
 			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
-					hold(worker, c.admittedAt)
+					hold(worker, c)
 				}
 			}
 		}
@@ -5301,7 +5282,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		// hand-over carried in has both its phase's worker and an architect that has still to
 		// be told the tree is its own.
 		if architect, selected := a.rootArchitectOf(project, c.issue); selected {
-			hold(architect, c.admittedAt)
+			hold(architect, c)
 		}
 	}
 	if len(keys) == 0 {

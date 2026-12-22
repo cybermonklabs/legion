@@ -44,17 +44,8 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
-// refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
-// the deployment no longer defines, for why (Walk.lostWork over the engine's deployment, the lookup
-// the engine's own lost-role stop reads, so the check and the start cannot disagree on which roles
-// and models exist). The daemon still runs (design row 3: one dropped role must not
-// stop a whole project): no start is queued and nothing is stopped or held, so the step's
-// obligation stays open and the owner can give the step another role (row 2). The refusal, naming
-// the role or the model and the deployment's setting, is recorded against the step's owed start
-// (record.Store.RecordRefusedStart, the start error StartFailure reads), and the controller is told
-// once, in a core obligation notice that names the obligation: a refusal already recorded for the
-// owed start tells nothing again. A start that owes no step obligation records and tells nothing,
-// and is logged.
+// A missing role or model leaves the start obligation open. Its owner can repair the
+// plan or deployment, so tell the owner only when the refusal is first recorded.
 func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, s TaskScope, why, role string,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
@@ -70,6 +61,11 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	written, err := e.store.RecordRefusedStart(ctx, tx, issue.Project, issue.Key, obligationGeneration, owed.Episode, refusal)
 	if err != nil || !written {
+		return err
+	}
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{
+		Kind: record.CoreObligationConfigNotice, Obligation: &owed, Reason: refusal,
+	}); err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed})

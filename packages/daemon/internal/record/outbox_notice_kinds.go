@@ -24,6 +24,7 @@ const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
+	CoreObligationConfigNotice     NoticeKind = "core-obligation-config"
 )
 
 // ObligationAlert is what R7's alert point writes for ref, an obligation still open there, as text:
@@ -123,13 +124,8 @@ func (n ControllerNotice) validateObligation() error {
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
 // earlier release left queued.
 //
-// An architect-stalled notice names a root whose own architect has stalled, in one of the three
-// readings ArchitectStallArm names below. Its Role is the architect, and its
-// Reason names the arm, the root and what the record says. One root raises one notice per arm,
-// per run of its tree (Store.TellArchitectsStalled, admit's architectStalls), so a root that
-// two arms read raises two and neither hides the other. Nobody inside the tree is told: the
-// architect is the role that would be, and each arm is a reading that it did not take, cannot be
-// reached, or has not moved.
+// Of the three architect-stall arms, only slow-before-gate goes to the architect: that
+// architect can register the missing gate.
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime

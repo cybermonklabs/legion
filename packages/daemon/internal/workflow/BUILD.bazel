@@ -163,6 +163,7 @@ go_test(
         "any_order_test.go",
         "architect_entry_baseline_test.go",
         "architect_entry_test.go",
+        "architect_notice_replacements_test.go",
         "architect_requests_test.go",
         "architect_start_test.go",
         "architect_sweep_test.go",

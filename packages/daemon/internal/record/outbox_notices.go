@@ -237,6 +237,9 @@ func (n Notice) validateObligation(issue string) error {
 		if n.Claim != "" {
 			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
 		}
+		if n.Kind == CoreObligationConfigNotice && (n.Obligation == nil || n.Obligation.Kind != "step" || n.Reason == "") {
+			return fmt.Errorf("a core obligation configuration notice requires a step obligation and refusal reason")
+		}
 		return nil
 	}
 	project, ok := n.Claim.Project()

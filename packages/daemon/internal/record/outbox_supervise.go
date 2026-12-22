@@ -430,6 +430,14 @@ type SuperviseRequest struct {
 	// of the project first, with store's first_message_way_back.sql
 	// (docs/rollbacks/sections/rolling-back-the-release-that-starts-a-role-on-its-first-message.md).
 	FirstMessage bool `json:"firstMessage,omitempty"`
+	// RecheckFailedLaunch restricts the start to the failed launch that admission observed.
+	RecheckFailedLaunch *uint64 `json:"recheckFailedLaunch,omitempty"`
+}
+
+func (r SuperviseRequest) failedArchitectRecheck(issue string) bool {
+	// A recovery probe may not introduce work or change the claim's session or authority.
+	return r == (SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleArchitect, Generation: r.Generation,
+		RecheckFailedLaunch: r.RecheckFailedLaunch})
 }
 
 // validateObligation refuses an obligation on anything but a start, an incomplete one, one whose

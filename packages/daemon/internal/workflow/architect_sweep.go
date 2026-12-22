@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ArchitectAtWork says whether a root's own architect is the role at work where that root stands.
@@ -178,76 +179,56 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 type ArchitectRelaunch int
 
 const (
-	// RelaunchNone says that no start of the run is the daemon's next move for the claim, and that
-	// none is failing.
+	// RelaunchNone means no queued start can act on this claim.
 	RelaunchNone ArchitectRelaunch = iota
 	// RelaunchFailing says that a start of the run has run against the claim and a run of it ended
 	// without success, and that no start is the daemon's next move.
 	RelaunchFailing
 	// RelaunchNext says that a start of the run is the daemon's next move for the claim.
 	RelaunchNext
+	// RelaunchOverdue still fences a second start, but no longer suppresses the stall.
+	RelaunchOverdue
 )
 
-// ArchitectRelaunchOf says whether a start queued for root's architect is the daemon's next move
-// for its claim, which is what the second arm of admit's architect-stalled reading asks before it
-// wakes the controller for a failed or a retired claim, or for a root with no claim. A start of
-// the run is one startActs counts for the architect, whose start names no phase: one above the
-// newest stop that still acts (actingStop).
+// ArchitectRelaunchOf distinguishes an absent start from a real start that no longer
+// suppresses the stall. An overdue or failing start still prevents a duplicate.
+// A start under a live lease can still recover the claim regardless of age or attempts.
+// An ordinary start with failed attempts counts as failing once it has reached the claim.
+// A recheck does not write LastStartRow. A pod wait ends an attempt before the retry
+// reaches the claim, so it keeps the same age bound as a start that has not run.
 //
-// A start a lane holds under a live lease (record.QueuedSupervise.Running) is the next move,
-// whatever else the record says of it: the outbox is running it now. The outbox writes
-// LastStartRow when a run begins (internal/daemon's outbox, supervise's Machine.StartedBy) and only
-// then relaunches the claim, so for that moment the record shows the claim still failed or retired
-// beside the start that is relaunching it, and the start's Attempts may be above zero from an
-// earlier run that waited. A lapsed lease holds nothing, and record.QueuedSupervise.Running says
-// why and which clock it reads, so a start under a lapsed lease is read below as one no lane
-// holds.
-//
-// A start no lane holds is failing when its id is at or below the claim's LastStartRow, which says
-// it has run against the claim, and its Attempts are above zero, which says a run of it ended
-// without success and left it queued, a failure or a wait (record.QueuedSupervise.Attempts). The
-// outbox only runs it again on its backoff, so a failing start is never the next move, however
-// recently it was queued. Any other start is the next move while it was queued at most
-// StrandedReleaseWake ago (record.QueuedSupervise.Age, in the store's own clock); one queued
-// earlier is neither the next move nor failing. That is why the floor is the acting stop alone and
-// not the later of it and LastStartRow: a start at or below LastStartRow can still be the next
-// move. A next move wins over a failing start, so RelaunchFailing means that no start is the next
-// move.
-//
-// A start's age is counted from no earlier than floor, which admit's stall reading passes as the
-// end of the project's latest pause (its stallFloor): a pause holds every start (record's
-// pauseHolds), so a start queued before the pause ended has been the outbox's to run only since
-// then, as the stuck clocks restart at the resume (decision 14 and departure 2 of
-// dispatch://INFRA-3759). So the age read is the lesser of the start's Age and now less floor.
-// It is read as the lesser of two durations rather than from the later of two moments because
-// each duration is taken in one clock: Age in the store's, and now less floor in the daemon's,
-// which is the clock now is read in and the clock the resume wrote the pause's end in
-// (internal/pause's Service.Resume). A project no pause has ended passes the zero floor, and now
-// less the zero time is the largest duration (time.Time.Sub), so that floor bounds no age.
-//
-// Stranded reads the same claim through StartFor, which counts every start above the acting stop
-// whatever its age, its lease and its attempts, and the two readings answer different questions.
-// Stranded asks whether nothing will start the claim again, and a failing start will, since the
-// outbox runs it again on its backoff, so Stranded leaves such a claim out. The arm asks whether a
-// start can still cure the claim, and a start that has run against it and left it as it was cannot
-// (the architect's reading of R7 at dispatch://INFRA-2614).
+// Age is the lesser of two durations, measured on their respective clocks: the outbox
+// row's age and the time since the project resumed. The pause held every start.
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
 	stop := actingStop(run, root)
 	lastStart := lastStartRow(run)
 	relaunch := RelaunchNone
 	for _, queued := range run.Queued {
-		if !startActs(queued, stop, "") {
+		if !startActs(queued, stop, "") || queued.Request.Tree != root.Tree || queued.Request.Generation != root.TreeRun() {
 			continue
+		}
+		launch := queued.Request.RecheckFailedLaunch
+		if launch != nil {
+			if run.Claim == nil || run.Claim.State != supervise.StateFailed || run.Claim.Launch != *launch {
+				continue
+			}
 		}
 		if queued.Running {
 			return RelaunchNext
 		}
-		if queued.ID <= lastStart && queued.Attempts > 0 {
+		failed := queued.ID <= lastStart
+		if launch != nil {
+			failed = !queued.AwaitsPod
+		}
+		if queued.Attempts > 0 && failed {
 			relaunch = RelaunchFailing
 			continue
 		}
 		if min(queued.Age, now.Sub(floor)) <= StrandedReleaseWake {
 			return RelaunchNext
+		}
+		if relaunch == RelaunchNone {
+			relaunch = RelaunchOverdue
 		}
 	}
 	return relaunch

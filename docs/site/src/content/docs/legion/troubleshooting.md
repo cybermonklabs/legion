@@ -1554,7 +1554,10 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     controller on its role topic before you act; your own resume or delivery lifts that suspension
     too, since the operator's outranks it.
 
-- **`retry`** (a failed architect): retry it. The daemon relaunches it on the session it kept, or on
+- **`retry`** (a failed architect): the daemon first retries an eligible root claim on its existing session.
+  If it cannot restore the architect, look for `admission: the daemon cannot recover a root architect` in its log.
+  That line includes the claim and launch, the pending task and any recorded failure.
+  To retry manually, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The daemon drops every notice it could
