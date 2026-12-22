@@ -18,6 +18,8 @@ import (
 // The envelope and the types of its object properties are listenerwire's
 // (listenerwire/envelope_generated.go), named here as well.
 type Envelope = listenerwire.Envelope
+type EnvelopeFormat = listenerwire.EnvelopeFormat
+type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
 
 func ValidateWire(raw []byte) error {

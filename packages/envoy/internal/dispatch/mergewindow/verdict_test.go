@@ -364,7 +364,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 						t.Errorf("#1 rank = %+v, want known=%t without an issue", pr.Rank, tc.known)
 					}
 					ready := mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-						snapshot.RequiredChecks, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+						snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
 					if got := string(ready.Reason); got != tc.reason || ready.Ready != (tc.reason == "") {
 						t.Errorf("#1 readiness = %+v, want reason %q", ready, tc.reason)
 					}
@@ -439,7 +439,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 			if at >= 0 {
 				admission = e.Admissions[at]
 			}
-			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
+			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
 				t.Fatalf("the bot takes #%d, whose rank was not read: %+v", n, ready)
 			}
 		}
