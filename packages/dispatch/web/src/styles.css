@@ -1288,7 +1288,8 @@ html[data-issue-page-drawn]
   margin-bottom: 0.5rem;
 }
 
-:is(.dispatch-doc, .dispatch-markdown) [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
+:is(.dispatch-doc, .dispatch-markdown)
+  [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
   min-height: 17px;
 }
 
