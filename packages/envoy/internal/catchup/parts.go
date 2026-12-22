@@ -292,7 +292,7 @@ func (s *Service) manifestUnfollow(ctx context.Context, sid, cid string, request
 			value.Change.Topics = append(value.Change.Topics, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: topic.Digest}, B: slices.Contains(h.value.Follows, topic.Digest)})
 			value.Follows = slices.DeleteFunc(value.Follows, func(digest string) bool { return digest == topic.Digest })
 		}
-		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Ordinary, decided.c.class.Pair); done || err != nil {
+		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Ordinary, &decided.c.class.Pair); done || err != nil {
 			return commit, nil, err
 		}
 	}

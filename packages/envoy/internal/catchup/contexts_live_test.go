@@ -1391,6 +1391,96 @@ func TestARetryAfterAnUnfollowOnAnotherReplicaAnswersItsFirstCommitAndWritesNoth
 	}
 }
 
+// A follow F of T whose answer was lost is sent again under its own id once its own record has aged
+// out of ENVOY_NOTIFICATIONS, while F is still the registered head's newest change and a later record
+// that only repeats F is held after it, a witness record or a confirmation as the partition owner
+// writes it (case 3, fifth run). The retry is applied against the state in force: it commits a new
+// head whose newest change is F with T touched, followed before and after, and answers that record's
+// sequence, which is neither F's aged-out one nor the repeat's, under the registration's pair; the
+// bucket stores that commit and nothing else but a landing wait's sync. A second retry under F
+// answers the same commit answer and writes nothing.
+func TestARetriedFollowWhoseRecordAgedOutUnderALaterRepeatCommitsAgain(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// registered registers c and returns the registration's pair; repeat sets in v what the
+		// partition owner's record writes with that pair.
+		registered func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair
+		repeat     func(v *listenerwire.CatchupContextHead, pair native.ContextRetirementPair)
+	}{
+		{"witness_record", func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair {
+			// The partition owner's confirmation names the birth pair and no witness, which the
+			// witness record then adds.
+			_, revision, seq := unconfirmedRegistration(t, r, c)
+			pair := native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}
+			v := *r.writer.Head(c.sid, c.ctx).Value
+			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
+			v.Registration.ContextRetirementPair = &pair
+			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, revision))
+			return pair
+		}, func(v *listenerwire.CatchupContextHead, pair native.ContextRetirementPair) {
+			v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, ContextRetirementPair: pair}
+		}},
+		{"confirmation", func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair {
+			commit := c.registered(alphaTopic).Commit
+			return native.ContextRetirementPair{Seq: commit.RegistrationSeq, Stream: commit.RegistrationStream}
+		}, func(v *listenerwire.CatchupContextHead, pair native.ContextRetirementPair) {
+			v.Registration.ContextRetirementPair = &pair
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, recoveryReplicaConfig())
+			c := r.contextOf(1, rigSession, 0)
+			pair := row.registered(t, r, c)
+			follow := newChangeID()
+			result, refusal := c.followAs(follow, betaTopic)
+			lostSeq := stored(t, "F", result, refusal)
+			// An age limit takes every message older than it, so the repeat is written once F's own
+			// record has aged out, and lands after it.
+			ageOutNotifications(t, r, lostSeq)
+			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil || h.Value.Change.ID != follow {
+				t.Fatalf("after the age-out the head is %+v, want F %s as its newest change", h, follow)
+			}
+			v := *h.Value
+			v.Change.Identity.Revision = new(h.Revision)
+			row.repeat(&v, pair)
+			repeatSeq := r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
+			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+
+			result, refusal = c.followAs(follow, betaTopic)
+			if got := stored(t, "F's retry", result, refusal); got == lostSeq || got == repeatSeq {
+				t.Errorf("F's retry answered the sequence %d, want a new record's, neither F's aged-out %d nor the repeat's %d", got, lostSeq, repeatSeq)
+			}
+			digest, err := native.TopicDigest(betaTopic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			committed := r.writer.Head(c.sid, c.ctx)
+			touched := []listenerwire.CatchupHeadTouch{{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}, B: true}}
+			if committed.Value == nil || committed.Value.Change.ID != follow || committed.Value.Change.Kind != listenerwire.CatchupChangeFollow || !reflect.DeepEqual(committed.Value.Change.Topics, touched) {
+				t.Fatalf("F's retry left the head %+v, want a new commit of F touching %s, followed before and after", committed, betaTopic)
+			}
+			want := native.ContextCommitAnswer{Change: follow, Seq: r.writer.Landed(c.sid, c.ctx, committed.Revision), RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream, Watermark: committed.Value.Registration.Watermark.ContextWatermark}
+			if !sameCommit(*result, want) {
+				t.Errorf("F's retry answered %+v, want %+v: the new record's sequence under the registration's pair", *result, want)
+			}
+			if after := recordsAfter(r, c, repeatSeq); len(after) != 1 || after[0].Revision != committed.Revision {
+				t.Errorf("F's retry left %d records after the repeat at %d, want its commit alone", len(after), repeatSeq)
+			}
+			onlyLandingSyncs(t, r, "F's retry", before, catchuptest.HeadKey(t, c.sid, c.ctx))
+
+			before = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			again, refusal := c.followAs(follow, betaTopic)
+			stored(t, "F's second retry", again, refusal)
+			if !sameCommit(*again, *result) {
+				t.Errorf("F's second retry answered %+v, want the first retry's %+v", *again, *result)
+			}
+			committedNothing(t, r, c, "F's second retry", committed.Revision, before)
+		})
+	}
+}
+
 // A retry of a change whose answer was lost answers the same commit answer after a restore of
 // ENVOY_NOTIFICATIONS changes its identity: the registration's registration_stream is the SHA-256 of
 // the identity its record landed under, which the recorded restore kept, so the retry of the
@@ -1728,9 +1818,9 @@ func keptLost(t *testing.T, r *rig, c *contextClient, lost catchuptest.StoredHea
 // record, a session's own retirement, an owner's retirement, a confirmation and a witness record
 // asked of it directly, and the registration again. After each run but the registration again the
 // tail check answers the unknown challenge, each write keeps the lost member, and no record
-// confirms the registration or names its witness: the follow, the unfollow and the session's own
-// retirement are refused unknown and, with the tail check and the confirmation and witness record
-// asked directly, write nothing; the collection record and the owner's retirement keep lost. Only
+// confirms the registration or names its witness: the follow and the unfollow are refused unknown
+// and, with the tail check and the confirmation and witness record asked directly, write nothing;
+// the collection record, the session's own retirement and the owner's retirement keep lost. Only
 // the acknowledged registration writes a head with no lost member, and after it the context answers
 // registered. A confirmation and a witness record asked of a retirement write nothing either.
 func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T) {
@@ -1771,9 +1861,13 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			r.writer.Landed(c.sid, c.ctx, h.Revision)
 			return ""
 		}},
-		{name: "a session's own retirement", run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
-			result, refusal := c.retireAs(newChangeID())
-			contextRefusedAs(t, "the session's own retirement of the lost head", native.ContextRefusalUnknown, result, refusal)
+		{name: "a session's own retirement", writes: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
+			change := newChangeID()
+			result, refusal := c.retireAs(change)
+			stored(t, "the session's own retirement of the lost head", result, refusal)
+			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Change.ID != change || h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.Lost != lost.Value.Lost {
+				t.Fatalf("the session's own retirement of the lost head at %d left the head %+v, want its retirement keeping lost %q", lost.Revision, h, lost.Value.Lost)
+			}
 			return ""
 		}},
 		{name: "an owner's retirement", writes: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
@@ -2157,11 +2251,14 @@ func markedLost(t *testing.T, r *rig, c *contextClient) {
 // runs). A follow of a topic whose text is not yet stored and an unfollow are refused retired
 // against a retirement, and unknown against a retirement that carries lost, a head key that holds a
 // creation record alone, no head key and a registered head that carries lost; a retirement is
-// refused unknown against those four, and two retirements of the retirement in force, each under a
-// new change id, answer its commit answer, watermark included, under their own change id. A follow
-// in parts against the retirement is refused retired at each part request. No request moves the
-// bucket's last sequence, h.sync included, or ENVOY_NOTIFICATIONS' last sequence, so it stores no
-// message on the context's subject, a creation record included, or on any other.
+// refused unknown against the first three of those four, and two retirements of the retirement in
+// force, each under a new change id, answer its commit answer, watermark included, under their own
+// change id. A session's own retirement of the registered head that carries lost commits a
+// retirement that keeps lost, and answers its record's sequence under the registration's pair and
+// watermark. A follow in parts against the retirement is refused retired at each part request. No
+// request but that commit moves the bucket's last sequence, h.sync included, or
+// ENVOY_NOTIFICATIONS' last sequence, so it stores no message on the context's subject, a creation
+// record included, or on any other.
 func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -2177,7 +2274,7 @@ func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T)
 	r.writer.Landed(creation.sid, creation.ctx, r.writer.WriteHead(creation.sid, creation.ctx, listenerwire.CatchupContextCreation{Create: true}, 0))
 	missing := r.contextOf(1, rigSession, 3)
 	lostRegistration := r.contextOf(1, rigSession, 4)
-	lostRegistration.registered(alphaTopic)
+	lostRegistered := lostRegistration.registered(alphaTopic)
 	markedLost(t, r, lostRegistration)
 
 	for _, row := range []struct {
@@ -2211,22 +2308,36 @@ func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T)
 		result, refusal = row.c.unfollowAs(newChangeID(), alphaTopic)
 		contextRefusedAs(t, "the unfollow against "+row.name, row.refused, result, refusal)
 		unchanged("the unfollow")
-		if row.c != retired {
+		switch row.c {
+		case retired:
+			for range 2 {
+				change := newChangeID()
+				result, refusal = retired.retireAs(change)
+				stored(t, "a retirement of the retirement in force", result, refusal)
+				want := *retirement
+				want.Change = change
+				if !sameCommit(*result, want) {
+					t.Errorf("a retirement of the retirement in force answered %+v, want the commit answer %+v at %d under its own change id", *result, want, retirementSeq)
+				}
+				unchanged("a retirement")
+			}
+		case lostRegistration:
+			change := newChangeID()
+			result, refusal = row.c.retireAs(change)
+			seq := stored(t, "the retirement against "+row.name, result, refusal)
+			h := r.writer.Head(row.c.sid, row.c.ctx)
+			if h.Value == nil || h.Value.Change.ID != change || h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.Lost != listenerwire.CatchupLostKept {
+				t.Fatalf("the retirement against %s left the head %+v, want its retirement %s keeping lost %q", row.name, h, change, listenerwire.CatchupLostKept)
+			}
+			want := lostRegistered.Commit
+			want.Change, want.Seq = change, r.writer.Landed(row.c.sid, row.c.ctx, h.Revision)
+			if !sameCommit(*result, want) {
+				t.Errorf("the retirement against %s answered %+v at %d, want %+v: its record's sequence under the registration's pair and watermark", row.name, *result, seq, want)
+			}
+		default:
 			result, refusal = row.c.retireAs(newChangeID())
 			contextRefusedAs(t, "the retirement against "+row.name, native.ContextRefusalUnknown, result, refusal)
 			unchanged("the retirement")
-			continue
-		}
-		for range 2 {
-			change := newChangeID()
-			result, refusal = retired.retireAs(change)
-			stored(t, "a retirement of the retirement in force", result, refusal)
-			want := *retirement
-			want.Change = change
-			if !sameCommit(*result, want) {
-				t.Errorf("a retirement of the retirement in force answered %+v, want the commit answer %+v at %d under its own change id", *result, want, retirementSeq)
-			}
-			unchanged("a retirement")
 		}
 	}
 
@@ -2263,6 +2374,53 @@ func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T)
 		if after := r.streamInfo(bus.Stream).State.LastSeq; after != notifications {
 			t.Errorf("a part request of a follow against the retirement moved %s's last sequence from %d to %d", bus.Stream, notifications, after)
 		}
+	}
+}
+
+// A session's own retirement over a registered head that carries lost commits a retirement that
+// keeps lost, as an owner's retirement does (case 23, first run; case 17). Over a loss mark, kept or
+// stale, that repeats a registration no reader has confirmed, the retirement answers its own record's
+// sequence under the pair the resolver gives the registration from its own record and the
+// registration's watermark. The head subject gains that record alone, which keeps the loss mark and
+// names the registration unconfirmed with no witness, so the retirement wrote no confirmation and no
+// witness record, and the bucket stored nothing else but a landing wait's sync. The tail check after
+// it answers the unknown challenge.
+func TestASessionsOwnRetirementOverARegisteredLostHeadCommitsAndKeepsLost(t *testing.T) {
+	for _, mark := range []listenerwire.CatchupContextLossMark{listenerwire.CatchupLostKept, listenerwire.CatchupLostStale} {
+		t.Run(string(mark), func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, replicaConfig{})
+			c := r.contextOf(1, rigSession, 0)
+			_, revision, own := unconfirmedRegistration(t, r, c)
+			// The loss mark, like every rewrite, writes each null revision as the revision it names, so
+			// the head's registration stays the commit at revision, whose own record landed at own.
+			v := *r.writer.Head(c.sid, c.ctx).Value
+			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
+			v.Lost = mark
+			marked := r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, revision))
+			lost := r.writer.Head(c.sid, c.ctx)
+			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			change := newChangeID()
+			result, refusal := c.retireAs(change)
+			stored(t, "the session's own retirement over the lost head", result, refusal)
+			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil || h.Value.Change.ID != change || h.Value.Change.Kind != listenerwire.CatchupChangeRetirement {
+				t.Fatalf("the retirement over the lost head at %d left the head %+v, want the retirement %s", lost.Revision, h, change)
+			}
+			if h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.StatusBefore != listenerwire.CatchupStatusRegistered || h.Value.Lost != mark {
+				t.Errorf("the retirement over the lost head left status %s after %s with lost %q, want retired after registered with lost %q", h.Value.Status, h.Value.StatusBefore, h.Value.Lost, mark)
+			}
+			want := native.ContextCommitAnswer{Change: change, Seq: r.writer.Landed(c.sid, c.ctx, h.Revision), RegistrationSeq: own, RegistrationStream: r.writer.RegistrationStream(), Watermark: lost.Value.Registration.Watermark.ContextWatermark}
+			if !sameCommit(*result, want) {
+				t.Errorf("the retirement over the lost head answered %+v, want %+v: its own record's sequence under the registration's own record and watermark", *result, want)
+			}
+			if after := recordsAfter(r, c, marked); len(after) != 1 || after[0].Revision != h.Revision {
+				t.Errorf("the head subject holds %d records after the loss mark at %d, want the retirement's own alone", len(after), marked)
+			}
+			keptLost(t, r, c, lost, marked, "")
+			onlyLandingSyncs(t, r, "the retirement over the lost head", before, catchuptest.HeadKey(t, c.sid, c.ctx))
+			tailChallenge(t, "the tail check after the retirement over the lost head", native.ContextChallengeUnknown, c.tailCheck())
+		})
 	}
 }
 

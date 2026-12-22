@@ -1012,8 +1012,9 @@ func (s *Service) headBefore(ctx context.Context, conn *bus.Client, h head, seq 
 // step2 is what step 2 of a follow, an unfollow or a session's own retirement decided before its
 // commit: answered, with the answer in commit or the refusal in the error beside it; again, once it
 // wrote a confirmation or a witness record, or once a later value replaced the head it read during
-// the landing wait, so the attempt reads the head again; or neither, and c is the registered context
-// to commit on, which the commit is conditional on.
+// the landing wait, so the attempt reads the head again; or neither, and c is the context to commit
+// on, which the commit is conditional on: a registered one, whose class names its resolved pair, or,
+// for a session's own retirement, a registered head that carries lost (retirementOverLost).
 type step2 struct {
 	c        classification
 	commit   native.ContextCommitAnswer
@@ -1022,19 +1023,23 @@ type step2 struct {
 }
 
 // changeStep2 decides step 2 of change, a follow, an unfollow or a session's own retirement
-// (retirement) of context cid of session sid, on conn, from one read of the head key. A head that
-// holds no registration decides as unregistered does, with no write and no sync. Otherwise the
-// registration in force resolves first, classified from that read (classifyHead): a change found
-// committed answers from that change (committedChange); a registered class writes the
-// confirmation or witness record it asks before the change writes, and commits on the head it
-// classified; unknown is refused unknown with no position and writes nothing but the landing wait's
-// sync, and so is a retirement over a registration that only the expiry fallback resolves;
-// unavailable answers unavailable with its retry.
+// (retirement) of context cid of session sid, on conn, from one read of the head key. A session's
+// own retirement over a registered head that carries lost commits on that head
+// (retirementOverLost). Any other head that holds no registration decides as unregistered does,
+// with no write and no sync. Otherwise the registration in force resolves first, classified from
+// that read (classifyHead): a change found committed answers from that change (committedChange); a
+// registered class writes the confirmation or witness record it asks before the change writes, and
+// commits on the head it classified; unknown is refused unknown with no position and writes nothing
+// but the landing wait's sync, and so is a retirement over a registration that only the expiry
+// fallback resolves; unavailable answers unavailable with its retry.
 func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, change string, retirement bool) (step2, error) {
 	at := s.now()
 	h, err := s.readHead(ctx, conn, sid, cid)
 	if err != nil {
 		return step2{}, err
+	}
+	if retirement && h.value != nil && h.value.Lost != "" && h.value.Status == listenerwire.CatchupStatusRegistered {
+		return s.retirementOverLost(ctx, conn, h, change)
 	}
 	if !h.registered() {
 		commit, err := s.unregistered(ctx, conn, h, change, retirement)
@@ -1070,6 +1075,22 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 		return step2{answered: true}, refusedWith(listenerwire.CatchupRefusalUnknown)
 	}
 	return step2{answered: true}, s.withheld(c, change)
+}
+
+// retirementOverLost is step 2 of change, a session's own retirement of h's context, whose head
+// carries lost over a registration: once h has landed, a change found committed answers from that
+// change (committedChange), and otherwise c is h to commit on, classified as a lost head is, with no
+// resolved pair. No reader confirms or witnesses a lost head's registration, so it writes neither,
+// and its commit keeps lost, as an owner's retirement does.
+func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h head, change string) (step2, error) {
+	landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
+	if err != nil || landed.stale {
+		return step2{again: landed.stale}, err
+	}
+	if commit, found, err := s.committedChange(ctx, conn, h, landed, change, nil); err != nil || found {
+		return step2{commit: commit, answered: true}, err
+	}
+	return step2{c: classification{head: h, landed: landed, class: Class{Kind: ClassUnknown, Row: 2}}}, nil
 }
 
 // changeTopics commits change, a follow or an unfollow of topics by context cid of session sid,
@@ -1135,7 +1156,7 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		value.StatusBefore, value.Follows = value.Status, after
 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: kind, Topics: touches(before, after, digests)}
 		value.Retirement, value.Collect = nil, nil
-		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Ordinary, decided.c.class.Pair); err != nil || done {
+		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Ordinary, &decided.c.class.Pair); err != nil || done {
 			return commit, err
 		}
 	}
@@ -1151,12 +1172,13 @@ func followsAfter(kind listenerwire.CatchupContextChangeKind, before, digests []
 }
 
 // commitChange writes value, the commit of a change on h, as class, on conn, the attempt's pinned
-// connection, and answers its commit answer under the registration's resolved pair once its record
-// has landed. done is false when the caller decides again: another write came first, the write's
-// answer was lost, or a later value landed over it, in each of which the next step 2 finds the
-// change where it committed. A write whose connection has ended sent nothing, and ends the attempt
-// with its error.
-func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class softlimit.Class, resolved native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
+// connection, and answers its commit answer once its record has landed: under resolved, the
+// registration's resolved pair, or, where step 2 resolved none, under the pair the resolver gives the
+// registration the commit repeats (foundAnswer), whose unknown or unavailable is the answer. done is
+// false when the caller decides again: another write came first, the write's answer was lost, or a
+// later value landed over it, in each of which the next step 2 finds the change where it committed.
+// A write whose connection has ended sent nothing, and ends the attempt with its error.
+func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class softlimit.Class, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, false, err
@@ -1180,7 +1202,11 @@ func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, va
 	if err != nil || landed.stale || landed.seq == 0 {
 		return native.ContextCommitAnswer{}, false, err
 	}
-	return commitAnswer(value.Change.ID, landed.seq, resolved, value.Registration.Watermark), true, nil
+	if resolved == nil {
+		commit, err := s.foundAnswer(ctx, conn, committed, value.Change.ID, landed.seq, value.Registration)
+		return commit, true, err
+	}
+	return commitAnswer(value.Change.ID, landed.seq, *resolved, value.Registration.Watermark), true, nil
 }
 
 // committedChange is the commit answer of change when h's context committed it, at its own record
@@ -1262,9 +1288,11 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 // and one conditional write of its commit, beside the waits for the landing of the head it read and
 // of its own record; it touches no subject the context follows and makes no consumer. Its step 2 is
 // changeStep2's, so it confirms an unconfirmed registration that its own record resolves before it
-// commits, and is refused unknown over one that resolves unknown or only by the expiry fallback. The
-// commit is a settling write from the reserve. Each turn of its loop is an attempt on the pinned
-// connection standing at the turn's start.
+// commits, and is refused unknown over one that resolves unknown or only by the expiry fallback.
+// Over a registered head that carries lost it commits a retirement that keeps lost and confirms and
+// witnesses nothing, and its answer names the pair the resolver gives the registration the commit
+// repeats. The commit is a settling write from the reserve. Each turn of its loop is an attempt on
+// the pinned connection standing at the turn's start.
 func (s *Service) retire(ctx context.Context, sid, cid, change string) (native.ContextCommitAnswer, error) {
 	for {
 		conn, err := s.pinned()
@@ -1283,7 +1311,11 @@ func (s *Service) retire(ctx context.Context, sid, cid, change string) (native.C
 		value.Status, value.StatusBefore = listenerwire.CatchupStatusRetired, value.Status
 		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: decided.c.landed.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 		value.Retirement, value.Collect = nil, nil
-		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Settling, decided.c.class.Pair); err != nil || done {
+		var resolved *native.ContextRetirementPair
+		if decided.c.class.Kind == ClassRegistered {
+			resolved = &decided.c.class.Pair
+		}
+		if commit, done, err := s.commitChange(ctx, conn, h, value, softlimit.Settling, resolved); err != nil || done {
 			return commit, err
 		}
 	}
