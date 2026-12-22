@@ -197,9 +197,9 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name  string
-		place func(agentDir string)
+		place func(t *testing.T, agentDir string)
 	}{
-		{name: "custom tool module", place: func(agentDir string) {
+		{name: "custom tool module", place: func(t *testing.T, agentDir string) {
 			writeFile(t, filepath.Join(agentDir, "tools", addedTool+".js"), `export default function () {
   return {
     name: "`+addedTool+`",
@@ -212,7 +212,7 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 }
 `)
 		}},
-		{name: "MCP server", place: func(agentDir string) {
+		{name: "MCP server", place: func(t *testing.T, agentDir string) {
 			servers, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
 				"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: servingMCPServer},
 			}}})
@@ -222,7 +222,7 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, anthropicMessages)
-			tc.place(r.engine.agentDir())
+			tc.place(t, r.engine.agentDir())
 			before := len(r.stand.requests())
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 			reply := r.answer(r.request())

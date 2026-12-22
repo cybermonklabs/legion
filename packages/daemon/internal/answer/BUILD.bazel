@@ -61,6 +61,8 @@ go_test(
     # The pinned Oh My Pi opens the session database with Bun's SQL client, which refuses the
     # postgres service's one-iteration SCRAM verifier, so the server is postgres_bun's.
     services = ["postgres_bun"],
+    # Let Bazel overlap the long session-lease wait with independent answer cases.
+    shard_count = 2,  # keep
     # On a four-CPU x86-64 build pod, the uncached test and its PostgreSQL server used 2.65 CPUs
     # at the 95th percentile of ten-second windows. The cgroup's working set (memory.current
     # less inactive_file, sampled each second) grew by 1,383 MB. Reserve three CPUs and 1,550 MB.
