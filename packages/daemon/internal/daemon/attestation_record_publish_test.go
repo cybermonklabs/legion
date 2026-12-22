@@ -202,9 +202,9 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	if len(queued) != 1 {
 		t.Fatalf("attestation rows queued = %d, want one", len(queued))
 	}
-	payload, err := record.DecodeOutboxPayload(queued[0])
-	if err != nil {
-		t.Fatalf("decode the queued row: %v", err)
+	payload, unreadable := record.DecodeOutboxPayload(queued[0])
+	if unreadable != nil {
+		t.Fatalf("decode the queued row: %v", unreadable)
 	}
 	if step := payload.(record.AttestationRecord).Step; step != "" {
 		t.Fatalf("the row of an attestation of no run names step %q, want none", step)
@@ -212,7 +212,7 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}}
 	attestations := &attestationDispatch{stepRecordDispatch: client}
 	runner := &outbox{dispatch: attestations, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	err = runner.run(ctx, queued[0])
+	err := runner.run(ctx, queued[0])
 	if err == nil || !permanentRefusal(queued[0], err) {
 		t.Fatalf("the publication of an attestation of no run answered %v, want a refusal no retry changes", err)
 	}

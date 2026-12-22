@@ -89,8 +89,9 @@ func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	out := coreRuntime(t, pool, engine).newOutbox(nil, nil, nil, nil, false)
 	var logged bytes.Buffer
 	out.log = slog.New(slog.NewTextHandler(&logged, nil))
-	if drained, _ := out.drain(t.Context(), issue, record.LaneKinds(record.LaneCorePoint)); !drained {
-		t.Fatalf("the core-point lane of %s did not drain", issue)
+	key := record.LaneKey{Issue: issue, Lane: record.LaneCorePoint}
+	if drained, _ := out.drain(t.Context(), key, nil); drained != drainEmpty {
+		t.Fatalf("the core-point lane of %s ended with %v, want an empty lane", issue, drained)
 	}
 	return logged.String()
 }

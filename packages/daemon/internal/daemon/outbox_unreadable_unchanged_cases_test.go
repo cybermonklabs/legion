@@ -429,7 +429,8 @@ func unchangedCases() []unchangedCase {
 				if err != nil {
 					return err
 				}
-				return env.records.EnqueueStart(env.ctx, tx, row)
+				_, err = env.records.EnqueueStart(env.ctx, tx, row)
+				return err
 			}),
 			changed: func(t *testing.T, env *unchangedEnv, readable unchangedRow, before, after outboxState) {
 				rowGone(t, env, readable, before, after)
