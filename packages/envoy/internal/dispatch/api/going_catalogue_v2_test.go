@@ -32,9 +32,9 @@ import (
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1,
 // fixing a body member the tool takes as an argument, or sending an argument as the one item of a
 // list at no member, fails the build.
+//
+//nolint:paralleltest // its subtests add a tool's rows to goingToolRoutesV2, the table every server of the package reads at Register.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
-	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
-	// the package reads at Register.
 	served := &server{}
 	routes := served.routes()
 	declared := map[string]bool{}
