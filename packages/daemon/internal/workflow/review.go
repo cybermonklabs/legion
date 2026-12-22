@@ -27,23 +27,6 @@ import (
 // (intake.Consumers.DeleteExpiredKeptFacts).
 const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
 
-// checks applies a CI settlement to the pull request and tells the roles that work the issue what
-// it says (tellChecks). It moves nothing: a failed CI check is information the worker holding the
-// phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
-// (dispatch://INFRA-714/spec R1).
-//
-// It runs for every settlement fact, after the wake (wakeOnSettlement), and each settlement it
-// does not apply is named by one INFO line once the fact commits, since a pull request whose head
-// got no CI message otherwise leaves nothing to say whether the daemon dropped its settlement or
-// never heard it (dispatch://INFRA-4135 R6): one that no recorded pull request matches
-// (NoRecordedPullRequestLine); one that
-// stands for no head the record holds (classify.SettlementFor), with the record's head, the head
-// its checks stand at and whether a head run is open; and one of the head that the fence takes as
-// stale or conflicting (classify.ClassifySettlement), with the generation and snapshot the record
-// holds. A redelivery of a settlement already applied is no drop and logs nothing. Each line
-// begins with the settlement's identity (intake.SettlementIdentity), by which it is matched to
-// the listener's line that published the settlement, and is written once for each identity
-// (logDroppedSettlement).
 func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -105,6 +88,18 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	*pr = settled
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
+	}
+	if pr.State == record.PullRequestMerged {
+		issue, err := e.store.Issue(ctx, tx, pr.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if issue != nil && judgesIssueClose(*issue) && !verifiesOutsideWorkflow(*issue) &&
+			issue.Merge.Number == pr.Number && e.sameRepository(issue.Merge.Repo, pr.Repo) && issue.Merge.Head == fact.HeadSHA {
+			if err := e.askCloseRead(ctx, tx, *issue); err != nil {
+				return intake.Result{}, err
+			}
+		}
 	}
 	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
 }

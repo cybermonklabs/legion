@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -301,6 +302,38 @@ func ciRunFromRecord(name string, check cistore.Check) *ciRun {
 			htmlURL: before.URL, startedAt: recordedStart(before.StartedAt, completed), completedAt: completed}
 	}
 	return run
+}
+
+func keptMergedCIStates(ctx context.Context, q queryer, head delivery.NewestHead, checks []displaymodel.CheckBlock) (headStates, error) {
+	var states headStates
+	if !slices.ContainsFunc(checks, validCICheck) {
+		return states, nil
+	}
+	runs, held, err := delivery.MergedHeadCI(ctx, q, head.Repo, head.HeadSHA)
+	if err != nil || !held {
+		return states, err
+	}
+	states.repo, states.head = head.Repo, head.HeadSHA
+	states.pullRequests = []int{head.Number}
+	subject := checkStateSubject{repo: head.Repo, head: head.HeadSHA, pullRequests: []checkStatePullRequest{{number: head.Number}}}
+	for _, check := range checks {
+		if !validCICheck(check) {
+			continue
+		}
+		name := docs.CheckAttributesOfBlock(check).CICheck
+		run, ok := runs.Checks[contracts.CheckNameKey(name)]
+		if !ok {
+			continue
+		}
+		answer := settledCIAnswer(check, name, head, ciRunFromRecord(name, run), lineWords{})
+		var derived []displaymodel.CheckResult
+		if answer.result != nil {
+			derived = []displaymodel.CheckResult{placedDerived(*answer.result)}
+		}
+		states.checks = append(states.checks, check.BlockID)
+		states.states = append(states.states, stateAtSubject(check, subject, answer, true, derived))
+	}
+	return states, nil
 }
 
 func bridgeUnread(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words lineWords) checkStateCI {

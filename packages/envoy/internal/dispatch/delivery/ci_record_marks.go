@@ -1,13 +1,8 @@
 package delivery
 
-// The CI record watch: the marks of the check states that the listener's CI record owes the
-// issues holding a pull request. The record has no table, so no trigger marks for its writes, and
-// they mark through two paths. A settlement of a pull request's checks (pr.<n>.checks) marks in
-// the intake (handleChecksEnvelope). The writes that bring no settlement -- a job still running
-// beside one that ended, a suite that holds, an overflow, a verification the listener gave up --
-// mark here, from a watch of the record's keys in the CI bucket; and with no GitHub App key, where
-// no intake runs and so no settlement is read, every write that can change a state marks here
-// (markAll).
+// The bucket has no database trigger to wake the check-state settler. Some writes produce no
+// settlement: a check can finish while another runs, or the listener can give up verifying the
+// snapshot. The watch handles those writes, and takes over when there is no settlement intake.
 
 import (
 	"context"
@@ -173,26 +168,19 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	}
 }
 
-// recordWatchWrite is the one statement of a put of a record: it keeps when the record of the
-// head expires on the pull request's open row under every case spelling of its repository
-// (ci_record_expires_at, moved later only, as the CI reconcile and the settler move it, and
-// written only where it moves), and, where $5 says the write owes a mark, marks the issues that
-// hold the open pull request (check_states_owe_pull_request). $1 is the repository as the record
-// names it, $2 the pull request's number, $3 the head, $4 the expiry and $5 the mark.
 const recordWatchWrite = `
 	with expiry as (
 		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
 		  and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
+	), marked_open as (
+		select check_states_owe_pull_request($1, $2) where $5::boolean
 	)
-	select check_states_owe_pull_request($1, $2) where $5::boolean`
+	select exists (select from marked_open), $5::boolean and exists (
+		select from pull_request_heads
+		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'merged'
+	)`
 
-// apply takes one put of a record: it decodes it as the listener's own copy does
-// (cistore.DecodeState, which drops a retired head and a record under another key than its
-// identity's), and writes recordWatchWrite for its pull request, under the repository the record
-// names, with the record's expiry, its put plus the bucket's age limit (infinity where the bucket
-// keeps records for ever), and the mark it owes (recordOwesMark). A put
-// that does not decode, or names no pull request number, is no record of a head and is skipped.
 func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration) error {
 	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
 	if err != nil {
@@ -211,8 +199,12 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
 	}
 	repo := st.Owner + "/" + st.Repo
-	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)); err != nil {
+	var merged bool
+	if err := w.pool.QueryRow(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)).Scan(nil, &merged); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
+	}
+	if merged && !st.Overflowed && len(st.Checks) != 0 {
+		return RecordMergedHeadCI(ctx, w.pool, repo, number, st.SHA, st, mergedHeadSourceWatch)
 	}
 	return nil
 }

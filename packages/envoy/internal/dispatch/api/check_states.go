@@ -673,11 +673,6 @@ func checkStatesSerial(ctx context.Context, q queryer, issue string) (int64, err
 	return serial, nil
 }
 
-// headStates is what the settler computed at one head of an issue, open or former: the head's
-// repository, lower-cased, and its commit; the open pull requests of the issue at it or that were
-// at it, in number order; the block ids of the issue's `before_merge` checks of the head in
-// document order, which is the head's set of checks; and the state of each of them there, in the
-// same order.
 type headStates struct {
 	repo, head   string
 	pullRequests []int
@@ -722,11 +717,6 @@ type checkStateSubject struct {
 	current      bool
 }
 
-// compute reads what the states of issue are computed from and computes them, reading nothing of
-// GitHub: the `before_merge` checks of its Verification document with their results and
-// retractions, its pull request heads as stored (open ones are subjects, merged ones a basis a
-// result is placed at), the former heads of its open pull requests, the repository it resolves
-// to, and the CI record of each subject.
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
 	artifact, held, err := verificationOf(ctx, c.pool, issue)
@@ -749,6 +739,26 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		return computed, err
 	}
 	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
+	if len(subjects) == 0 {
+		merged := slices.IndexFunc(heads, func(h delivery.AttributedHead) bool { return !h.Open && h.MergeRank == 1 })
+		if merged < 0 || len(checks) == 0 {
+			return computed, nil
+		}
+		var active bool
+		if err := c.pool.QueryRow(ctx, `select check_states_merged_ci_active($1)`, issue).Scan(&active); err != nil || !active {
+			return computed, err
+		}
+		head := heads[merged]
+		repo := strings.ToLower(head.Repo)
+		states, err := keptMergedCIStates(ctx, c.pool, delivery.NewestHead{Repo: repo, Number: head.Number, HeadSHA: head.HeadSHA}, placement.checksAt(repo, checks))
+		if err != nil {
+			return computed, err
+		}
+		if len(states.states) != 0 {
+			computed.heads = append(computed.heads, states)
+		}
+		return computed, nil
+	}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}

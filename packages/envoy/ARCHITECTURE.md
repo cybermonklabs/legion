@@ -54,6 +54,7 @@ The three share one module, which pins their dependency versions, and one image;
   Dispatch uses the listener's verified settlement before it accepts an agent's record for a named job with no run or only skipped runs.
   The record counts only at the verified repository and commit. A counted run there takes precedence. An unread or unsettled record cannot establish absence.
   The historical `ci-ok` cut-off preserves proofs from before `CIOKEvidenceEnd`, but neither a later `ci-ok` run nor cybermonklabs/legion's `ci` proves an individual check.
+  A merged head's check-state notifications come from the runs Dispatch keeps, so a finished job can wake the daemon before the listener can settle the whole head.
   Dispatch records GitHub's commit statuses, which the listener records none of, since a status names no pull request; with `ENVOY_GITHUB_CI_COPIES=on` it publishes a status's copy alone.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 

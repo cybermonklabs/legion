@@ -185,6 +185,8 @@ func closeRaceProxy(t *testing.T, base string, handler func(http.ResponseWriter,
 	return "http://" + listen.Addr().String()
 }
 
+const closeRaceReadFailure = "close-races fixture refused the results read"
+
 func closeRaceDispatchProxy(t *testing.T, base string, armed *atomic.Pointer[closeRaceReadGate]) string {
 	return closeRaceProxy(t, base, func(w http.ResponseWriter, req *http.Request, next http.Handler) {
 		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/issues/"+doneByChecksIssue+"/results") && req.URL.RawQuery == "" {
@@ -193,7 +195,7 @@ func closeRaceDispatchProxy(t *testing.T, base string, armed *atomic.Pointer[clo
 				select {
 				case fail := <-gate.release:
 					if fail {
-						http.Error(w, "close-races fixture refused the results read", http.StatusServiceUnavailable)
+						http.Error(w, closeRaceReadFailure, http.StatusServiceUnavailable)
 						return
 					}
 				case <-req.Context().Done():
@@ -608,6 +610,59 @@ func awaitCloseRaceRead(r *doneByChecksRig, gate *closeRaceReadGate, news string
 	})
 }
 
+// Write at the listener's output boundary so this case cannot receive a settlement as well.
+func putCloseRacePartialCIRecord(t *testing.T, r *doneByChecksRig, unit closeRaceRun) {
+	t.Helper()
+	ctx := t.Context()
+	const bucket = "envoy_ci_state"
+	kv, err := r.js.KeyValue(ctx, bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := r.js.Stream(ctx, "KV_"+bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch's CI record watch to attach", func() bool {
+		listed := stream.ListConsumers(ctx)
+		filter := "$KV." + bucket + ".*.*.*.*"
+		var attached bool
+		for consumer := range listed.Info() {
+			attached = attached || consumer.Config.FilterSubject == filter || slices.Contains(consumer.Config.FilterSubjects, filter)
+		}
+		return attached && listed.Err() == nil
+	})
+	db, err := pgx.Connect(ctx, r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the merged head's previous check-state marks to drain", func() bool {
+		var idle bool
+		err := db.QueryRow(ctx, `select exists (
+			select from pull_request_heads where lower(repo) = $2 and number = $3 and head_sha = $4 and state = 'merged'
+		) and not exists (select from check_states_owed where issue_key = $1)`,
+			r.key, liveRepo, doneByChecksPull, stepRecordsHead).Scan(&idle)
+		return err == nil && idle
+	})
+	owner, repo, _ := strings.Cut(liveRepo, "/")
+	now := time.Now().UTC()
+	value, err := json.Marshal(map[string]any{
+		"owner": owner, "repo": repo, "number": fmt.Sprint(doneByChecksPull), "sha": stepRecordsHead,
+		"last_event_at": now.UnixMilli(), "generation": 1, "schema": 1, "webhook": true, "webhook_at": now.UnixMilli(),
+		"checks": map[string]any{
+			unit.Name:     map[string]any{"name": unit.Name, "check_run_id": unit.ID, "status": unit.Status, "conclusion": unit.Conclusion, "observed_at": now.Format(time.RFC3339)},
+			closeRaceLint: map[string]any{"name": closeRaceLint, "check_run_id": 714, "status": "in_progress", "observed_at": now.Format(time.RFC3339)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(ctx, fmt.Sprintf("%s.%s.pr%d.%s", owner, repo, doneByChecksPull, stepRecordsHead), value); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestACIMergedHeadWakesCloseBeforeRetry(t *testing.T) {
 	t.Parallel()
 	t.Run("settlement", func(t *testing.T) { mergedHeadWakesCloseBeforeRetry(t, false) })
@@ -621,15 +676,11 @@ func mergedHeadWakesCloseBeforeRetry(t *testing.T, fromRecord bool) {
 	var armed atomic.Pointer[closeRaceReadGate]
 	unit := closeRaceRun{ID: 713, Name: closeRaceUnit, Status: "completed", Conclusion: "success"}
 	options := closeRaceOptions(t, &armed, "# Verification\n\n"+closeRaceCICheck(closeRaceUnitCheck, closeRaceUnit))
-	var listener *testenvoy.Listener
 	if fromRecord {
 		beforeBoot := options.beforeBoot
 		options.beforeBoot = func(r *doneByChecksRig, issues []madeIssue) {
 			beforeBoot(r, issues)
 			testbuild.ProvisionFixtureBuckets(t, r.dispatch.natsURL)
-			listener = testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), r.dispatch.natsURL, testenvoy.Options{
-				MachineID: "close-races", Env: []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + closeRaceHookSecret, "ENVOY_REVIEWER_APP_ID=1"},
-			})
 		}
 	}
 	options.githubURL = func(base string) string {
@@ -655,15 +706,15 @@ func mergedHeadWakesCloseBeforeRetry(t *testing.T, fromRecord bool) {
 		return closeRaceCIAnswer(read, closeRaceUnitCheck, dispatch.PassStandsNo, 0)
 	})
 	awaitParentStatusRows(r)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the first close read to finish", func() bool {
+		var idle bool
+		err := r.st.Pool().QueryRow(t.Context(), `select not exists (select from outbox where issue = $1 and kind = 'close_read')`, r.key).Scan(&idle)
+		return err == nil && idle
+	})
 	retry := time.Now().Add(time.Hour)
 	enqueueOutbox(t, r.st.Pool(), r.records, mustOutboxRow(t, r.key, record.CloseRead{Generation: r.issueRow(r.key).Generation}, retry))
 
-	if fromRecord {
-		// The listener cannot settle this head until the unrequired run ends.
-		lint := closeRaceRun{ID: 714, Name: closeRaceLint, Status: "in_progress"}
-		postCloseRaceRun(t, listener, liveRepo, stepRecordsHead, lint, true)
-		closeRaceCIRecord(r, liveRepo, stepRecordsHead, lint)
-	} else {
+	if !fromRecord {
 		r.publishSettlementOf(doneByChecksPull, doneByChecksBranchLaterCommit, 1, []string{closeRaceUnit}, nil)
 		var due time.Time
 		if err := r.st.Pool().QueryRow(t.Context(), `select next_at from outbox where issue = $1 and kind = 'close_read'`, r.key).Scan(&due); err != nil ||
@@ -675,8 +726,7 @@ func mergedHeadWakesCloseBeforeRetry(t *testing.T, fromRecord bool) {
 	after := time.Now()
 	passing.Store(true)
 	if fromRecord {
-		postCloseRaceRun(t, listener, liveRepo, stepRecordsHead, unit, true)
-		closeRaceCIRecord(r, liveRepo, stepRecordsHead, unit)
+		putCloseRacePartialCIRecord(t, r, unit)
 	} else {
 		// This case sends no listener record change, so only the daemon's settlement can wake the read.
 		r.publishSettlementOf(doneByChecksPull, stepRecordsHead, 2, []string{closeRaceUnit}, nil)
@@ -811,14 +861,14 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 				if err := closeRaceCIAnswer(doneByChecksRead{answer: record.CheckReadAnswer{Results: board}}, closeRaceUnitCheck, dispatch.PassStandsYes, unit.ID); err != nil {
 					t.Fatalf("failure control: GitHub did not have passing evidence for an unblocked reader: %v", err)
 				}
+				published.Store(nil)
 				failed.release <- true
 				testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to record the failed authoritative read", func() bool {
 					var reason string
 					err := r.st.Pool().QueryRow(t.Context(), `select failure from close_reads where issue = $1 and read_at > $2`, r.key, at).Scan(&reason)
-					return err == nil && strings.Contains(reason, "503")
+					return err == nil && strings.Contains(reason, closeRaceReadFailure)
 				})
 				closeRaceAssertOpen(r, r.key, "an unavailable authoritative answer")
-				published.Store(nil)
 				unit.ID++
 			}
 

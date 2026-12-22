@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch delivers changes to checks on an active issue's final merged head even if another job is still running and the listener has not sent a settlement.
+time: 2026-12-22T07:09:55Z
+custom:
+  Issue: INFRA-3570

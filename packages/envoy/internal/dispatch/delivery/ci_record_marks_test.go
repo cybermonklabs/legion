@@ -588,6 +588,35 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 }
 
+func TestTheRecordWatchMarksTheWaitingIssueOfAMergedHead(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	if _, err := r.pool.Exec(r.ctx, `update issues set status = 'testing' where key = $1`, marksIssue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set state = 'merged' where repo = $1 and number = $2`, marksRepo, watchedPull); err != nil {
+		t.Fatal(err)
+	}
+	r.startKeyedIntake()
+	r.awaitAttaches(1)
+
+	r.row("a run of the former head", false, func() {
+		r.recordRun("acme", "tools", watchedPull, watchH2, "unit", 701, "in_progress", "")
+	})
+	r.recordRun("acme", "tools", watchedPull, watchH1, "lint", 702, "in_progress", "")
+	r.barrier()
+	clearMarks(t, r.ctx, r.pool)
+	r.recordRun("acme", "tools", watchedPull, watchH1, "unit", 703, "completed", "success")
+	attributed, linked := r.holders()
+	if attributed != 1 || linked != 0 {
+		t.Fatalf("a passing run while lint is active marked the verifying issue %d times and the queued issue %d times; want 1 and 0", attributed, linked)
+	}
+	if got := keptRuns(t, r.ctx, r.pool, watchH1)["unit"]; got.id != 703 || got.conclusion != "success" {
+		t.Fatalf("the wake did not keep the passing run of the final merged head: %+v", got)
+	}
+}
+
 // bucketConsumers is the filter subject of each consumer of the CI bucket's stream, each consumer
 // once: bus.ListConsumers lists it so, where nats.go's lister answers a consumer twice when another
 // closes while the server reads the page, as a watch's consumer does when a replaced connection

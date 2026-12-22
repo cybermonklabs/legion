@@ -1,0 +1,5 @@
+kind: Fixed
+body: Continuous integration news for an issue's last merged head prompts a fresh read of the checks it needs to close without waiting for the next retry.
+time: 2026-12-22T07:09:55Z
+custom:
+  Issue: INFRA-3570

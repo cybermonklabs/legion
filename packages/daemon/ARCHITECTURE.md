@@ -119,7 +119,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
-- A CI settlement relays conclusions to the workers and moves no issue.
+- A continuous integration (CI) settlement relays conclusions to the workers and moves no issue.
+  CI news for the last merged head of an issue waiting on its checks asks for a fresh results read instead of waiting for the next retry.
+  Only the close judge can act on the read's evidence; neither a settlement nor a check-state notification is that evidence.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.

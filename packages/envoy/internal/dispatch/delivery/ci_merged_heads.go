@@ -18,6 +18,7 @@ import (
 const (
 	mergedHeadSourceMerge      = "merge"
 	mergedHeadSourceSettlement = "settlement"
+	mergedHeadSourceWatch      = "watch"
 )
 
 const (
@@ -80,18 +81,8 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	return nil
 }
 
-// RecordMergedHeadCI keeps the runs of record, the listener's record of pull request number of repo
-// at sha, in ci_merged_head_runs, in one transaction of its own, and keeps nothing unless
-// pull_request_heads holds the pull request merged at sha under any spelling of repo. source is the
-// writer, which the rows it changes record.
-//
-// Under an advisory lock of the head it reads the head's kept runs and folds record into them by
-// the settler's rule (cistore.MergeStates), and upserts each row the fold changed and deletes none.
-// So a run kept moves only to one that ranks higher, a write of what the rows hold already writes
-// nothing, and two writers of one head, the merge and a settlement, or either and a backfill, keep
-// what either alone would in any order. That fold is the write's idempotency: it takes no claim of
-// the delivery (claimEffect), so a delivery seen again folds in the record of its time, and a
-// writer with no delivery folds in the same way.
+// The head lock makes the fold monotonic across intake, record watch, and backfill writers.
+// A mark and the evidence it refers to commit together, so the settler cannot read the old run.
 func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, number int, sha string, record cistore.State, source string) error {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -140,6 +131,12 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		  written_at = excluded.written_at`,
 		repo, sha, number, source, keys, names, ids, statuses, conclusions, urls, appIDs, observed); err != nil {
 		return fmt.Errorf("write the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
+	}
+	// A settlement already wakes the daemon; a second mark could race its in-flight read.
+	if source == mergedHeadSourceWatch {
+		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2, $3)`, repo, number, sha); err != nil {
+			return fmt.Errorf("mark the issues of %s#%d after keeping its CI runs at %s: %w", repo, number, sha, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
