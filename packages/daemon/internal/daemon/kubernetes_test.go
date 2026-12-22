@@ -521,7 +521,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	go func() { done <- run(ctx, cfg, logger, bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
 			t.Errorf("run: %v", err)
 		}
 	}()
@@ -671,7 +671,7 @@ func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) 
 	go func() { done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
 			t.Errorf("run: %v", err)
 		}
 	}()
