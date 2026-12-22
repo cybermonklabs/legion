@@ -659,6 +659,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.MergedForwardReview",
         "Cores.Workflow.Witnesses.MergedGate",
         "Cores.Workflow.Witnesses.MergedGateUnloaded",
+        "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
         "Cores.Workflow.Witnesses.NoFailedInputs",
         "Cores.Workflow.Witnesses.OwnHeadRead",
         "Cores.Workflow.Witnesses.Restated",
@@ -1750,6 +1751,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.MergedGateUnloaded": [
         "Cores.Workflow.MergedGate",
         "Cores.Workflow.Witnesses.MergedGate",
+    ],
+    "Cores.Workflow.Witnesses.MovesOnOwnRowCases": [
+        "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.Witnesses.NoFailedInputs": [
         "Cores.Workflow.Witnesses.DoneInputs",

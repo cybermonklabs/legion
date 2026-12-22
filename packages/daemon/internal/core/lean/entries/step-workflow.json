@@ -2459,6 +2459,51 @@
       "test": "TestLean_PullRequestRules_pull_request_moves_on_own_row"
     },
     {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.linked_finishes",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_linked_finishes"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.linked_finish_breaks_main",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_linked_finish_breaks_main"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.linked_new_form",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_linked_new_form"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.rule2_keeps_tasks",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_rule2_keeps_tasks"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.rule2_takes_merge",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_rule2_takes_merge"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.rule2_breaks_main",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_rule2_breaks_main"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.rule2_new_form",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_rule2_new_form"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.rule2_held_control",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_rule2_held_control"
+    },
+    {
+      "name": "Workflow.Witnesses.MovesOnOwnRowCases.main_holds_at_implementer",
+      "module": "Cores.Workflow.Witnesses.MovesOnOwnRowCases",
+      "test": "TestLean_Witnesses_MovesOnOwnRowCases_main_holds_at_implementer"
+    },
+    {
       "name": "Workflow.PullRequestRules.stepRow_implementer",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_stepRow_implementer"
