@@ -198,10 +198,13 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 	return number, generation, answered
 }
 
-// ownRuns is the observations that one call of the Horizon started (observe), whose runs it waits
-// for before it answers (ownRunsEnded). Safe and Await each hold one of their own; AwaitWithin
-// hands one to both of its waits, so the observation that its bounded wait started stays its own
-// after that wait has ended.
+// ownRuns is the observations that one call of the Horizon started (observe) and has not yet seen
+// settled, whose runs it waits for before it answers (ownRunsEnded). Safe and Await each hold one
+// of their own; AwaitWithin hands one to both of its waits, so the observation that its bounded
+// wait started stays its own after that wait has ended. Each observe that answers has seen every
+// one settled and drops them all, so an Await that observes for as long as an event writer holds
+// the horizon back keeps none of the observations it has answered past. started is written under
+// h.mu, by the call's own goroutine alone.
 type ownRuns struct {
 	started []*horizonFlight
 }
@@ -215,6 +218,9 @@ type ownRuns struct {
 // h.mu before done closes, is read here as it stays. One passed over never stands as h.ended,
 // makes no persist write and can hang past its bound, so no caller waits for it.
 func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
+	if len(own.started) == 0 {
+		return nil
+	}
 	var owed []*horizonFlight
 	h.mu.Lock()
 	for _, flight := range own.started {
@@ -238,5 +244,9 @@ func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
 			return ctx.Err()
 		}
 	}
+	h.mu.Lock()
+	clear(own.started)
+	own.started = own.started[:0]
+	h.mu.Unlock()
 	return nil
 }
