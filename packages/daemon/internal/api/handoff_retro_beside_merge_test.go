@@ -70,6 +70,7 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	run := seedTaskRetro(t, h, key, "a", implementer.token, 0)
+	seedRetroStepRun(t, h, key, run, "a", implementer.token)
 	if retro := taskRetroRow(t, h, key, run, "a"); !retro.Open() {
 		t.Fatalf("the record of %s run %d task a = %+v, want its retro beside the merge open", key, run, retro)
 	}
