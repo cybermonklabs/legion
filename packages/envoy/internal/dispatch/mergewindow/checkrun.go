@@ -227,7 +227,7 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 // noPublicIssue, true of both and the same bytes for both; the pass's log names the issue
 // (admissionRank).
 func rankText(r DeliveryRank, private bool) string {
-	if !private && r.Known && (!r.HasIssue || r.Ranked.Own.Private) {
+	if readsAsNoPublicIssue(r, private) {
 		return noPublicIssue
 	}
 	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
@@ -236,6 +236,12 @@ func rankText(r DeliveryRank, private bool) string {
 // noPublicIssue is the rank text of a public repository's pull request that has no Dispatch issue
 // a reader of the repository may see (rankText).
 const noPublicIssue = "no public Dispatch issue"
+
+// readsAsNoPublicIssue says whether rankText writes r as noPublicIssue: on a public repository, a
+// rank read with no issue or with an own issue of a private project.
+func readsAsNoPublicIssue(r DeliveryRank, private bool) bool {
+	return !private && r.Known && (!r.HasIssue || r.Ranked.Own.Private)
+}
 
 // rankWords is rankText with each place written by place, which answers false for an issue whose
 // place the text must not name, and the text then names nothing of that issue.
@@ -342,7 +348,10 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		notes = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
 	}
 	// Naming no issue here keeps the check from disclosing a foreign issue that did not supply a rank.
-	if p.Rank.Known && !p.Rank.HasIssue {
+	// A line whose rank reads noPublicIssue gets the advice too, so on a public repository a pull
+	// request whose own issue is of a private project reads the same, byte for byte, as one with no
+	// issue, and the check does not tell a reader which of the two it is.
+	if p.Rank.Known && !p.Rank.HasIssue || readsAsNoPublicIssue(p.Rank, w.s.Private) {
 		notes += fmt.Sprintf(" If the issue belongs to a repository other than %s, add #%d's URL as an external link on the Dispatch issue. "+
 			"Use `dispatch issue-update --issue KEY --external-link URL`.", w.s.Repo, p.Number)
 	}
