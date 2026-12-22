@@ -1530,43 +1530,48 @@ step_test(
 
 _LAYOUT_PROJECT = "chromium-layout"
 
-# The layout job (the full lane): the complete nesting-layout specs (E2E_LAYOUT_SPECS) in the
-# chromium-layout project (e2e/configurations.ts's nestingLayoutProjectName) on four real-stack
-# workers, apart from the spec groups, which leave those files out (E2E_OTHER_STEP_SPECS). The
-# alone suite runs it with a worker count of 4. browser: the browser image the alone targets run
-# in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
-# under. exclusive-if-local runs it alone in its leg.
-# deadline: its one measured attempt, times 1.15, in whole minutes.
-# why: .github/ci-notes/dispatch-browser.md#layout-budget
-step_test(
+# Every part sees the same layout specs; the shard reporter divides their rows.
+_LAYOUT_PARTS = 2
+
+[
+    with_tools_test(
+        name = "e2e_layout_shard_%d" % part,
+        size = "medium",
+        args = [shell.quote(word) for word in [
+            "--in",
+            "packages/dispatch",
+            "--",
+            _RUN_IDENTITY,
+        ] + _BUILT + [
+            "e2e/layout-shard-run.sh",
+            "--shard=%d/%d" % (part, _LAYOUT_PARTS),
+            "--project=" + _LAYOUT_PROJECT,
+        ] + E2E_LAYOUT_SPECS],
+        cacheable = True,
+        data = _BUILT_DATA + [
+            _RUN_IDENTITY_DATA,
+            ":e2e_harness_data",
+            "e2e/layout-shard-run.sh",
+            "//:bazel_pins",
+        ] + E2E_LAYOUT_SPECS,
+        env_inherit = _CI_IDENTITY + ["LANG", "LC_ALL"],
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:layout",
+            "e2e-shard:%d" % part,
+            "exclusive-if-local",
+            "no-sandbox",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["bun", "bun_checkout"] + _HOST_BROWSER_TOOLS,
+    )
+    for part in range(1, _LAYOUT_PARTS + 1)
+]
+
+test_suite(
     name = "e2e_layout",
-    command = [_RUN_IDENTITY] + _BUILT + [
-        "../../.github/scripts/dispatch-browser-alone-suite.sh",
-        _LAYOUT_PROJECT,
-        "4",
-    ],
-    data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
-        ":e2e_harness_data",
-        "//.github/scripts:dispatch-browser-alone-record.sh",
-        "//.github/scripts:dispatch-browser-alone-suite.sh",
-        "//.github/scripts:dispatch-browser-samples.sh",
-    ] + E2E_LAYOUT_SPECS,
-    deadline = 840,
-    directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "LANG",
-        "LC_ALL",
-        "PLAYWRIGHT_BROWSERS_PATH",
-    ],
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-project:" + _LAYOUT_PROJECT,
-        "exclusive-if-local",
-        "no-sandbox",
-    ],
+    tests = [":e2e_layout_shard_%d" % part for part in range(1, _LAYOUT_PARTS + 1)],
 )
 
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of
