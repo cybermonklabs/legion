@@ -947,7 +947,7 @@ Its board status stays as Dispatch showed it at the merge until the first read o
 descendants. That read, or a later one, writes `testing` once no descendant is open.
 While a descendant is open and no task of its plan is ready or running, the daemon does not advance
 the issue's status. If a session or the controller writes a status the workflow does not accept,
-the daemon restores the status it kept before that write.
+the daemon sets it back to the status the workflow chooses.
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
@@ -1130,7 +1130,7 @@ It resolves the reasons for the change through independent results, not through 
 6. Once every carried reason resolves, Legion ends every task of the change and returns the issue to `verifying`.
    No fresh reviewer or architect acceptance step follows.
    The remaining [close conditions](#the-close) still apply.
-   Legion opens a new production check at the retained merge where the project runs one, once no issue beneath remains in the workflow.
+   Where the project runs a production check, Legion opens a new one at the retained merge only after every open descendant, including one in backlog or icebox, closes.
 
 Repository work still needs a new pull request and the normal task steps.
 An own pull request merged before `merging` also keeps those steps.
@@ -1190,9 +1190,9 @@ When merged work awaits verification, Legion sets back an agent session's `done`
 verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
 verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
 child is also set back.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
-nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
-checks decide its close.
+A child whose stopped task does not await its merge stays held when the pull request merges.
+Its owning architect's `done` moves it into `verifying` and Legion sets its status back to `testing`.
+The child's checks still decide its close.
 Where that cannot be done (a next change of it has merged no pull request of its own, another task
 of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
 to take the running issues' links), the child stays held and the set-back says why.
@@ -1254,8 +1254,8 @@ runs its tree again as a new generation, from its architect.
 Where your project asks for it, the close also waits for a production check:
 `projects.<KEY>.production_check` in `legion.yaml` takes `off` or `tester` and is `tester` by
 default.
-The check opens at the first read of the issue's checks after its merge that counts, where no issue
-beneath it is in the workflow.
+The check opens at the first counted read after the merge that finds every descendant closed.
+A descendant in backlog or icebox still holds the check.
 A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
 It opens at no read where a check fails or a defect waits.
 A next change opens its own production check when it merges, or when it ends

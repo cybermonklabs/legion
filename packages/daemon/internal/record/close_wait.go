@@ -39,10 +39,9 @@ type CloseFacts struct {
 	// EnteredGeneration is the generation Entered was stamped in, the stored wait's
 	// `enteredGeneration`: a read counts only where it is the issue's own.
 	EnteredGeneration uint64
-	// Beneath is each recorded issue beneath this one that is still in the workflow (OpenBeneath).
+	// Beneath is the recorded descendants in the workflow or in verifying (OpenBeneath).
 	Beneath []string
-	// OpenChildren is each child the read lists (CheckReadAnswer.Children) that ChildOpen reads
-	// as open and the record does not hold in the workflow.
+	// OpenChildren is the read's direct children whose Dispatch subtree is not all done.
 	OpenChildren []string
 	// PullRequests is each pull request of the issue's set that holds its close (workflow's
 	// setHolds, dispatch://INFRA-5910 D4): one the issue links that is open, one whose read is

@@ -428,8 +428,7 @@ func checksJudged(issue record.Issue) bool {
 }
 
 func verifiesOutsideWorkflow(issue record.Issue) bool {
-	// A held child's architect can write done to start, not finish, verification.
-	return issue.Phase == phase.Verifying && issue.Status != record.DoneStatus && !InWorkflow(issue)
+	return issue.Phase == phase.Verifying && !InWorkflow(issue)
 }
 
 // ChecksReadUsed says whether anything will read issue's next read of its checks: a judge of its
@@ -862,14 +861,14 @@ func answeredVerification(read *record.CheckRead) string {
 // openCheckAtRead opens the production checks of issue, which waits in verifying, at a fresh read
 // (D6): a read that counts, made after the issue's newest entry into verifying with each check's
 // basis counting for the recorded merge (record.CloseWait.Unread), an after_merge check's by
-// record.CloseFacts.AfterMergeBasis. Nothing beneath it may remain in the workflow, no pull request
-// of its set may hold its close (checkHeldBack), no reason of a next change may wait, no check may
-// compute as failed, and no change may remain open. It opens the check of each merge of the run
-// that no check stands for (openChecksInVerifying). So the bound never counts from a read whose
-// basis does not count for the recorded merge, and a fail's next change opens the check of its own
-// merge. A read that counts at a later merge opens the checks of the recorded merges all the same.
-// A merged root whose children still run opens its checks at the read its last child's leave
-// queues, so their bound counts from that open. An issue whose set held its close opens its checks
+// record.CloseFacts.AfterMergeBasis. An open descendant, including one in backlog or icebox, or a
+// pull request holding the close blocks the checks (checkHeldBack). No reason for a next change may
+// wait, no check may compute as failed, and no change may remain open. It opens the check of each
+// merge of the run that no check stands for (openChecksInVerifying). So the bound never counts
+// from a read whose basis does not count for the recorded merge, and a fail's next change opens
+// the check of its own merge. A read that counts at a later merge opens the checks of the recorded
+// merges all the same. An issue with open descendants opens its checks no earlier than the read
+// after its last descendant closes. An issue whose set held its close opens its checks
 // at the read the end of that hold queues (judgeVerifyingSet). A project that runs no production
 // check opens nothing.
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -945,14 +944,10 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	return nil
 }
 
-// checkHeldBack says whether wait, a reading of the close of an issue in verifying, holds back the
-// production checks of its merges whatever its checks answer: an issue beneath it is still in the
-// workflow, or a pull request of its set holds its close (record.CloseWait.PullRequests), since
-// each place that closes an issue or opens its check holds that condition. It is the one statement
-// of that hold for each place that opens the checks of an issue in verifying: the read there
-// (openCheckAtRead) and the end of a next change with no pull request (endChange). The hold while
-// this process's boot has still to take the links of the running issues is another, read from the
-// store (awaitsBoot) where both places open the checks (openChecksInVerifying).
+// Both the counted read and the end of a next change without a pull request defer production
+// checks while a descendant is open, including one in backlog or icebox. A recorded member still
+// in the workflow or in verifying, or a pull request holding the close, also holds the check.
+// The separate boot hold applies where either path opens the check (openChecksInVerifying).
 func checkHeldBack(wait record.CloseWait) bool {
 	return len(wait.Beneath) > 0 || len(wait.OpenChildren) > 0 || len(wait.PullRequests) > 0
 }
@@ -1712,18 +1707,18 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
 		}
+		if !judgesIssueClose(*issue) {
+			if err := e.judgeOpenChange(ctx, tx, *issue, nil, false); err != nil {
+				return err
+			}
+			continue
+		}
 		wait, err := storedWaitOf(*issue)
 		if err != nil {
 			return err
 		}
 		// Recovery can ask Dispatch again, but cannot close a parent over the previous graph.
 		if wait.HasChildren || wait.ReopenedParent {
-			continue
-		}
-		if !judgesIssueClose(*issue) {
-			if err := e.judgeOpenChange(ctx, tx, *issue, nil, false); err != nil {
-				return err
-			}
 			continue
 		}
 		if err := e.judgeClose(ctx, tx, *issue); err != nil {
@@ -1857,6 +1852,10 @@ func waitedFor(issue record.Issue) []string {
 		items = append(items, fmt.Sprintf("%s beneath it (%s)", beneath.Key, beneath.Status))
 	}
 	for _, child := range stored.OpenChildren {
+		if child.Status == record.DoneStatus {
+			items = append(items, fmt.Sprintf("An open descendant of %s", child.Key))
+			continue
+		}
 		items = append(items, fmt.Sprintf("its open child %s (%s)", child.Key, child.Status))
 	}
 	for _, held := range stored.PullRequests {
@@ -2037,17 +2036,8 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
 }
 
-// The set-back is the daemon's status re-asserted over the write (record.ReassertStatusWrite), at
-// the status the issue held before the write, unless the parent decision allows testing
-// (verifyingSetBack). When its architect's done moves a held child into verifying
-// (stoppedMergeVerifies), the move keeps that done and queues a read, not a set-back.
-// If the read allows testing, it queues a re-assertion over done (applyVerifyingStatus).
-// An ordinary write would finish unwritten where Dispatch refuses it ISSUE_CHANGED for an event
-// that moves no status, such as the upload of close-wait.md the move queues, since the done it
-// then reads again is out of the workflow (statusStillWanted); the re-assert's own rule writes
-// over that done (setBackOwed). A moved child takes no set-back at the status of its hold:
-// the outbox would land that todo before the counted read's testing, and its echo would read as
-// the child set back to todo, which runs it again (ReenterChild).
+// setBackAndJudge uses a re-assertion because a non-status event can overtake the write.
+// An ordinary phase write would not retry over a status outside the workflow.
 func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -2082,8 +2072,11 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 				return err
 			}
 			if moved != nil {
+				if err := e.enqueue(ctx, tx, moved.Key, record.ReassertStatusWrite(moved.Status, fact.Status, fact.Seq)); err != nil {
+					return err
+				}
 				return e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
-					Reason: "The issue now waits in verifying." + closes})
+					Reason: set + " The issue now waits in verifying." + closes})
 			}
 			closes = fmt.Sprintf(" Its pull request merged, but it stays held with its task stopped: %s. Write done on it again once that has changed, or a person closes it.", stays)
 		}
@@ -2123,8 +2116,6 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 // lingering tree's member included. Every other task of its plan must be done, left, or stand as
 // merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
 // its merge never comes here: its merge moves it (closeMerged).
-// When a counted read allows a testing write, it observes the done Dispatch shows and sets
-// it back (applyVerifyingStatus).
 //
 // A child on a next change (record.OnNextChange) moves the same way once the change merged a pull
 // request of its own, and the take ends the change at it, marking merged the reasons it carries
@@ -2183,9 +2174,9 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 	if waits {
 		return nil, "this daemon's boot has still to take the links of the running issues", nil
 	}
-	// The copy shows the status Dispatch shows, the done its architect wrote, where the record keeps
-	// its own (keepStatus), so the status write of the move observes that done and lands over it.
-	s.walk.Place, s.issue.Status = merge, issue.DispatchStatus
+	// Keep testing rather than restoring todo, whose echo could start another run.
+	// The merge entry itself queues no status write.
+	s.walk.Place, s.issue.Status = merge, PhaseStatus(phase.Verifying)
 	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
 	if err != nil {
 		return nil, "", err

@@ -285,15 +285,14 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 	assertWaitNotice(t, rig.pool, "LEGION-209, LEGION-210, LEGION-211")
 }
 
-// A merged root closes once its last open child left the workflow and the read after that leave
-// finds nothing else holding it, however the child leaves: that child's own merge and its own close
-// on its checks, or the architect parking it to backlog (a Dispatch status event no session wrote).
+// Parking a child does not close it. The merged root still waits if Dispatch lists it in backlog.
 func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		child record.Issue
-		leave func(t *testing.T, rig mergedRootRig)
+		name     string
+		child    record.Issue
+		leave    func(t *testing.T, rig mergedRootRig)
+		children []dispatch.IssueChild
 	}{
 		{name: "the child's own merge", child: record.Issue{Key: "LEGION-209", Phase: phase.Merging, Status: "retro"}, leave: func(t *testing.T, rig mergedRootRig) {
 			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
@@ -301,15 +300,23 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			rig.apply("child-read", intake.CloseChecksRead{Issue: "LEGION-209", Generation: 3, ReadAt: mergeCloseRead,
 				Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-209"}}})
 		}},
-		{name: "the architect parks the child", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"}, leave: func(t *testing.T, rig mergedRootRig) {
-			rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
-		}},
+		{name: "the architect parks the child", child: record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"},
+			children: []dispatch.IssueChild{{Key: "LEGION-209", Status: "backlog", SubtreeTotal: 1}},
+			leave: func(t *testing.T, rig mergedRootRig) {
+				rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedMergedRootUnder(t, "", tc.child)
 			tc.leave(t, rig)
 			assertPhase(t, rig.pool, phase.Verifying)
-			readPassing(t, rig.apply, "LEGION-208")
+			answer := answerOf("LEGION-208", tc.children)
+			rig.apply("read-LEGION-208", intake.CloseChecksRead{Issue: "LEGION-208", Generation: 7, ReadAt: mergeCloseRead, Answer: &answer})
+			if len(tc.children) != 0 {
+				assertPhase(t, rig.pool, phase.Verifying)
+				assertOutboxCount(t, rig.pool, "linger_close", 0)
+				return
+			}
 			assertPhase(t, rig.pool, phase.Done)
 			var lingering bool
 			if err := rig.pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = 'LEGION-208'").Scan(&lingering); err != nil || !lingering {
@@ -321,8 +328,6 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 				t.Fatalf("the root's done status writes = %d, %v; want one over retro", statusWrites, err)
 			}
 			assertOutboxCount(t, rig.pool, "linger_close", 1)
-			// The linger suspends every claim of the tree; a child the architect parked was suspended
-			// by its own departure first, so only the root's count is exactly one.
 			suspended := superviseRequests(t, rig.pool, "suspend")
 			for _, issue := range []string{"LEGION-208", "LEGION-209"} {
 				for _, role := range claim.Roles {

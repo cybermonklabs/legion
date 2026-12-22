@@ -22,15 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The owning architect's done on a child held with its task stopped, whose own pull request merged,
-// stands the child in verifying. Once a counted read allows testing, that write must land even
-// where a comment or an upload of close-wait.md moves the issue's sequence between its read and
-// request. Status repair passes over the done while Dispatch shows the child out of the workflow.
-//
-// The fault it catches is a set-back no write of which survives a refused request: the move's
-// testing queued as an ordinary status row observed at the done, whose retry after Dispatch's
-// ISSUE_CHANGED finishes unwritten while Dispatch shows a status out of the workflow
-// (statusStillWanted), the case a re-assert's own rule exists for (record.ReassertStatusWrite).
+// A comment can advance the issue's sequence between the set-back's read and write.
+// An ordinary status row would leave the child at done on that retry because Dispatch
+// already shows it out of the workflow.
 func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,18 +53,9 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		StatusChanged: true}, engine); err != nil {
 		t.Fatalf("apply the architect's done: %v", err)
 	}
-	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying || got.Status != "done" {
-		t.Fatalf("after the architect's done %s stands in %s at %s, want verifying at the shown done before the read", child, got.Phase, got.Status)
-	}
-	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child, Checks: []dispatch.CheckBlock{{
-		BlockID: "c-after", When: dispatch.CheckAfterMerge,
-		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: "5555555555555555555555555555555555555555"}},
-		PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
-	}}}}
-	if _, err := intake.ApplyFact(ctx, pool, "outbox", "counted-child-read", intake.CloseChecksRead{
-		Issue: child, Generation: 1, ReadAt: time.Now().Add(time.Second), Answer: &answer,
-	}, engine); err != nil {
-		t.Fatalf("apply the counted read of %s: %v", child, err)
+	if got := recordOf(t, pool, records, child); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != "done" {
+		t.Fatalf("after the architect's done %s stands in %s at %s and Dispatch showed %s; want verifying at testing with done observed",
+			child, got.Phase, got.Status, got.DispatchStatus)
 	}
 
 	// A comment lands on the child while the first status row is between its read and its request.
@@ -117,7 +102,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		}
 	}
 	if ran == 0 {
-		t.Fatalf("the counted read queued no status write of %s", child)
+		t.Fatalf("the architect's done queued no set-back of %s", child)
 	}
 	if !client.done {
 		t.Fatal("the comment was never made, so nothing overtook the row's read")
