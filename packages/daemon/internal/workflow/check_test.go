@@ -1481,7 +1481,7 @@ func checkCloseLines(journal, issue string) []string {
 // the workflow, and an issue held from merging, whose hold the move clears, each wait in verifying
 // for its checks, and the root with the running child waits for that child too. An issue whose
 // pull request is open stays as it is. The boot opens no production check, writes its line only
-// where it took a merge, and tells each issue it moved close-waits once. Another project's merged
+// where it took a merge, and sends no notice just for the entry. Another project's merged
 // issue is never read here, since the daemon's records hold no record of another project: that
 // case is the daemon package's (TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands).
 func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
@@ -1517,18 +1517,18 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 		if !strings.Contains(rig.logged.String(), `upgrade" issue=`+key) {
 			t.Fatalf("the boot's journal holds no move of %s:\n%s", key, rig.logged.String())
 		}
-		if got := noticeKinds(t, rig.pool, key); len(got) != 1 || got[0] != "close-waits" {
-			t.Fatalf("%s's notices after the boot = %v, want the one close-waits of its move", key, got)
+		if got := noticesOfKind(t, rig.pool, key, "close-waits"); len(got) != 0 {
+			t.Fatalf("%s's close-waits notices after the boot = %+v, want none", key, got)
 		}
 	}
 	if strings.Contains(rig.logged.String(), `upgrade" issue=LEGION-305`) {
 		t.Fatalf("the boot logged a move of the issue whose pull request is open:\n%s", rig.logged.String())
 	}
 
-	// A second boot finds each of them waiting already, and tells nobody again.
+	before := noticeKinds(t, rig.pool, "LEGION-302")
 	rig.apply("boot-again", intake.DaemonBooted{Boot: 2})
-	if got := noticeKinds(t, rig.pool, "LEGION-302"); len(got) != 1 {
-		t.Fatalf("the waiting root's notices after a second boot = %v, want the one of its move", got)
+	if after := noticeKinds(t, rig.pool, "LEGION-302"); len(after) != len(before) {
+		t.Fatalf("the waiting root's notices after a second boot = %v, want the %v it had before", after, before)
 	}
 
 	rig.apply("child-done", intake.DispatchIssue{Key: "LEGION-303", Seq: 2, Type: "issue.closed", Status: "done", Title: "running child", Parent: "LEGION-302", Rank: "C"})

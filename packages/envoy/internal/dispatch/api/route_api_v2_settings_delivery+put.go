@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/settings/delivery", Auth: authAny,
+		Sight:       sightOpenOnly,
 		Description: "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     s.putDeliverySettings,
 		Body:        requestBody{Kind: bodyJSON, Type: deliverySettingsInput{}},

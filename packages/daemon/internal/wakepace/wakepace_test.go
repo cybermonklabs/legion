@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -231,7 +233,7 @@ func TestConcurrentReservesShareOneSchedule(t *testing.T) {
 			}
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the 10 reserving goroutines to end", wg.Wait)
 
 	slices.SortFunc(releases, time.Time.Compare)
 	if distinct := slices.CompactFunc(slices.Clone(releases), time.Time.Equal); len(distinct) != len(releases) {

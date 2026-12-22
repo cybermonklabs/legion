@@ -162,19 +162,19 @@ func TestSelfListsTheMovedGrantUnderTheEnrollmentThatHoldsItNow(t *testing.T) {
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", auto, err)
 	}
-	if listed, err := m.LiveGrants(ctx, first); err != nil || len(listed) != 1 || listed[0].ID != *auto.GrantID {
-		t.Fatalf("LiveGrants(the box it asked from) = %+v, %v; want grant %s", listed, err, *auto.GrantID)
+	if listed, _, err := m.EnrollmentRequests(ctx, first); err != nil || len(listed) != 1 || listed[0].ID != *auto.GrantID {
+		t.Fatalf("listing at the box it asked from = %+v, %v; want grant %s", listed, err, *auto.GrantID)
 	}
 
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	listed, err := m.LiveGrants(ctx, second)
+	listed, _, err := m.EnrollmentRequests(ctx, second)
 	if err != nil || len(listed) != 1 || listed[0].ID != *auto.GrantID || listed[0].RequestID != auto.ID {
-		t.Fatalf("LiveGrants(the box it moved to) = %+v, %v; want grant %s of request %s", listed, err, *auto.GrantID, auto.ID)
+		t.Fatalf("listing at the box it moved to = %+v, %v; want grant %s of request %s", listed, err, *auto.GrantID, auto.ID)
 	}
-	if left, err := m.LiveGrants(ctx, first); err != nil || len(left) != 0 {
-		t.Fatalf("LiveGrants(the box it left) = %+v, %v; want nothing: the grant moved off it", left, err)
+	if left, _, err := m.EnrollmentRequests(ctx, first); err != nil || len(left) != 0 {
+		t.Fatalf("listing at the box it left = %+v, %v; want nothing: the grant moved off it", left, err)
 	}
 }
 
@@ -229,10 +229,10 @@ func TestTheMovedSessionCancelsItsMovedPendingRequestAndTheBoxItLeftCannot(t *te
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	if err := m.Cancel(ctx, req.ID, first); !errors.Is(err, ErrNotYours) {
+	if err := m.Cancel(ctx, req.ID, first, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("the box it left cancelling request %s = %v; want ErrNotYours", req.ID, err)
 	}
-	if err := m.Cancel(ctx, req.ID, second); err != nil {
+	if err := m.Cancel(ctx, req.ID, second, nil); err != nil {
 		t.Fatalf("the moved session cancelling its own request %s: %v", req.ID, err)
 	}
 	var state string
@@ -256,14 +256,14 @@ func TestTheMovedSessionRevokesItsMovedGrantAndTheBoxItLeftCannot(t *testing.T) 
 	second, _ := nextBox(t, m)
 	moveSession(t, m, first, second)
 
-	if err := m.RevokeGrant(ctx, *auto.GrantID, first); !errors.Is(err, ErrNotYours) {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, first, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("the box it left revoking grant %s = %v; want ErrNotYours", *auto.GrantID, err)
 	}
-	if err := m.RevokeGrant(ctx, *auto.GrantID, second); err != nil {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, second, nil); err != nil {
 		t.Fatalf("the moved session revoking its own grant %s: %v", *auto.GrantID, err)
 	}
-	if listed, err := m.LiveGrants(ctx, second); err != nil || len(listed) != 0 {
-		t.Fatalf("LiveGrants(the box it moved to) = %+v, %v; want nothing: the session ended the grant", listed, err)
+	if listed, _, err := m.EnrollmentRequests(ctx, second); err != nil || len(listed) != 0 {
+		t.Fatalf("listing at the box it moved to = %+v, %v; want nothing: the session ended the grant", listed, err)
 	}
 	if enrollment := auditedEnrollment(t, m, "grant.revoked", *auto.GrantID); enrollment != second {
 		t.Fatalf("the grant.revoked audit row names enrollment %s; want the one the grant hung off, %s", enrollment, second)
@@ -307,8 +307,8 @@ func TestTheApproversRevokeReachesTheMovedGrant(t *testing.T) {
 	if actor, withheld := revokedAudit(t, m, dec.GrantID); actor != record.HumanActor(otherPerson) || withheld != nil {
 		t.Fatalf("grant.revoked audit = %s withheld %v; want human:%s withholding nothing: the session is not hers", actor, withheld, otherPerson)
 	}
-	if live, err := m.LiveGrants(ctx, second); err != nil || len(live) != 0 {
-		t.Fatalf("LiveGrants(the box it moved to) = %+v, %v; want nothing: the approver ended the grant", live, err)
+	if live, _, err := m.EnrollmentRequests(ctx, second); err != nil || len(live) != 0 {
+		t.Fatalf("listing at the box it moved to = %+v, %v; want nothing: the approver ended the grant", live, err)
 	}
 }
 
