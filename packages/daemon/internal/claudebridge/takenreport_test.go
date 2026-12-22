@@ -3,8 +3,11 @@ package claudebridge
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 // The report a restart makes of a take with its turn incomplete (reportIncomplete) is what that
@@ -69,5 +72,231 @@ func TestTheReportOfATakeFollowsItsNewestTakeRecordUntilItsSettledLineIsAcknowle
 	}
 	if got := b.takenOf(restarted); got != nil {
 		t.Fatalf("takenOf a reported take whose settled line is acknowledged is %+v, want none", got)
+	}
+}
+
+// Evidence other than its row, an echo or a result naming it alone, that proves the take of an
+// attempt recorded unsynced already is journaled with the late take record that owes its client a
+// taken line, in the same batch, so the line is owed once that evidence is durable. A take on its
+// row, and evidence of an attempt not recorded unsynced, whose transcript_unread answer or line
+// has not gone out, owe none. A bridge that journals the evidence alone owes its client nothing,
+// and the client never hears of the take.
+func TestEvidenceAfterItsAttemptWasRecordedUnsyncedOwesATakenLine(t *testing.T) {
+	b := &bridge{}
+	d := delivery{id: "send", uuid: dispatchUUID, message: "dispatch-send", receipts: true}
+	kinds := func(evidence string) []JournalKind {
+		var kinds []JournalKind
+		for _, r := range b.takeRecords(d, evidence) {
+			if r.ID != d.id || r.UUID != d.uuid {
+				t.Fatalf("the records of a take on its %s name another attempt: %+v", evidence, r)
+			}
+			kinds = append(kinds, r.Kind)
+		}
+		return kinds
+	}
+	take, late := []JournalKind{JournalTake}, []JournalKind{JournalTake, JournalLateTake}
+	if got := kinds(JournalEvidenceEcho); !slices.Equal(got, take) {
+		t.Fatalf("the echo of a take not recorded unsynced is journaled as %v, want %v", got, take)
+	}
+	b.stateOf(JournalAttempt{ID: d.id, UUID: d.uuid}).unsynced = true
+	for evidence, want := range map[string][]JournalKind{JournalEvidenceRow: take, JournalEvidenceEcho: late, JournalEvidenceResult: late} {
+		if got := kinds(evidence); !slices.Equal(got, want) {
+			t.Fatalf("a take on its %s, recorded unsynced already, is journaled as %v, want %v", evidence, got, want)
+		}
+	}
+}
+
+// lateRecords are the records of a take of the marked person's Send id, whose attempt is
+// attempt-<id> as journalRow names it, on its row, recorded unsynced at its bound, and then proved
+// by its echo (takeRecords).
+func lateRecords(id string) []JournalRecord {
+	a := JournalAttempt{ID: id, UUID: "attempt-" + id}
+	return []JournalRecord{
+		journalCapable(id), journalRow(JournalOwed, id),
+		{Kind: JournalTake, ID: a.ID, UUID: a.UUID, Evidence: JournalEvidenceRow, RowFound: true},
+		{Kind: JournalUnsynced, ID: a.ID, UUID: a.UUID, Reason: unsyncedReason},
+		{Kind: JournalTake, ID: a.ID, UUID: a.UUID, Evidence: JournalEvidenceEcho},
+		journalRow(JournalLateTake, id),
+	}
+}
+
+// unsyncedReason is why the take of lateRecords and lateTakeBridge is unsynced: its bound.
+var unsyncedReason = fmt.Sprintf("no sync of the transcript covered its row within %v of its take", unreadBound)
+
+// The journal owes the taken line of a late take record until an ack of that line, also after a
+// restart, whatever ack its attempt's transcript_unread line gets: that line can have gone out
+// before the take, and its ack says nothing of the report. An ack of the attempt's settled line
+// retires the taken line too, since the written receipt its client posts there replaces the taken
+// one. A journal that retires both lines at either ack loses the report where the
+// transcript_unread line's ack comes after the take; one that owes no taken line sends none.
+func TestTheJournalOwesATakenLineUntilItsAckOrTheSettledLinesAck(t *testing.T) {
+	t.Parallel()
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
+	j := journalOpen(t, opts)
+	journalAppend(t, j, slices.Concat(lateRecords("taken"), lateRecords("written"))...)
+	line := func(id, of string) JournalReceipt {
+		r := JournalReceipt{Attempt: JournalAttempt{ID: id, UUID: "attempt-" + id}, Of: of}
+		if of == JournalAckUnsynced {
+			r.Reason = unsyncedReason
+		}
+		return r
+	}
+	owes := func(what string, want ...JournalReceipt) {
+		t.Helper()
+		if got := j.Receipts(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s, the journal owes %+v, want %+v", what, got, want)
+		}
+	}
+	all := []JournalReceipt{
+		line("taken", JournalAckSettled), line("taken", JournalAckUnsynced), line("taken", JournalAckTaken),
+		line("written", JournalAckSettled), line("written", JournalAckUnsynced), line("written", JournalAckTaken),
+	}
+	owes("with no ack", all...)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = journalOpen(t, opts)
+	owes("after a restart", all...)
+	journalAppend(t, j, journalAck("taken", JournalAckUnsynced), journalAck("written", JournalAckUnsynced))
+	owes("once the transcript_unread lines are acknowledged",
+		line("taken", JournalAckSettled), line("taken", JournalAckTaken), line("written", JournalAckSettled), line("written", JournalAckTaken))
+	journalAppend(t, j, journalAck("taken", JournalAckTaken), journalAck("written", JournalAckSettled))
+	owes("once one taken line and the other's settled line are acknowledged", line("taken", JournalAckSettled))
+}
+
+// lateTakeBridge is a bridge with no loop whose journal holds, durable, the take of the marked
+// person's Send "send" on its row, recorded unsynced at its bound, and then proved by its echo with
+// the late take record that owes its client a taken line; a read has found its row, which waits
+// for its sync. It has no receipts connection yet.
+func lateTakeBridge(t *testing.T) *bridge {
+	t.Helper()
+	b, _ := identityWriter(t)
+	b.rows.pending = map[string]pendingRow{dispatchUUID: {}}
+	send := delivery{id: "send", uuid: dispatchUUID, message: "dispatch-send", receipts: true}
+	b.record(&journalOp{records: []JournalRecord{
+		owedSettled(send),
+		{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceRow, RowFound: true},
+		{Kind: JournalUnsynced, ID: "send", UUID: dispatchUUID, Reason: unsyncedReason},
+		{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho},
+		{Kind: JournalLateTake, ID: "send", UUID: dispatchUUID},
+	}, durable: func() {}, unwritable: keepTrying})
+	settleAll(t, b)
+	return b
+}
+
+// settleAll takes the end of each append the journal makes, until none is in flight.
+func settleAll(t *testing.T, b *bridge) {
+	t.Helper()
+	for b.journalFlight != nil {
+		settleJournal(t, b)
+	}
+}
+
+// receiptsReader is a receipts connection of b's whose opening line lists reads.
+func receiptsReader(b *bridge, id string, reads ...string) *receiptsWatch {
+	w := newReceiptsWatch(id)
+	w.unsynced, w.taken = slices.Contains(reads, JournalAckUnsynced), slices.Contains(reads, JournalAckTaken)
+	if b.receiptConns == nil {
+		b.receiptConns = make(map[*receiptsWatch]struct{})
+	}
+	b.receiptConns[w] = struct{}{}
+	return w
+}
+
+// sentLines is each line the bridge has handed w's writer since the last call, in order.
+func sentLines(w *receiptsWatch) []receiptLine {
+	var lines []receiptLine
+	for {
+		select {
+		case line := <-w.lines:
+			lines = append(lines, line)
+		default:
+			return lines
+		}
+	}
+}
+
+// acknowledgedLine has b journal its client's ack of the line of kind of of the Send "send", and
+// takes the append's end.
+func acknowledgedLine(t *testing.T, b *bridge, of string) {
+	t.Helper()
+	b.acknowledged(receiptAck{ID: "send", UUID: dispatchUUID, Of: of})
+	settleAll(t, b)
+}
+
+// A late take's taken line goes once to each receipts connection whose opening line lists taken,
+// with the report row_unsaved, after the Send's transcript_unread line, which leaves that report to
+// it there; a connection that lists transcript_unread alone, as a client that predates the taken
+// line opens, gets that report on the transcript_unread line and no taken line, and one that lists
+// neither gets no line. The taken line stays owed once the transcript_unread line is acknowledged,
+// and a new connection then gets it alone, until its own ack. A bridge that sends no taken line,
+// sends it to every connection or again on one, or tells one connection of the take twice fails.
+func TestATakenLineGoesOnceToEachReceiptsConnectionThatReadsIt(t *testing.T) {
+	b := lateTakeBridge(t)
+	both := receiptsReader(b, "both", JournalAckUnsynced, JournalAckTaken)
+	unread := receiptsReader(b, "unread", JournalAckUnsynced)
+	none := receiptsReader(b, "none")
+	b.publishReceipts()
+	b.publishReceipts()
+	unsaved := &takenReport{Reason: takenRowUnsaved}
+	unreadLine := receiptLine{Kind: JournalAckUnsynced, ID: "send", UUID: dispatchUUID, Error: unsyncedReason}
+	takenLine := receiptLine{Kind: JournalAckTaken, ID: "send", UUID: dispatchUUID, Taken: unsaved}
+	reported := unreadLine
+	reported.Taken = unsaved
+	for _, c := range []struct {
+		w    *receiptsWatch
+		want []receiptLine
+	}{
+		{w: both, want: []receiptLine{unreadLine, takenLine}},
+		{w: unread, want: []receiptLine{reported}},
+		{w: none},
+	} {
+		if got := sentLines(c.w); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("the connection %s was sent %+v, want %+v", c.w.id, got, c.want)
+		}
+	}
+	acknowledgedLine(t, b, JournalAckUnsynced)
+	again := receiptsReader(b, "after the transcript_unread ack", JournalAckUnsynced, JournalAckTaken)
+	b.publishReceipts()
+	if got := sentLines(again); !reflect.DeepEqual(got, []receiptLine{takenLine}) {
+		t.Fatalf("a connection opened once the transcript_unread line was acknowledged was sent %+v, want the taken line alone", got)
+	}
+	acknowledgedLine(t, b, JournalAckTaken)
+	after := receiptsReader(b, "after the taken ack", JournalAckUnsynced, JournalAckTaken)
+	b.publishReceipts()
+	if got := slices.Concat(sentLines(both), sentLines(unread), sentLines(none), sentLines(again), sentLines(after)); len(got) != 0 {
+		t.Fatalf("once the taken line was acknowledged, the connections were sent %+v, want nothing", got)
+	}
+}
+
+// Once a sync covers the row of a late take whose taken line went out, each receipts connection
+// gets one settled line and no second report: a connection that had the taken line, and one that
+// opens after the sync, which gets the settled line alone though the taken line is not
+// acknowledged, since the written receipt its client posts there replaces the taken one. The ack
+// of that settled line retires the taken line. A bridge that reports the take again on the row's
+// sync, or sends the taken line beside or after the settled line, fails.
+func TestNoTakenLineGoesOutOnceTheSettledLineOfItsRowDoes(t *testing.T) {
+	b := lateTakeBridge(t)
+	taking := receiptsReader(b, "taking", JournalAckUnsynced, JournalAckTaken)
+	b.publishReceipts()
+	if got := sentLines(taking); len(got) != 2 || got[0].Kind != JournalAckUnsynced || got[1].Kind != JournalAckTaken {
+		t.Fatalf("before the row's sync the connection was sent %+v, want the transcript_unread line and then the taken line", got)
+	}
+	acknowledgedLine(t, b, JournalAckUnsynced)
+	b.rows.pending, b.rows.rows = nil, map[string]struct{}{dispatchUUID: {}}
+	fresh := receiptsReader(b, "after the sync", JournalAckUnsynced, JournalAckTaken)
+	b.publishReceipts()
+	settled := receiptLine{Kind: JournalAckSettled, ID: "send", UUID: dispatchUUID}
+	for _, w := range []*receiptsWatch{taking, fresh} {
+		if got := sentLines(w); !reflect.DeepEqual(got, []receiptLine{settled}) {
+			t.Fatalf("once a sync covered the row, the connection %s was sent %+v, want the settled line alone", w.id, got)
+		}
+	}
+	acknowledgedLine(t, b, JournalAckSettled)
+	if got := b.journal.Receipts(); len(got) != 0 {
+		t.Fatalf("once the settled line was acknowledged, the journal owes %+v, want nothing", got)
+	}
+	if got := slices.Concat(sentLines(taking), sentLines(fresh)); len(got) != 0 {
+		t.Fatalf("after the settled line's ack the connections were sent %+v, want nothing", got)
 	}
 }

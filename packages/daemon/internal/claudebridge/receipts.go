@@ -17,11 +17,11 @@ import (
 // from a client that reads transcript_unread lines: a client that marks its lines take_receipts
 // opens it while it holds an attempt answered undecided, take_unrecorded or frame_unrecorded, and
 // while it watches a person's Send answered codeTranscriptUnread. The bridge writes on it each
-// settled or refused line, and where its opening line lists them each transcript_unread line, the
-// journal holds durable and the client has not acknowledged (Journal.Receipts), every one again on
-// each new connection, and each new one as it becomes durable; the opening line gets no answer of
-// its own. The client answers each with
-// {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"settled"|"refused"|"transcript_unread","count":n},
+// settled or refused line, and where its opening line lists them each transcript_unread and taken
+// line, the journal holds durable and the client has not acknowledged (Journal.Receipts), every one
+// again on each new connection, and each new one as it becomes durable; the opening line gets no
+// answer of its own. The client answers each with
+// {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"settled"|"refused"|"transcript_unread"|"taken","count":n},
 // count only for a refused line, and the bridge journals the ack, which retires that line. A
 // refused line of a stop's withdrawal says so ("withdrawn":true) and carries the stop's words as
 // its error. A refused line of a marked line the bridge answered already and then found superseded
@@ -44,6 +44,18 @@ import (
 // that start can cover, while its settled line stays owed to a later start whose repair writes
 // the row (recordRowless). A client whose opening line does not list transcript_unread is sent no
 // such line.
+//
+// A take that evidence other than its row, its echo or a result naming it alone, proves after its
+// attempt was recorded unsynced (JournalLateTake), at the bound of its row's sync, say, gets a
+// taken line,
+// {"kind":"taken","id":"<delivery id>","uuid":"<attempt uuid>","taken":{"reason":"row_unsaved"}},
+// with which its client posts the taken receipt over the not-yet-known reply: the attempt's
+// transcript_unread answer or line carried the report the journal held when it went out
+// (takenOf), so it told nothing of a take proved later. Only a client whose opening line lists
+// taken, "reads":["transcript_unread","taken"], is sent one; where such a connection gets the
+// attempt's transcript_unread line after the take, that line leaves the report row_unsaved to the
+// taken line. No taken line goes out once the attempt's settled line does, and the ack of that
+// settled line retires it too: the written receipt the client posts there replaces the taken one.
 //
 // A marked person's Send the bridge wrote and answered codeTranscriptUnread at its bound keeps an
 // owed mark (markUnread), as one a restart whose read failed keeps (recoverAttempt). The later
@@ -73,8 +85,8 @@ import (
 // settled line {"kind":"settled","id":...,"uuid":...,"row_uuid":...}; every other line and ack
 // stays keyed by the attempt's own uuid.
 
-// receiptLine is one settled, refused, transcript_unread or rehand line. A refused line names the
-// lasting drop its refusal shows (Drop, InboxAnswer.Drop), where its record names one.
+// receiptLine is one settled, refused, transcript_unread, taken or rehand line. A refused line
+// names the lasting drop its refusal shows (Drop, InboxAnswer.Drop), where its record names one.
 type receiptLine struct {
 	Kind      string `json:"kind"`
 	ID        string `json:"id"`
@@ -85,8 +97,8 @@ type receiptLine struct {
 	RowUUID   string `json:"row_uuid,omitempty"`
 	Drop      string `json:"drop,omitempty"`
 
-	// Taken is, on a transcript_unread line, the report of a take that evidence other than its row
-	// proves (takenOf).
+	// Taken is, on a transcript_unread or taken line, the report of a take that evidence other than
+	// its row proves (takenOf, JournalLateTake).
 	Taken *takenReport `json:"taken,omitempty"`
 }
 
@@ -99,16 +111,17 @@ type receiptAck struct {
 }
 
 // receiptsWatch is one receipts connection: lines holds what the loop has for its writer, sent
-// each receipt the loop has handed it, unsynced, rehand and handoff whether its opening line lists
-// transcript_unread, rehand and handoff, and dropped is closed where its writer fell behind.
+// each receipt the loop has handed it, unsynced, taken, rehand and handoff whether its opening line
+// lists transcript_unread, taken, rehand and handoff, and dropped is closed where its writer fell
+// behind.
 type receiptsWatch struct {
-	id               string
-	lines            chan receiptLine
-	sent             map[JournalReceipt]bool
-	unsynced, rehand bool
-	handoff          bool
-	dropped          chan struct{}
-	peerGone         chan struct{}
+	id                      string
+	lines                   chan receiptLine
+	sent                    map[JournalReceipt]bool
+	unsynced, taken, rehand bool
+	handoff                 bool
+	dropped                 chan struct{}
+	peerGone                chan struct{}
 }
 
 func newReceiptsWatch(id string) *receiptsWatch {
@@ -185,8 +198,8 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 }
 
 // publishReceipts writes on each receipts connection each receipt the journal owes that it has
-// not written there yet, a transcript_unread line only where the connection reads it, and a
-// settled line naming the row id of the bridge's own its take rests on, where it has one
+// not written there yet, a transcript_unread or taken line only where the connection reads it, and
+// a settled line naming the row id of the bridge's own its take rests on, where it has one
 // (rowUUIDs). A connection whose writer has fallen inboxPending lines behind is closed
 // (sendReceipt); its client reconnects and is written every one again.
 //
@@ -196,15 +209,19 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 // (syncedTakeWaits), and a line whose row no sync can cover any more is never written: its take is
 // recorded unsynced (recordUnsynced), whose transcript_unread line goes out in its place, once no
 // echo of a take its row alone proves can come any more, and the take record of one that came is
-// durable (lostNow).
+// durable (lostNow). A taken line goes out only while its attempt's settled line does not
+// (JournalLateTake), and the report row_unsaved goes on it alone where the connection reads both.
 func (b *bridge) publishReceipts() {
 	if b.journal == nil {
 		return
 	}
 	unread := false
 	var owed []JournalReceipt
+	// settling is each attempt whose settled line goes out, and late each whose taken line does.
+	settling, late := make(map[JournalAttempt]bool), make(map[JournalAttempt]bool)
 	for _, r := range b.journal.Receipts() {
-		if r.Of == JournalAckSettled {
+		switch r.Of {
+		case JournalAckSettled:
 			if synced, found, lost := b.rows.rowSync(b.rowOf(r.Attempt)); !synced {
 				if b.lostNow(r.Attempt, lost) {
 					b.recordUnsynced(r.Attempt, unsyncedLost)
@@ -214,8 +231,14 @@ func (b *bridge) publishReceipts() {
 				unread = unread || !found && !lost
 				continue
 			}
+			settling[r.Attempt] = true
+		case JournalAckTaken:
+			late[r.Attempt] = true
 		}
 		owed = append(owed, r)
+	}
+	for a := range settling {
+		delete(late, a)
 	}
 	if len(b.receiptConns) == 0 {
 		return
@@ -226,7 +249,7 @@ func (b *bridge) publishReceipts() {
 	}
 	for w := range b.receiptConns {
 		for _, r := range owed {
-			if w.sent[r] || r.Of == JournalAckUnsynced && !w.unsynced {
+			if w.sent[r] || r.Of == JournalAckUnsynced && !w.unsynced || r.Of == JournalAckTaken && (!w.taken || !late[r.Attempt]) {
 				continue
 			}
 			line := receiptLine{Kind: r.Of, ID: r.Attempt.ID, UUID: r.Attempt.UUID}
@@ -237,6 +260,13 @@ func (b *bridge) publishReceipts() {
 				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "" && r.Outcome != codeSuperseded, r.Drop
 			case JournalAckUnsynced:
 				line.Error, line.Taken = r.Reason, b.takenOf(r.Attempt)
+				if w.taken && late[r.Attempt] && line.Taken != nil && line.Taken.Reason == takenRowUnsaved {
+					// The taken line after it on this connection carries the report, so the
+					// client posts it once.
+					line.Taken = nil
+				}
+			case JournalAckTaken:
+				line.Taken = &takenReport{Reason: takenRowUnsaved}
 			}
 			if !b.sendReceipt(w, line) {
 				break

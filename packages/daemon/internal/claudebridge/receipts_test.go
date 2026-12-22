@@ -43,8 +43,14 @@ func (c *inboxClient) receipt(kind, id, uuid string, count int) receiptLine {
 // that reads those lines opens one.
 func (r *rig) receiptsReading(id string) *inboxClient {
 	r.t.Helper()
+	return r.receiptsReads(id, codeTranscriptUnread)
+}
+
+// receiptsReads is a receipts connection whose opening line lists reads.
+func (r *rig) receiptsReads(id string, reads ...string) *inboxClient {
+	r.t.Helper()
 	client := r.dialInbox()
-	client.writeLine(map[string]any{"kind": "receipts", "id": id, "reads": []string{codeTranscriptUnread}})
+	client.writeLine(map[string]any{"kind": "receipts", "id": id, "reads": reads})
 	return client
 }
 
@@ -1140,6 +1146,183 @@ func TestALaterLineOfATakeRecordedUnsyncedAtItsBoundIsAnsweredTranscriptUnreadOn
 			r.stepEnds()
 		})
 	}
+}
+
+// nextReceipt is the next line the bridge sends c, within rigWait.
+func (c *inboxClient) nextReceipt() receiptLine {
+	c.t.Helper()
+	var line receiptLine
+	c.readLine(&line)
+	return line
+}
+
+// ack acknowledges the line of kind of of the Send "send", as claude-envoy does once it has saved
+// what the line changes.
+func (c *inboxClient) ack(of string) {
+	c.t.Helper()
+	c.writeLine(map[string]string{"kind": "ack", "id": "send", "uuid": dispatchUUID, "of": of})
+}
+
+// takenLine fails t unless c's next line is the taken line of the Send "send", with the report
+// row_unsaved alone.
+func takenLine(t *testing.T, r *rig, c *inboxClient) {
+	t.Helper()
+	if line := c.nextReceipt(); line.Kind != JournalAckTaken || line.ID != "send" || line.UUID != dispatchUUID || !reflect.DeepEqual(line.Taken, &takenReport{Reason: takenRowUnsaved}) {
+		t.Fatalf("the receipts connection got %+v with the report %+v, want the Send's taken line with the report row_unsaved alone; the bridge logged:\n%s", line, line.Taken, r.log)
+	}
+}
+
+// lateTakenRig runs a bridge whose fsyncs of the transcript's files wait for the returned func and
+// then succeed, and has the marked person's Send "send", run by script, taken on its row while its
+// model answer stalls. Its row's sync held, its take is recorded unsynced at its unread bound, and
+// its transcript_unread line goes out then with no report, since only its row proves the take, on
+// taking, a receipts connection that reads transcript_unread and taken lines, which acknowledges
+// it as claude-envoy does once it has posted the cannot-tell reply, and on older, one that reads
+// transcript_unread lines alone, as a client that predates the taken line opens.
+func lateTakenRig(t *testing.T, script string) (r *rig, provider *stalledProvider, taking, older *inboxClient, syncs func()) {
+	t.Helper()
+	clock := &stopClock{}
+	provider = newStalledProvider(t, eventMessageStart)
+	held := make(chan struct{})
+	syncs = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(syncs)
+	r = seekRig(t, provider, clock, nil, func(cfg *Config) {
+		cfg.syncTranscript = func(file *os.File) error {
+			<-held
+			return file.Sync()
+		}
+	})
+	taking, older = r.receiptsReads("taking", codeTranscriptUnread, JournalAckTaken), r.receiptsReading("older")
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, script))
+	r.logged(notJSONLogged("row-written"))
+	clock.raise(rereadDelay)
+	takenByRowWithin(t, r, dispatchUUID, "the Send's take on its row, one read gap after its start")
+	inbox.refusedAs("send", codeTakeUnrecorded)
+	clock.raise(rereadDelay + unreadBound)
+	for _, c := range []*inboxClient{taking, older} {
+		if line := c.nextReceipt(); line.Kind != codeTranscriptUnread || line.ID != "send" || line.UUID != dispatchUUID || line.Taken != nil {
+			t.Fatalf("at the bound the receipts connection got %+v with the report %+v, want the Send's transcript_unread line with no report; the bridge logged:\n%s", line, line.Taken, r.log)
+		}
+	}
+	taking.ack(codeTranscriptUnread)
+	r.logged("the transcript_unread line of Envoy delivery send is acknowledged")
+	answerHeld(t, r)
+	return r, provider, taking, older, syncs
+}
+
+// A take recorded unsynced at its bound, whose transcript_unread line went out with no report and
+// was acknowledged, that its echo or a result naming it alone then proves gets one taken line, with
+// the report row_unsaved, on the receipts connection that reads taken lines, which its client posts
+// as the taken receipt over the cannot-tell reply; a connection that reads transcript_unread lines
+// alone gets none. The journal holds the take on that evidence after the take on its row, and the
+// line's ack retires it. A bridge that builds the report only when it sends the transcript_unread
+// line sends nothing after that line, and its client never hears of the take.
+func TestATakeProvedAfterItsTranscriptUnreadLineSendsOneTakenLine(t *testing.T) {
+	for _, row := range []struct{ name, script, evidence string }{
+		{name: "its echo", script: stalledScript, evidence: JournalEvidenceEcho},
+		{name: "a result naming it alone", script: unechoedScript, evidence: JournalEvidenceResult},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, provider, taking, older, _ := lateTakenRig(t, row.script)
+			provider.release()
+			r.stepEnds()
+			takenLine(t, r, taking)
+			taking.noAnswer()
+			older.noAnswer()
+			var takes []string
+			for _, take := range r.journalAll(JournalTake, dispatchUUID) {
+				takes = append(takes, take.Evidence)
+			}
+			if want := []string{JournalEvidenceRow, row.evidence}; !slices.Equal(takes, want) {
+				t.Fatalf("the journal holds the takes on %q, want %q", takes, want)
+			}
+			taking.ack(JournalAckTaken)
+			r.logged("the taken line of Envoy delivery send is acknowledged")
+			r.receiptsReads("after the ack", codeTranscriptUnread, JournalAckTaken).noAnswer()
+		})
+	}
+}
+
+// Once a sync covers the row of a take whose taken line went out, each receipts connection gets
+// one settled line, with which its client posts the written receipt over the taken one, and no
+// second report: the connection that had the taken line, one that never reads it, and one that
+// opens after the sync, though the taken line is not acknowledged. The settled line's ack retires
+// both. A bridge that reports the take again on the row's sync fails.
+func TestARowSyncedAfterItsTakenLineGetsOneSettledLineAndNoSecondReport(t *testing.T) {
+	r, provider, taking, older, syncs := lateTakenRig(t, stalledScript)
+	provider.release()
+	r.stepEnds()
+	takenLine(t, r, taking)
+	syncs()
+	settled := func(c *inboxClient) {
+		t.Helper()
+		if line := c.nextReceipt(); line.Kind != JournalAckSettled || line.ID != "send" || line.UUID != dispatchUUID || line.Taken != nil {
+			t.Fatalf("once a sync covered the row the receipts connection got %+v, want the Send's settled line; the bridge logged:\n%s", line, r.log)
+		}
+	}
+	settled(taking)
+	settled(older)
+	// Opened once the bridge has sent the settled line, so the sync has counted the row.
+	fresh := r.receiptsReads("after the sync", codeTranscriptUnread, JournalAckTaken)
+	settled(fresh)
+	for _, c := range []*inboxClient{taking, older, fresh} {
+		c.noAnswer()
+	}
+	fresh.ack(JournalAckSettled)
+	r.logged("the settled line of Envoy delivery send is acknowledged")
+	r.receiptsReads("after the settled ack", codeTranscriptUnread, JournalAckTaken).noAnswer()
+}
+
+// A taken line its client has not acknowledged goes out again on a new receipts connection that
+// reads it, as every owed line does, until its ack there. A bridge that sends it on one connection
+// alone loses the report to a client whose connection ended before its ack.
+func TestATakenLineGoesOutAgainOnANewConnectionUntilItsAck(t *testing.T) {
+	r, provider, taking, _, _ := lateTakenRig(t, stalledScript)
+	provider.release()
+	r.stepEnds()
+	takenLine(t, r, taking)
+	_ = taking.conn.Close()
+	again := r.receiptsReads("again", codeTranscriptUnread, JournalAckTaken)
+	takenLine(t, r, again)
+	again.noAnswer()
+	again.ack(JournalAckTaken)
+	r.logged("the taken line of Envoy delivery send is acknowledged")
+	r.receiptsReads("after the ack", codeTranscriptUnread, JournalAckTaken).noAnswer()
+}
+
+// A restart whose journal owes the taken line of a late take sends it on each receipts connection
+// that reads it, after the Send's transcript_unread line, which leaves the report row_unsaved to
+// it there, until its ack; a connection that reads transcript_unread lines alone gets that report
+// on the transcript_unread line and no taken line. A restart that reads no taken line from its
+// journal tells such a client nothing of the take.
+func TestARestartSendsTheTakenLineItsJournalOwes(t *testing.T) {
+	seed := append(slices.Clone(observedSeed(t)[:2]),
+		rawRecord{"kind": JournalTake, "id": "send", "uuid": dispatchUUID, "evidence": JournalEvidenceRow, "row_found": true},
+		owedMarkLine,
+		rawRecord{"kind": JournalUnsynced, "id": "send", "uuid": dispatchUUID, "reason": unsyncedReason},
+		rawRecord{"kind": JournalTake, "id": "send", "uuid": dispatchUUID, "evidence": JournalEvidenceEcho},
+		rawRecord{"kind": JournalLateTake, "id": "send", "uuid": dispatchUUID},
+		rawRecord{"kind": JournalResponse, "capture_id": "capture", "request": 1, "bytes": 2, "data": []byte("{}")})
+	r := lostRig(t, nil, seed, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+claudeRow(observedCall, dispatchUUID))
+	})
+	r.logged("the restart takes attempt " + dispatchUUID + ": the journal holds a take of it, and the restored transcript holds it or a turn it began")
+	taking, older := r.receiptsReads("taking", codeTranscriptUnread, JournalAckTaken), r.receiptsReading("older")
+	if line := taking.nextReceipt(); line.Kind != codeTranscriptUnread || line.ID != "send" || line.Error != unsyncedReason || line.Taken != nil {
+		t.Fatalf("the receipts connection that reads taken lines got %+v with the report %+v, want the Send's transcript_unread line with no report; the bridge logged:\n%s", line, line.Taken, r.log)
+	}
+	takenLine(t, r, taking)
+	if line := older.nextReceipt(); line.Kind != codeTranscriptUnread || line.ID != "send" || !reflect.DeepEqual(line.Taken, &takenReport{Reason: takenRowUnsaved}) {
+		t.Fatalf("the receipts connection that reads transcript_unread lines alone got %+v with the report %+v, want the Send's transcript_unread line with the report row_unsaved; the bridge logged:\n%s", line, line.Taken, r.log)
+	}
+	taking.noAnswer()
+	older.noAnswer()
+	taking.ack(codeTranscriptUnread)
+	taking.ack(JournalAckTaken)
+	r.logged("the transcript_unread line of Envoy delivery send is acknowledged")
+	r.logged("the taken line of Envoy delivery send is acknowledged")
+	r.receiptsReads("after the acks", codeTranscriptUnread, JournalAckTaken).noAnswer()
 }
 
 // A Send answered undecided whose late take waits only for its row's sync is reported held
