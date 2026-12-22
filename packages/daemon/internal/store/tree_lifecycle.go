@@ -426,7 +426,23 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			if err := rows.Scan(&role, &stored); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
+<<<<<<< HEAD
 			agents[claim.Agent(stored)] = claim.Role(role)
+||||||| merged common ancestors
+			name := claim.Agent(stored)
+			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
+			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
+				continue
+			}
+			agents[name] = claim.Role(role)
+=======
+			name := claim.Agent(stored)
+			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
+			if pods.ClaimNameReserved(name, claim.Role(role)) {
+				continue
+			}
+			agents[name] = claim.Role(role)
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 		}
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)

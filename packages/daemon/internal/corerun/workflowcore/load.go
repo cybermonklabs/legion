@@ -125,9 +125,17 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+<<<<<<< HEAD
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
+||||||| merged common ancestors
+		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+=======
+		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
@@ -909,19 +917,6 @@ func childrenWaitOf(w *record.ChildrenWait) workflow.ChildrenWait {
 	}
 	return workflow.ChildrenWait{Owner: w.Owner.String(), Start: workflow.Phase(w.Start), Reason: w.Reason, Since: TimeOf(w.Since),
 		Children: slices.Clone(w.Children)}
-}
-
-// planRolesOf is each role the plan defines, sorted; nil for none.
-func planRolesOf(stored *record.StoredPlan) []string {
-	if stored == nil {
-		return nil
-	}
-	var roles []string
-	for _, role := range stored.Roles {
-		roles = append(roles, role.Role)
-	}
-	slices.Sort(roles)
-	return roles
 }
 
 // headsOf is inputs as the record's map of key to head.

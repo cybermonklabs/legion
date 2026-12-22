@@ -95,10 +95,10 @@
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
 //     its task's inputs (record.AttestingStep:
 //     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
-//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
-//     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
-//     model a registered plan uses. AgentHeldByChildren says the issue's children
-//     wait holds the task's current start (record.StartHeldByChildren). ReadCompared, where
+//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The
+//     core reads a stored step as written; the engine refuses to start a step that needs a model
+//     the deployment no longer lists. AgentHeldByChildren says the issue's children wait holds the
+//     task's current start (record.StartHeldByChildren). ReadCompared, where
 //     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
 //     loader sets them where the record names them under that read's digest (record.ReadCompared:
 //     read:<task>.compared beside read:<task>, or, for a digest-only read, the inputs its answer
@@ -142,7 +142,6 @@
 //     from a pure caller that did not supply this snapshot; the latter derives reservations from
 //     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
-//   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
 //   - Linked: each pull request the issue links, its link not refused, whose row is the issue's,
 //     other than the own pull request of the task the event names, in the order of the links
 //     (record.Store.PullRequestLinksOf: repositories compared without case, then numbers), each
@@ -266,16 +265,16 @@
 //     the core did not owe, busy or free, AgentStart, an Owe: its Claim, Role, Task, Place and
 //     Phase, MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
 //     Resent and FromAgentWait are not read). The core decides; the engine writes no wait of its own.
-//   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
-//     handler reaches the task's implementing step (workflow's pullRequestOpened and
-//     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
-//     whose branch it is on (workflow's pullRequestScope); PullRequest, the pull request as that
-//     write left it, every field as State's; Own, whether it is that task's own (workflow's
-//     ownOfTask: the pull request its applicable run names, else the task's own before any run,
-//     compared under the configured repository renames); Tells, whether a pull request open at
-//     another head than a held completion's commit is told: true for an opened or a reopen other
-//     than the one the completion route applies for its own read
-//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
+//   - PullRequest (NewPullRequest): an opened, a reopen, a synchronize, a merge or a close of a pull
+//     request of the task, wherever the task stands (workflow's pullRequestOpened,
+//     pullRequestSynchronized, merged and closed: the core alone judges where it stands), applied
+//     after that handler's write of the record. Task, the task whose branch it is on (workflow's
+//     pullRequestScope); PullRequest, the row the record holds for the pull request
+//     (workflowcore's Events.PullRequest), every field as State's; Tells, whether a pull request
+//     open at another head than a held completion's commit is told: true for an opened or a reopen
+//     other than the one the completion route applies for its own read
+//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
+//     for a merge and a close.
 //
 // # Effects
 //
@@ -449,18 +448,15 @@
 // busy), and no start of it there is owed above the run of the highest entry Runs holds there (a
 // refused start, whose run the record does not hold; a task with no run and nothing owed still runs
 // its step). Rule 8 reads it.
-// rolePlace(T, role) is T's place where role works it, else the first place
-// of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
-// role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
-// the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
-// is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal, and row is role's row at entry's task and
-// place, the step that run ran.
+// An exact reporting entry reads the place of its own run where the line still holds that role.
+// Otherwise rolePlace(T, role) is T's place where role works it, else the first place with that
+// role, else 0. Read the row and the run with the highest entry at the selected place. If the task
+// gives the role no place, read the highest entry of the role on the issue, preferring the later
+// task and then the later place on equal entries, and that run's row.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
-// refuses such a report before the fact. r.ReturnTo 0 names no step: a fail returns to the first
-// step before it that implements (To return, below).
+// refuses such a report before the fact. r.ReturnTo 0 asks for the default return (To return).
 //
 //  1. No rule: Step reads no applied key. The runner answers a report whose key it spent before
 //     the step (corerun's Result.Repeat), and the loader keeps Applied empty (workflowcore's Load).
@@ -514,9 +510,9 @@
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
 //  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
 //     meets a stopped step.
-//  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
-//     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
-//     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
+//  13. r.ReturnTo above 0, judged from the reporting place: T is the one task of an issue with no
+//     plan rows, which has no step to name, site 0, ReturnTo past T's last step, or ReturnTo not
+//     before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
 //     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's
@@ -576,8 +572,9 @@
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
 //     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
-//  17. Taken: before row is written, found is the review round of T as r found it, and row's
-//     history credits a head it holds from before the history (Reviews, below). Applied gains
+//  17. Taken: before row is written, found is the review round of T as r found it. If the row for
+//     a non-built-in step has ReviewedHead but no Reviews, the row credits it to the highest-entry
+//     given run of that task, role and place whose recorded Reviewed head matches. Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
 //     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
 //     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Where
@@ -608,12 +605,10 @@
 //     takes Deferred (the PullRequest's Repo, Number and Head, and row's Record and Version), the
 //     round tells no review-stuck notice for it, and the step ends with read_merge_state of the
 //     pull request.
-//     Current at step, before the task moves, where entry, the run r reports on, is given, is of
-//     entry r.Entry and kept the type review at its start, row keeps the commit r read: for a role
-//     neither Legion's own (plan.IsLegionName) nor in PlanRoles, a nonempty r.Commit becomes row's
-//     ReviewedHead; for any other role, an r.Commit spelled as a head (forty lower-case hexadecimal
-//     characters) is filed in row's Reviews under entry's Claim and Entry, replacing that claim's,
-//     and becomes row's ReviewedHead.
+//     Current at step, before the task moves, if entry is of r's Role, was given, matches r.Entry
+//     and kept the type review, a commit spelled as a head (forty lower-case hexadecimal
+//     characters) goes into Reviews under entry's Claim and Entry, replacing that claim's review,
+//     and becomes ReviewedHead.
 //     Last, whatever r moved, the attestations settle (below).
 //
 // To move on: on an attesting plan the pass is first recorded (below), and a pass the merge's gate
@@ -653,10 +648,9 @@
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
 // no read can send merged work back.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
-// the inputs instead (below). Otherwise to place
-// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
-// stands before it, to T's place itself: the step runs again. A failed fix, or a failed first step,
-// with no step of the type implementation before it so runs again. A return to another place than
+// the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
+// before an attesting step, or the first before any other step. If none precedes it, the failed
+// step runs again. A return to another place than
 // T's own moots every task still owed to T at T's place as no longer wanted, as a move on does; a
 // return to T's own place leaves nothing, and its entry moots as any entry does. T stands at the
 // place, Pass rises by one, the place is entered moved back with the move's reason, and notice
@@ -696,12 +690,11 @@
 // notice follows; no entry rises and no task is owed until the agent is free.
 // To enter a place, where the move holds no start there: its role's row there loses its completion
 // (Commit, Verdict, Summary, Record, Version, Report, Session, Completed, FailedTasks, Decision,
-// Rating, Reason) and keeps its Claim, ReviewedHead and Reviews; where the issue's key is an issue
-// key and the role keeps a history of each agent's reviews (not keepsOneCommit: Legion's roles and
-// the plan's), a head from before the history is credited, and for a task of the plan the row names
-// the head of the newest review the place's claim read on the task, at any place of its role
-// (Reviews gains it at this place), "" where the row holds only other claims' history; a place with
-// no row gains one only where that names a head or a history. Its role's entry rises to one above
+// Rating, Reason) and keeps its Claim, ReviewedHead and Reviews. Where the issue has an issue key,
+// a carried head without history is credited to a proven run as in rule 17. With a task ID and a
+// step claim, the row names that claim's newest review on this task in this role, at any place;
+// Reviews gains that review here. ReviewedHead is empty where only other claims have reviewed. A
+// place with no row gains one only where that names a head or a history. Its role's entry rises to one above
 // the highest that role holds on any run of the issue or in Entries; a run of the place's role and
 // claim at that entry, given, is kept (its claim OwnArchitect at the retro of a task whose owner does
 // it); a reviewer's start drops every linked pull request's decision; every task still owed for that
@@ -784,15 +777,16 @@
 // most one round more than the tasks: a task one round's moves made finishable, rejoinable or
 // releasable is settled in the same settle, so one more settle with nothing between moves nothing.
 //
-// A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
-// p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
-// implementing, its steps not passed or its work not on main (a passed task
-// whose work is on main stands there, and its event moves nothing), and row, the row of the step
-// T stands at (that step's role's row at T's place, as the settle reads it), holds a
-// completion (a Commit or a Record): where PullRequest is closed without merging (a reopen is a new
-// pull request), or merged (into any branch) at another head than row's Commit, and the tree does not
-// linger, the event ends the hold: where T's work is on main
-// (T on main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
+// A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
+// is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
+// request has its Repo and its Number). Otherwise PullRequest becomes p's, the row the record holds
+// after its handler's write, and T, the task p.Task names, is judged where it stands in implementing,
+// its steps not passed (a passed task holds no completion, on main or not, and its event moves
+// nothing), and row, the row of the step T stands at (that step's role's row at T's place, as the
+// settle reads it), holds a completion (a Commit or a Record): where PullRequest is closed without
+// merging (a reopen is a new pull request), or merged (into any branch) at another head than row's
+// Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
+// main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
 // report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
 // head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
 // staying in row and in the run's end for the close's unmerged heads (no more work is

@@ -250,7 +250,7 @@ set_option linter.unusedSimpArgs false
 /-- The row rule 17 writes, before a technical read defers it: `r`'s completion over `row`. -/
 def ratedRow (s : State) (t : Core.Time) (r : Report) : Row :=
   let row := Case.row s r
-  let row := { row with reviews := reviewHistory s (Case.task s r) row r.role }
+  let row := { row with reviews := reviewHistory s (Case.task s r) row }
   let row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   let row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   let row := { row with completed := t, failedTasks := r.failedTasks }
@@ -342,7 +342,7 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
@@ -371,8 +371,6 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
     simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
@@ -383,9 +381,6 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-      simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
     simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
@@ -497,7 +492,7 @@ def owedLeft (s : State) (r : Report) : List Owed := s.owed.filter (fun o => !ru
 /-- The rows once rule 17 took `r`: the completed row, and, current at a step, the head it read. -/
 def takenRows (s : State) (t : Core.Time) (r : Report) : List Row :=
   if Case.current s r = true ∧ Case.stands s r = StepPhase then
-    putRow (putRow s.rows (completedRow s t r)) (reviewedHead s (completedRow s t r) (Case.entry s r) r)
+    putRow (putRow s.rows (completedRow s t r)) (reviewedHead (completedRow s t r) (Case.entry s r) r)
   else putRow s.rows (completedRow s t r)
 
 def noticeOf (n : Notice) : Effect := { (default : Effect) with kind := EffectNotice, notice := n }
@@ -543,7 +538,7 @@ def roundOf (s : State) (t : Core.Time) (r : Report) : List Effect :=
 (`retroHeldMovedBack`). -/
 def retroHeldOf (s : State) (T : Task) (hold : RetroHold) : Effect :=
   noticeOf { (default : Notice) with
-    to := s.owner, kind := NoticeRetroHeld, task := T.id, place := T.«at», role := Implementer, phase := Retro,
+    to := s.owner, kind := NoticeRetroHeld, task := T.id, place := T.«at», role := heldRetroRole T, phase := Retro,
     why := retroHeldWords s.issue hold T.retroHeldMovedBack }
 
 /-- A row's key: its task, place and role. -/
@@ -1457,9 +1452,7 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   simp only [Case.worker] at fwk
   have fe := hJ.entry_bools
   have fc : Case.current s r = true := hc
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   have hw := returnBool_not hRet
-  rw [hsite] at hw
   have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
     simpa only [ForwardFenced, fc] using hF
   have hrep : ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_HEAD_MERGED_FORWARD" w := by
@@ -1483,8 +1476,6 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
   have hw := returnBool_not hRet
   by_cases hc : Current s r
   · have fc : Case.current s r = true := hc
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at hw
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
@@ -1502,9 +1493,6 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     exact refused_refuse s t _ _ _
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hlf : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-      simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at hw
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
@@ -1587,15 +1575,10 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     obtain ⟨hp, hw⟩ := returnBool hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-      rw [hsite] at hw
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-        simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-      rw [hsite] at hw
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hp, hw]
       exact refused_spent s t r _ _
   -- rule 14a: the merge forward's fence, which reads only a current report
@@ -1614,8 +1597,6 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have hw := returnBool_not hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-      rw [hsite] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
         simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
       have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
@@ -1641,9 +1622,6 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-        simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-      rw [hsite] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
         simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
       have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") =
@@ -1677,8 +1655,6 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-      rw [hsite] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
         simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
       have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
@@ -1706,9 +1682,6 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-        simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-      rw [hsite] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
         simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
       have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") =
@@ -1748,7 +1721,7 @@ def readStep (s : State) (t : Core.Time) (r : Report) (st : Stepping) : Stepping
 /-- The taken step, current at a step, once its row keeps the head the report read (rule 17). -/
 def stepTaken (s : State) (t : Core.Time) (r : Report) : Stepping :=
   let st := takenSt s t r
-  let row := reviewedHead s (completedRow s t r) (Case.entry s r) r
+  let row := reviewedHead (completedRow s t r) (Case.entry s r) r
   if (Case.stands s r == StepPhase) = true then { st with s.rows := putRow st.s.rows row } else st
 
 section
@@ -2557,7 +2530,8 @@ theorem returnAttested_off {st : Stepping} {ti : Nat} {c : Handoff} (h : st.s.at
   unfold returnAttested
   simp only [h, Bool.not_false, Bool.true_or, ↓reduceIte, Id.run_pure]
 
-theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t := rfl
+theorem returnTarget_wait (t : Task) (w : String) : returnTarget { t with wait := w } = returnTarget t :=
+  returnTarget_congr rfl rfl
 
 theorem stepAt_wait (t : Task) (w : String) (p : Int64) : stepAt { t with wait := w } p = stepAt t p := rfl
 
@@ -3101,7 +3075,7 @@ theorem stepTaken_off (ha : s.attests = false) (hc : Case.current s r = true) :
   unfold stepTaken
   by_cases hst : (Case.stands s r == StepPhase) = true
   · have hr : takenRows s t r =
-        putRow (putRow s.rows (completedRow s t r)) (reviewedHead s (completedRow s t r) (Case.entry s r) r) := by
+        putRow (putRow s.rows (completedRow s t r)) (reviewedHead (completedRow s t r) (Case.entry s r) r) := by
       have hp : Case.current s r = true ∧ Case.stands s r = StepPhase := ⟨hc, by simpa using hst⟩
       simp only [takenRows, hp, and_self, ↓reduceIte]
     simp only [hst, ↓reduceIte]
@@ -3266,14 +3240,12 @@ theorem childrenHold_set (st : Stepping) (T : Task) (p : Phase) (i : Nat) (x : T
     childrenHold { st with s.tasks := st.s.tasks.set i x } T p = childrenHold st T p := by
   simp only [childrenHold, List.length_set]
 
-theorem reviewedHead_key (s : State) (row : Row) (entry : Run) (r : Report) :
-    keyOf (reviewedHead s row entry r) = keyOf row := by
+theorem reviewedHead_key (row : Row) (entry : Run) (r : Report) :
+    keyOf (reviewedHead row entry r) = keyOf row := by
   unfold reviewedHead
   split
   · rfl
-  · split
-    · split <;> rfl
-    · split <;> rfl
+  · split <;> rfl
 
 theorem keyOf_bind {α : Type} (x : Id α) (f : α → Id (Row × Bool)) (k : String × Int64 × String)
     (h : ∀ a, keyOf (f a).run.1 = k) : keyOf (x >>= f).run.1 = k := h x.run
@@ -3312,7 +3284,7 @@ section
 variable {s : State} {t : Core.Time} {r : Report}
 
 theorem heldRow_mem (hc : Case.current s r = true) :
-    (if Case.stands s r = StepPhase then reviewedHead s (completedRow s t r) (Case.entry s r) r
+    (if Case.stands s r = StepPhase then reviewedHead (completedRow s t r) (Case.entry s r) r
      else completedRow s t r) ∈ takenRows s t r := by
   by_cases h : Case.stands s r = StepPhase
   · simp only [takenRows, hc, h, and_self, ↓reduceIte]
@@ -5361,7 +5333,7 @@ theorem stepTaken_attestTaken (hc : Case.current s r = true) (ha : s.attests = t
   by_cases hst : (Case.stands s r == StepPhase) = true
   · simp only [hst, ↓reduceIte]
     have hr : takenRows s t r =
-        putRow (putRow s.rows (completedRow s t r)) (reviewedHead s (completedRow s t r) (Case.entry s r) r) := by
+        putRow (putRow s.rows (completedRow s t r)) (reviewedHead (completedRow s t r) (Case.entry s r) r) := by
       have hn : Case.current s r = true ∧ Case.stands s r = StepPhase := ⟨hc, by simpa using hst⟩
       simp only [takenRows, hn, and_self, ↓reduceIte]
     refine ⟨(taken1 s t r).s.lastEffect, ev, ?_⟩
@@ -7121,7 +7093,7 @@ theorem al_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Al L a) (hb : Al 
 theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {lingers mergerOwed : Bool} {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation}
     {told : List Told} {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
-    {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed} {planRoles : List String}
+    {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed}
     {outOfWorkflow : Bool} {issue owner ownArchitect : String} {childrenWait : ChildrenWait}
     {childrenWaitedAt : Core.Time} {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
@@ -7130,7 +7102,7 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {openStep : StepEntry} {lostWorkers : List LostWorker}
     {at' : Core.Time} (h : Al L x) :
     Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, planRoles, outOfWorkflow,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
       openStep, lostWorkers⟩,
@@ -11198,18 +11170,17 @@ def task : Task := (taskNamed s.tasks (scopeId s r)).getD (s.tasks.getD 0 defaul
 /-- phase(T) (doc.go:411-413). -/
 def stands : Phase := phaseOf (task s r)
 
-/-- rolePlace(T, r.Role) (doc.go:416-417). -/
-def place : Int64 := rolePlaceOf (task s r) r.role
+/-- The place of the exact reporting run, or the ordinary role place when no such run is selected. -/
+def place : Int64 := selectedPlace s (task s r) r
 
-/-- entry (doc.go:418-422): the run of r.Role at rolePlace(T, r.Role) with the highest Entry, or where that place is 0,
-r.Role's run of its highest entry on the issue; the zero run where none is. -/
-def entry : Run := (entryOf s (task s r) r.role).getD default
+/-- The latest run at the selected place, or the role's latest run when it has no place. -/
+def entry : Run := (entryAtPlace s (task s r) r.role (place s r)).getD default
 
-/-- row (doc.go:418-422). -/
-def row : Row := rowOn s (task s r) r.role
+/-- The role's row at the selected place, or at its latest run's place when it has no place. -/
+def row : Row := rowAtPlace s (task s r) r.role (place s r)
 
-/-- The step's worker (doc.go rule 7, 446-450). -/
-def worker : String := workerOf s (task s r) r.role
+/-- The step's worker (doc.go rule 7). -/
+def worker : String := workerAtPlace s (task s r) r.role (place s r)
 
 /-- reported (doc.go rule 9, 460-463). -/
 def reported : Phase := reportedOf s r (stands s r)
@@ -11224,7 +11195,7 @@ def Left : Prop := LeftItsPhase s (task s r) (row s r) (entry s r) r
 def Late : Prop := Current s r ∧ CaseRules.LateReview s (task s r) (row s r) (entry s r) r
 
 /-- r is of an active place of T and of T's own current run there (doc.go rule 9a). -/
-def Placed : Prop := CaseRules.Placed s (task s r) r
+def Placed : Prop := CaseRules.PlacedAt s (task s r) r (place s r)
 
 /-- The acceptance report guard (INFRA-3570 S4): the report would write the row of an acceptance, T's or, through
 r.Role's highest-entry run, another task's (the copy's `writesAcceptance` on `row`). -/
@@ -11271,19 +11242,27 @@ theorem stands_eq : stands s r = Case.stands s r := by
   rw [stands, task_eq, Case.stands, standing_rule]
 
 theorem place_eq : place s r = Case.place s r := by
-  rw [place, task_eq, Case.place, rolePlace_rule]
+  rw [place, task_eq, Case.place, reportPlace_rule]
 
 theorem entry_eq : entry s r = Case.entry s r := by
-  have h := entry_rule s (Case.task s r) r.role
-  rw [entry, task_eq]
-  exact (congrArg Prod.fst h).symm
+  rw [entry, task_eq, place_eq]
+  exact (congrArg Prod.fst (entryAtPlace_rule s (Case.task s r) r.role (Case.place s r))).symm
 
 theorem row_eq : row s r = Case.row s r := by
-  rw [row, task_eq, ← row_rule]
+  unfold row rowAtPlace Case.row
+  rw [task_eq, place_eq, Case.entry, Case.entryOf, Case.entryAt, entryAtPlace_rule]
+  by_cases h : Case.place s r = 0
+  · cases entryAtPlace s (Case.task s r) r.role (Case.place s r) <;> simp [h, rowAt_rule]
+  · simp [h, rowAt_rule]
 
 theorem worker_eq : worker s r = Case.worker s r := by
-  rw [worker, task_eq, ← worker_rule]
-  rfl
+  unfold worker workerAtPlace Case.worker
+  rw [task_eq, place_eq, Case.entry, Case.entryOf, Case.entryAt, entryAtPlace_rule, stepAt_rule, claimOf_rule]
+  cases entryAtPlace s (Case.task s r) r.role (Case.place s r) with
+  | some e => simp
+  | none =>
+    unfold stepClaim
+    cases stepOf (Case.task s r) (Case.place s r) <;> rfl
 
 theorem reported_eq : reported s r = Case.reported s r := by
   rw [reported, stands_eq, Case.reported, reportedPhase_rule]
@@ -11310,8 +11289,10 @@ theorem late_eq : decide (Late s r) = Case.late s r := by
   rw [Bool.decide_and, current_eq, task_eq, row_eq, entry_eq, ← lateReviewReport_rule]
 
 theorem placed_eq : decide (Placed s r) = Case.placed s r := by
-  show decide (CaseRules.Placed s (task s r) r) = _
-  rw [task_eq, ← reportPlaced_rule]
+  rw [Bool.eq_iff_iff, decide_eq_true_iff]
+  change PlacedAt s (task s r) r (place s r) ↔
+    reportPlaced s (Case.task s r) (Case.place s r) r = true
+  rw [task_eq, place_eq, reportPlacedAt_rule, decide_eq_true_iff]
 
 theorem runsAt_iff (s : State) (p : Phase) (role : String) :
     RunsAt s p role ↔ runsAt s p role = true := by
@@ -11378,8 +11359,8 @@ def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntr
 of T with no current run there. -/
 def StalePlace : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r ∧ OtherPlace s r
 
-/-- Rule 13's site (doc.go:475): T's place where current, stepOfRole(T, r.Role) otherwise. -/
-def site : Int64 := if Current s r then (task s r).«at» else stepPlaceOf (task s r) r.role
+/-- Rule 13 validates a named return against the selected reporting place. -/
+def site : Int64 := place s r
 
 /-- Rule 13 (doc.go:475-477). -/
 def ReturnRefused : Prop :=
@@ -11463,14 +11444,7 @@ theorem judged_iff : Judged s r ↔ Workflow.Judged s r := by
 theorem stalePlace_iff : StalePlace s r ↔ Workflow.StalePlace s r := by
   simp only [StalePlace, Workflow.StalePlace, ofTheWorker_iff, staleEntryAhead_iff, staleEntryBehind_iff,
     otherPlace_iff]
-theorem site_eq : site s r = Workflow.site s r := by
-  unfold site Workflow.site
-  rw [task_eq, ← stepOfRole_rule]
-  by_cases h : Current s r
-  · have h' : Case.current s r = true := current_iff.mp h
-    simp only [h, h', ↓reduceIte]
-  · have h' : Case.current s r = false := Bool.eq_false_iff.mpr fun h2 => h (current_iff.mpr h2)
-    simp only [h, h', ↓reduceIte, Bool.false_eq_true]
+theorem site_eq : site s r = Workflow.site s r := place_eq
 theorem returnRefused_iff : ReturnRefused s r ↔ Workflow.ReturnRefused s r := by
   simp only [ReturnRefused, Workflow.ReturnRefused, task_eq, site_eq, reported_eq]
 theorem forwardFenced_iff : ForwardFenced s r ↔ Workflow.ForwardFenced s r := by

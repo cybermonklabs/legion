@@ -34,7 +34,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -77,10 +77,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
-    let words := returnRefusal s.issue t site reported r.returnTo
+    let words := returnRefusal s.issue t place reported r.returnTo
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
@@ -104,7 +101,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
+  row := { row with reviews := reviewHistory s t row }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -154,7 +151,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then

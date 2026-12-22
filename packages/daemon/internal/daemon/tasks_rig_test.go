@@ -214,18 +214,46 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 // whose pane the walk plays at each step of a task it is given, as the retro of a task with no
 // implementation step (stepClaimant.walksSteps), its turn begun as that task arrives
 // (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
+<<<<<<< HEAD
 func newTasksRig(t *testing.T, conflicting bool, configure ...func(*config.Config)) *tasksRig {
 	t.Helper()
 	return startTasksRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), conflicting, configure...)
 }
 
 func startTasksRig(t *testing.T, proof liveProof, board *scratchDispatch, conflicting bool, configure ...func(*config.Config)) *tasksRig {
+||||||| merged common ancestors
+func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
+=======
+func newTasksRig(t *testing.T, conflicting bool, models ...string) *tasksRig {
 	t.Helper()
+	return newTasksRigWith(t, conflicting, config.Project{}, models...)
+}
+
+// newTasksRigWith is newTasksRig for a project with the settings project, such as its
+// default_steps.
+func newTasksRigWith(t *testing.T, conflicting bool, project config.Project, models ...string) *tasksRig {
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
+	t.Helper()
+<<<<<<< HEAD
+||||||| merged common ancestors
+	proof := newLiveProofOn(t, workflowNATS(t))
+=======
+	proof := newLiveProofOn(t, workflowNATS(t))
+	if len(models) != 0 {
+		proof.cfg.Models = models
+	}
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 	r := newTasksPodRig(t, &proof, conflicting)
+<<<<<<< HEAD
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	for _, set := range configure {
 		set(&r.cfg)
 	}
+||||||| merged common ancestors
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+=======
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, project, nil)
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -1293,7 +1321,7 @@ func (r *tasksRig) workOf(task string) map[string]string {
 // working copy of its branch, it brings that branch up to origin, repairs the join its task names
 // (repairJoin), commits the task's work, pushes the branch, opens its pull request against the
 // base its task names, writes its handoff record and completes.
-func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
+func (r *tasksRig) implement(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	t := r.t
 	t.Helper()
 	at := r.local(r.key, step.dir)
@@ -1333,12 +1361,13 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
 			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
-	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
-	req.Report = r.report(c.session, "implement")
-	if status, body := r.complete(c, req); status != http.StatusOK {
+	req := api.HandoffCompleteRequest{GrantID: c.grant(), Summary: "implemented task " + step.task, Commit: last,
+		Report: r.report(c.session, "implement")}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
 	c.endTurn()
+	return req
 }
 
 // repairJoin is the repair of the join that the first step of d is told, where it is told one

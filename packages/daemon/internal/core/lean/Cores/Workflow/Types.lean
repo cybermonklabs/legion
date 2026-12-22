@@ -454,7 +454,6 @@ structure State where
   applied : List Applied
   owed : List Owed
   lastEffect : Core.EffectID
-  planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
   childrenWait : ChildrenWait
@@ -561,10 +560,12 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.PullRequestEvent`: an opened, a reopen, a synchronize, a merge or a close of a pull request. Whether the
+pull request is the task's own is the core's judgement, from `State.PullRequest` (`State.ownsPullRequest`, `Held.lean`;
+Go's `State.OwnsPullRequest`). -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
-  own : Bool
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 

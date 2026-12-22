@@ -258,6 +258,26 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
+<<<<<<< HEAD
+||||||| merged common ancestors
+	view, w := s.issue, s.walk
+	issue = &view
+	accepted, err := acceptedRoleOn(*issue, w)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
+	if err != nil {
+		return intake.Result{}, err
+	}
+=======
+	view, w := s.issue, s.walk
+	issue = &view
+	place, report, err := e.acceptedReport(ctx, tx, *issue, w)
+	if err != nil {
+		return intake.Result{}, err
+	}
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
@@ -272,14 +292,37 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 			return intake.Result{}, err
 		}
 	}
+<<<<<<< HEAD
 	// The core's sign_off event writes the acceptance's sign-off (the adapter's Save, through
 	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
 	// owes takes (followsSignOff), wherever it comes: the next move, one past later steps, or a held
 	// parent's release. The core moves the task on with its sign-off pass, on every plan.
 	refusal, err = e.coreEvents.SignOff(ctx, tx, s.issue.Key, "sign_off:"+s.issue.Key, fact.Task)
 	return intake.Result{Refusal: refusal}, err
+||||||| merged common ancestors
+	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
+	// comes: the next move, one past later steps, or a held parent's release. The obligation keeps
+	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
+	// completed (the adapter's rows).
+	place, _ := w.PlaceOf(phase.Accepting)
+	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
+=======
+	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
+	// comes: the next move, one past later steps, or a held parent's release. The obligation keeps
+	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
+	// completed (the adapter's rows). It is marked at the acceptance the task stands at, so each
+	// acceptance of a task that has two is signed off at its own place.
+	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 }
 
+<<<<<<< HEAD
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
 // names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
 // written), and where nothing refuses it the scope of the task the sign-off accepts.
@@ -287,7 +330,28 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
 	if err != nil || refusal != nil {
 		return TaskScope{}, refusal, err
+||||||| merged common ancestors
+// acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
+// its run: the step before the acceptance's place on the task of w, by place and never by type, so
+// the step after the sign-off reads the report the owner read. An issue with no plan rows walks
+// today's line on today's steps (todaysWalk), where the review stands before accepting.
+func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
+	place, ok := w.PlaceOf(phase.Accepting)
+	if !ok || place.Position < 2 {
+		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
+=======
+// acceptedReport is the acceptance place w's task stands at and the report the owner's sign-off
+// there accepts: the phases row of the step before that place (acceptedRoleOn), or, where the
+// acceptance is the task's first step, a row of no role stamped with the issue alone, so the next
+// step is told no report. A task that stands at no acceptance is an error: the caller's scope
+// stands at accepting, so such a walk is a broken record.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, error) {
+	place, ok := w.placeIn(phase.Accepting)
+	if !ok {
+		return record.TaskPlace{}, record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v stands at no acceptance", issue.Key, w.Task, w.Line)
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 	}
+<<<<<<< HEAD
 	s, err := e.scopeOf(ctx, tx, issue, accepted)
 	return s, nil, err
 }
@@ -321,6 +385,28 @@ func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
 		return "", false
 	}
 	return claim.Role(w.Steps[place.Position-2].Role), true
+||||||| merged common ancestors
+	return claim.Role(w.Steps[place.Position-2].Role), nil
+=======
+	accepted, ok := acceptedRoleOn(w, place)
+	if !ok {
+		return place, record.PhaseRow{Issue: issue.Key}, nil
+	}
+	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
+	return place, report, err
+}
+
+// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w,
+// accepts: the step before that place, by place and never by type, so the step after the sign-off
+// reads the report the owner read; false where the acceptance is the task's first step. An issue
+// with no plan rows walks today's line on today's steps (todaysWalk), where the review stands
+// before accepting.
+func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
+	if place.Kind != record.PlaceStep || place.Position < 2 || place.Position > len(w.Steps)+1 {
+		return "", false
+	}
+	return claim.Role(w.Steps[place.Position-2].Role), true
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 }
 
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its

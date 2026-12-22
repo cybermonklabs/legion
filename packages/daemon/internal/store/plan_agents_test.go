@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -191,17 +190,37 @@ func TestAKeyKeepsItsClaimWhenItsFirstStepIsRemoved(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 // A key keeps its named slot when its first active step changes roles. An unkeyed step of the
 // former role takes a distinct slot, even when no worker has ever held either claim.
 func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
+||||||| merged common ancestors
+// A retained canonical role name cannot become another role's claim before its first start.
+// checker is configured but absent from all current plan/claim rows: only configuration can
+// reserve its identity. Controls: ignoring reservations gives the tester implementer's canonical
+// token; using only built-in or recorded roles gives it checker in the second case.
+func TestARetainedRoleNameCannotTakeAnotherRolesClaimOrSlot(t *testing.T) {
+=======
+// A retained name can follow its key to another step, but cannot take a built-in role's claim.
+func TestARetainedNameCannotTakeABuiltinRolesClaimOrSlot(t *testing.T) {
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 	t.Parallel()
-	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
-		t.Run(string(reserved), func(t *testing.T) {
+	for _, tc := range []struct {
+		prior     claim.Role
+		priorType plan.Type
+		reserved  bool
+	}{
+		{claim.RoleImplementer, plan.TypeImplementation, true},
+		{"checker", plan.TypeTesting, false},
+	} {
+		t.Run(string(tc.prior), func(t *testing.T) {
 			t.Parallel()
 			st := migratedStore(t)
-			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-			deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-			ctx := pods.WithClaimRoles(t.Context(), pods.ClaimRolesOf(deployment))
+			ctx := t.Context()
+			wantRunner := tc.prior
+			if tc.reserved {
+				wantRunner = claim.RoleTester
+			}
 			records := record.NewStore()
 			const key = "LEGION-215"
 			var workName claim.Agent
@@ -217,11 +236,18 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 				original := record.PlanTask{Issue: key, Generation: 1, Task: "original", PlanVersion: 1,
 					BlockText: "Original work.", State: record.TaskWaiting}
 				earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
-					{Issue: key, Generation: 1, Task: original.Task, Position: 1, Role: string(reserved),
-						Type: deployment.Roles[string(reserved)].Type, AgentKey: "k"},
+					{Issue: key, Generation: 1, Task: original.Task, Position: 1, Role: string(tc.prior),
+						Type: tc.priorType, AgentKey: "k"},
 				})
 				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{original}, earlier); err != nil {
 					return err
+				}
+				if !tc.reserved {
+					if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{
+						{Issue: key, Generation: 1, PlanVersion: 1, Role: string(tc.prior), Type: tc.priorType, Prompt: "# Check"},
+					}); err != nil {
+						return err
+					}
 				}
 				held, err := records.KeyNames(ctx, tx, key)
 				if err != nil {
@@ -234,9 +260,9 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 					{Issue: key, Generation: 1, Task: "test", Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "k"},
 					{Issue: key, Generation: 1, Task: "work", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
 				})
-				if next[0].Agent != claim.Agent(reserved) || next[0].Agent == next[1].Agent {
+				if next[0].Agent != claim.Agent(tc.prior) || next[0].Agent == next[1].Agent {
 					t.Fatalf("retained/fresh names = %s/%s; want key k to retain %s without giving it to a fresh agent",
-						next[0].Agent, next[1].Agent, reserved)
+						next[0].Agent, next[1].Agent, tc.prior)
 				}
 				workName = next[1].Agent
 				version.Version = 2
@@ -247,6 +273,9 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 				}
 				if err := records.PutPlan(ctx, tx, version, tasks, next); err != nil {
+					return err
+				}
+				if err := records.PutPlanRoles(ctx, tx, key, 1, version.Version, nil); err != nil {
 					return err
 				}
 				claims, err := records.IssueClaims(ctx, tx, "legion", key)
@@ -260,14 +289,8 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if reserved == "checker" {
-					for _, steps := range stored.Steps {
-						for _, step := range steps {
-							if step.Role == string(reserved) {
-								t.Fatal("premise: checker still has a plan role row")
-							}
-						}
-					}
+				if len(stored.Roles) != 0 {
+					t.Fatalf("premise: the current version still defines roles: %+v", stored.Roles)
 				}
 				testStep, workStep := stored.Steps["test"][0], stored.Steps["work"][0]
 				tester, err := record.StepRunClaim("legion", key, claim.RoleTester, testStep, true)
@@ -278,12 +301,32 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 				if err != nil {
 					return err
 				}
+<<<<<<< HEAD
 				kept, err := claim.NewToken("legion", key, reserved)
+||||||| merged common ancestors
+				own, err := claim.NewToken("legion", key, claim.RoleTester)
+=======
+				wantTester, err := claim.NewToken("legion", key, wantRunner)
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 				if err != nil {
 					return err
 				}
+<<<<<<< HEAD
 				if tester != kept || tester == worker {
 					t.Fatalf("test/work claims = %s/%s; want the tester on retained claim %s and a separate implementer", tester, worker, kept)
+||||||| merged common ancestors
+				forbidden, err := claim.NewToken("legion", key, reserved)
+				if err != nil {
+					return err
+				}
+				if !testStep.OfAnotherRole || tester != own || tester == forbidden || tester == worker {
+					t.Fatalf("test/work claims = %s/%s, plan step %+v; want distinct roles, tester %s and never %s",
+						tester, worker, testStep, own, forbidden)
+=======
+				if testStep.OfAnotherRole != tc.reserved || tester != wantTester || tester == worker {
+					t.Fatalf("test/work claims = %s/%s, plan step %+v; want distinct roles, tester %s and reserved=%t",
+						tester, worker, testStep, wantTester, tc.reserved)
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 				}
 				running, err := records.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing})
 				if err != nil {
@@ -293,8 +336,16 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 					t.Fatalf("running projections = %+v; want both independent tasks", running)
 				}
 				for _, step := range running {
+<<<<<<< HEAD
 					if step.Task == "test" && (step.Agent != claim.Agent(reserved) || step.RunsAsAgent != claim.Agent(reserved)) {
 						t.Fatalf("the tester's running projection = %+v; want retained name %s for agent and claim", step, reserved)
+||||||| merged common ancestors
+					if step.Task == "test" && (step.Agent != claim.Agent(reserved) || step.RunsAsAgent != "tester") {
+						t.Fatalf("the tester's running projection = %+v; want retained logical name and tester claim", step)
+=======
+					if step.Task == "test" && (step.Agent != claim.Agent(tc.prior) || step.RunsAsAgent != claim.Agent(wantRunner)) {
+						t.Fatalf("the tester's running projection = %+v; want retained name %s and claim %s", step, tc.prior, wantRunner)
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 					}
 				}
 				return nil
@@ -302,7 +353,16 @@ func TestARetainedKeyUsesItsSlotWhenTheStepChangesRole(t *testing.T) {
 				t.Fatal(err)
 			}
 			agents, err := st.PlanAgents(ctx, "legion", key)
+<<<<<<< HEAD
 			want := map[claim.Agent]claim.Role{workName: claim.RoleImplementer, claim.Agent(reserved): claim.RoleTester}
+||||||| merged common ancestors
+			want := map[claim.Agent]claim.Role{workName: claim.RoleImplementer}
+=======
+			want := map[claim.Agent]claim.Role{workName: claim.RoleImplementer}
+			if !tc.reserved {
+				want[claim.Agent(tc.prior)] = claim.RoleTester
+			}
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 			if err != nil || !maps.Equal(agents, want) {
 				t.Fatalf("plan slots = %v (%v), want %v", agents, err, want)
 			}

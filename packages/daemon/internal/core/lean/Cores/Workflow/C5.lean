@@ -152,7 +152,8 @@ def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
     ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧ (stepAt t o.place).1.role = o.role
 
 def EventPull (s : State) (e : Event) : PullRequest :=
-  if e.kind == EventPullRequest && e.pullRequest.own then e.pullRequest.pullRequest else s.pullRequest
+  if e.kind == EventPullRequest && s.ownsPullRequest e.pullRequest.pullRequest then e.pullRequest.pullRequest
+  else s.pullRequest
 
 /-- The move of `o`'s task into its merge at `o`'s place, whose step is of `o`'s role, finds the task's own pull
 request merged into another issue's branch (the input task's `pullState` and `pullMergedIntoIssueBase`, which no step
@@ -637,7 +638,7 @@ theorem ok_ite {s : State} {e : Event} {A : List Applied} {a b : Stepping} {c : 
 theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tree : String}
     {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
-    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
+    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
@@ -646,7 +647,7 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
-      x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
+      x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, x.s.awaitingPerson,
       x.s.ownState, openStep, lostWorkers⟩, x.effects, at'⟩ :=
@@ -1133,7 +1134,7 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {x : Stepping} {tree : String}
     {mergerOwed : Bool} {receipts : List MergerReceipt} {evidence : List Attestation}
     {told : List Told} {implementer : String} {movedAt : Core.Time}
-    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {planRoles : List String} {outOfWorkflow : Bool}
+    {runs : List Run} {rows : List Row} {lastEffect : Core.EffectID} {outOfWorkflow : Bool}
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
@@ -1143,7 +1144,7 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     (h : Pending s e A task by_ x) :
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
-      planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
+      outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
       mergeCannotLand, x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
@@ -3165,7 +3166,8 @@ theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied {
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
-theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest) (ho : e.pullRequest.own = true) :
+theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest)
+    (ho : s.ownsPullRequest e.pullRequest.pullRequest = true) :
     Ok s e s.applied { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
@@ -3233,8 +3235,16 @@ theorem returnTarget_congr {a b : Task} (h1 : a.line = b.line) (h2 : a.«at» = 
   have hs : ∀ p, isStepPlace a p = isStepPlace b p := fun p => by
     unfold isStepPlace stepAt
     rw [h1]
+  have hstep : stepAt a a.«at» = stepAt b b.«at» := by
+    unfold stepAt
+    rw [h1, h2]
+  have hselect (last : Bool) (l : List LineStep) (p : Int64) :
+      implementationBefore a last l p = implementationBefore b last l p := by
+    induction l generalizing p with
+    | nil => rfl
+    | cons step rest ih => simp only [implementationBefore, h2, hs, ih]
   unfold returnTarget
-  simp only [hs, h1, h2]
+  rw [hstep, h1, hselect]
 
 /-- The report's own task in a stepping the report reaches before it moves a task: at the first index of
 its id, with the input's id, place and line. -/
@@ -3351,7 +3361,7 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     exact hok.good
 
 /-- A pull request event moves the task it reaches to the place after its own. -/
-theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest e.pullRequest.pullRequest = true)
     (hf : (taskIndex s.tasks e.pullRequest.task).2 = true) (st : Stepping) (ht : st.s.tasks = s.tasks) :
     MovesOn s e st (taskIndex s.tasks e.pullRequest.task).1 := by
   intro _
@@ -3393,7 +3403,7 @@ theorem settled_states {pr : PullRequest} {c : String}
   · exact Or.inl h
 
 /-- A merged or closed pull request's event enters the task it reaches at its own place again. -/
-theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest e.pullRequest.pullRequest = true)
     (hf : (taskIndex s.tasks e.pullRequest.task).2 = true)
     (hm : e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed)
     (st : Stepping) (ht : st.s.tasks = s.tasks) :

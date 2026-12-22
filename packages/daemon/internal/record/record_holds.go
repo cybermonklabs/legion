@@ -499,6 +499,7 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
 // left and the pull request has not merged (workflow's ReturnFromChildren, dispatch://INFRA-3320
+<<<<<<< HEAD
 // R12), as the first step of the issue's walk after the implementer's rather than as itself: a
 // held testing, reviewing or accepting does, since each round of them before the wait ran on a base
 // without the children's merges, and a held planning or implementing comes back as that phase. A
@@ -506,6 +507,23 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 // implementer's: several steps can run as step, so the workflow reads that by the place the task
 // stood at through the wait (workflow's Walk.returnPlace), and a step before the implementer's
 // comes back as itself.
+||||||| merged common ancestors
+// R12), as the first step of the issue's walk after the implementer's rather than as itself
+// (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
+// wait ran on a base without the children's merges, and a held planning or implementing comes
+// back as that phase. A held step, the step of a role the deployment defines, does too where its
+// place stands after the implementer's: several steps can run as step, so the workflow reads that
+// by the place the task stood at through the wait (workflow's Walk.returnPlace), and a step before
+// the implementer's comes back as itself.
+=======
+// R12), as the first step of the issue's walk after the implementer's rather than as itself
+// (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
+// wait ran on a base without the children's merges, and a held planning or implementing comes
+// back as that phase. A held step, the step of a role the issue's plan defines, does too where its
+// place stands after the implementer's: several steps can run as step, so the workflow reads that
+// by the place the task stood at through the wait (workflow's Walk.returnPlace), and a step before
+// the implementer's comes back as itself.
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 func ReturnsPastImplementing(held phase.Phase) bool {
 	return held == phase.Testing || held == phase.Reviewing || held == phase.Step || held == phase.Accepting
 }

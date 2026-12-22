@@ -558,6 +558,7 @@ MODULES = {
         "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
         "Cores.Workflow.Faults.PullRequestOwnRow",
+        "Cores.Workflow.Faults.PullRequestTrustsOwn",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
@@ -633,6 +634,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullRequestMergeWitness",
+        "Cores.Workflow.PullRequestOwn",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.ReportRuleSettle",
         "Cores.Workflow.RevokeRules",
@@ -1010,6 +1012,7 @@ MODULES = {
         "Cores.Workflow.MergedNeverBackStep",
     ],
     "Cores.Workflow.Faults.MergedStands": [
+        "Cores.Workflow.HeldCompletion",
         "Cores.Workflow.Proofs",
         "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.SettleAttest",
@@ -1088,6 +1091,9 @@ MODULES = {
         "Cores.Workflow.ProgressEvents",
         "Cores.Workflow.ProgressStalls",
         "Cores.Workflow.PullRequestRules",
+    ],
+    "Cores.Workflow.Faults.PullRequestTrustsOwn": [
+        "Cores.Workflow.PullRequestOwn",
     ],
     "Cores.Workflow.Faults.QueueReversed": [
         "Cores.Workflow.C5Points",
@@ -1549,6 +1555,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReportFrame": [
         "Cores.Workflow.C5Reach",
+        "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.ProgressReportRound": [
         "Cores.Workflow.ProgressEntryMoves",
@@ -1633,6 +1640,9 @@ MODULES = {
     ],
     "Cores.Workflow.PullRequestMergeWitness": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.PullRequestOwn": [
+        "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",

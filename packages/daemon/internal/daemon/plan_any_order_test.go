@@ -155,9 +155,17 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	r.merge()
 }
 
+<<<<<<< HEAD
 // testerFirstReason is the one reason register_plan gives the plan `tester implementer reviewer`:
 // its first step reads the pull request of an implementer no step before it names.
 const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
+||||||| merged common ancestors
+// testerFirstReason is the one reason register_plan gives the plan `tester implementer`: its
+// first step reads the pull request of an implementer no step before it names.
+const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
+=======
+const testerFirstReason = "step 1 of task a names tester before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 
 // testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer
 // reviewer` (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for

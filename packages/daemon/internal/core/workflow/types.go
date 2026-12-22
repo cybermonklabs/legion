@@ -83,7 +83,6 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
-	PlanRoles   []string
 
 	OutOfWorkflow bool
 
@@ -544,12 +543,12 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Own         bool
 	Tells       bool
 }
 

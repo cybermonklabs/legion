@@ -1,0 +1,4 @@
+{
+  "code": "HANDOFF_GRANT_SUPERSEDED",
+  "instruction": "end this turn without completing, and never send this completion's report, commit or verdict for the claim's later work: a step is completed only from the turn of its own task, whose handoff_complete mints a fresh grant, and the daemon sends you any next task itself"
+}

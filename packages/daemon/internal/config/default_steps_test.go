@@ -90,6 +90,16 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
+	// The owner's acceptance may stand before the implementer and again last.
+	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [acceptance:owner, implementer, reviewer, acceptance:owner]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load([acceptance:owner, implementer, reviewer, acceptance:owner]): %v", err)
+	}
+	want = []plan.Step{{Role: "acceptance", Key: "owner"}, {Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
+	}
+
 	// An entry is split at white space as the plan splits its steps, so a quoted entry with white
 	// space around its role is that one step.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile(`{default_steps: ["implementer ", reviewer]}`)), noEnv)
@@ -102,19 +112,46 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	}
 
 	const yet = " This release of Legion does not carry it out yet."
+	const legions = "which is none of the roles of Legion's a project's default steps may name (planner, implementer, tester, reviewer, acceptance)."
 	for _, tc := range []struct {
 		name, value, refusal string
 	}{
 		{name: "no step", value: "[]", refusal: "projects.ACME.default_steps names no step"},
+<<<<<<< HEAD
 		{name: "a role nobody defines", value: "[implementer, checker, reviewer]",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer, tester]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
+||||||| merged common ancestors
+		{name: "a role nobody defines", value: "[implementer, checker]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
+		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
+			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none." + yet},
+=======
+		{name: "a role nobody defines", value: "[implementer, checker]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, " + legions},
+		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
+			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 		{name: "a cause of each check", value: "[checker, reviewer]",
 			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
+<<<<<<< HEAD
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "a key on acceptance but owner", value: "[implementer, reviewer, acceptance:r]",
 			refusal: "projects.ACME.default_steps: step 3 of task default names the key r." + yet},
+||||||| merged common ancestors
+				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
+		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
+			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
+		{name: "a key on acceptance but owner", value: "[implementer, acceptance:r]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names the key r." + yet},
+=======
+				" step 1 of task default names the role checker, " + legions},
+		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
+			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
+		{name: "a key on acceptance but owner", value: "[implementer, acceptance:r]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names the key r." + yet},
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 		{name: "a word outside the grammar", value: "[implementer, Reviewer]",
 			refusal: "projects.ACME.default_steps entry 2 is outside the role grammar: an entry is one step, a role or role:key, each " + roleGrammarWords},
 		{name: "a key outside the grammar", value: "[implementer, acceptance:Owner]",

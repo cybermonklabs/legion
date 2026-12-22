@@ -1380,9 +1380,9 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 
 // droppedMergeForwardRoleRefusal is the validation's words for a phase-ended message whose
 // dropped merge forward names no role, or a role no merge forward is asked of: the role is the
-// one the message names the merge forward to, the implementer, the merger or a role the deployment
-// or the plan defines (MergeForwardReaches).
-const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines"
+// one the message names the merge forward to, the implementer, the merger or a role the issue's
+// plan defines (MergeForwardReaches).
+const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines"
 
 // A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
@@ -2300,7 +2300,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // At step the worker a merge forward's hold reaches is the role of the running step, which the
 // issue names (Issue.RunWorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
 // implementer made after implementing, in step or carried into it, holds the checker of a task at
-// the checker's step and no other role, another role of the deployment and Legion's tester
+// the checker's step and no other role, another role of the issue's plan and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
 // they hold no worker of any other phase; and an issue at step that runs no step there
 // holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
@@ -2420,7 +2420,6 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 	for at, want := range map[phase.Phase]claim.Role{
 		phase.Testing:   claim.RoleTester,
 		phase.Accepting: "",
-		phase.Retro:     claim.RoleImplementer,
 		phase.Merging:   claim.RoleMerger,
 	} {
 		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
@@ -2428,6 +2427,15 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 		if got := review.tells(); got != want {
 			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
 		}
+	}
+}
+
+func TestAQueuedMergeForwardReviewInRetroDoesNotAssumeTheImplementer(t *testing.T) {
+	review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d",
+		Base: "main", Phase: phase.Retro, PullRequest: 42}
+	got := review.MessageOf("LEGION-208", PullRequest{Repo: "acme/gadgets"}, true)
+	if !strings.Contains(got, "tell the architect") || !strings.Contains(got, "agent doing the retro") || strings.Contains(got, "implementer") {
+		t.Fatalf("queued review in retro tells the wrong recipients: %q", got)
 	}
 }
 

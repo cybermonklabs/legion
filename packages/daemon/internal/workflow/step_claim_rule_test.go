@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -117,21 +116,35 @@ func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 	})
 }
 
+<<<<<<< HEAD
 // A key retains its claim when the next step uses another role, even where its claim's name
 // matches a configured role. An unrelated task still starts on its own claim.
 func TestAKeyRetainsItsClaimWhenTheStepChangesRole(t *testing.T) {
+||||||| merged common ancestors
+// Reservation comes from the engine's deployment, not the roles present in this plan. Both
+// tasks must start independently, and tester:k keeps its logical name without taking that
+// other role's canonical claim. Control: dropping configured reservations starts checker on
+// the tester's work, while restoring the broad spelling rule breaks arbitrary-name cases above.
+func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
+=======
+func TestOnlyBuiltInRoleNamesAreReservedForAnIssue(t *testing.T) {
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 	t.Parallel()
-	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
-		t.Run(string(reserved), func(t *testing.T) {
+	for _, tc := range []struct {
+		retained claim.Agent
+		want     claim.Agent
+	}{
+		{retained: "implementer", want: "tester"},
+		{retained: "checker", want: "checker"},
+	} {
+		t.Run(string(tc.retained), func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			cfg := returnEngine().cfg
-			cfg.Deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-			engine := New(record.NewStore(), cfg, nil, testCore)
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{claim.Agent(reserved)}, state: record.TaskWaiting},
+				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{tc.retained}, state: record.TaskWaiting},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 
@@ -144,9 +157,18 @@ func TestAKeyRetainsItsClaimWhenTheStepChangesRole(t *testing.T) {
 			}
 			tester := startClaim(t, root.Key, testerStarts[0])
 			worker := startClaim(t, root.Key, workStarts[0])
+<<<<<<< HEAD
 			if tester != agentClaim(t, root.Key, claim.Agent(reserved)) || tester == worker {
 				t.Fatalf("tester/implementer claims = %s/%s; want the tester on its retained claim %s and a different implementer",
 					tester, worker, reserved)
+||||||| merged common ancestors
+			if tester != agentClaim(t, root.Key, "tester") || tester == agentClaim(t, root.Key, claim.Agent(reserved)) || tester == worker {
+				t.Fatalf("tester/implementer claims = %s/%s; want the tester's own claim and distinct roles, never %s",
+					tester, worker, reserved)
+=======
+			if want := agentClaim(t, root.Key, tc.want); tester != want || tester == worker {
+				t.Fatalf("tester/implementer claims = %s/%s; want tester on %s and a separate implementer claim", tester, worker, want)
+>>>>>>> b1118023d0dfbe5caf20db192dcf60da7b524cf3
 			}
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)

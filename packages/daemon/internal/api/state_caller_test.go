@@ -867,7 +867,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `priority` (priorityContract, the contract that added both), so a caller at it is
 		// served the keys and every older one is not.
 		priority bool
-		// roles is whether the caller is served the roles a deployment defines
+		// roles is whether the caller is served the roles the issues' plans define
 		// (deploymentRolesContract). No pod's claims place a caller at it (callerKind.reaches), so
 		// the rows served it are the three this daemon serves its own body.
 		roles bool
@@ -922,7 +922,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `stepRole`, and stand at no `step`, the state no `dispatchCredential`, its claim views no
 		// leak check's cause and neither of the two keys contract 193 added, its admission block no
 		// held list, its repositories no `apps` and in contract 152's shape, the state no
-		// `intakeGiveUps`, no `daemon.stateSeq` and no claim of a role of the deployment, and its roots
+		// `intakeGiveUps`, no `daemon.stateSeq` and no claim of a role of the issue's plan, and its roots
 		// no `treeRuns` and no gated step on a basis.
 		{name: "a pod at recordFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(recordFieldsContract), rounds: true, wakes: true, stall: true, refresh: true, contract: recordFieldsContract},
 		// The band at whyAndLineFieldsContract: the answers and the line's own fields are served too, and
@@ -932,7 +932,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
 		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
 		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, each issue's
-		// `phaseEntryRole` and the roles of the deployment are held back.
+		// `phaseEntryRole` and the roles of the issue's plan are held back.
 		{name: "a pod at whyAndLineFieldsContract", remote: statePodAddr + ":41000", claims: podClaims(whyAndLineFieldsContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, contract: whyAndLineFieldsContract},
 		// The band at leakCheckCauseContract: the cause is served too, and the entry numbers, the held
 		// list, the tree quiet time, `mergeWait`, the assignments, the entry times, the repositories'
@@ -940,7 +940,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each issue's
 		// `priority`, the state's `dispatchCredential`, the four keys of a repository correction, the
 		// basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`,
-		// each issue's `phaseEntryRole` and the roles of the deployment are the twenty bands left above
+		// each issue's `phaseEntryRole` and the roles of the issue's plan are the twenty bands left above
 		// it.
 		{name: "a pod at leakCheckCauseContract", remote: statePodAddr + ":41000", claims: podClaims(leakCheckCauseContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, contract: leakCheckCauseContract},
 		// The band from phaseEntriesContract to below heldContract: the entry numbers are served too, and
@@ -949,7 +949,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// writes, each assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each
 		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
 		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
-		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the deployment are the
+		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the issue's plan are the
 		// nineteen bands left above it.
 		{name: "a pod at phaseEntriesContract", remote: statePodAddr + ":41000", claims: podClaims(phaseEntriesContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, contract: phaseEntriesContract},
 		// The band from heldContract to below quietTimeContract: the held list is served too, and the
@@ -958,7 +958,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the
 		// state's `dispatchCredential`, the four keys of a repository correction, the basis keys of
 		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, each issue's
-		// `phaseEntryRole` and the roles of the deployment are the eighteen key-carrying bands left above
+		// `phaseEntryRole` and the roles of the issue's plan are the eighteen key-carrying bands left above
 		// it.
 		{name: "a pod at heldContract", remote: statePodAddr + ":41000", claims: podClaims(heldContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, contract: heldContract},
 		// The band from quietTimeContract to below mergeWaitContract: the tree quiet time is served too,
@@ -967,7 +967,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// state's `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
 		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
 		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, each issue's
-		// `phaseEntryRole` and the roles of the deployment are the seventeen bands left above it. 123,
+		// `phaseEntryRole` and the roles of the issue's plan are the seventeen bands left above it. 123,
 		// for its part, moves no shape of the state. The strip of 132 takes a word of the
 		// line's `kind` and no key, so it changes no column of this table; waiting_on_issue_test.go
 		// reads that word.
@@ -978,7 +978,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
 		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
 		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, each issue's
-		// `phaseEntryRole` and the roles of the deployment are the sixteen bands left above it.
+		// `phaseEntryRole` and the roles of the issue's plan are the sixteen bands left above it.
 		{name: "a pod at mergeWaitContract", remote: statePodAddr + ":41000", claims: podClaims(mergeWaitContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: mergeWaitContract},
 		// The band from assignmentsContract to below entryTimesContract: the assignments are served too,
 		// without each assignment's `plan`, and the entry times and the architect-stalled arms, the
@@ -986,7 +986,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// writes, each assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each
 		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
 		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
-		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the deployment are the
+		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the issue's plan are the
 		// fifteen bands left above it, at the band's foot and at its top alike.
 		{name: "a pod at assignmentsContract", remote: statePodAddr + ":41000", claims: podClaims(assignmentsContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: assignmentsContract, assigned: true},
 		{name: "a pod just below entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: entryTimesContract - 1, assigned: true},
@@ -996,7 +996,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `intakeGiveUps`, each issue's `podHold`, each issue's `priority`, the state's
 		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
 		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, each issue's
-		// `phaseEntryRole` and the roles of the deployment are the fourteen bands left above it, at the
+		// `phaseEntryRole` and the roles of the issue's plan are the fourteen bands left above it, at the
 		// band's foot and at its top alike.
 		{name: "a pod at entryTimesContract", remote: statePodAddr + ":41000", claims: podClaims(entryTimesContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: entryTimesContract, assigned: true, times: true},
 		{name: "a pod just below repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: repositoryAppsContract - 1, assigned: true, times: true},
@@ -1005,7 +1005,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// writes, each assignment's `plan`, the state's `intakeGiveUps`, each issue's `podHold`, each
 		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
 		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
-		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the deployment are the
+		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the issue's plan are the
 		// thirteen bands left above it, at the band's foot and at its top alike.
 		{name: "a pod at repositoryAppsContract", remote: statePodAddr + ":41000", claims: podClaims(repositoryAppsContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: repositoryAppsContract, assigned: true, times: true, apps: true},
 		{name: "a pod just below pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract - 1), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, contract: pauseContract - 1, assigned: true, times: true, apps: true},
@@ -1014,7 +1014,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// assignment's `plan`, the state's `intakeGiveUps` of contract 228, each issue's `podHold`, each
 		// issue's `priority`, the state's `dispatchCredential`, the four keys of a repository correction,
 		// the basis keys of gateBasisContract, the daemon block's `stateSeq`, each issue's
-		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the deployment, served with
+		// `startWaitsForPod`, each issue's `phaseEntryRole` and the roles of the issue's plan, served with
 		// the step issue at work, are the thirteen bands left above it. The repository caches' row is
 		// served without its `source` here as in every band below, the value cachesSourceContract
 		// added. The populated state holds no pause, so this row reads as the band below it. The
@@ -1033,7 +1033,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// shapedAnswersContract has landed, so the two are no longer equal, and a pod reading places no
 		// caller at a contract from shapedAnswersContract up, so the bands above it reach only a caller
 		// that states its contract. A caller at 193 is served the state without `intakeGiveUps`,
-		// without `podHold`, without `priority` and without the roles of the deployment where it states
+		// without `podHold`, without `priority` and without the roles of the issue's plan where it states
 		// its contract in the header (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps), a
 		// caller below gateBasisContract without the basis keys (gate_basis_wire_test.go reads one), and
 		// a caller below repositoryCorrectionContract without the four repository keys
@@ -1073,7 +1073,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// issue's and waiting member's `priority`, nor the state's `dispatchCredential`, nor the four
 			// keys of a repository correction, nor the basis keys of gateBasisContract, nor the daemon
 			// block's `stateSeq`, nor each issue's `startWaitsForPod`, nor each issue's `phaseEntryRole`,
-			// nor the roles of the deployment, the twenty-two bands between it and this daemon's own that
+			// nor the roles of the issue's plan, the twenty-two bands between it and this daemon's own that
 			// these rows compare; a pod at whyAndLineFieldsContract is served the answers and none of the
 			// other twenty-one; a pod at leakCheckCauseContract is served the cause and none of the twenty
 			// above it; a pod at phaseEntriesContract is served the entry numbers and none of the nineteen
@@ -1082,7 +1082,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// entry times, the repositories' `apps`, the claim views' keys of contract 193, the
 			// repositories block, each assignment's `plan`, `intakeGiveUps`, `podHold`, `priority`,
 			// `dispatchCredential`, the four repository keys, the basis keys, `daemon.stateSeq`,
-			// `startWaitsForPod`, `phaseEntryRole` and the roles of the deployment; a pod at
+			// `startWaitsForPod`, `phaseEntryRole` and the roles of the issue's plan; a pod at
 			// mergeWaitContract is served `mergeWait` and none of the other sixteen; a pod at
 			// assignmentsContract is served the assignments without their `plan` and none of the other
 			// fifteen; a pod at entryTimesContract is served the entry times and none of the other
@@ -1090,14 +1090,14 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// repositories' `apps` and none of the claim views' keys of contract 193, the repositories
 			// block, the `plan`, `intakeGiveUps`, `podHold`, `priority`, `dispatchCredential`, the four
 			// repository keys, the basis keys, `daemon.stateSeq`, each issue's `startWaitsForPod`, each
-			// issue's `phaseEntryRole` and the roles of the deployment. No pod's claims place a caller at
+			// issue's `phaseEntryRole` and the roles of the issue's plan. No pod's claims place a caller at
 			// assignmentPlanContract, podHoldContract, priorityContract, repositoryCorrectionContract,
 			// gateBasisContract, stateSeqContract, startWaitsForPodContract, deploymentRolesContract or
 			// phaseEntryRoleContract either, so only the three rows served this daemon's own body are
 			// served each assignment's `plan`, each issue's `podHold` (withoutPodHoldKey), each issue's
 			// and waiting member's `priority`, the four repository keys (withoutCorrectionKeys), the basis
 			// keys, `daemon.stateSeq`, each issue's `startWaitsForPod` (withoutStartWaitsForPodKey), each
-			// issue's `phaseEntryRole` (withoutEntryRoleKey) and the roles of the deployment. Every row but
+			// issue's `phaseEntryRole` (withoutEntryRoleKey) and the roles of the issue's plan. Every row but
 			// the three served this daemon's own body is served the repositories block in contract 152's
 			// shape before any key of it is taken out (withRepositoriesAt152); those three are served the
 			// block repositoriesLiveContract writes.
@@ -1230,7 +1230,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// added (withoutDispatchCredential), with `daemon.stateSeq`, `daemon.stateId` and
 			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), with each
 			// issue's `phaseEntryRole` gone, the key phaseEntryRoleContract added
-			// (withoutPhaseEntryRole), with the roles of the deployment taken out, an issue at step
+			// (withoutPhaseEntryRole), with the roles of the issue's plan taken out, an issue at step
 			// served as implementing and no claim of such a role, which deploymentRolesContract added
 			// (servedWithoutDeploymentRoles). Every row that reaches here is below all of them, so
 			// every one of them goes whatever the row is; contract 132's strip takes a word of the
@@ -1359,7 +1359,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 // strandedWithoutRetired is the `strandedClaims` of a baseline body with its retired entries gone,
 // the report a pod below retiredStrandedContract is served (api's withoutUnadmittedStrandedStates).
 // It drops retired entries only: such a pod is below deploymentRolesContract too, and its callers
-// leave out the entries of the roles of the deployment first (servedWithoutDeploymentRoles). The
+// leave out the entries of the roles of the issue's plan first (servedWithoutDeploymentRoles). The
 // key is never null, so a body every entry of which is retired keeps it as an empty array.
 func strandedWithoutRetired(t *testing.T, stranded any) []any {
 	t.Helper()
@@ -1571,7 +1571,7 @@ func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, ca
 // pod —
 // the operator's `legion state`, which names a retired claim under the workflow start it needs —
 // are served every entry. The populated state's report names LEGION-241's failed checker, a claim
-// of a role of the deployment, so a pod below deploymentRolesContract is served no entry of it.
+// of a role of the issue's plan, so a pod below deploymentRolesContract is served no entry of it.
 func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(retiredStrandedContract-1))
 	every, carried := strandedServed(t, full)

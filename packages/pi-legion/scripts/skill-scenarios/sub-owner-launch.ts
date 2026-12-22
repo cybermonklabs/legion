@@ -1,7 +1,7 @@
 /**
  * A sub-owner's launch, which the label's own entry composes (`label-texts.sh launch`, the label's
  * TestRigLaunch), as it composes an owner's: the request, the owner's launch request
- * (`OwnerCasesLaunchRequest`) whose claim is a task's sub-owner's and which names the version of
+ * (`LaunchRequest`) whose claim is a task's sub-owner's and which names the version of
  * the issue's plan that the label's own `register_plan` route took, and the answer, the owner's
  * launch answer with the agent the claim is of and the text the label starts the sub-owner with.
  * label-features.ts probes it (`subOwners.launch`), and owner-cases.sh's owner_cases_launch gives
@@ -9,7 +9,7 @@
  */
 import { z } from "zod";
 import { nonEmpty, taskId } from "./record-values";
-import { LaunchAnswer, OwnerCasesLaunchRequest, PlanRequest } from "./scored-runs-contracts";
+import { LaunchAnswer, LaunchRequest, PlanRequest } from "./scored-runs-contracts";
 
 /** The claim of a task's sub-owner: the tree, the issue whose plan holds the task, the role
  * `sub-owner` (`claim.RoleSubOwner`), and the task's id. The label makes the claim's own token
@@ -23,10 +23,10 @@ const SubOwnerClaim = z.strictObject({
 
 /** The launch request of a task's sub-owner: the owner's launch request (the same project, state
  * directory, workspace, daemon, Envoy, NATS, boot token, gh, PATH, repository, instructions,
- * notices, plan guidance of an arm that gives it and roles of a case of B3) with the sub-owner's
- * claim, and `plan`, the version of the issue's plan the label's own `register_plan` route took,
- * as the plan check reads it (PlanRequest), whose block of the claim's task names an `owner`. */
-export const SubOwnerLaunchRequest = OwnerCasesLaunchRequest.extend({
+ * notices and plan guidance of an arm that gives it) with the sub-owner's claim, and `plan`, the
+ * version of the issue's plan the label's own `register_plan` route took, as the plan check reads
+ * it (PlanRequest), whose block of the claim's task names an `owner`. */
+export const SubOwnerLaunchRequest = LaunchRequest.extend({
   claim: SubOwnerClaim,
   plan: PlanRequest,
 }).refine(

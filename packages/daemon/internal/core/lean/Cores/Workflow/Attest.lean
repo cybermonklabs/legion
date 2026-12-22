@@ -124,14 +124,6 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-def lastImplementation (t : Task) : Int64 := Id.run do
-  let mut p := Int64.ofNat t.line.length
-  for step in t.line.reverse do
-    if step.implements then
-      return p
-    p := p - 1
-  return 0
-
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
