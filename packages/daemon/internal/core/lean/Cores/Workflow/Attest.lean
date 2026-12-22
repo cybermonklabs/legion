@@ -1190,12 +1190,6 @@ example : let s := { (default : State) with attests := true }
     doneState s acceptanceOnly = TaskDone ∧ doneState s implementingOnly = TaskPassed := by
   decide +kernel
 
-def checksOtherTasks (s : State) (t : Task) : Bool :=
-  t.partOf == "" && !s.partsOnly
-
-def otherTasksReady (s : State) (t : Task) : Bool :=
-  !checksOtherTasks s t || s.tasks.all (fun u => u.id == t.id || inputDone u)
-
 /-- The merge gate and whether its ancestry read is due (`workflow/attest.go`,
 `MergeGateJudgement`). Direct inputs can allow a read before transitive inputs are ready. -/
 def mergeGateJudgement (s : State) (id : String) : Bool × Bool :=
