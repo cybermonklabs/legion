@@ -392,7 +392,9 @@ test("an inline conversation reply keeps the active picker option visible as its
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize(DESKTOP);
+    // Keep the desktop width, but put the option below the initial viewport. At 900 px it
+    // already fits at scroll zero, so the fixture cannot scroll backward to the clipping edge.
+    await page.setViewportSize({ ...DESKTOP, height: 760 });
     await page.goto(`/issues/${issueKey}/conversation`);
     const turn = page.locator(`[data-turn="comment:${root.id}"]`);
     await turn.getByRole("button", { name: "Expand thread" }).click();
@@ -427,10 +429,12 @@ test("an inline conversation reply keeps the active picker option visible as its
       // Measure the correction after the first scroll and the resulting layout have settled.
       await settledScrollTop(page);
       await activeRow.evaluate((row) => {
-        window.scrollBy({
-          behavior: "instant",
-          top: row.getBoundingClientRect().bottom - document.documentElement.clientHeight + 2,
-        });
+        const root = document.documentElement;
+        const top = window.scrollY + row.getBoundingClientRect().bottom - root.clientHeight + 2;
+        if (top < 0 || top > root.scrollHeight - root.clientHeight) {
+          throw new Error(`The viewport cannot place the selected option at scroll ${top}`);
+        }
+        window.scrollTo({ behavior: "instant", top });
       });
       await settledScrollTop(page);
       const before = await selectedPickerGeometry(list);
@@ -461,6 +465,8 @@ test("an inline conversation reply keeps the active picker option visible as its
       expect(await list.getByRole("option").allTextContents()).toEqual(content);
       expect(after.height).toBe(before.height);
       expect(after.prefixHeight).toBe(before.prefixHeight);
+      expect(after.top).toBeGreaterThanOrEqual(0);
+      expect(after.bottom).toBeLessThanOrEqual(edge + 1);
       await expectPickerSelection(field, list, id, 0);
       expect(growth.optionLayouts).toBeGreaterThan(0);
 

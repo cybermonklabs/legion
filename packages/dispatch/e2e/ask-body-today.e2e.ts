@@ -20,6 +20,7 @@ import {
   createProject,
   getAsk,
   getInbox,
+  getIssue,
   getIssueDecisions,
   listComments,
   listMyAnswers,
@@ -1325,6 +1326,49 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       await page.close();
     }
   }
+});
+
+// SLOW(>=2s): real attributed pull request, then Conversation → Dashboard → Conversation.
+test("a cold Conversation defers GitHub facts and reuses the exact Dashboard count once read", async ({
+  page,
+}) => {
+  const data = await seed();
+  const pull = (await getIssue(data.key)).pull_request;
+  if (pull === undefined) throw new Error("The issue has no attributed pull request");
+  await wide(page);
+  await holdReadMarks(page);
+  const traffic = await watchLoad(page);
+  await page.goto(conversation(data));
+  const request = page.locator("[data-header-pull-request]");
+  const turn = page.getByTestId("issue-whose-turn");
+  const gitReads = () => getPaths(traffic).filter((path) => path.startsWith("/api/github/"));
+  await expectNothingLater(page, traffic, async () => {
+    const address = request.getByRole("link");
+    await expect(address).toHaveAttribute("href", pull.url);
+    await expect(address).toHaveText(`${pull.repo}#${pull.number}`);
+    await expect(request.getByText(pull.state, { exact: true })).toBeVisible();
+    await expect(turn).toHaveText("See what waits on you");
+  });
+  expect(gitReads()).toEqual([]);
+
+  await request.getByRole("button", { name: /^Show GitHub details/ }).click();
+  await expect(request.getByRole("link")).toContainText(`${data.key} the Dashboard`);
+  await expect(request.getByText(/^checks: (success|failure|pending)$/)).toBeVisible();
+  expect(gitReads().some((path) => path.endsWith(`/pulls/${pull.number}`))).toBe(true);
+
+  await turn.click();
+  const count = countOf(waitingOf(page.locator("#issue-dashboard-panel")));
+  await expect(count).toHaveText(/^[1-9]\d*$/);
+  const whole = await count.innerText();
+  await expect(turn).toHaveText(`Waiting on you · ${whole}`);
+  const warmedGitReads = gitReads();
+  await page.getByRole("tab", { name: "Conversation" }).click();
+  await expectNothingLater(page, traffic, async () => {
+    await expect(turn).toHaveText(`Waiting on you · ${whole}`);
+    await expect(request.getByRole("link")).toContainText(`${data.key} the Dashboard`);
+    await expect(request.getByText(/^checks: (success|failure|pending)$/)).toBeVisible();
+  });
+  expect(gitReads()).toEqual(warmedGitReads);
 });
 
 // SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
