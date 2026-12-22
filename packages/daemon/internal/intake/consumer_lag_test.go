@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -120,7 +121,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -191,7 +192,7 @@ func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *t
 	standIn := &lagStandIn{JetStream: served}
 	spec := consumerSpec(&lockedBuffer{})
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -237,7 +238,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers as the daemon's user: %v", err)
 	}
