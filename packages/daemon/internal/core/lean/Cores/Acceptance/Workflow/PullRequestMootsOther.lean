@@ -87,18 +87,22 @@ event rejoins nothing. -/
 theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
+  have hline : ∀ t ∈ s0.tasks, ∀ l ∈ t.line, l.together = false := by decide +kernel
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
   · rcases hc with ⟨-, he⟩ | ⟨he, -⟩ | ⟨he, -⟩
     · rcases he with ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | hk, -⟩⟩⟩ |
-        ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩
+        ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩ |
+        ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hg, -⟩
       · exact hno g hg (Or.inl hk)
       · exact absurd hk (by decide)
       · exact absurd hk (by decide)
       · exact absurd hk (by decide)
       · exact hno g hg (Or.inr hk)
       · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
-      · exact not_entered _ _ (C5Frames.entered_of_no_joins (by decide +kernel)
+      · exact not_entered _ _ (C5Frames.entered_of_no_joins hline
           (hen (by unfold C5Frames.DistinctTasks; decide +kernel)))
+      · exact hno g hg (Or.inl (Or.inr hk))
+      · exact Bool.false_ne_true ((grouped_no_joins (memberView t o.place) (hline t ht)).symm.trans hg)
     · exact absurd he (by decide)
     · exact absurd he (by decide)
   · exact absurd hk (by decide)
@@ -106,7 +110,7 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
 /-- `broken` does not meet `MootOnlyAtWithdrawal`: its moot at `e0` is no `MootOK`. -/
 theorem refutes_moot : ¬ MootOnlyAtWithdrawal broken := fun h => by
   have hf : moot ∈ (broken s0 e0).2 := by rw [planted]; simp
-  have hok := (h s0 e0 moot hf rfl).2
+  have hok := (h s0 e0 (by rintro (hk | hk) <;> exact absurd hk (by decide)) moot hf rfl).2
   simp only [planted] at hok
   exact moot_refused hok
 

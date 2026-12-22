@@ -201,11 +201,15 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
       · rw [hs] at ho; exact List.mem_singleton.mp ho
       · exact absurd (hid.trans hoe) (hown g hg hk)
     subst ho'
-    rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
+    rcases hc with
+      ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩ |
+        ⟨-, -, -, -, -, -, -, t, ht, -, hg⟩ | ⟨t, ht, -, hg, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
     · exact not_entered st ha hb _ hso.1 (C5Frames.entered_of_no_joins hj (hen hd))
     · exact not_entered st ha hb _ hso.1 (C5Frames.entered_of_no_joins hj (hen hd))
     · exact not_entered st ha hb _ hso.2 (C5Frames.entered_of_no_joins hj (hen hd))
+    · exact Bool.false_ne_true ((grouped_no_joins (memberView t auditOwed.place) (hj t ht)).symm.trans hg)
+    · exact Bool.false_ne_true ((grouped_no_joins (memberView t auditOwed.place) (hj t ht)).symm.trans hg)
     · rw [hby] at h1; exact absurd h1 (by decide)
     · rw [hby] at h1; exact absurd h1 (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)
@@ -215,7 +219,8 @@ which the auditor's report does not enter. -/
 theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
   have hf : auditMoot ∈ (step auditState auditEvent).2 := by rw [mutant_appends]; simp
-  obtain ⟨-, hok⟩ := h auditState auditEvent auditMoot hf (by decide)
+  obtain ⟨-, hok⟩ := h auditState auditEvent (by rintro (hk | hk) <;> exact absurd hk (by decide))
+    auditMoot hf (by decide)
   refine fabricated_not_ok auditState _ auditMoot rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
     ⟨by unfold C5Frames.SignOffEntry; decide +kernel, by unfold C5Frames.SignOffEntry; decide +kernel⟩ hok
@@ -226,7 +231,8 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
 theorem refutes_take : ¬ MootOnlyAtWithdrawal stepWithTake := by
   intro h
   have hf : auditMootTake ∈ (stepWithTake auditStateTake auditEvent).2 := by rw [take_mutant_appends]; simp
-  obtain ⟨-, hok⟩ := h auditStateTake auditEvent auditMootTake hf (by decide)
+  obtain ⟨-, hok⟩ := h auditStateTake auditEvent (by rintro (hk | hk) <;> exact absurd hk (by decide))
+    auditMootTake hf (by decide)
   refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
     ⟨by unfold C5Frames.SignOffEntry; decide +kernel, by unfold C5Frames.SignOffEntry; decide +kernel⟩ hok
