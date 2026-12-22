@@ -156,7 +156,7 @@ As on every route, the pull request also leaves out the `ci-shared-image` and `g
 `targets` writes the build list into `ci-targets` as `build-parts/<leg>.txt`, one label a line, for the targets no test leg builds: on a pull request, the rules of this repository among the impacted targets (all of `//...` where the universe is), less those tagged `manual` and less every test. A test in a part is built by its own leg, which fails on a build failure; a test the route leaves out is built and run by the merge group or the train, with its inputs, so a pull request builds no input of a test it does not run.
 It packs them into build legs: one for each 1,000 labels, at least one, at most six and never more than the packages, each package's labels on one leg, the largest package first onto the leg with the fewest labels, so the targets of one leg share their dependencies.
 It writes an empty `build-parts/1.txt` for an empty change and on every other route, and the output `build-legs`, the legs' numbers, which the `build` job's matrix reads.
-The split exists because one job over a widened change (`//...`, when the change touches a file CI runs) ran far past ten minutes: run 50584632908's build of 31,496 actions had done 18,859 after 14 minutes, and run 50594792839's, with the tests in parts left out, reached its 30-minute limit at 29,714 of 29,797 actions, its last 16 minutes spent on `lake build` of the Lean cores that the long Lean core tests read.
+Partitioning keeps a widened selection (`//...`, when the change touches a file CI runs) from putting the whole build in one job.
 The `build` job runs on a pull request alone, after `gate` and `targets`, and only where the gate decided `check`.
 Each leg downloads the selection, sets up Bazel with the shared remote cache, and runs `bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file=<ci-targets>/build-parts/<leg>.txt`.
 A leg fails where its part is missing, since what the change reaches is then unknown, and passes at once where the part is empty.
@@ -251,7 +251,6 @@ A pull request leaves out the reached tests whose timeout is long or eternal, th
 A test that must run on pull requests is made fast at its cause, with a short or moderate timeout that covers it and inputs Bazel can key.
 
 `merge-group-excluded` keeps a test out of merge groups, the train, the merge bot's staging push and a full run that a dispatch starts (a manual dispatch of main, or `main-bypass-check.yaml`'s); the schedule, pull requests and a named dispatch of its class keep it.
-The Lean deep runs carry it with `external` and `manual` (`DEEP_TAGS` in `packages/daemon/internal/core/lean/cores.bzl`), so the daily schedule runs them and no merge group or pull request does.
 
 `graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself; no route puts it in a test population, so no leg's part holds one.
 The repository-cache fill still fetches it, and no target carries it yet.

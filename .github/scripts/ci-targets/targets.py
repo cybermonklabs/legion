@@ -566,8 +566,7 @@ def build_targets(universe, tests):
     either (an impacted source or generated file is no rule), less tests: each test selected into a
     part, whose leg builds it and fails on a build failure, and each reached test the route leaves
     out (pr-left-out.json), which the merge group builds and runs, since a pull request builds no
-    expensive test's inputs either (the Lean cores' builds took the last 16 of a widened build's
-    30 minutes, run 50594792839). The list is explicit labels on a widened change too, so
+    expensive test's inputs either. The list is explicit labels on a widened change too, so
     build_legs can split it. A failed query, a partial result among them, refuses (query_failure)."""
     if universe is not None and not universe:
         return []
