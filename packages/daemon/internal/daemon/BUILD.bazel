@@ -163,7 +163,10 @@ go_test(
     timeout = "eternal",  # keep
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
-    srcs = ["goal_check_lifecycle_test.go"] + glob(["*_test.go"], exclude = ["goal_check_lifecycle_test.go"]),  # keep
+    srcs = ["goal_check_lifecycle_test.go"] + glob(
+        ["*_test.go"],
+        exclude = ["goal_check_lifecycle_test.go"],
+    ),  # keep
     # The race targets' last group, and every test no group names (test_groups.bzl); the plugin-pack
     # tests are daemon_plugin_pack_test's, the kept-decision property test
     # daemon_kept_property_test's, and the real-server grant rows daemon_nats_grant_servers_test's.
@@ -243,6 +246,7 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
