@@ -50,6 +50,11 @@ func (c noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.
 	return nil, nil
 }
 
+func (c noCI) RecordHeldSuiteEvent(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	c.t.Error("a pull request, review, push or workflow run recorded a CI suite event onto a held record")
+	return nil, nil
+}
+
 // The listener publishes each envelope to NATS whole, and the server refuses a message past its max
 // payload, 1 MiB by default, which would lose the event on every delivery. The normalizer bounds
 // every text an envelope copies from its webhook at MaxEnvelopeTextRunes. Each kind of event the

@@ -195,6 +195,12 @@ any envelope and configured CI copy. While the listener's copy of the CI records
 than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
 `github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
 The redelivery sweep asks for it again.
+A `workflow_run` delivery that names no pull request goes onto the same records with what it
+says of its check suite: the event that started its run, its workflow file, its run id and its
+attempt with that attempt's start. Each record it changes logs a `github recorded` line with
+`pr`, that record's pull request, `suite_id`, `workflow_event`, `attempt` and `held="true"`; a
+record past its bounds logs `github ci suite event record refused`, and while the copy cannot be
+served the delivery gets a 503 (`github ci suite event record failed`).
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`

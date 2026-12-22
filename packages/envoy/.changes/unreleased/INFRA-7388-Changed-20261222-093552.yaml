@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The listener writes what a `workflow_run` delivery that names no pull request says of its check
+  suite (the event that started its run, its workflow file, its run id and its attempt with that
+  attempt's start) onto every CI record it already holds of that commit, as it writes a check run
+  that names none, and makes no record. GitHub lists only open pull requests on a workflow run, so
+  a re-run after a pull request merges names none; its record now takes the suite's facts beside
+  its check runs, and the check decides from the record, where it read `unread` and asked the CI
+  reconcile for a whole read before. Each record it changes logs `github recorded` with `pr`,
+  `suite_id`, `workflow_event`, `attempt` and `held="true"`; a record past its bounds logs
+  `github ci suite event record refused`, and while the listener's copy of the CI records cannot
+  be served the delivery answers 503.
+time: 2026-12-22T09:35:52Z
+custom:
+    Issue: INFRA-7388

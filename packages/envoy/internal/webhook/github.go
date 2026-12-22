@@ -51,15 +51,16 @@ func githubSenderField(payload map[string]any, field string) string {
 }
 
 // CIRecorder folds check-run and check-suite observations, and what a workflow_run delivery says of
-// its check suite, into CI state, each within ctx. Record and RecordSuite take a delivery that names
-// the record's pull request; RecordHeld takes one that names no pull request and folds it into every
-// record the store already holds of its commit, answering those records' heads
-// (cistore.Store.RecordHeld).
+// its check suite, into CI state, each within ctx. Record, RecordSuite and RecordSuiteEvent take a
+// delivery that names the record's pull request; RecordHeld and RecordHeldSuiteEvent take one that
+// names no pull request and fold it into every record the store already holds of its commit,
+// answering those records' heads (cistore.Store.RecordHeld, RecordHeldSuiteEvent).
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
 	RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
+	RecordHeldSuiteEvent(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error)
 }
 
 // MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
@@ -292,6 +293,24 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
 				githubLogBodyField(o.SHA), githubLogBodyField(o.Number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
 			recordedEvents++
+		}
+		// A workflow_run that names no pull request, as a re-run after its pull request merged,
+		// goes onto every record the store already holds of its commit, as a check run that names
+		// none does below, so a record that takes the re-run's check runs holds their suite's facts.
+		if o, ok := contracts.GithubSuiteEventUnattributed(event, payload); ok {
+			heads, err := ci.RecordHeldSuiteEvent(answer, o)
+			for _, head := range heads {
+				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d held=%q",
+					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+					githubLogBodyField(o.SHA), head.Number, githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt, "true")
+				recordedEvents++
+			}
+			if errors.Is(err, bus.ErrRefused) {
+				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
+			} else if err != nil {
+				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
+				return
+			}
 		}
 		// A CI delivery that names no pull request goes onto every record the store already holds
 		// of its commit (contracts.GithubCIUnattributed): GitHub lists only open pull requests on

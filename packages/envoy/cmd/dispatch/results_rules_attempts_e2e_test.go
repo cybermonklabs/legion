@@ -835,6 +835,40 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		requireCI(t, server.results(t, issue, "c-build", ""), "no_result", "absent", unrecordedHead, "")
 	})
 
+	// #101: a head whose record its own deliveries made, holding the failed build of its
+	// pull_request run, gains the passing build of a push run from deliveries that name no pull
+	// request, as GitHub sends those of a run of the merged commit once its pull request is closed.
+	// The push run's workflow_run comes before its check run, as GitHub sends them.
+	const heldOnto = 101
+	heldOntoHead := attemptsHead(heldOnto)
+	heldOntoSuites := []rulesWorkflowRun{
+		attemptsWorkflowRun(heldOnto, 1, attemptsCI, "pull_request", 1, attemptsAt("09:00:00")),
+		attemptsWorkflowRun(heldOnto, 2, attemptsCI, "push", 1, attemptsAt("09:10:00")),
+	}
+	heldOntoRuns := []map[string]any{
+		attemptsCheckRun(heldOnto, 1, attemptsBuild, "failure", 1, attemptsAt("09:01:00"), attemptsAt("09:06:00")),
+		attemptsCheckRun(heldOnto, 2, attemptsBuild, "success", 2, attemptsAt("09:11:00"), attemptsAt("09:16:00")),
+	}
+
+	t.Run("a head whose record gains a run of a second suite, and that suite's workflow_run, from deliveries that name no pull request decides from its record, with no whole read and no read of GitHub", func(t *testing.T) {
+		server.github.setRuns(rulesRepo, heldOntoHead, heldOntoRuns...)
+		server.github.setWorkflowRuns(rulesRepo, heldOntoHead, heldOntoSuites...)
+		issue := server.attemptsIssue(t, "A head whose second suite's deliveries name no pull request", attemptsCICheck("c-build", attemptsBuild))
+		server.openPullRequestAt(t, issue, rulesRepo, heldOnto, heldOntoHead, datedBack)
+		server.listener.postWorkflowRun(t, rulesRepo, heldOntoHead, heldOnto, "completed", heldOntoSuites[0])
+		server.listener.postCheckRun(t, rulesRepo, heldOntoHead, heldOnto, "completed", heldOntoRuns[0])
+		server.attemptsSettled(t, records, issue, heldOnto, heldOntoHead)
+		server.listener.postWorkflowRun(t, rulesRepo, heldOntoHead, 0, "completed", heldOntoSuites[1])
+		server.listener.postCheckRun(t, rulesRepo, heldOntoHead, 0, "completed", heldOntoRuns[1])
+		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: heldOntoHead, Check: "c-build", Want: attemptsPass})
+		if _, whole := server.attemptsRow(t, heldOnto); whole != "" {
+			t.Errorf("the whole-read request of #%d names %s, want none: its record holds both suites' facts", heldOnto, whole)
+		}
+		if reads := attemptsReadsOf(server.github.served(), heldOntoHead); len(reads) > 0 {
+			t.Errorf("GitHub was asked for %q of #%d's head %s, want nothing: its record holds both suites' facts", reads, heldOnto, heldOntoHead)
+		}
+	})
+
 	t.Run("the head whose first record the head's listener created was settled from it with no read of its check runs, check suites, statuses or workflow runs", func(t *testing.T) {
 		if reads := attemptsReadsOf(server.github.served(), firstHead); len(reads) > 0 {
 			t.Errorf("GitHub was asked for %q of #%d's head %s, want nothing: its record starts whole and holds its suite's facts", reads, firstRecord, firstHead)

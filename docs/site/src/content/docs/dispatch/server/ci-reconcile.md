@@ -6,7 +6,7 @@ title: CI reconcile
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
 Past that, a run whose end the listener missed holds the head for ever, and a head no webhook or read reached has no record and never settles.
-A check run or completed check suite that names no pull request can update records the listener already holds for its commit, including those for a fork or merged head.
+A check run, completed check suite or workflow run that names no pull request can update records the listener already holds for its commit, including those for a fork or merged head.
 It cannot create or restore a record after expiry.
 A late run can settle a merged head again, and Dispatch keeps the new result when it reads that settlement.
 The listener does not write GitHub's `status` events to its CI record, even when it publishes a CI copy.
@@ -73,8 +73,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A head whose record no webhook has marked is stamped while that lasts only where its record overflowed, which no read mends, and holds no active verify stop, or where the pass gives it up (below): a fork's head, whose check runs' webhooks name no pull request, a head whose every delivery was lost, and a head whose record a writer of the release before wrote last -- every record in the bucket at deploy, and one a listener or Dispatch of the release before writes again during the roll, which drops the mark -- until a webhook of the head marks it.
   An attributed webhook write sets the mark and its time, `webhook_at` (`cistore.Store.Record`, `RecordSuite`).
   Dispatch's reads leave the mark and its time unchanged.
-  The listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`) also leave both unchanged.
-  For a fork head with a record made by a read, a held write adds the runs and completed suites the webhooks carry without marking the record.
+  The listener's writes from webhooks that name no pull request (`cistore.Store.RecordHeld`, `RecordHeldSuiteEvent`) also leave both unchanged.
+  For a fork head with a record made by a read, a held write adds the runs, the completed suites and the workflow runs' facts of their suites that the webhooks carry, without marking the record.
   The listener asks no read of that unmarked record, and the pass keeps reading it on its own wait.
   When the pass reads such a head again depends on the listener it runs beside (The listener the pass runs beside, below).
   Beside a listener that marks records, the pass reads such a head again after a wait, 10 minutes doubled at each such read up to 6 hours (`cireconcile.UnrecordedRetry`, `UnrecordedRetryMax`), for as long as its pull request is open at that commit.

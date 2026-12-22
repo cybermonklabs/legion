@@ -530,11 +530,43 @@ type SuiteEventObservation struct {
 // workflow run that made it, so this is how the CI store learns a suite's event, workflow file
 // and attempts.
 func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEventObservation {
-	if event != "workflow_run" {
+	observation, numbers, ok := githubSuiteEvent(event, body)
+	if !ok {
 		return nil
 	}
+	var out []SuiteEventObservation
+	for _, number := range numbers {
+		observation.Number = number
+		out = append(out, observation)
+	}
+	return out
+}
+
+// GithubSuiteEventUnattributed maps a workflow_run webhook body that lists no pull request to the
+// observation GithubSuiteEventObservations would map it to for a pull request, with Number "": the
+// listener folds it into the records it already holds of that commit
+// (cistore.Store.RecordHeldSuiteEvent), as it folds a check run that names none
+// (GithubCIUnattributed). GitHub lists only open pull requests on a workflow run, so a re-run
+// after its pull request merges lists none, and a record that gained that run's check runs would
+// lack their suite's facts without it. ok is false where the body lists a pull request, and
+// where GithubSuiteEventObservations would map it to nothing for want of a field.
+func GithubSuiteEventUnattributed(event string, body map[string]any) (SuiteEventObservation, bool) {
+	observation, numbers, ok := githubSuiteEvent(event, body)
+	if !ok || len(numbers) > 0 {
+		return SuiteEventObservation{}, false
+	}
+	return observation, true
+}
+
+// githubSuiteEvent is what a workflow_run body says of its check suite, with Number "", and each
+// pull request number the body lists; ok is false for any other event and for a body missing the
+// suite id, the event or the head sha.
+func githubSuiteEvent(event string, body map[string]any) (observation SuiteEventObservation, numbers []string, ok bool) {
+	if event != "workflow_run" {
+		return SuiteEventObservation{}, nil, false
+	}
 	run := mapValue(body["workflow_run"])
-	observation := SuiteEventObservation{
+	observation = SuiteEventObservation{
 		SHA:          stringValue(run["head_sha"]),
 		SuiteID:      nestedNumberString(run, "check_suite_id"),
 		Event:        truncateWithEllipsis(stringValue(run["event"]), maxEnvelopeTextRunes),
@@ -543,20 +575,18 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
 	}
 	if observation.SHA == "" || observation.SuiteID == "" || observation.Event == "" {
-		return nil
+		return SuiteEventObservation{}, nil, false
 	}
 	if attempt, err := strconv.Atoi(nestedNumberString(run, "run_attempt")); err == nil && attempt > 0 {
 		observation.Attempt = attempt
 	}
 	observation.Owner, observation.Repo = githubRepo(body)
-	var out []SuiteEventObservation
 	for _, pullRequest := range sliceValue(run["pull_requests"]) {
 		if number := nestedNumberString(mapValue(pullRequest), "number"); number != "" {
-			observation.Number = number
-			out = append(out, observation)
+			numbers = append(numbers, number)
 		}
 	}
-	return out
+	return observation, numbers, true
 }
 
 // CountedWorkflowEvent reports whether event is one of push, pull_request, pull_request_review,

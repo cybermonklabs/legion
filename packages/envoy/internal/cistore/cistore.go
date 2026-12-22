@@ -1863,23 +1863,45 @@ const mergeBotRunMarked = "merge bot run marked"
 // those and answers the delivery as it answers a failed attributed write, and nothing is
 // published.
 func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, func(head contracts.CIHead) func(*State) bool {
+		held := observation
+		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
+		if held.CheckName == "" {
+			return func(st *State) bool { return s.applySuite(st, held) }
+		}
+		return func(st *State) bool { return s.applyCheckRun(st, held) }
+	})
+}
+
+// RecordHeldSuiteEvent folds observation, a workflow_run delivery that names no pull request
+// (contracts.GithubSuiteEventUnattributed), into every record the store already holds of its
+// commit through the attributed path's own rule (applySuiteEvent), and answers as RecordHeld does,
+// under the same rules: it makes no record, keeps each record's webhook mark as it finds it,
+// answers only while the copy can be served, and goes on past a record past its bounds. A re-run
+// after its pull request merged names that pull request nowhere, so without it a record that took
+// the re-run's check runs (RecordHeld) would lack their suite's facts, and Dispatch's selection
+// would read GitHub for them.
+func (s *Store) RecordHeldSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, func(contracts.CIHead) func(*State) bool {
+		return func(st *State) bool { return applySuiteEvent(st, observation) }
+	})
+}
+
+// recordHeld writes mutation's write for each head the store holds a record of at sha
+// (heldHeads) onto that record alone, for RecordHeld and RecordHeldSuiteEvent, which say what it
+// answers.
+func (s *Store) recordHeld(ctx context.Context, owner, repo, sha string, mutation func(contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
 	cancel()
 	if err := s.watcher.Servable(); err != nil {
 		return nil, err
 	}
-	heads := s.heldHeads(observation.Owner, observation.Repo, observation.SHA)
+	heads := s.heldHeads(owner, repo, sha)
 	written := make([]contracts.CIHead, 0, len(heads))
 	var refused error
 	for _, head := range heads {
-		held := observation
-		held.Owner, held.Repo, held.Number = head.Owner, head.Repo, head.Number
-		mutate := func(st *State) bool { return s.applyCheckRun(st, held) }
-		if held.CheckName == "" {
-			mutate = func(st *State) bool { return s.applySuite(st, held) }
-		}
-		changed, err := s.updateHeld(ctx, held.Owner, held.Repo, held.Number, held.SHA, s.marked(byHeld, mutate))
+		changed, err := s.updateHeld(ctx, head.Owner, head.Repo, head.Number, head.SHA, s.marked(byHeld, mutation(head)))
 		if errors.Is(err, bus.ErrTooLarge) {
 			if refused == nil {
 				refused = err
