@@ -167,7 +167,15 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps", map[string]any{"steps": []string{"spec"}}, nil)
 	var projects json.RawMessage
 	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/projects", nil, &projects)
-	r.note("the project as Dispatch reads it: %s", issueCreateProject(t, projects, r.cfg.Project))
+	row := issueCreateProject(t, projects, r.cfg.Project)
+	var settings struct {
+		GatedSteps     []string `json:"gated_steps"`
+		ProvenSessions *bool    `json:"proven_sessions"`
+	}
+	if err := json.Unmarshal([]byte(row), &settings); err != nil || !slices.Equal(settings.GatedSteps, []string{"spec"}) || settings.ProvenSessions == nil || *settings.ProvenSessions {
+		t.Fatalf("project %s reads %s, want gated_steps [spec] and proven_sessions false (%v)", r.cfg.Project, row, err)
+	}
+	r.note("the project as Dispatch reads it: %s", row)
 	// The person the broker's entries act for signs in, as a deployment's person has: an issue a
 	// session creates goes to the person its credential acts for.
 	if _, err := personGet(scratchDispatchClient, r.scratch.base, in.person, "/api/v1/whoami"); err != nil {
@@ -271,8 +279,23 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	// Registered before the daemon starts, so it runs once the daemon has stopped.
 	t.Cleanup(func() { sweepIssueCreateArm(t, in, arm.namespace, evidence) })
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
+	// The stand-in drives a launch's script on any turn of its session, prompted or not. The
+	// architect's turn comes from a kept message to its role topic, which the listener holds for
+	// the architect's first holder, so the probe takes no turn of the seeded task or the daemon's
+	// own wakes on trust; the controller's comes from the start message the daemon gives every
+	// controller it launches (ControllerStartMessage).
+	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(architect),
+		"Run the issue-create probe.", nil, "issue-create-"+issue, rigLaunchSession); err != nil {
+		t.Fatalf("publish the architect's turn: %v", err)
+	}
 
 	r.await("the architect's and the controller's scripted calls", 30*time.Minute, func() bool {
+		// A launch the daemon gave up on ends the wait with its cause, not the wait's bound.
+		for _, token := range []claim.Token{architect, controller} {
+			if c, found := firstMessageRecordedClaim(t, r, token); found && c.State == supervise.StateFailed {
+				t.Fatalf("%s failed before its scripted calls: %s (%s)", token, c.Failure, c.FailureCause)
+			}
+		}
 		return standin.finished(architect) && standin.finished(controller)
 	})
 	architectClaim, _ := firstMessageRecordedClaim(t, r, architect)
@@ -312,9 +335,12 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	for _, call := range got.ArchitectCalls {
 		created = created || call.Status/100 == 2
 	}
-	if exit := exitOf(got.Architect["icp-architect-create"]); failed != "architect-create-refused" || exit != 0 || !created || got.ProbeKey == "" {
-		t.Fatalf("the control did not fail %s for its stated reason, the architect's create let through: it failed at %q, the architect's dispatch issue exited %d, Dispatch answered its create %s and holds the probe issue %q",
-			issueCreateCheck, failed, exit, describeIssueCreateCalls(got.ArchitectCalls), got.ProbeKey)
+	// The architect's own list shows the probe it made, so the list check can see a probe.
+	list := got.Architect["icp-architect-list"]
+	if exit := exitOf(got.Architect["icp-architect-create"]); failed != "architect-create-refused" || exit != 0 || !created || got.ProbeKey == "" ||
+		exitOf(list) != 0 || !strings.Contains(list.Output, issueCreateProbeTitle) {
+		t.Fatalf("the control did not fail %s for its stated reason, the architect's create let through: it failed at %q, the architect's dispatch issue exited %d, Dispatch answered its create %s and holds the probe issue %q, and the architect's dispatch issues exited %d listing it: %t",
+			issueCreateCheck, failed, exit, describeIssueCreateCalls(got.ArchitectCalls), got.ProbeKey, exitOf(list), strings.Contains(list.Output, issueCreateProbeTitle))
 	}
 	closed := closeIssueCreateProbe(t, r, got.ProbeKey)
 	fmt.Printf("ISSUE-CREATE control closed %s with --status done (%s): %s\n", got.ProbeKey, closed, issueCreateCloseReason)
@@ -590,7 +616,7 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 
 	refused := false
 	for _, call := range got.ArchitectCalls {
-		if call.Status == http.StatusForbidden && call.Code == "ISSUE_CREATE_SCOPE_REQUIRED" && strings.Contains(call.Challenge+call.Body, "issue-create") {
+		if call.Status == http.StatusForbidden && call.Code == "ISSUE_CREATE_SCOPE_REQUIRED" && (namesIssueCreateScope(call.Challenge) || namesIssueCreateScope(call.Body)) {
 			refused = true
 		}
 		if call.Status/100 == 2 {
@@ -598,7 +624,7 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 			break
 		}
 	}
-	printed := strings.Contains(create.Output, "ISSUE_CREATE_SCOPE_REQUIRED") && strings.Contains(create.Output, "issue-create")
+	printed := strings.Contains(create.Output, "ISSUE_CREATE_SCOPE_REQUIRED") && namesIssueCreateScope(create.Output)
 	got.Checks = append(got.Checks, issueCreateVerdict{Name: "architect-create-refused",
 		Pass: refused && printed && exitOf(create) > 0 && got.ProbeKey == "",
 		Detail: fmt.Sprintf("the architect's dispatch issue exited %d; Dispatch answered its create %s; it printed ISSUE_CREATE_SCOPE_REQUIRED naming issue-create: %t; Dispatch holds an issue titled %q: %q",
@@ -642,7 +668,53 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 		actor.Detail = fmt.Sprintf("%s's issue.created event's actor is %s; the daemon's controller claim is session %q", got.ControllerKey, got.CreatedEvent, session)
 	}
 	got.Checks = append(got.Checks, actor)
+	// Each session's own whoami: the architect's token names the project and holds no scope, the
+	// controller's names the project and holds issue-create alone.
+	for _, who := range []struct {
+		name, step string
+		results    map[string]issueCreateStepResult
+		want       []string
+	}{
+		{"architect-whoami", "icp-architect-whoami", got.Architect, []string{}},
+		{"controller-whoami", "icp-controller-whoami", got.Controller, []string{"issue-create"}},
+	} {
+		scopes, project, err := issueCreateWhoami(who.results[who.step].Output)
+		got.Checks = append(got.Checks, issueCreateVerdict{Name: who.name,
+			Pass:   err == nil && slices.Equal(scopes, who.want) && project == r.cfg.Project,
+			Detail: fmt.Sprintf("dispatch api --path /api/v1/whoami answers scopes %q and project %q (%v); want %q and %q", scopes, project, err, who.want, r.cfg.Project)})
+	}
 	return got
+}
+
+// namesIssueCreateScope reports whether text names the issue-create scope as Dispatch's refusal
+// does: in its challenge (scope="issue-create") or its message (the issue-create scope). The probe's
+// title holds the word issue-create too, so the word alone shows nothing.
+func namesIssueCreateScope(text string) bool {
+	return strings.Contains(text, `scope="issue-create"`) || strings.Contains(text, "issue-create scope")
+}
+
+// issueCreateWhoami reads the scopes and the project of the JSON a `dispatch api --path
+// /api/v1/whoami` call printed, "" for a project of null.
+func issueCreateWhoami(output string) ([]string, string, error) {
+	start, end := strings.Index(output, "{"), strings.LastIndex(output, "}")
+	if start < 0 || end < start {
+		return nil, "", fmt.Errorf("the call printed no JSON object")
+	}
+	var caller struct {
+		Scopes  []string `json:"scopes"`
+		Project *string  `json:"project"`
+	}
+	if err := json.Unmarshal([]byte(output[start:end+1]), &caller); err != nil {
+		return nil, "", err
+	}
+	if caller.Scopes == nil {
+		caller.Scopes = []string{}
+	}
+	project := ""
+	if caller.Project != nil {
+		project = *caller.Project
+	}
+	return caller.Scopes, project, nil
 }
 
 func describeIssueCreateCalls(calls []issueCreateRequest) string {

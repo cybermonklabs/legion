@@ -80,16 +80,18 @@ trap cleanup EXIT
 
 # The broker and both arms' Dispatch, static, since they run in the worker image (the broker in a
 # pod, Dispatch in the driver's container). The control's tree is that commit's archive, and the
-# candidate's is this checkout.
+# candidate's is this checkout. Each Dispatch is built with -tags testhooks, as every launcher of a
+# test's Dispatch builds it, for the trusted identity header the driver's person calls use; the
+# control's tree knows no such tag and builds the same either way.
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/bin/cipherd" ./cmd/cipherd ||
   fail 'the broker did not build'
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||
   fail "this checkout's Dispatch did not build"
 fetch_base_commit "$root" "$control_commit" || fail "cannot fetch the control's commit $control_commit"
 mkdir "$work/control"
 (set -o pipefail; git -C "$root" archive "$control_commit" | tar -x -C "$work/control") ||
   fail "cannot archive the control's commit $control_commit"
-CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -o "$work/bin/dispatch-control" ./cmd/dispatch ||
+CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
   fail "the control's Dispatch did not build"
 # The control's Dispatch knows no DISPATCH_ISSUE_CREATE_SCOPE, and the candidate's does.
 ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
@@ -172,7 +174,7 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
 proof=$evidence/proof.log
 grep -q '^ISSUE-CREATE control architect-create-refused FAIL: ' "$proof" || fail "the control did not fail architect-create-refused; see $proof"
 grep -q '^ISSUE-CREATE control closed .* with --status done (done): ' "$proof" || fail "the control did not close its probe issue; see $proof"
-for check in architect-create-refused architect-list-holds-no-probe controller-issue-created controller-issue-actor; do
+for check in architect-create-refused architect-list-holds-no-probe controller-issue-created controller-issue-actor architect-whoami controller-whoami; do
   grep -q "^ISSUE-CREATE candidate $check PASS: " "$proof" || fail "the candidate did not pass $check; see $proof"
 done
 grep -qx 'CHECK v-issue-create-production candidate: PASS' "$proof" || fail "the candidate's check did not pass; see $proof"

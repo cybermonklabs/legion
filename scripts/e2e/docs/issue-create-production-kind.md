@@ -22,21 +22,30 @@ The daemon trades for its own Dispatch token too, with a token of its account bo
 Each session runs the real `dispatch` command with its own bash tool, in its own pod.
 A model stand-in of the driver tells each session which command to run:
 
-- the architect runs `dispatch api --path /api/v1/whoami`, `dispatch issue --project ICPROBE --title 'issue-create probe'` and `dispatch issues --project ICPROBE --all`;
+- the architect runs `dispatch api --path /api/v1/whoami`, `dispatch issue --project ICPROBE --title 'issue-create probe' --force` and `dispatch issues --project ICPROBE --all`;
 
-- once the architect is done, the controller runs `dispatch api --path /api/v1/whoami` and `dispatch issue --project ICPROBE --title 'controller create probe'`.
+- once the architect is done, the controller runs `dispatch api --path /api/v1/whoami` and `dispatch issue --project ICPROBE --title 'controller create probe' --force`.
+
+Each create passes `--force`, which skips only the command's check for a possible duplicate, so Dispatch's answer to the create itself, not a `409 POSSIBLE_DUPLICATE`, is what each session reads.
+The stand-in drives a session's calls on any turn of that session.
+The architect's turn comes from a kept message the driver publishes to the architect's role topic, which the listener holds for its first holder; the controller's comes from the start message the daemon gives every controller it launches.
+A launch that the daemon fails ends the run with its cause.
 
 The daemon and every pod reach Dispatch through a front that records the status, code and challenge of each answer.
 
-The check, `v-issue-create-production`, has four parts, each printed as `ISSUE-CREATE <arm> <part> PASS|FAIL: <what it read>`:
+The check, `v-issue-create-production`, has six parts, each printed as `ISSUE-CREATE <arm> <part> PASS|FAIL: <what it read>`:
 
-- `architect-create-refused`: Dispatch answers the architect's create `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`, the command prints that and exits non-zero, and Dispatch holds no issue titled `issue-create probe`;
+- `architect-create-refused`: Dispatch answers the architect's create `403 ISSUE_CREATE_SCOPE_REQUIRED` and its challenge or message names the `issue-create` scope, the command prints that code and scope and exits with a status above 0, and Dispatch holds no issue titled `issue-create probe`;
 
 - `architect-list-holds-no-probe`: the architect's `dispatch issues` lists no such issue, and neither does Dispatch's own list;
 
 - `controller-issue-created`: the controller's create exits 0, Dispatch answers it with a 2xx, and Dispatch holds the issue;
 
-- `controller-issue-actor`: the actor of that issue's `issue.created` event is the session the daemon's controller claim records.
+- `controller-issue-actor`: the actor of that issue's `issue.created` event is the session the daemon's controller claim records;
+
+- `architect-whoami` and `controller-whoami`: each session's own `whoami` names the project `ICPROBE`, the architect's with no scope and the controller's with `issue-create` alone.
+
+Each arm also reads the architect's and the controller's pods by the locators their claims record, while both run: two pods of the arm's namespace, each running as `legion-worker`, the controller's named `legion-icprobe-controller`.
 
 ## The two arms
 
@@ -45,12 +54,12 @@ Its Dispatch is built from `54ed7d627a989ab343bead5a5b2dc527861b2267`.
 That commit is the parent of the commit that added `DISPATCH_ISSUE_CREATE_SCOPE` (`git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd/dispatch`).
 It is the last build before the setting, and it already serves the broker-token reads, the proof origins and the routes that this daemon calls.
 The script fails unless that tree reads no `DISPATCH_ISSUE_CREATE_SCOPE` and this checkout's does.
-There the check must read `architect-create-refused FAIL` because the architect's create went through: its command exits 0, Dispatch answers the create with a 2xx, and Dispatch holds the probe issue.
+There the check must read `architect-create-refused FAIL` because the architect's create went through: its command exits 0, Dispatch answers the create with a 2xx, Dispatch holds the probe issue, and the architect's own `dispatch issues` lists it, which shows that the list part can see a probe.
 A create that Dispatch wrote and then answered with an error does not count.
 The control then closes that probe issue with the real `dispatch issue-update --status done` and a reason that names the probe, and reads it back as done.
 A control that does not fail for that reason stops the run before the candidate.
 
-The candidate runs next, in the namespace `legion`, on this checkout's Dispatch, and must pass all four parts.
+The candidate runs next, in the namespace `legion`, on this checkout's Dispatch, and must pass all six parts.
 Each arm removes its Sandboxes, pods and volume claims at its end.
 
 ## What stands in for production
@@ -64,7 +73,11 @@ Its person sign-in is off (`BROKER_SIGNIN=off`), and it asks Dispatch nothing ab
 It serves plain http on the pod's loopback, behind [`lib/kind-broker-front.ts`](../lib/kind-broker-front.ts), which serves https under the run's CA, as a load balancer does.
 The cluster serves its issuer's discovery document and keys to a caller with no credential, as a managed cluster's public issuer does.
 
+The daemon runs off the cluster, in the driver's container, with an exchange identity bound to the placeholder pod `legion-daemon-identity` of its account, where a deployment's daemon runs as a pod of its own.
+The issue's record, its plan and its architect's and implementer's claims are written straight into the daemon's store before it boots, as `first-message-pod-kind.sh` writes them; the workflow does not make them.
+
 Dispatch takes the test's own trusted identity header for the person's reads and writes, and the person the broker's entries act for signs in that way.
+The control closes its probe issue with the real `dispatch` command on scratch Dispatch's shared agent token, as a session of the proof's own.
 
 ## Running it
 
@@ -81,4 +94,4 @@ On a GitHub-hosted runner, dispatch it with `gh workflow run e2e.yaml --ref <bra
 The run creates its own kind cluster and PostgreSQL container and removes both at exit.
 Set `ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR` to choose the evidence directory.
 It holds `proof.log`, the broker's log, and for each arm its daemon's log, `dispatch-requests.jsonl` (the front's record), `model-requests.jsonl` (what the stand-in answered, with no request body) and `probes.json` (what each command printed and how each part read).
-The script's last checks read `proof.log` for the control's `architect-create-refused FAIL` and its closed probe issue, for each of the candidate's four parts and `CHECK v-issue-create-production candidate: PASS`, and fail a run in which the broker wrote no registration of a pod's session.
+The script's last checks read `proof.log` for the control's `architect-create-refused FAIL` and its closed probe issue, for each of the candidate's six parts and `CHECK v-issue-create-production candidate: PASS`, and fail a run in which the broker wrote no registration of a pod's session.
