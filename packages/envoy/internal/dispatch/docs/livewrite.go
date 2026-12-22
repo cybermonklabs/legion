@@ -640,6 +640,9 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 // pointer to the room's rendering state outlives the read.
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
+	if s.afterForkAuthorsTake != nil {
+		s.afterForkAuthorsTake(write.artifactID)
+	}
 	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
 	if err != nil {
 		return nil, err

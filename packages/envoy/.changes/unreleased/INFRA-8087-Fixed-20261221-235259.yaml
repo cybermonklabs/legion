@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A document's settlement that stores a person's browser edit itself, because its read of the room
+  met the edit before the edit's own observer counted it or just after its credit bound, now names
+  that person as the room-stored case does: on the version and its `artifact.version` event, on
+  the edit notice's last editor, on the settlement's `ask.edited` and `block.invalid` events and
+  on an approval request's move, and on a closed issue as the editor the reopen's move names. It
+  named the settlement's own actor or an earlier editor, so a reopened issue's approval request
+  moved in the settlement's name and woke no agent. An edit no one person can be credited with
+  still names nobody. An agent's named or snapshot version that stores such an edit now names
+  that person as its edit notice's last editor too. A version that stores a browser edit an
+  agent's write removed, which therefore changes nothing, no longer lists or names its sender, as
+  the room-stored case does not.
+time: 2026-12-21T23:52:59Z
+custom:
+  Issue: INFRA-8087

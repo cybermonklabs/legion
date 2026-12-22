@@ -222,12 +222,71 @@ type uploadHold struct {
 	hold *roomHold
 }
 
+// creditBound is how far a version's read of a room reaches into the room's in-flight credits
+// (captureAuthors): through is the credit sequence (inflightCredit.seq) loaded before the read,
+// and point the commit position the read holds the room at, through which the version's
+// transaction stores every update of the room no writer has stored (Ledger.flushThrough). The zero
+// point is a read of no room instance. stored is each of those updates with the class its
+// transaction stores it with (withStoredLocked), nil until the capture takes them.
+type creditBound struct {
+	through uint64
+	point   roomPoint
+	stored  []storedUpdate
+}
+
+// storedUpdate is one update the version's transaction stores itself, and the class and credit it
+// stores the update with (storedClasses).
+type storedUpdate struct {
+	class  *queuedClass
+	stored storedClass
+}
+
+// withStoredLocked is bound with the updates its read holds that its version's transaction stores
+// itself: every durable update of the read's room instance at or before bound.point whose store
+// no transaction has committed (queuedClass.stored), in commit order, each with the class
+// storedClasses gives it - the room's own append would store it so - measured on the room's
+// shadow where it is provisional. The caller holds the document's advisory lock, under which no
+// other writer stores those updates or lands their credits, and state.mu, which this lets go while
+// it measures, as a flush does (flushRun): a shadow's mu is taken holding no other lock
+// (roomShadow). An update the room commits meanwhile is past bound.point, so the updates taken
+// before the lock was let go are still every one the transaction stores. It holds state.mu again
+// when it returns.
+func (s *Service) withStoredLocked(room string, state *roomState, bound creditBound) creditBound {
+	if bound.point.cursor == nil {
+		return bound
+	}
+	var classes []*queuedClass
+	for _, class := range state.updateClasses {
+		if class.cursor == bound.point.cursor && class.durable && class.seq <= bound.point.seq && !class.stored.Load() {
+			classes = append(classes, class)
+		}
+	}
+	if len(classes) == 0 {
+		return bound
+	}
+	window := state.shadowWindowLocked()
+	if window.shadow != nil {
+		state.mu.Unlock()
+	}
+	stored := storedClasses(room, window, classes)
+	if window.shadow != nil {
+		if s.whileCaptureMeasures != nil {
+			s.whileCaptureMeasures(room)
+		}
+		state.mu.Lock()
+	}
+	bound.stored = make([]storedUpdate, len(classes))
+	for index, class := range classes {
+		bound.stored[index] = storedUpdate{class: class, stored: stored[index]}
+	}
+	return bound
+}
+
 // capturePendingAuthors reads R in tx, which holds the document's advisory lock, as tx sees it -
 // the rows the table holds and the rows tx has queued (transactionPendingAuthors) - with the
 // document's latest person sender (readLastPerson), and takes whom a version lists
-// (captureAuthors), with the in-flight credits observed through `through`, under room's state
-// lock.
-func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor, through uint64) (authorCapture, error) {
+// (captureAuthors), with the in-flight credits bound reaches, under room's state lock.
+func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor, bound creditBound) (authorCapture, error) {
 	owed, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
 		return authorCapture{}, err
@@ -238,40 +297,44 @@ func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, room str
 	}
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	return captureAuthors(state, owed, durableLatest, write, actor, through), nil
+	return captureAuthors(state, owed, durableLatest, write, actor, s.withStoredLocked(room, state, bound)), nil
 }
 
 // everyCredit bounds no in-flight credit: a capture through it takes every credit its room has
 // observed (captureAuthors).
-const everyCredit = math.MaxUint64
+var everyCredit = creditBound{through: math.MaxUint64}
 
 // captureAuthors is whom a version lists: owed, the pending authors its transaction read under
-// the document's advisory lock; the room's in-flight credits no committed version has listed and
-// observed through `through`, a credit sequence (inflightCredit.seq) taken before the version read
-// the room, so each is for a change the version holds - for a version of the calling transaction's
-// own write, those observed by the write's read of the room (liveWrite.forkSeq), and none for a
-// fork read from the store; the authors the calling transaction's own write records once it
-// commits; and actor. The version's commit deletes the pending authors it read and marks the
-// in-flight credits it took consumed (commitConsuming); a credit observed after the bound is not
-// among them and stays pending for the next version, unless the version's transaction stored its
-// update (flushThrough), whose append wrote its authors to the pending authors read here. The
-// caller holds state.mu.
+// the document's advisory lock; the room's in-flight credits bound reaches (takenCreditsLocked) -
+// those no committed version has listed observed through bound.through, taken before the version
+// read the room, so each is for a change the version holds (for a version of the calling
+// transaction's own write, those observed by the write's read of the room, liveWrite.forkSeq, and
+// none for a fork read from the store) - and, for each update the version's transaction stores
+// itself, the credit it stores that update with in place of any in-flight credit of it; the
+// authors the calling transaction's own write records once it commits; and actor. The version's
+// commit deletes the pending authors it read and marks the in-flight credits it took consumed
+// (commitConsuming); a credit observed after the bound for a change the read lacks is not among
+// them and stays pending for the next version. The caller holds state.mu.
 //
 // It also names who made the document's latest change (authorCapture.latest), which is the sender
 // of the latest edit and never a name taken out of the credited set. Every edit this room
 // observed carries one sequence (roomState.creditSeq): an in-flight browser credit takes one when
 // the room observes the update (creditContentChange), the calling transaction's own write takes
-// one as each of its operations applies (creditLiveWrite). The newest of those by that sequence
-// wins, and its sender is the one it recorded: for a browser edit the sole connected peer, nil
-// when several were connected and ygo does not say which of them sent it; for the write its own
-// actor. A nil there is an unknown sender, not a reason to look further back: the latest edit is
-// still that one. With no edit of either kind that decides, durableLatest is the document's latest
-// person sender as its stored updates and commits recorded it (doc_settlements_pending.last_person,
-// latestPersonOf). That is the case once a browser edit's append has landed, which takes it out of
-// the in-flight credits within milliseconds, so the process that holds the room reads it as one
-// that never loaded the document does. actor, the version's writer, names nobody by itself: an
-// agent writing a named version over someone's edit did not make that edit.
-func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest *model.Actor, write *liveWrite, actor *model.Actor, through uint64) authorCapture {
+// one as each of its operations applies (creditLiveWrite). The newest of those wins, by the order
+// the room stores the credited updates in, the calling transaction's own write after all of them,
+// and its sender is the one it recorded: for a browser edit the sole connected peer, nil when
+// several were connected and ygo does not say which of them sent it; for the write its own actor.
+// A nil there is an unknown sender, not a reason to look further back: the latest edit is still
+// that one. A credit the version takes for an update its transaction stores itself decides as it
+// does once the room has stored that update first, whose append names its sender on the
+// document's pending row. With no edit of either kind that decides, durableLatest is the
+// document's latest person sender as its stored updates and commits recorded it
+// (doc_settlements_pending.last_person, latestPersonOf). That is the case once a browser edit's
+// append has landed, which takes it out of the in-flight credits within milliseconds, so the
+// process that holds the room reads it as one that never loaded the document does. actor, the
+// version's writer, names nobody by itself: an agent writing a named version over someone's edit
+// did not make that edit.
+func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest *model.Actor, write *liveWrite, actor *model.Actor, bound creditBound) authorCapture {
 	capture := authorCapture{
 		state:    state,
 		authors:  make(map[string]model.Actor, len(owed)+1),
@@ -281,7 +344,7 @@ func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest
 		mergeAuthor(capture.authors, author)
 		capture.rAuthors = append(capture.rAuthors, author)
 	}
-	capture.inflight = state.unconsumedInflightLocked(through)
+	capture.inflight = state.takenCreditsLocked(bound)
 	for _, record := range capture.inflight {
 		mergeAuthors(capture.authors, record.authors)
 	}
@@ -297,10 +360,11 @@ func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest
 }
 
 // latestEditSource is the person who made the document's latest edit, read from the senders the
-// room and the calling transaction recorded, newest first by the sequence each took when its edit
-// was observed or applied, and then from durable, the document's latest person sender, which the
-// stored updates and commits keep by the same rule (latestPersonOf). It never reads a name out of
-// the set of people an edit credits.
+// room and the calling transaction recorded, newest first: the calling transaction's own write,
+// whose operations follow its read of the room, then taken, the in-flight credits a capture takes
+// in the order the room stores their updates (takenCreditsLocked), from the last, and then
+// durable, the document's latest person sender, which the stored updates and commits keep by the
+// same rule (latestPersonOf). It never reads a name out of the set of people an edit credits.
 //
 // Walking newest first, each edit answers for itself:
 //   - a known sender that is a person is the answer;
@@ -310,19 +374,14 @@ func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest
 //     a browser edit made while several peers were connected leaves: ygo does not say which of
 //     them sent it, and an older person must not stand in for whoever did;
 //   - an unknown sender that credits only sessions is no person's edit, and the walk goes on.
-func latestEditSource(inflight []*inflightCredit, write *liveWrite, durable *model.Actor) *model.Actor {
-	sources := make([]editSource, 0, len(inflight)+1)
-	for _, record := range inflight {
-		sources = append(sources, editSource{
-			seq: record.seq, sender: record.lastActor, creditsPerson: anyPerson(record.authors),
-		})
-	}
+func latestEditSource(taken []*inflightCredit, write *liveWrite, durable *model.Actor) *model.Actor {
+	sources := make([]editSource, 0, len(taken)+1)
 	if write != nil && write.creditSeq > 0 {
-		sources = append(sources, editSource{
-			seq: write.creditSeq, sender: write.actor, creditsPerson: anyPerson(write.credits),
-		})
+		sources = append(sources, editSource{sender: write.actor, creditsPerson: anyPerson(write.credits)})
 	}
-	slices.SortFunc(sources, func(a, b editSource) int { return cmp.Compare(b.seq, a.seq) })
+	for index := len(taken) - 1; index >= 0; index-- {
+		sources = append(sources, editSource{sender: taken[index].lastActor, creditsPerson: anyPerson(taken[index].authors)})
+	}
 	for _, source := range sources {
 		switch {
 		case source.sender == nil && source.creditsPerson:
@@ -339,10 +398,9 @@ func latestEditSource(inflight []*inflightCredit, write *liveWrite, durable *mod
 	return nil
 }
 
-// editSource is one edit the capture can order: the room sequence it took, the sender it recorded
-// (nil when no one connection can be credited with it), and whether it credits any person.
+// editSource is one edit the capture can order: the sender it recorded (nil when no one
+// connection can be credited with it), and whether it credits any person.
 type editSource struct {
-	seq           uint64
 	sender        *model.Actor
 	creditsPerson bool
 }
@@ -458,6 +516,46 @@ func (state *roomState) unconsumedInflightLocked(through uint64) []*inflightCred
 		}
 	}
 	return records
+}
+
+// takenCreditsLocked is the in-flight credits a capture through bound takes, in the order the room
+// stores their updates. First, ordered by sequence, state's F credits no committed version has
+// listed observed through bound.through whose update no update of bound.stored is: those stored
+// already, whose appends have yet to land them. Then, for each update of bound.stored in commit
+// order, the version's transaction storing it itself, the credit it is stored with
+// (storedClasses), as the room's own append would store it first, whether its F credit was
+// observed within the bound or after it: that F credit where the room's shadow measures the
+// update as the room did - one observed after the bound the read credited itself, its drain
+// reaching the update before the update's observer did, or that observer gave between the bound
+// and the read; none for an update the shadow measures as no change, whose F credit lands with it
+// writing no author (markStored); and the credit the room recorded for the shadow
+// (documentUpdateClass.roomCredit), outside F, for one the room measured as no change and the
+// shadow as a change. A credit a committed version listed, or an F credit that has landed, writes
+// nothing and is not taken. An update committed after the read is past bound.point, and no credit
+// of it is taken. The caller holds state.mu.
+func (state *roomState) takenCreditsLocked(bound creditBound) []*inflightCredit {
+	var taken []*inflightCredit
+	for _, record := range state.unconsumedInflightLocked(bound.through) {
+		storedHere := slices.ContainsFunc(bound.stored, func(update storedUpdate) bool {
+			return update.class.credit != nil && update.class.credit.record == record
+		})
+		if !storedHere {
+			taken = append(taken, record)
+		}
+	}
+	slices.SortFunc(taken, func(a, b *inflightCredit) int { return cmp.Compare(a.seq, b.seq) })
+	for _, update := range bound.stored {
+		credit := update.stored.credit
+		if credit == nil {
+			continue
+		}
+		record := credit.record
+		if record.consumed || (record.seq > 0 && state.inflight[record.seq] != record) {
+			continue
+		}
+		taken = append(taken, record)
+	}
+	return taken
 }
 
 // consumeLocked marks the F credits the capture read consumed, once the version that listed them

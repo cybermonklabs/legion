@@ -752,7 +752,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	// records (doc_update_version), through which every one of them is stored. The head counts
 	// what this transaction has queued and not yet written (transactionHead): the settlement's
 	// appends are among them.
-	credit, err := settlementCredit(ctx, tx, st.state, room, versionRead)
+	credit, err := s.settlementCredit(ctx, tx, st.state, room, versionRead)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}

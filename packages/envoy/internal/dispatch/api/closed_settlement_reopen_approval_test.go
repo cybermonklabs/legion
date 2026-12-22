@@ -166,7 +166,7 @@ func describeApproval(read approvalRead) string {
 // the closed issue's settlement of her edit credited (doc_closed_edit_sources), which is not quiet
 // and so wakes the request's agent (events.Broker.Notify), as that settlement's version on an open
 // issue would have moved it. alice's approval from the request then reviews the latest version,
-// and the spec reads approved.
+// and the spec reads approved. Version 2 itself names alice on its artifact.version event.
 func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -211,11 +211,28 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 	if len(edits) != 1 || edits[0].quiet || !edits[0].notify || !edits[0].actor.SameAs(alice) {
 		t.Fatalf("the reopen's ask.edited events = %+v, want one move in the name of %+v that wakes the request's agent", edits, alice)
 	}
+	if actor := eventActor(t, database, versionEvent(t, database, f.spec, closed)); !actor.SameAs(alice) {
+		t.Fatalf("the closed issue's settlement wrote version %d in the name of %+v, want %+v, whose edit it holds", closed, actor, alice)
+	}
 
 	review := reviewDocument(t, handler, f.spec, "alice", "approved", "")
 	if read := readApproval(t, handler, f.spec); read.Approval == nil || read.Approval.State != "approved" || read.Approval.LatestVersion != closed || review.Version != closed {
 		t.Fatalf("alice approved from the restored request: review of version %d, approval %s, want approved at version %d", review.Version, describeApproval(read), closed)
 	}
+}
+
+// eventActor is the actor of the event whose id is id.
+func eventActor(t *testing.T, database *store.Store, id int64) model.Actor {
+	t.Helper()
+	var raw []byte
+	if err := database.Pool.QueryRow(context.Background(), `select actor from events where id = $1`, id).Scan(&raw); err != nil {
+		t.Fatalf("read the actor of event %d: %v", id, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(raw, &actor); err != nil {
+		t.Fatalf("decode the actor of event %d: %v", id, err)
+	}
+	return actor
 }
 
 // A settlement of a closed issue's document carries no approval (versionWrite.closedIssue), so the

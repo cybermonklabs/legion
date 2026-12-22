@@ -3055,8 +3055,9 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 // appends leave (transactionHead), which the version records as its doc_update_version, so that
 // cursor holds every update the version's text does.
 // It lists the pending authors it reads after those appends, which wrote the authors of the
-// updates they stored, and the in-flight credits observed before its read: a credit observed
-// after, for a change the version does not hold, stays pending for the next version.
+// updates they stored, and the in-flight credits observed before its read or for an update the
+// read holds (captureAuthors): a credit observed after, for a change the version does not hold,
+// stays pending for the next version.
 // The room is read inside the Apply that loads it, as docTree reads it: a room looked up again
 // once that Apply returned can have been evicted in between.
 //
@@ -3169,7 +3170,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, through)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, creditBound{through: through, point: point})
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3282,9 +3283,9 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 // neither: the settlement that follows the write's publish versions it.
 //
 // It lists the pending authors this transaction reads, the write's own, and the in-flight credits
-// observed by the write's read (captureAuthors). It reads the authors after the write's room
-// updates are stored, so the authors those appends wrote are among them, and deleted by the
-// version's commit with the rest.
+// observed by the write's read or for an update that read holds (captureAuthors). It reads the
+// authors after the write's room updates are stored, so the authors those appends wrote are among
+// them, and deleted by the version's commit with the rest.
 //
 // A browser change the room committed after the read, on this process or another, can still have
 // removed the text the write inserted, and the write must not be versioned as applied then
@@ -3297,7 +3298,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, write.forkSeq)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, creditBound{through: write.forkSeq, point: write.point})
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}

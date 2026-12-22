@@ -170,7 +170,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// pending-settlement row, which each append writes (updateOwedStatement), in every transaction
 	// (lockProjectCopies). Its version's authors are taken again once it has stored the room's
 	// updates it holds (settlementCredit).
-	credit, err := settlementCredit(ctx, tx, state, room, first)
+	credit, err := s.settlementCredit(ctx, tx, state, room, first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
