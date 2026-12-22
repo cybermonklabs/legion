@@ -620,11 +620,11 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 				return err
 			}
 			walks = walksForStanding(issue.Key, stored, bindings)
-			// A started reference carried by the issue's merges has no local step to finish.
-			// Verification still waits for the child's report, inclusion and checks.
+			// A started reference has no local step to finish. The child's own workflow
+			// still holds the close, whether it merges on its own or joins this merge.
 			walks = slices.DeleteFunc(walks, func(walk Walk) bool {
 				b := bindings[walk.Task]
-				return b.Started && !b.View && len(walk.Steps) == 0 && !stored.MergesTask(walk.Task)
+				return b.Started && !b.View && len(walk.Steps) == 0
 			})
 		} else {
 			walks = walksOf(issue.Key, stored)

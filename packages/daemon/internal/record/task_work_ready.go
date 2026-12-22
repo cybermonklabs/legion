@@ -66,6 +66,14 @@ func hasSubOwnerTasks(stored *StoredPlan) bool {
 
 func childMergesReady(stored *StoredPlan) bool {
 	for _, row := range stored.Tasks {
+		// The current report already fences any merges required of a nested child.
+		// Its reference has no local merge place.
+		if heads, bound := stored.SubWorkflowInputs[row.Task]; bound {
+			if heads == nil {
+				return false
+			}
+			continue
+		}
 		if stored.TaskMerges(row) && (row.Place.Kind != PlaceMerge || row.State != TaskDone) {
 			return false
 		}

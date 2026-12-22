@@ -348,6 +348,8 @@ type noticeListener struct {
 	refuseUnheld bool
 	accepted     []listenerPublish
 	refused      []listenerPublish
+	forwardTopic string
+	forward      func(listenerPublish) error
 }
 
 type listenerPublish struct {
@@ -359,6 +361,14 @@ type listenerPublish struct {
 
 func newNoticeListener() *noticeListener {
 	return &noticeListener{refuse: map[string]int{}, holders: map[string]string{}, refuseOnly: map[string]string{}}
+}
+
+// forwardPublishes lets a fixture send one topic to its real consumer. A publish is recorded
+// as accepted only after the forward succeeds, so the daemon can retry when the bus is down.
+func (l *noticeListener) forwardPublishes(topic string, forward func(listenerPublish) error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.forwardTopic, l.forward = topic, forward
 }
 
 // holds makes session the live holder the listener names for role.
@@ -417,6 +427,13 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.refused = append(l.refused, published)
 		writeUnclaimed(w, "no holder for role "+role)
 		return
+	}
+	if l.forward != nil && published.Topic == l.forwardTopic {
+		if err := l.forward(published); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	l.accepted = append(l.accepted, published)
 	if onRole && held {

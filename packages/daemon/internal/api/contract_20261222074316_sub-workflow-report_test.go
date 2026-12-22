@@ -3,6 +3,8 @@ package api
 import (
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
 func init() {
@@ -26,7 +28,7 @@ func init() {
 
 func withSubWorkflowWitness(state State) State {
 	for key, issue := range state.Issues {
-		issue.SubWorkflows = map[string]SubWorkflowState{"group": {Generation: 1, BlockID: "block-group", WorkReady: true}}
+		issue.SubWorkflows = map[string]stateevent.SubWorkflowState{"group": {Generation: 1, BlockID: "block-group", WorkReady: true}}
 		state.Issues[key] = issue
 	}
 	return state

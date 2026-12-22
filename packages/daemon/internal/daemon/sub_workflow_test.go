@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -659,6 +660,7 @@ func (w *boundWorkflow) referenceReady() bool {
 
 type boundWorkflow struct {
 	r                  *tasksRig
+	restart            func()
 	parent, child      string
 	parentPlan         string
 	childPlan          string
@@ -673,7 +675,8 @@ type boundWorkflow struct {
 func newBoundWorkflow(t *testing.T, bus string, board *scratchDispatch, dsn string, configure func(*tasksRig)) *boundWorkflow {
 	t.Helper()
 	r := newBoundWorkflowRig(t, bus, board, dsn, configure)
-	return &boundWorkflow{r: r, parent: r.key, child: r.createWorkflowChild(r.key), parentOwner: r.worker(claim.RoleArchitect)}
+	restart := r.registerBoundStateReader()
+	return &boundWorkflow{r: r, restart: restart, parent: r.key, child: r.createWorkflowChild(r.key), parentOwner: r.worker(claim.RoleArchitect)}
 }
 
 func newBoundWorkflowRig(t *testing.T, bus string, board *scratchDispatch, dsn string, configure func(*tasksRig)) *tasksRig {
@@ -688,7 +691,7 @@ func newBoundWorkflowRig(t *testing.T, bus string, board *scratchDispatch, dsn s
 	}
 	r := newTasksPodRig(t, &proof, false)
 	if board == nil {
-		options := scratchDispatchOptions{natsURL: bus, github: r.githubURL}
+		options := scratchDispatchOptions{natsURL: bus, github: r.githubURL, env: createsStagedAttests}
 		if log := os.Getenv(liveDaemonLogEnv); log != "" {
 			options.log = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 		}
@@ -698,6 +701,7 @@ func newBoundWorkflowRig(t *testing.T, bus string, board *scratchDispatch, dsn s
 		board.github = r.githubURL
 		board.env = append(board.env, "DISPATCH_GITHUB_API_BASE="+r.githubURL,
 			"DISPATCH_APP_CLIENT_ID=Iv1.scratch", "DISPATCH_APP_PEM_B64="+scratchAppKey(t))
+		board.env = append(board.env, createsStagedAttests...)
 		board.start()
 	}
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
@@ -710,6 +714,11 @@ func newBoundWorkflowRig(t *testing.T, bus string, board *scratchDispatch, dsn s
 	if configure != nil {
 		configure(r)
 	}
+	r.notices.forwardPublishes(notify.StateTopic(r.project), func(published listenerPublish) error {
+		// The listener defaults the daemon's unnamed source to "agent". Keep the outbox key
+		// and payload; Dispatch handles repeats by their store and state sequence.
+		return r.putEnvelope(published.Topic, "agent", published.DedupeKey, published.Payload)
+	})
 	r.boot()
 	r.registerArchitects()
 	parent := r.worker(claim.RoleArchitect)
@@ -717,6 +726,58 @@ func newBoundWorkflowRig(t *testing.T, bus string, board *scratchDispatch, dsn s
 	parent.turnsAtArrival.Store(true)
 	r.keepSessionFile(r.key, parent.session)
 	return r
+}
+
+// registerBoundStateReader gives Dispatch one URL for its whole reads. The returned restart
+// keeps that setting and its cursor, and redirects reads to the daemon's new held port.
+func (r *tasksRig) registerBoundStateReader() func() {
+	t := r.t
+	t.Helper()
+	bearer, err := os.ReadFile(r.d.cfg.OperatorTokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization := "Bearer " + strings.TrimSpace(string(bearer))
+	proxyForBoot := func() *httputil.ReverseProxy {
+		endpoint, err := url.Parse(r.d.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return httputil.NewSingleHostReverseProxy(endpoint)
+	}
+	var mu sync.RWMutex
+	proxy := proxyForBoot()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/legion/v1/state" {
+			http.NotFound(w, req)
+			return
+		}
+		mu.RLock()
+		defer mu.RUnlock()
+		req.Header.Set("Authorization", authorization)
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	setting := "/api/v1/projects/" + r.cfg.Project + "/legion/daemon"
+	r.person(http.MethodPut, setting, map[string]string{"state_url": server.URL}, http.StatusOK, nil)
+	// The composed upgrade reuses this board after the bound fixture ends.
+	t.Cleanup(func() { r.person(http.MethodDelete, setting, nil, http.StatusNoContent, nil) })
+	// Establish the cursor before any report. The following readiness must come from the state lane.
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch's initial read of the bound workflow's daemon", func() bool {
+		var board struct {
+			ReadAt *time.Time `json:"read_at"`
+			ReadOK bool       `json:"read_ok"`
+		}
+		return r.personRead("/api/v1/projects/"+r.cfg.Project+"/legion/board", &board) == nil &&
+			board.ReadAt != nil && board.ReadOK
+	})
+	return func() {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		r.restartAttestation()
+		proxy = proxyForBoot()
+	}
 }
 
 func (r *tasksRig) createWorkflowChild(parent string) string {
@@ -1006,7 +1067,7 @@ func (w *boundWorkflow) assertReplay() {
 	if err := r.personRead(path, &events); err != nil || len(events) != 1 {
 		r.t.Fatalf("read the original start event: %s %v", events, err)
 	}
-	r.restartAttestation()
+	w.restart()
 	replay := w.startEvent.factID()
 	offset := len(r.logs.String())
 	r.publishEnvelope("notifications.dispatch.issue."+w.child+"."+w.startEvent.Type, "dispatch", replay, string(events[0]))

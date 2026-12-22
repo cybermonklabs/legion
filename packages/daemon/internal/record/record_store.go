@@ -37,6 +37,9 @@ type Store interface {
 	InvalidateSubWorkflowReport(ctx context.Context, tx pgx.Tx, child string) (bool, error)
 	PutSubWorkflowMerge(ctx context.Context, tx pgx.Tx, merge SubWorkflowMerge) error
 	SubWorkflowMerges(ctx context.Context, tx pgx.Tx, child string) ([]SubWorkflowMerge, error)
+	// QueueSubWorkflowState publishes the declaring issue's selected-plan readiness after the
+	// writes that affect it, in the same transaction; it does nothing with publication off.
+	QueueSubWorkflowState(ctx context.Context, tx pgx.Tx, issue Issue, due time.Time) error
 	IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) (map[string]Manager, error)
 	PutIssueManager(ctx context.Context, tx pgx.Tx, issue string, manager Manager) error
 	ManagedIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)

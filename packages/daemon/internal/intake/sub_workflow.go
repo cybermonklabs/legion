@@ -23,11 +23,18 @@ type BoundPart struct {
 	ReportRevision int64
 }
 
+// SubWorkflowReportBasis names the binding and report revision the route compared heads for.
+type SubWorkflowReportBasis struct {
+	BindingRevision int64
+	ReportRevision  int64
+}
+
 type SubWorkflowReported struct {
 	Issue      string
 	Generation uint64
 	Version    int
 	By         claim.Token
+	Basis      *SubWorkflowReportBasis
 	Heads      map[string]string
 	Inputs     []record.SubWorkflowInput
 	Tasks      map[string]record.SubWorkflowTaskFence

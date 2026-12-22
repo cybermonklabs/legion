@@ -5940,6 +5940,31 @@ test("a state change carries one step's design-gate answer and names that step",
   }
 });
 
+test("a sub-workflow state event replaces the issue's complete readiness map", () => {
+  const ready = { generation: 2, block_id: "prepare-block", work_ready: true };
+  const pending = { generation: 2, block_id: "check-block", work_ready: false };
+  const field = "subWorkflows";
+  const map = { prepare: ready, check: pending };
+  for (const value of [map, null]) {
+    const message = changeMessage({ field, old: null, new: value });
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field, old: map, new: null },
+    { field, old: null, new: { prepare: { generation: 2, work_ready: true } } },
+  ]) {
+    expect(legionStateMessage.safeParse(changeMessage(change)).success).toBeFalse();
+  }
+  const future = changeMessage({
+    field,
+    old: null,
+    new: { prepare: { ...ready, verification_pending: true } },
+  });
+  expect<unknown>(legionStateMessage.parse(future)).toEqual(
+    changeMessage({ field, old: null, new: { prepare: ready } })
+  );
+});
+
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one
 // as a gap, so the events of one message run from `firstSeq` to `seq` with none missing. The
 // project is the Dispatch project key, never the deployment's token.

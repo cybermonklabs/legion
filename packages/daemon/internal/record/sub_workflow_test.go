@@ -164,6 +164,63 @@ func TestANestedReportInvalidationFencesTheOuterJoin(t *testing.T) {
 	})
 }
 
+func TestAnEmptyNestedReportDoesNotWaitForAReferenceMerge(t *testing.T) {
+	t.Parallel()
+	ctx, records, st := t.Context(), NewStore(), migratedStore(t)
+	parent, child, grandchild := issueFixture("LEGION-520"), issueFixture("LEGION-521"), issueFixture("LEGION-522")
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{parent, child, grandchild} {
+			must(t, writeIssue(ctx, tx, records, issue))
+			v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+				ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+			var tasks []PlanTask
+			if issue.Key != grandchild.Key {
+				tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "part", BlockID: "part-block",
+					Owner: "builder", PlanVersion: 1, State: TaskWaiting, Merges: issue.Key == parent.Key})
+			}
+			if issue.Key == parent.Key {
+				tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "uses-part", Needs: []string{"part"},
+					PlanVersion: 1, State: TaskWaiting})
+			}
+			putPlan(t, tx, v, tasks, nil)
+		}
+		for _, b := range []SubWorkflow{
+			{Issue: parent.Key, Generation: parent.Generation, Task: "part", Child: child.Key, Owner: "builder"},
+			{Issue: child.Key, Generation: child.Generation, Task: "part", Child: grandchild.Key, Owner: "builder"},
+		} {
+			must(t, records.PutSubWorkflows(ctx, tx, b.Issue, b.Generation, []SubWorkflow{b}))
+			must(t, records.MarkSubWorkflowStarted(ctx, tx, b.Child))
+		}
+		assertReady := func(want bool) {
+			t.Helper()
+			stored, err := records.Plan(ctx, tx, parent.Key, parent.Generation)
+			must(t, err)
+			bindings, err := TaskBindings(ctx, tx, records, stored)
+			must(t, err)
+			inputs, joinReady := stored.JoinInputs("uses-part")
+			if got := TaskWorkReady(stored, "part", bindings); got != want || joinReady != want || len(inputs) != 0 {
+				t.Errorf("reference ready=%t, join ready=%t with %v; want ready=%t and no head", got, joinReady, inputs, want)
+			}
+		}
+		assertReady(false)
+		changed, err := records.PutSubWorkflowReport(ctx, tx, grandchild.Key, grandchild.Generation, 1, nil, nil, nil)
+		must(t, err)
+		if !changed {
+			t.Fatal("the grandchild did not report no work")
+		}
+		changed, err = records.PutSubWorkflowReport(ctx, tx, child.Key, child.Generation, 1, nil, nil,
+			map[string]SubWorkflowNestedFence{"part": {Child: grandchild.Key, ReportRevision: 1}})
+		must(t, err)
+		if !changed {
+			t.Fatal("the child did not report the grandchild's revision")
+		}
+		assertReady(true)
+		_, err = records.InvalidateSubWorkflowReport(ctx, tx, grandchild.Key)
+		must(t, err)
+		assertReady(false)
+	})
+}
+
 // A second delivery must not replace the first merge evidence; an unrelated
 // child's lookup must remain empty even after a merge is stored.
 func TestSubWorkflowMergeKeepsSourceAndResultingHeads(t *testing.T) {

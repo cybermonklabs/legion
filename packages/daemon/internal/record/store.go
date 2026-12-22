@@ -58,6 +58,7 @@ func NewStore() *Postgres { return &Postgres{} }
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
 // the write's own transaction, so the change and its event commit together or not at all, and a
 // write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
+// QueueSubWorkflowState uses the same lane to replace the declaring issue's readiness map.
 // Each row carries run, the id of the daemon run that wrote it, which a row that names none is
 // refused for (StateChange). Only a daemon with a workflow turns the events on (internal/daemon's
 // run says why); every other store queues none.

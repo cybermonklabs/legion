@@ -233,7 +233,7 @@ func TestRootReadmissionCarriesPendingSubWorkflowReceipt(t *testing.T) {
 		})
 	}
 	read(3)
-	result, err := intake.ApplyFact(ctx, pool, "dispatch", "sub-workflow-readmit", intake.DispatchIssue{
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "sub-workflow-readmit", intake.DispatchIssue{
 		Key: parent, ResolvedRepo: repo, Seq: 2, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true,
 	}, engine, admission)
 	if err != nil || result.Refusal != nil {
@@ -245,7 +245,7 @@ func TestRootReadmissionCarriesPendingSubWorkflowReceipt(t *testing.T) {
 	for _, id := range []string{"receipt", "receipt-after-restart"} {
 		engine = workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
 		admission = admit.New(records, engine, 1, "LEGION", nil)
-		result, err := intake.ApplyFact(ctx, pool, "outbox", id, receipt, engine, admission)
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "outbox", id, receipt, engine, admission)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s: %+v, %v", id, result, err)
 		}

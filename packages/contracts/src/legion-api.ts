@@ -1220,6 +1220,12 @@ const legionSubmittedReview = z.object({
   submittedAt: timestamp.optional(),
 });
 
+const legionSubWorkflowState = z.object({
+  generation: z.number().int().positive(),
+  block_id: nonEmptyString,
+  work_ready: z.boolean(),
+});
+
 /** `api.Issue` — `workers` is keyed by a plain string, not by the role names this build knows, so
  * a role a later daemon adds is read rather than refused; the key list is held by the golden test
  * in `legion-api.test.ts`, not by this schema. A phase that has not run has no entry, so the value
@@ -1228,16 +1234,7 @@ const legionSubmittedReview = z.object({
 const legionIssue = z.object({
   key: nonEmptyString.optional(),
   generation: z.number().int().nonnegative().optional(),
-  subWorkflows: z
-    .record(
-      nonEmptyString,
-      z.object({
-        generation: z.number().int().positive().optional(),
-        block_id: nonEmptyString.optional(),
-        work_ready: z.boolean().optional(),
-      })
-    )
-    .optional(),
+  subWorkflows: z.record(nonEmptyString, legionSubWorkflowState.partial()).optional(),
   phase: z.enum(LEGION_PHASES),
   /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
    * is of (entry 20261207105549 (completion-phase), read as entry 20261214065839
@@ -2340,11 +2337,11 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
  * `packages/daemon/internal/record/outbox_dispatch.go`): each one Dispatch observes of an issue,
- * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
- * the role of its running step at `step` or held from it (`stepRole`, a role the issue's plan
- * defines); and `designGate`, whether one step of the issue's design gate stands open
- * (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader that keeps
- * its history, so that each opening and closing of a gate has a time. */
+ * its phase, its tree, its admission slot, what it waits on from a person, one role's claim,
+ * the role of its running step at `step` or held from it (`stepRole`), and its sub-workflow
+ * readiness (`subWorkflows`); and `designGate`, whether one step of the issue's design gate
+ * stands open (`record.GateOpen`), which Dispatch does not observe. The lane carries it so that
+ * a reader that keeps its history can see when each gate opened and closed. */
 const LEGION_STATE_FIELDS = [
   "phase",
   "tree",
@@ -2353,12 +2350,13 @@ const LEGION_STATE_FIELDS = [
   "claim",
   "stepRole",
   "designGate",
+  "subWorkflows",
 ] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
- * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
- * running step's role; and a step's design-gate answer, `open` or `closed`, of which the route
- * serves no member of its own. */
+ * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, the running
+ * step's role, and the task-keyed readiness map; and a step's design-gate answer, `open` or
+ * `closed`, of which the route serves no member of its own. */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
@@ -2367,6 +2365,7 @@ const legionStateFieldValues = {
   claim: z.enum(LEGION_CLAIM_STATES),
   stepRole: stepRole,
   designGate: z.enum(["open", "closed"]),
+  subWorkflows: z.record(nonEmptyString, legionSubWorkflowState),
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
@@ -2381,13 +2380,14 @@ const legionStateValue = z
     legionStateFieldValues.claim,
     legionStateFieldValues.stepRole,
     legionStateFieldValues.designGate,
+    legionStateFieldValues.subWorkflows,
   ])
   .nullable();
 
-/** One field a write moved, from `old` to `new`, each a value of that field. A `claim` change
- * names the claim's role, one of Legion's six or a role of the issue's plan (`stepRole`'s grammar),
- * a `designGate` change names the gate's step (`DESIGN_GATE_STEPS`), and a change of any other
- * field names neither. */
+/** One field a write publishes. A `claim` change names the claim's role, a `designGate` change
+ * names the gate's step, and the other fields name neither. `subWorkflows` carries the full
+ * readiness map or `null` to clear it; `old` is always `null`, because no before-value was
+ * captured. For all other fields `old` and `new` give the value before and after the write. */
 const legionStateChange = z
   .object({
     field: z.enum(LEGION_STATE_FIELDS),
@@ -2409,6 +2409,13 @@ const legionStateChange = z
         code: "custom",
         path: ["step"],
         message: "a designGate change names its step, and a change of any other field names none",
+      });
+    }
+    if (change.field === "subWorkflows" && change.old !== null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["old"],
+        message: "a subWorkflows snapshot does not carry a prior value",
       });
     }
     for (const side of ["old", "new"] as const) {

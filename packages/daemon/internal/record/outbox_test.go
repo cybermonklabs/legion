@@ -1052,6 +1052,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a phase change naming a step", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldPhase, Step: string(DesignStepSpec), Old: json.RawMessage(`null`), New: json.RawMessage(`"testing"`)}), reason: "only a designGate change names one"},
 		{name: "a change with no old value", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, New: json.RawMessage(`"LEGION-200"`)}), reason: "write null as null"},
 		{name: "a change whose new value is no JSON", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, Old: json.RawMessage(`null`), New: json.RawMessage(`LEGION-200`)}), reason: "write null as null"},
+		{name: "a readiness snapshot claiming a prior value", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldSubWorkflows, Old: json.RawMessage(`{}`), New: json.RawMessage(`null`)}), reason: "must carry null as old"},
+		{name: "a readiness snapshot with a scalar instead of a map", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldSubWorkflows, Old: json.RawMessage(`null`), New: json.RawMessage(`true`)}), reason: "must carry a readiness map or null as new"},
 		{name: "a state admission of no project", payload: StateAdmission{Run: "run", Admission: json.RawMessage(`{}`)}, reason: "which is no bare Dispatch project key"},
 		{name: "a state admission with no block", payload: StateAdmission{Project: "LEGION", Run: "run"}, reason: "carries no admission block"},
 		{name: "a state admission whose block is null", payload: StateAdmission{Project: "LEGION", Run: "run", Admission: json.RawMessage(`null`)}, reason: "carries no admission block"},

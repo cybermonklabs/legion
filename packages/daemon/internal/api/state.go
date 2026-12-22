@@ -828,17 +828,11 @@ func AdmissionOf(block record.AdmissionBlock) Admission {
 		Trees: block.Trees, Blocked: block.Blocked, Held: block.Held, Rank: &block.Rank}
 }
 
-type SubWorkflowState struct {
-	Generation uint64 `json:"generation"`
-	BlockID    string `json:"block_id"`
-	WorkReady  bool   `json:"work_ready"`
-}
-
 type Issue struct {
-	Key          string                      `json:"key"`
-	Generation   uint64                      `json:"generation"`
-	Phase        phase.Phase                 `json:"phase"`
-	SubWorkflows map[string]SubWorkflowState `json:"subWorkflows,omitempty"`
+	Key          string                                 `json:"key"`
+	Generation   uint64                                 `json:"generation"`
+	Phase        phase.Phase                            `json:"phase"`
+	SubWorkflows map[string]stateevent.SubWorkflowState `json:"subWorkflows,omitempty"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the issue's plan,
 	// which no phase names, so the phase alone does not say who works the issue.

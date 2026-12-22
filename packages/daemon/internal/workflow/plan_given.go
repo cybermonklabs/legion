@@ -123,6 +123,19 @@ func (e *Engine) applyGivenVersion(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, err
 		}
 	}
+	// Removal of the last declaration leaves no binding for the progress walk to publish.
+	if given.stored != nil && slices.ContainsFunc(given.stored.Tasks, func(task record.PlanTask) bool { return task.Owner != "" }) &&
+		!slices.ContainsFunc(fact.Plan.Tasks, func(task plan.Task) bool { return task.SubOwnerRole() != "" }) {
+		issue, err := e.store.Issue(ctx, tx, fact.Issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if issue != nil {
+			if err := e.store.QueueSubWorkflowState(ctx, tx, *issue, e.now()); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
 	return intake.Result{}, e.subWorkflowChanged(ctx, tx, fact.Issue)
 }
 

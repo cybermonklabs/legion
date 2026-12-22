@@ -149,6 +149,30 @@ func TestContainingMergeIsRecordedBeforeTheBoundChildReports(t *testing.T) {
 	}
 }
 
+func TestTheParentsFinalMergeWaitsForASeparatelyMergingBoundChildInVerifying(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	seedContainingPlan(t, rig, true)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		// Both tasks merge by default because there is no dependency between them.
+		if _, err := tx.Exec(ctx, `update plan_tasks set needs = '{}' where issue = $1 and generation = $2 and task = 'join'`,
+			waitRoot, waitGeneration); err != nil {
+			return err
+		}
+		return records.MarkSubWorkflowStarted(ctx, tx, waitChild)
+	})
+	rig.mergeRoot()
+	root := rig.issue(waitRoot)
+	if root.Phase != phase.Verifying || root.Merge.SHA != waitRootMerge {
+		t.Fatalf("parent stands %s at merge %q, want verifying at its own merge while the child works", root.Phase, root.Merge.SHA)
+	}
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("verified", waitRootMerge)))
+	if root := rig.issue(waitRoot); root.Phase != phase.Verifying || rig.statusWrites(waitRoot, "done") != 0 {
+		t.Fatalf("parent stands %s, want its close to wait for the bound child's independent merge and verification", root.Phase)
+	}
+}
+
 // The parent waits on its binding even when Dispatch lists no open hierarchical child. A done
 // child with a report of a superseded plan must still hold the close; the current report releases it.
 func TestParentCloseWaitNamesSeparatelyRunningBoundChild(t *testing.T) {

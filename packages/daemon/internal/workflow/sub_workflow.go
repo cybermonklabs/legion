@@ -554,6 +554,9 @@ func (e *Engine) subWorkflowReported(ctx context.Context, tx pgx.Tx, f intake.Su
 	if m.Binding.Child == "" || m.Version < 1 || m.Generation != f.Generation || m.Version != f.Version {
 		return refuse("REPORT_STALE", fmt.Sprintf("read the current sub-workflow generation and plan of %s and report again", f.Issue))
 	}
+	if basis := f.Basis; basis != nil && (basis.BindingRevision != m.Binding.Revision || basis.ReportRevision != m.Binding.ReportRevision) {
+		return refuse("REPORT_STALE", fmt.Sprintf("the binding or report of %s changed; read the child and report again", f.Issue))
+	}
 	if !m.Binding.Started || len(m.Pending) != 0 {
 		return refuse("PARTS_NOT_DONE", fmt.Sprintf("finish the pending work of %s before reporting: %s", f.Issue, strings.Join(m.Pending, ", ")))
 	}
@@ -605,7 +608,7 @@ func (e *Engine) subWorkflowReported(ctx context.Context, tx pgx.Tx, f intake.Su
 }
 
 func (e *Engine) subWorkflowChanged(ctx context.Context, tx pgx.Tx, issue string) error {
-	if err := e.queueCompletedViews(ctx, tx, issue); err != nil {
+	if err := e.publishSubWorkflowProgress(ctx, tx, issue); err != nil {
 		return err
 	}
 	for child := issue; child != ""; {
@@ -641,6 +644,9 @@ func (e *Engine) subWorkflowChanged(ctx context.Context, tx pgx.Tx, issue string
 				return err
 			}
 		}
+		if err := e.store.QueueSubWorkflowState(ctx, tx, *parent, e.now()); err != nil {
+			return err
+		}
 		child = b.Issue
 	}
 	return nil
@@ -664,10 +670,10 @@ func (e *Engine) subWorkflowBound(ctx context.Context, tx pgx.Tx, f intake.SubWo
 	if err := e.store.PutSubWorkflowBinding(ctx, tx, f.Issue, f.Generation, f.Task, f.Child, f.Revision); err != nil {
 		return err
 	}
-	return e.queueCompletedViews(ctx, tx, f.Issue)
+	return e.publishSubWorkflowProgress(ctx, tx, f.Issue)
 }
 
-func (e *Engine) queueCompletedViews(ctx context.Context, tx pgx.Tx, key string) error {
+func (e *Engine) publishSubWorkflowProgress(ctx context.Context, tx pgx.Tx, key string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
@@ -679,6 +685,11 @@ func (e *Engine) queueCompletedViews(ctx context.Context, tx pgx.Tx, key string)
 	bindings, err := record.TaskBindings(ctx, tx, e.store, stored)
 	if err != nil {
 		return err
+	}
+	if slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Owner != "" }) {
+		if err := e.store.QueueSubWorkflowState(ctx, tx, *issue, e.now()); err != nil {
+			return err
+		}
 	}
 	for _, task := range stored.Tasks {
 		b, found := bindings[task.Task]

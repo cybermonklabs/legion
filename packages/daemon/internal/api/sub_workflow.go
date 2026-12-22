@@ -152,6 +152,7 @@ func (s *server) reportSubWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact.Inputs = milestone.Inputs
+	fact.Basis = &intake.SubWorkflowReportBasis{BindingRevision: binding.Revision, ReportRevision: binding.ReportRevision}
 	encoded, err := json.Marshal(fact)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "Could not encode the child workflow report.")

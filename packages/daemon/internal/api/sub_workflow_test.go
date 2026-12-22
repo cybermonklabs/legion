@@ -162,16 +162,16 @@ func TestSubWorkflowReportAcceptsAnEmptySelectedPlan(t *testing.T) {
 	req := SubWorkflowReportRequest{GrantID: childOwner.grant(t), Issue: child, Generation: generation, Version: version,
 		Heads: []SubWorkflowReportHead{}, Tasks: []SubWorkflowReportTask{}}
 	const route = "/legion/v1/sub-workflows/report"
-	assertReceipt := func() {
+	assertReceipt := func(revision int64) {
 		t.Helper()
 		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			b, found, err := records.SubWorkflowOf(ctx, tx, child)
 			if err != nil {
 				return err
 			}
-			if !found || !b.ReportCurrent || b.ReportRevision != 1 || b.ReportedGeneration != generation || b.ReportedVersion != version ||
+			if !found || !b.ReportCurrent || b.ReportRevision != revision || b.ReportedGeneration != generation || b.ReportedVersion != version ||
 				len(b.ReportedHeads)+len(b.ReportedTasks)+len(b.ReportedNested) != 0 {
-				t.Fatalf("empty report receipt = %+v, want current revision 1 of generation %d version %d with no heads, steps or nested receipts", b, generation, version)
+				t.Fatalf("empty report receipt = %+v, want current revision %d of generation %d version %d with no heads, steps or nested receipts", b, revision, generation, version)
 			}
 			return nil
 		}); err != nil {
@@ -188,7 +188,7 @@ func TestSubWorkflowReportAcceptsAnEmptySelectedPlan(t *testing.T) {
 		if got != want {
 			t.Fatalf("report of the selected empty plan = %+v, want %+v", got, want)
 		}
-		assertReceipt()
+		assertReceipt(1)
 	}
 
 	req.Heads = []SubWorkflowReportHead{{Repo: "acme/widgets", Head: strings.Repeat("a", 40)}}
@@ -196,7 +196,32 @@ func TestSubWorkflowReportAcceptsAnEmptySelectedPlan(t *testing.T) {
 	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"code":"PARTS_NOT_JOINED"`) {
 		t.Fatalf("empty plan report with an unrelated head = %d %s, want PARTS_NOT_JOINED", answer.Code, answer.Body)
 	}
-	assertReceipt()
+	assertReceipt(1)
+
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		changed, err := record.SetSubWorkflowPartsOnly(ctx, tx, child, false)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			t.Fatal("the child's merge context did not change")
+		}
+		invalidated, err := records.InvalidateSubWorkflowReport(ctx, tx, child)
+		if err == nil && !invalidated {
+			t.Fatal("the old report was not invalidated")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req.Heads = nil
+	answer = h.requestUnsettled(http.MethodPost, route, req, nil)
+	var got SubWorkflowReportResponse
+	decodeInto(t, answer, &got)
+	if answer.Code != http.StatusOK || got != (SubWorkflowReportResponse{Taken: true}) {
+		t.Fatalf("identical empty report after changing the merge context = %d %s, want a new receipt", answer.Code, answer.Body)
+	}
+	assertReceipt(3)
 }
 
 // The issue's owner cannot write the first parts on behalf of a sub-owner. The same plan
