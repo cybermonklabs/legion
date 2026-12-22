@@ -174,9 +174,9 @@ func TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson(t *testing.T) {
 // nothing. Control: release run as soon as the reader returns (read waiting for no pump); the
 // replica gives the socket's place back while the person's record still counts the frame, and the
 // row fails naming it.
+//
+//nolint:paralleltest // it requires the replica to keep the socket's place through a 1 s quiet window (testwait.Holds(time.Second)) after the client closes.
 func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
-	// Not parallel: it requires the replica to keep the socket's place through a 1 s quiet window
-	// (testwait.Holds(time.Second)) after the client closes.
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session = "ses_edge_pump_last"
 	client, _ := rig.open(t, session)
