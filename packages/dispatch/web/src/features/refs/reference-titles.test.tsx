@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -531,6 +531,42 @@ test.each(["painted", "projected"])(
     } finally {
       view.unmount();
       client.clear();
+    }
+  }
+);
+
+test.each(["paused", "fetching"] as const)(
+  "a cached bare issue stays linked when the project list is %s",
+  async (fetchStatus) => {
+    const client = freshClient();
+    const { promise, resolve } = Promise.withResolvers<{ key: string }[]>();
+    const projectKey = projectsQuery().queryKey;
+    onlineManager.setOnline(fetchStatus === "fetching");
+    const projects = client.fetchQuery({ queryKey: projectKey, queryFn: () => promise });
+    const settled = projects.catch(() => undefined);
+    client.setQueryData(["issue-summary", "CORE-2"], { ...summary, key: "CORE-2" });
+    const read = spyOn(api, "getIssueSummary").mockRejectedValue(new Error("Unexpected read"));
+    spies.push(read);
+    const view = render(
+      withQueries(
+        client,
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="Encoded as UTF-8, tracked in CORE-2." />
+      )
+    );
+    try {
+      expect(client.getQueryState(projectKey)?.fetchStatus).toBe(fetchStatus);
+      expect(client.getQueryData(projectKey)).toBeUndefined();
+      expect(
+        within(view.container).getByRole("link", { name: "CORE-2, In progress, Fix the thing" })
+      ).toHaveAttribute("href", "/issues/CORE-2");
+      expect(within(view.container).queryByRole("link", { name: /UTF-8/ })).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      client.clear();
+      resolve([]);
+      await settled;
+      onlineManager.setOnline(true);
     }
   }
 );

@@ -45,7 +45,7 @@ export function useProjectKeys(): ReadonlySet<string> | undefined {
     select: projectKeys,
     subscribed: !useContext(ReferenceReadsHeld),
   });
-  return projects.data ?? (projects.fetchStatus !== "idle" ? PROJECTS_PENDING : undefined);
+  return projects.data ?? (projects.fetchStatus === "fetching" ? PROJECTS_PENDING : undefined);
 }
 
 /** Whether a bare issue key may name an issue, and so is worth a read: its prefix is a project
