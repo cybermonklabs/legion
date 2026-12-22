@@ -160,19 +160,40 @@ vet_targets = macro(
     finalizer = True,
 )
 
+def _nogo_log(file):
+    return file.path if file.basename == "nogo.log" else None
+
 def _go_vet_test_impl(ctx):
     manifest = ctx.actions.declare_file(ctx.label.name + ".findings")
     entries = []
-    symlinks = {}
-    for variant, targets in sorted(ctx.split_attr._variant_inputs.items()):
-        findings = _findings(targets).to_list()
-        if not findings:
+    reports = []
+    for index, (variant, targets) in enumerate(sorted(ctx.split_attr._variant_inputs.items())):
+        findings = _findings(targets)
+        if not findings.to_list():
             fail("%s: %s has no nogo findings directories" % (ctx.label, variant))
-        for directory in findings:
-            # short_path is identical for the same package built under different tags.
-            runfile = manifest.short_path + ".d/" + directory.path
-            symlinks[runfile] = directory
-            entries.append("%s\t%s\n" % (variant, runfile))
+
+        # Bazel does not put empty tree artifacts in runfiles. Expand the declared trees
+        # at build time, and give the test a regular file even for a clean variant.
+        report = ctx.actions.declare_file("%s.variant-%d.log" % (ctx.label.name, index))
+        logs = ctx.actions.args()
+        logs.add_all(findings, map_each = _nogo_log)
+        logs.set_param_file_format("multiline")
+        logs.use_param_file("%s", use_always = True)
+        ctx.actions.run_shell(
+            inputs = findings,
+            outputs = [report],
+            arguments = [report.path, logs],
+            command = """set -eu
+while IFS= read -r log; do
+  cat -- "$log"
+  printf '\\n'
+done < "$2" > "$1"
+""",
+            mnemonic = "CollectNogoFindings",
+            use_default_shell_env = True,
+        )
+        reports.append(report)
+        entries.append("%s\t%s\n" % (variant, report.short_path))
     ctx.actions.write(manifest, "".join(entries))
     executable = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.expand_template(
@@ -183,7 +204,7 @@ def _go_vet_test_impl(ctx):
     )
     return [DefaultInfo(
         executable = executable,
-        runfiles = ctx.runfiles(files = [manifest], symlinks = symlinks),
+        runfiles = ctx.runfiles(files = [manifest] + reports),
     )]
 
 def _variant_input_labels(input_labels):

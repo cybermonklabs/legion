@@ -2,18 +2,18 @@
 set -euo pipefail
 manifest='@@MANIFEST@@'
 if [[ ! -s "$manifest" ]]; then
-  echo "No nogo findings directories listed in $manifest" >&2
+  echo "No nogo reports listed in $manifest" >&2
   exit 1
 fi
 
 status=0
-while IFS=$'\t' read -r variant directory; do
-  if [[ ! -d "$directory" ]]; then
-    printf '%s: missing nogo findings directory %s\n' "$variant" "$directory" >&2
+while IFS=$'\t' read -r variant report; do
+  if [[ ! -f "$report" || ! -r "$report" ]]; then
+    printf '%s: missing or unreadable nogo report %s\n' "$variant" "$report" >&2
     status=1
-  elif [[ -e "$directory/nogo.log" ]]; then
+  elif [[ -s "$report" ]]; then
     printf '%s:\n' "$variant" >&2
-    cat "$directory/nogo.log" >&2
+    cat -- "$report" >&2
     status=1
   fi
 done < "$manifest"
