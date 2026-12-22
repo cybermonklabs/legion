@@ -2259,13 +2259,13 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-explicit `gen:go` and `build`, `bun run build:web`, the commit's own
+explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds
 it untagged, as production runs it, and a two-build test starts the testhooks build.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
-`bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+`bun --bun run build:web` runs Vite on Bun, as the image does, whatever the commit's script says, and is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]

@@ -109,7 +109,7 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 	t.Helper()
 	issuerOf := oidctest.New(t)
 	googleKey := issuerOf.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
+	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
@@ -1365,7 +1365,7 @@ func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.Exc
 	t.Helper()
 	issuerOf := oidctest.New(t)
 	issuerOf.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
+	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}

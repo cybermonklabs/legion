@@ -414,31 +414,14 @@ func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *h
 	if isGraphQL && source.Resource == "unknown" {
 		source.Resource = GraphQL
 	}
-	var capture *graphQLReceipt
-	if isGraphQL && (response.StatusCode == http.StatusOK || isRefusalStatus(response.StatusCode)) {
-		capture, _ = request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt)
-		if capture != nil && !capture.bufferedQuota {
-			// This caller already classifies the provider's envelope for pacing. Retain the
-			// HTTP fallback so that the completion hook can record exactly one refusal class.
-			kind := NoLimit
-			if isRefusalStatus(response.StatusCode) {
-				kind = classifyRefusal(response)
-			}
-			capture.mu.Lock()
-			capture.quota = graphQLQuotaAnswer{q, QuotaResponse{
-				QuotaSource: source, At: at, Status: response.StatusCode, Kind: kind, RequestID: quotaRequestID(response.Header),
-			}}
-			capture.mu.Unlock()
-			return
-		}
-	}
 	switch {
 	case isRefusalStatus(response.StatusCode):
 		answer := QuotaResponse{QuotaSource: source, At: at, Status: response.StatusCode}
 		observeHTTPQuotaBody(response, answer, isGraphQL, q.recordObservation)
 	case response.StatusCode == http.StatusOK && isGraphQL:
+		capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt)
 		compressed, supported := quotaBodyEncoding(response.Header)
-		if capture == nil || compressed || !supported {
+		if capture == nil || !capture.bufferedQuota || compressed || !supported {
 			ObserveGraphQLQuotaResponse(source.Installation, response, at, q.recordObservation)
 			return
 		}
@@ -516,16 +499,6 @@ func safeQuotaRequestID(id string) bool {
 type graphQLQuotaAnswer struct {
 	observer *QuotaObserver
 	answer   QuotaResponse
-}
-
-func (r graphQLQuotaAnswer) finishClassified(kind LimitKind) {
-	if r.observer == nil {
-		return
-	}
-	if kind == NoLimit {
-		kind = r.answer.Kind
-	}
-	r.observer.recordRefusal(r.answer.QuotaSource, kind, r.answer.At, r.answer.RequestID)
 }
 
 func (r graphQLQuotaAnswer) finishBuffered(body []byte, complete bool) {
