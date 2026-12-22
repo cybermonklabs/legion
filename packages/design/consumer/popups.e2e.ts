@@ -29,7 +29,10 @@ function zIndex(node: Locator) {
 
 async function expectTooltipLink(trigger: Locator, tooltip: Locator) {
   await expect(tooltip).toHaveAttribute("id", /.+/);
-  await expect(trigger).toHaveAttribute("aria-describedby", (await tooltip.getAttribute("id")) ?? "");
+  await expect(trigger).toHaveAttribute(
+    "aria-describedby",
+    (await tooltip.getAttribute("id")) ?? ""
+  );
 }
 
 for (const width of [1440, 390]) {
@@ -180,10 +183,9 @@ for (const width of [1440, 390]) {
         await page.keyboard.press("Tab");
         await expect(trigger).toBeFocused();
         await expect(outside).toBeVisible();
-        expect(
-          await zIndex(outside.locator("..")),
-          "the ordinary tooltip Positioner layer"
-        ).toBe(400);
+        expect(await zIndex(outside.locator("..")), "the ordinary tooltip Positioner layer").toBe(
+          400
+        );
         expect(
           await outside.evaluate(
             (node) => node.closest("[data-base-ui-portal]")?.parentElement === document.body
@@ -233,7 +235,9 @@ for (const width of [1440, 390]) {
         )
         .toBe("tooltip");
 
-      expect(await zIndex(tooltip.locator("..")), "the in-modal tooltip Positioner layer").toBe(600);
+      expect(await zIndex(tooltip.locator("..")), "the in-modal tooltip Positioner layer").toBe(
+        600
+      );
       expect(
         await tooltip.evaluate((node) => {
           const modalPortal =
