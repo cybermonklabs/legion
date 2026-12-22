@@ -132,8 +132,7 @@ type githubLinkState struct {
 // githubLinkFlow is a link in flight as the browser that started it carries it, in the
 // dispatch_github_link cookie, HttpOnly and SameSite=Strict below /auth/github: the state's Nonce,
 // the PKCE verifier whose S256 challenge the authorization named, the initiating person and their
-// verified principal, the session generation their session cookie carried at the start (none
-// where their credential is no session, an IAP assertion), the origin the link started at, and
+// verified principal, the session generation at the start, the origin the link started at, and
 // when it lapses, in Unix seconds.
 type githubLinkFlow struct {
 	Nonce      string `json:"nonce"`
@@ -168,12 +167,12 @@ func setNoStoreNoReferrer(header http.Header) {
 // the origin guard holds to the request's own origin (enforceCookieOrigin), so a cross-site start
 // is 403 ORIGIN_REFUSED there and starts nothing, and a GET is no route. It reads the request's
 // verified browser principal (identity.PrincipalIdentity) and never the email: a request that
-// proves no person is refused as every route refuses one (401 NO_IDENTITY, or the IAP verifier's
-// own refusal); a person whose request carries no verified principal (a session cookie of a build
+// proves no person is refused as every route refuses one. A person whose request carries no
+// verified principal (a session cookie of a build
 // that bound none; a session whose binding a later sign-in ended, whether a sign-in under another
 // issuer or subject or one that bound no principal; a header identity) is sent to a verified
 // sign-in that returns to Settings where this server runs one (303 to /auth/start), and is refused
-// 403 BROWSER_SIGN_IN_REQUIRED where it runs none (IAP, dev sign-in). A request that carries an
+// 403 BROWSER_SIGN_IN_REQUIRED where it runs none. A request that carries an
 // Authorization header is refused 403 BROWSER_SIGN_IN_REQUIRED before the route reads anything,
 // with or without a cookie beside it: a link starts from a browser's own sign-in, and a machine
 // credential, whoever owns it, starts none. A server whose GitHubLink is incomplete answers 503
@@ -219,10 +218,14 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 		return
 	}
+	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
+	if !ok {
+		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in")
+		return
+	}
 	// 24 bytes: 192 bits make a nonce nobody can guess, and nothing reads its length (the
 	// callback checks only that it is not empty and that the state's and the flow's match).
 	nonce := auth.RandomToken("", 24)
-	generation := r.sourceGeneration(req)
 	exp := r.now().Add(githubLinkTTL).Unix()
 	state, err := signValue(r.ctx.SigningKey, githubLinkStateFormat, githubLinkStatePurpose, githubLinkState{
 		Nonce: nonce, Origin: origin, Exp: exp,
@@ -234,7 +237,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	verifier := oauth2.GenerateVerifier()
 	flow, err := signValue(r.ctx.SigningKey, githubLinkFlowFormat, githubLinkFlowPurpose, githubLinkFlow{
 		Nonce: nonce, Verifier: verifier, Email: email, Issuer: principal.Issuer, Subject: principal.Subject,
-		Generation: generation, Origin: origin, Exp: exp,
+		Generation: &session.Generation, Origin: origin, Exp: exp,
 	})
 	if err != nil {
 		writeCodeError(w, http.StatusInternalServerError, "flow", codeGitHubLinkStartFailed)
@@ -458,8 +461,9 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusBadRequest, "no GitHub link this browser started at this address matches the completion; start again in Settings", codeGitHubLinkStateInvalid)
 		return
 	}
-	generation := r.sourceGeneration(req)
-	if flow.Email != email || flow.Issuer != principal.Issuer || flow.Subject != principal.Subject || !sameGeneration(flow.Generation, generation) {
+	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
+	if !ok || flow.Generation == nil || *flow.Generation != session.Generation ||
+		flow.Email != email || flow.Issuer != principal.Issuer || flow.Subject != principal.Subject {
 		slog.Warn("dispatch: a GitHub account link was completed by another person or session than started it", "email", email)
 		writeCodeError(w, http.StatusForbidden, "this GitHub link was started by another person or session; start again in Settings", codeGitHubLinkPersonChanged)
 		return
@@ -530,14 +534,6 @@ func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLin
 	return flow, true
 }
 
-// sameGeneration reports whether two session generations are one: both none, or both the same.
-func sameGeneration(a, b *int64) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
-}
-
 // writeGitHubLinkFailure answers a completion whose step what with GitHub failed with err: 400
 // GITHUB_LINK_REFUSED where GitHub refused the code or the token (githuboauth.ErrRefused), and 502
 // GITHUB_LINK_FAILED for every other failure, a refusal of the client's own credentials among
@@ -580,20 +576,6 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 		return "", auth.Principal{}, false, err
 	}
 	return email, principal, found, nil
-}
-
-// sourceGeneration is the session generation of req's session cookie, which a cookie identity has
-// just held to the person's current one (identity.CookieIdentity.Login), and nil under any other
-// identity, whose person is no session: an IAP assertion is judged afresh on every request.
-func (r *router) sourceGeneration(req *http.Request) *int64 {
-	if _, cookie := r.ctx.Identity.(identity.CookieIdentity); !cookie {
-		return nil
-	}
-	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
-	if !ok {
-		return nil
-	}
-	return &session.Generation
 }
 
 // githubLinkCookieFor is the flow cookie set to value for maxAge seconds (-1 clears it), below

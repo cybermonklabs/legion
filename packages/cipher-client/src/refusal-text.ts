@@ -393,9 +393,7 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   // trade a session narrowed to reading made (`exchange.go`): it approves nothing.
   "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it\\.",
   "A trade for the approve capability's proxy placeholder asks for the scope read, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof\\.",
-  // Dispatch's hold of a person (`membership_held`), as the wire corpus's own sentences write it:
-  // the same person each time. The second is an Identity-Aware Proxy deployment's broker's
-  // (`BROKER_HOLD_REQUIRES_DEADLINE`), where the Workspace Directory, not a sign-in, ends the hold.
+  // Keep both wordings so clients can still show refusals from older brokers.
   `${PERSON_SLOT}'s credentials are held by Dispatch; they work again when \\k<person> signs in to Dispatch, or when Dispatch can confirm \\k<person> with Google again`,
   `Google's Workspace Directory no longer confirms ${PERSON_SLOT}; their credentials work again once it does`,
   // A read trade's own refusals: the cut (`as_of`), the launcher credential a read trade never

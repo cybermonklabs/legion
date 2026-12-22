@@ -13,9 +13,8 @@ import (
 // that verified it, Issuer, in its canonical spelling (oidc.CanonicalIssuer), and the account's
 // subject there, Subject, the `sub` of the verified token. It is what a linked GitHub account
 // belongs to. An email names no Principal: a provider can give an address to another account, and
-// that account's sign-in names another subject. Only a verified sign-in's token and a verified
-// Identity-Aware Proxy assertion make one; a header, a bearer token's owner and a request's own
-// field never do.
+// that account's sign-in names another subject. Only a verified sign-in token names a principal;
+// a header, a bearer token's owner and a request's own field never do.
 type Principal struct {
 	Issuer  string
 	Subject string

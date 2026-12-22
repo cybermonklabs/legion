@@ -11,13 +11,8 @@
 // database keeps the hold across process restarts, and as_of orders answers even if the writes
 // arrive out of order.
 //
-// An IAP deployment's Dispatch puts a deadline on every answer that a person is not held
-// (not_held_until). The gate serves such an answer, fresh, cached or kept, until its deadline and
-// not at it, by its own clock, and never Dispatch's unavailable answer, whose deadline is its own
-// as_of, whatever its clock says; the client keeps the deadline in person_standing with its
-// answer. Its broker sets BROKER_HOLD_REQUIRES_DEADLINE (Config.RequireDeadline), under which a
-// not-held answer naming no deadline is not served, and nor is a person of whom no answer is kept
-// while Dispatch cannot be asked.
+// A not-held answer with a deadline (not_held_until) is served only until that deadline,
+// including when the answer is cached or was kept in person_standing.
 //
 // A caller asks before it opens a database transaction or takes a lock, as projectaccess
 // requires of every caller: Decide asks Dispatch, and its client writes person_standing.
@@ -46,21 +41,13 @@ var errHeld = errors.New("hold: Dispatch holds this person's credentials until t
 // could not be read, or a held answer could not be kept.
 var errUncheckable = errors.New("hold: whether Dispatch holds this person cannot be read")
 
-// errDeadlinePassed is a person whose last not-held answer from Dispatch has passed the deadline
-// an IAP deployment's Dispatch put on it (not_held_until). It always comes with errUncheckable,
+// errDeadlinePassed is a person whose last not-held answer from Dispatch has passed its
+// deadline (not_held_until). It always comes with errUncheckable,
 // since whether Dispatch holds the person can no longer be read, and is named apart from it
 // because, unlike Dispatch refusing the broker's own account, it is a bound the broker serves the
 // person to: the airlock's watch ends a call it carries once the person's deadline has passed, as
 // every new request is refused then.
 var errDeadlinePassed = errors.New("hold: the answer that the person is not held has passed its deadline")
-
-// The other ways a deadline decides nothing, each errUncheckable beside it and named by the
-// verdict's fixed words: under RequireDeadline, a not-held answer naming no deadline; and, under
-// RequireDeadline, a person of whom the broker keeps no answer while Dispatch cannot be asked.
-var (
-	errNoDeadline = errors.New("hold: the answer that the person is not held names no deadline, which this broker requires")
-	errNoAnswer   = errors.New("hold: no answer is kept for the person, which this broker requires while Dispatch cannot be asked")
-)
 
 // askTimeout bounds one ask of Dispatch, inside ciphertoken's 5-second introspection bound beside
 // the client's write of the answer it fetched and the read of the kept one.
@@ -112,11 +99,6 @@ type Config struct {
 	// of that fake's timeline, since a fake's own deadline context reports its parent's deadline
 	// (clocktest, "Deadline contexts").
 	Clock clock.Clock
-	// RequireDeadline is BROKER_HOLD_REQUIRES_DEADLINE, which an IAP deployment's broker sets:
-	// Dispatch's answer that a person is not held then serves only with a deadline
-	// (not_held_until), and a person of whom the broker keeps no answer is not served while
-	// Dispatch cannot be asked.
-	RequireDeadline bool
 }
 
 // Gate is the check. A nil *Gate is a broker with no Dispatch to ask, and holds nobody.
@@ -127,8 +109,6 @@ type Gate struct {
 	now       func() time.Time
 	// clock is Config.Clock, clock.Real() when that is nil.
 	clock clock.Clock
-	// requireDeadline is Config.RequireDeadline.
-	requireDeadline bool
 
 	mu sync.Mutex
 	// warned is when the gate last logged serving each person while Dispatch could not be asked.
@@ -143,7 +123,7 @@ type Gate struct {
 // New builds the gate.
 func New(cfg Config) *Gate {
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline,
+		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock,
 		warned: map[string]time.Time{},
 	}
 	if g.log == nil {
@@ -165,8 +145,8 @@ func New(cfg Config) *Gate {
 // checkUntil is the check Decide reads (decode): errHeld for a held person and errUncheckable when
 // it cannot decide, each wrapped with the person, and nil for everyone else, with beside a person
 // it serves the deadline of the not-held answer it served them on (not_held_until), which
-// introspection carries: the zero time for an answer naming none, as every answer outside IAP, and
-// for a person served with no answer kept. A held answer its client cannot keep is
+// introspection carries: the zero time for an answer naming none or a person served with no
+// answer kept. A held answer its client cannot keep is
 // errors.Join(errUncheckable, errHeld), and a passed deadline errUncheckable and
 // errDeadlinePassed. An empty person is an error. A nil *Gate answers nil.
 //
@@ -188,9 +168,7 @@ func New(cfg Config) *Gate {
 //
 // A held answer, fresh or kept, is errHeld whatever deadline it carries. A not-held answer, fresh,
 // cached or kept, whose deadline is not after the gate's clock is errUncheckable, and so is
-// Dispatch's unavailable answer, whose deadline is its own as_of, whatever the gate's clock says;
-// under RequireDeadline, so is a not-held answer naming no deadline and a person of whom no answer
-// is kept while Dispatch cannot be asked; none of these is logged or counted as served.
+// Dispatch's unavailable answer, whose deadline is its own as_of, whatever the gate's clock says.
 func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error) {
 	if g == nil {
 		return time.Time{}, nil
@@ -241,15 +219,10 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 // notHeld is the check of a not-held answer for person whose deadline is until (the zero time for
 // none), given as of asOf, the database time of Dispatch's read the answer rests on: served until
 // until by the gate's clock, or errUncheckable at or past it; errUncheckable for Dispatch's
-// unavailable answer, until equal to asOf (as an IAP deployment's Dispatch is to answer a person it
-// cannot confirm; Dispatch in this tree names no deadline yet, access.PersonAnswer), whatever the
-// gate's clock says, so a broker whose clock is behind Dispatch's database serves no such person;
-// and, under RequireDeadline, errUncheckable for an answer naming none.
+// unavailable answer, until equal to asOf, whatever the gate's clock says, so a broker whose
+// clock is behind Dispatch's database serves no such person.
 func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) {
-	switch {
-	case until.IsZero() && g.requireDeadline:
-		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, errNoDeadline)
-	case !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())):
+	if !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())) {
 		return time.Time{}, fmt.Errorf("%w: %s: %w, %s", errUncheckable, person, errDeadlinePassed, until.UTC().Format(time.RFC3339Nano))
 	}
 	return until, nil
@@ -272,7 +245,7 @@ func (g *Gate) answered(person string, answer projectaccess.PersonAnswer) (time.
 // unasked is the check answered while Dispatch cannot be asked (cause): from the later, by as_of,
 // of the row person_standing keeps and a held answer the client could not keep
 // (projectaccess.Client.KeptHold). A kept not-held answer is judged by its kept deadline as a
-// fresh one is, and under RequireDeadline a person of whom no answer is kept is not served.
+// fresh one is.
 func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Time, error) {
 	kept, found, readErr := g.access.KeptHold(ctx, person)
 	switch {
@@ -282,8 +255,6 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w), and its last answer could not be read: %w", errUncheckable, person, cause, readErr)
 	case found && kept.Held:
 		return time.Time{}, fmt.Errorf("%w: %s, by Dispatch's last answer, as of %s", errHeld, person, kept.AsOf.UTC().Format(time.RFC3339Nano))
-	case !found && g.requireDeadline:
-		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w): %w", errUncheckable, person, cause, errNoAnswer)
 	}
 	var until time.Time
 	if found && kept.NotHeldUntil != nil {

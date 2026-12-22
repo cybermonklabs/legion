@@ -179,9 +179,7 @@ func issuerError(issuer string, err error) error {
 	return redact.Class(err)
 }
 
-// NewKeysAt returns the key source for the key set published at jwksURI, for an issuer that
-// publishes no discovery document to name it: Identity-Aware Proxy, whose set is at a fixed
-// address (IAPKeySetURL). It reads nothing: the first Key reads the set.
+// NewKeysAt returns a source for the key set at jwksURI. It fetches the set on the first Key call.
 func NewKeysAt(jwksURI string) *Keys {
 	return &Keys{
 		Lifetime:       DefaultKeysLifetime,

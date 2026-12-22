@@ -79,8 +79,8 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 
 // TestAFormerHostIsNotServed (c-l-served 7): at a former address's host, at its own port, at
 // another and spelt otherwise, neither Google sign-in route is served (the 404 a path no route
-// serves answers, with no cookie), and every browser write that carries a session cookie or an
-// Identity-Aware Proxy assertion is refused 403 invalid request origin, whatever its Origin: the
+// serves answers, with no cookie), and every browser write that carries a session cookie is
+// refused 403 invalid request origin, whatever its Origin: the
 // former address's own, the canonical address's, or none with Sec-Fetch-Site: same-origin. So is a
 // document socket opened with the session cookie, whatever Authorization header it carries beside
 // it, since the socket reads none. A read there, and a write an agent's Authorization header makes,
@@ -111,13 +111,6 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 			requireWrite(t, "a cookie write with Origin "+write.origin+" to Host "+host+" "+headerNames(write.header),
 				signedInWrite(t, rig, host, write.origin, write.header), false)
 		}
-		assertion := httptest.NewRequest(http.MethodPost, "https://"+host+"/auth/logout", nil)
-		assertion.Header.Set(identity.IAPAssertionHeader, "an-assertion")
-		assertion.Header.Set("Origin", tableCanonical)
-		response := httptest.NewRecorder()
-		rig.handler.ServeHTTP(response, assertion)
-		requireWrite(t, "a write carrying an Identity-Aware Proxy assertion to Host "+host, response, false)
-
 		cookie := sessionCookie(rig.signIn(t, googleClaims("google-subject")))
 		if cookie == nil {
 			t.Fatal("the sign-in issued no session cookie")

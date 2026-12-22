@@ -12,9 +12,9 @@ import (
 // write keeps together (KeepPersonAnswer): the member kind the answer named in person_member_kind,
 // so that while Dispatch cannot be asked its member-kind read (projectaccess.Client.MemberKind)
 // serves a person last answered a full member as one; and whether Dispatch holds the person in
-// person_standing, with the deadline an IAP deployment's Dispatch puts on a not-held answer
-// (not_held_until), so that the hold gate (internal/cipher/hold) answers from it: a person last
-// answered held stays held, and a restart or a second broker process answers as this one does.
+// person_standing, including any deadline on a not-held answer (not_held_until). The hold gate
+// (internal/cipher/hold) answers from it:
+// a person last answered held stays held, and a restart or a second broker process answers as this one does.
 // Each row keeps the latest fact by its own database time: member_kind_as_of for the kind and
 // as_of for the hold. The two reads can observe changes in a different order.
 

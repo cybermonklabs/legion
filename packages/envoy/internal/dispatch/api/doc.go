@@ -166,14 +166,14 @@
 // Header identity is only for test and local harnesses.
 //
 // Browser identity can use a signed session cookie from a Cognito sign-in pool or direct Google
-// sign-in. An IAP deployment can use the browser’s IAP identity.
+// sign-in.
 //
 // # WebSocket routes
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
 // GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
-// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
+// the browser’s sign-in cookie. It ignores
 // Authorization for admission and rechecks only the browser credential during the connection. A
 // room of a document of a project that person cannot see answers 404 as a room no document has,
 // and an open socket closes at its next heartbeat once that person can no longer see the project.
@@ -276,9 +276,6 @@
 //
 // The socket rotates with code 4001 at a random age from contracts.LiveSocketMinAge
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
-// With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
-// on the upgrade expires.
-//
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
 //
@@ -286,8 +283,7 @@
 //
 // The dashboard passes web_build, the entry chunk named by its index.html.
 //
-// A signed-in caller (optionalActor's browser sign-in: a session cookie, an Identity-Aware Proxy
-// assertion or a trusted identity header) must send a nonempty web_build. An absent or empty value
+// A signed-in caller (a session cookie or a trusted identity header) must send a nonempty web_build. An absent or empty value
 // is refused before the upgrade with 400 WEB_BUILD_REQUIRED (apicode.WebBuildRequired), after the
 // authentication refusals (401 NO_IDENTITY, 401 UNAUTHORIZED). A token caller (the shared agent
 // bearer, a personal dsp_ token, a broker-issued DPoP session token or a Kubernetes service token)

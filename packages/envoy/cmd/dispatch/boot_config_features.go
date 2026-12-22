@@ -119,20 +119,11 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key")
 	}
 
-	iapAudience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
 	switch mode := identityMode; {
 	case mode == "" || mode == "cookie":
 		// Cookie identity takes no sign-in setting: with none set, and no DISPATCH_DEV_SIGNIN,
 		// Dispatch asks nobody to sign in, refuses every cookie an earlier sign-in minted (requestIdentityFor), and serves
 		// its agent-token API alone.
-	case mode == "iap":
-		if iapAudience == "" {
-			return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer")
-		}
-		if !iapAudienceShape.MatchString(iapAudience) {
-			return bootConfig{}, fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", iapAudience)
-		}
-		boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
 	case strings.HasPrefix(mode, "header:"):
 		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
 		if boot.IdentityHeader == "" {
@@ -147,10 +138,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses")
 		}
 	default:
-		return bootConfig{}, fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie, iap or header:%s)", mode, identity.UserHeader)
-	}
-	if iapAudience != "" && boot.IAPAudience == "" {
-		return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap")
+		return bootConfig{}, fmt.Errorf("DISPATCH_IDENTITY=%q (expected cookie or header:%s)", mode, identity.UserHeader)
 	}
 	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
 	if envoyURL == "" {
@@ -369,7 +357,7 @@ func specRootsSetting(env settingValues) string {
 // or one derived from DISPATCH_DEV_SIGNIN_SHARED_KEY under a dev-only label (sessionSigningKey),
 // which the other processes of its harness derive too and a production server never signs with.
 func devSignInFence(boot bootConfig, env settingValues) error {
-	if boot.IdentityHeader != "" || boot.IAPAudience != "" {
+	if boot.IdentityHeader != "" {
 		return errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie")
 	}
 	if boot.SignInIssuer != "" {

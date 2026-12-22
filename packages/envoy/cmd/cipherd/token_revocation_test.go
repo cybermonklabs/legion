@@ -414,7 +414,7 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 
 	stopBroker(t, broker)
 	dispatch.SetHeld(heldPerson, true)
-	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	broker = startBroker(t, brokerOptions{Env: env})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
 	// Set the deadline after boot, before this process's first read of this person.
@@ -439,16 +439,11 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 			}
 		})
 	}
-	status, answer, body := live.scalarAnswer(t, uncheckableToken, apiToken)
-	if status != http.StatusServiceUnavailable || body["code"] != "HOLD_UNCHECKABLE" || body["valid_for"] != nil || answer.Active {
-		t.Fatalf("the uncheckable hold = %d %v, want 503 HOLD_UNCHECKABLE and no validity", status, body)
-	}
-	live.requireActive(t, read, apiToken, true, "a personless token asks no hold, even when a deadline is required")
 
 	// A fresh gate reads Dispatch's already-passed deadline without waiting for wall time.
 	stopBroker(t, broker)
 	dispatch.SetNotHeldUntil(deadlinePerson, time.Now().Add(-time.Hour))
-	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	broker = startBroker(t, brokerOptions{Env: env})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
 	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
@@ -457,4 +452,11 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	}
 	live.requireActive(t, token, apiToken, true, "a hold still revokes nothing after restart")
 	live.requireActive(t, read, apiToken, true, "the personless control is unaffected by the passed deadline")
+
+	dispatch.SetAnswer(http.StatusForbidden, `{"code":"ACCESS_ACCOUNT_REQUIRED","error":"the broker's account is not listed"}`)
+	status, answer, body := live.scalarAnswer(t, uncheckableToken, apiToken)
+	if status != http.StatusServiceUnavailable || body["code"] != "HOLD_UNCHECKABLE" || body["valid_for"] != nil || answer.Active {
+		t.Fatalf("the uncheckable hold = %d %v, want 503 HOLD_UNCHECKABLE and no validity", status, body)
+	}
+	live.requireActive(t, read, apiToken, true, "a personless token asks no hold, even when Dispatch refuses the broker's account")
 }

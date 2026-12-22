@@ -29,8 +29,8 @@ type gitHubAccountStatus struct {
 }
 
 // getGitHubAccount answers GET /api/v1/me/github-account and GET /api/v2/me/github-account: the
-// link of the caller's verified browser principal, which a verified sign-in or a verified
-// Identity-Aware Proxy assertion names, and never an email, a header or a bearer token's owner. A
+// link of the caller's verified browser principal, which a verified sign-in names, never an
+// email, a header or a bearer token's owner. A
 // request that proves no person is refused as every route refuses one (401 NO_IDENTITY). A
 // credential that is no browser's (a personal or broker-issued token, the shared token, a
 // service-account token, beside a cookie or not) and a person whose request carries no verified

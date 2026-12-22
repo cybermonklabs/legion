@@ -50,7 +50,7 @@ func TestVerifierCarriesHeld(t *testing.T) {
 	}
 }
 
-// TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil (K11, c-iap-deadline): an introspection answer
+// TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil: an introspection answer
 // that is live, not held and carries not_held_until reaches both checks as Caller.NotHeldUntil,
 // and the Verifier keeps it until the earlier of AffirmativeCacheTTL and that deadline: a request a
 // millisecond before the deadline, and a heartbeat, read the kept answer, and a request at the

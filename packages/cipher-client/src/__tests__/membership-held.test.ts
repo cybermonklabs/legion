@@ -20,9 +20,7 @@ import { accepted, refusalOf, stubBroker } from "./stub";
 const HELD =
   "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again";
 
-/** The same refusal from an Identity-Aware Proxy deployment's broker
- *  (`BROKER_HOLD_REQUIRES_DEADLINE`), where the Workspace Directory's next active answer, not a
- *  sign-in, ends the hold (`hold.Gate.HeldWords`). */
+/** The wording an older broker can still return for the same refusal. */
 const DIRECTORY_HELD =
   "Google's Workspace Directory no longer confirms ada@example.com; their credentials work again once it does";
 

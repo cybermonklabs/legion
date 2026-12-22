@@ -85,13 +85,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
-	"DISPATCH_IAP_AUDIENCE": func(t *testing.T) {
-		// No identity reads it: any other refuses the boot naming it, and IAP identity refuses the
-		// boot first.
-		const audience = "/projects/123456789012/global/backendServices/9876543210"
-		refusedWith(t, map[string]string{"DISPATCH_IAP_AUDIENCE": audience}, "DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap")
-		refusedWith(t, map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": audience}, "DISPATCH_IDENTITY=iap is not supported")
-	},
 	"DISPATCH_SIGNIN_ISSUER": func(t *testing.T) {
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": " " + pool.URL() + " "})

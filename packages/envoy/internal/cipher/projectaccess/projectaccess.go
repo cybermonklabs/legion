@@ -215,8 +215,7 @@ var outageCodes = []string{"DATABASE_UNAVAILABLE", "OIDC_ISSUER_UNAVAILABLE"}
 // fixes it. The cost is that a Dispatch bug that answers 500 INTERNAL gets the same degraded
 // behavior as an outage, for as long as it lasts: a caller can use an answer it kept. That can
 // serve a kept full member or a kept visible project, up to KeptAnswerTTL; the hold gate decides
-// from person_standing, which serves a person of whom no answer is kept unless
-// BROKER_HOLD_REQUIRES_DEADLINE is set (hold.Gate.Decide); and an approver's revoke goes
+// from person_standing (hold.Gate.Decide); and an approver's revoke goes
 // ahead, since a revoke only takes access away (requests.Machine.RevokeByApprover).
 const internalCode = "INTERNAL"
 

@@ -1,7 +1,7 @@
 # Dispatch HTTP server
 
 The `envoy-dispatch` Go binary serves the Dispatch dashboard and API.
-People sign in through a configured Cognito pool, directly with Google, or through Identity-Aware Proxy.
+People sign in through a configured Cognito pool or directly with Google.
 Dispatch identifies people by lowercase email and makes the dashboard's GitHub reads as the GitHub App.
 Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.

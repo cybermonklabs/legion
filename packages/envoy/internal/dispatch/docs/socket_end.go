@@ -9,11 +9,9 @@ import (
 	gws "github.com/gorilla/websocket"
 )
 
-// A document socket ends in one of four ways, each of which ends a context: a re-check's revoke
-// and a schema switch cancel the socket's own context (revokeUnless, CloseDocumentSockets), and
-// the API's heartbeat cancels the request's context when the credential the socket was opened with
-// expires (whileCallerResolves, errCredentialExpired, which closes with the admission-revoked code
-// too) or no longer resolves (which closes with no frame). From that moment the page is owed no
+// A schema switch or revoked document admission cancels the socket's own context. When the
+// credential no longer resolves, the API's heartbeat cancels the request's context without a
+// close frame. From that moment the page is owed no
 // more of the document, and the room takes nothing more from it. ygo acts on the end from the
 // socket's context watcher (the pinned fork's provider/websocket/server.go, ServeHTTP), a
 // goroutine the cancel only wakes: from closeForCause on it queues the peer nothing more and drops

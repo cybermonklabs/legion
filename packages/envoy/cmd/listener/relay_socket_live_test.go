@@ -824,8 +824,7 @@ func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 
 // Row 10, on ciphertokentest's stand-in: the broker answers S's token live with its person not
 // held until an hour ahead, then not held only until a deadline that has passed
-// (oauthwire.NotHeldUntilPassed, what its hold gate writes once an IAP deployment's Dispatch has
-// had no active Workspace Directory answer for the person in 24 hours: ciphertoken.Verifier.Lapsed).
+// (oauthwire.NotHeldUntilPassed, which ciphertoken.Verifier.Lapsed recognizes).
 // The open socket, which carried S's frames until then, closes 1013 deadline_passed within
 // relayLiveCloseBound, and an upgrade with the same token is refused 503, so the client comes back
 // rather than discards its token. Controls: in the same row, another person's socket, whose

@@ -94,8 +94,7 @@
 // Google domain sign-in returns 409 SIGNIN_SUPERSEDED without a cookie if a different account
 // signs in to the address before the cookie is issued.
 //
-// POST /auth/logout resolves a browser session or a trusted harness header. It also accepts
-// browser identity from IAP where configured.
+// POST /auth/logout resolves a browser session or a trusted harness header.
 //
 // Logout ends the person’s sessions and clears the session cookie and the dprincipal cookie. A
 // dprincipal cookie bound to an ended session binds nothing. The person's principal binding stays,
@@ -114,8 +113,7 @@
 // For a cookie-authenticated logout, the origin guard returns 403 ORIGIN_REFUSED for an untrusted
 // origin.
 //
-// GET /auth/whoami resolves a browser session or a trusted harness header. It also accepts browser
-// identity from IAP where configured.
+// GET /auth/whoami resolves a browser session or a trusted harness header.
 //
 // The response names kind: "user", login as the lowercase email, and event_head as the decimal ID
 // at or below which every event is final.
@@ -169,14 +167,13 @@
 //
 // These routes link a person's GitHub account to their verified browser principal through
 // GitHub's web application flow. A verified principal is the issuer and subject of a verified
-// sign-in, read through the browser's dprincipal cookie, or of a verified IAP assertion. A request
+// sign-in, read through the browser's dprincipal cookie. A request
 // has none with a header identity; with a session cookie and no dprincipal cookie that binds that
 // session cookie's exact value; with a session cookie whose binding a later sign-in ended, either
 // one under another issuer or subject or one that bound no principal; and with a session cookie on
 // a server whose people store keeps no principals.
 //
-// POST /auth/github/start resolves a browser session or an IAP assertion and needs a verified
-// browser principal.
+// POST /auth/github/start needs a browser session with a verified principal.
 //
 // The route returns 303 to /login/oauth/authorize at DISPATCH_GITHUB_WEB_ORIGIN with the App's
 // client_id, redirect_uri set to DISPATCH_GITHUB_LINK_CALLBACK_URL, a signed state and an S256
@@ -185,7 +182,7 @@
 //
 // The answer sets the dispatch_github_link cookie, HttpOnly and SameSite=Strict at path
 // /auth/github, for ten minutes. The cookie is signed for its own purpose and holds the nonce, the
-// PKCE verifier, the person, the principal, the session generation (none under IAP) and the
+// PKCE verifier, the person, the principal, the session generation and the
 // origin, so whichever process the browser returns to can complete the link. The answer also sets
 // Cache-Control: no-store and Referrer-Policy: no-referrer.
 //
@@ -246,8 +243,7 @@
 // The document carries the headers of every HTML page, with its script's hash in the report-only
 // policy, and Cache-Control: no-store and Referrer-Policy: no-referrer.
 //
-// POST /auth/github/complete resolves a browser session or an IAP assertion and needs a verified
-// browser principal. The form carries code and state.
+// POST /auth/github/complete needs a browser session with a verified principal. The form carries code and state.
 //
 // Every answer the route's handler writes clears the dispatch_github_link cookie and sets
 // Cache-Control: no-store and Referrer-Policy: no-referrer; the origin guard's refusal (below)
@@ -298,7 +294,7 @@
 // returns 500 GITHUB_LINK_OUTCOME_UNKNOWN: the account may be linked, and Settings shows whether.
 //
 // The origin guard runs before the start and the completion, and an Authorization header does not
-// skip it. For a request that carries a session cookie or an IAP assertion, it returns 403
+// skip it. For a request that carries a session cookie, it returns 403
 // ORIGIN_REFUSED on a former origin's host at any port, and on any other host unless the Origin
 // header is the request's own origin, or the request has no Origin header and sends
 // Sec-Fetch-Site: same-origin. The refusal leaves the flow cookie in place and sets neither

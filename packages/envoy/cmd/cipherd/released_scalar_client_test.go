@@ -260,9 +260,8 @@ func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 // same test fails, without changing the probe or its expected outcomes.
 //
 // The person rows hold the release to what it did before validity, against the same candidate
-// binary on a second database, with the project-access check on and, once each person has logged
-// in, a deadline required, as an IAP deployment's broker runs. A future not-held deadline verifies,
-// names that deadline's whole second and is not lapsed. A held person verifies with Held set: the
+// binary on a second database, with the project-access check on. A future not-held deadline
+// verifies, names that deadline's whole second and is not lapsed. A held person verifies with Held set: the
 // listener refuses a held caller after verification, not the verifier. A passed deadline verifies
 // and the release's own Lapsed judges it lapsed, so no reader of that release takes it for a fresh
 // admission.
@@ -323,7 +322,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	// decision instead of sleeping out the cache.
 	stopBroker(t, gate)
 	dispatch.SetHeld(heldPerson, true)
-	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	gate = startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	gated := newPlainBroker(gate.Addr)
 	// Set the deadline after boot, before this process's first read of this person.
@@ -346,7 +345,7 @@ func TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer(t *testing.T) {
 	// A fresh gate reads Dispatch's already-passed deadline without waiting for wall time.
 	stopBroker(t, gate)
 	dispatch.SetNotHeldUntil(passedPerson, time.Now().Add(-time.Hour))
-	gate = startBroker(t, brokerOptions{Binary: binary, Env: append(gateEnv, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	gate = startBroker(t, brokerOptions{Binary: binary, Env: gateEnv})
 	gate.Await(t, "token exchange")
 	gated = newPlainBroker(gate.Addr)
 	status, answer, _ = gated.scalarAnswer(t, passedToken, apiToken)

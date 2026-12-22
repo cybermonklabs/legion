@@ -623,16 +623,6 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	ProjectAccessTestFailureTTL time.Duration
-	// BROKER_HOLD_REQUIRES_DEADLINE: true on the broker of a deployment whose Dispatch runs behind
-	// Identity-Aware Proxy (DISPATCH_IDENTITY=iap), and unset or false everywhere else. With it
-	// true, the hold of refused people (internal/cipher/hold) serves Dispatch's answer that a
-	// person is not held only with the deadline such a Dispatch puts on it (not_held_until), so an
-	// answer naming none is refused 503 HOLD_UNCHECKABLE, and refuses a person of whom the broker
-	// keeps no answer while Dispatch cannot be asked instead of serving them unchecked; and the
-	// hold's refusals say that the Workspace Directory, not a sign-in, ends a hold. It needs
-	// BROKER_PROJECT_ACCESS_URL, which builds the hold: true without it, the start is refused, since
-	// that broker would hold nobody. Anything strconv.ParseBool does not read is refused.
-	HoldRequiresDeadline bool
 	// BROKER_AZURE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token, which
 	// the one secret BROKER_AZURE_LOGIN_SECRET names releases, and no other azure-login secret,
 	// default /var/run/secrets/azure/tokens/azure-identity-token. Read only on release, not at
@@ -1372,6 +1362,7 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
 	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
+	{"BROKER_HOLD_REQUIRES_DEADLINE", "unset it: Dispatch no longer supports Identity-Aware Proxy, the only mode that required a deadline on every not-held answer"},
 }
 
 // ignoredVars are environment variables the broker no longer reads and still starts with, logging
@@ -3072,10 +3063,8 @@ func parseAirlockTestHost(setting, value string) (string, error) {
 }
 
 // onOffSetting reads an on/off setting: the local stack's test-only switches, the airlock's two
-// and the judge's one, and BROKER_HOLD_REQUIRES_DEADLINE. Unset is off, and anything
-// strconv.ParseBool does not read is refused rather than taken as off, since a misspelled value
-// would otherwise turn a negative control into the ordinary run it is meant to be compared
-// against, or serve an IAP deployment's people on answers that name no deadline.
+// and the judge's one. A misspelled value is refused rather than read as off so a test cannot
+// mistake its negative control for the ordinary run.
 func onOffSetting(setting, value string) (bool, error) {
 	text := strings.TrimSpace(value)
 	if text == "" {
@@ -3579,15 +3568,6 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.ProjectAccessTestFailureTTL, err = parseTestDuration("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", raw, 2*time.Second); err != nil {
 			return Config{}, err
 		}
-	}
-	if cfg.HoldRequiresDeadline, err = onOffSetting("BROKER_HOLD_REQUIRES_DEADLINE", getenv("BROKER_HOLD_REQUIRES_DEADLINE")); err != nil {
-		return Config{}, err
-	}
-	// The deadline rule rules the hold, which BROKER_PROJECT_ACCESS_URL builds: a broker that asks
-	// no Dispatch holds nobody, so the rule beside no URL is an IAP deployment that meant to hold
-	// its people and holds none, refused as every setting that configures nothing is.
-	if cfg.HoldRequiresDeadline && cfg.ProjectAccessURL == "" {
-		return Config{}, errors.New("BROKER_HOLD_REQUIRES_DEADLINE is true and BROKER_PROJECT_ACCESS_URL is not set: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, so with no URL it holds nobody; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_HOLD_REQUIRES_DEADLINE")
 	}
 	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
 		return Config{}, err

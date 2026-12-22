@@ -22,7 +22,7 @@ type recordedSignIn struct {
 }
 
 // signInRecordingIdentity is the package's header identity (headerIdentity) answering the
-// verified-browser interface production's cookie and IAP identities answer
+// verified-browser interface production's cookie identity answers
 // (identity.PrincipalIdentity), which records each sign-in it makes. principals is each person's
 // verified principal, and a person it does not name has none; Principal signs nobody in, as the
 // interface says.

@@ -1,7 +1,7 @@
 # Verified test-identity claims: dev OIDC
 
 Every file here is **runtime-generated**: a throwaway loopback issuer minted it, and existing code at `09ca0778c26b48b4c36654b8e504625e829d35dd` verified it.
-None is a live Google, IAP, Cognito or GitHub response, and none came from a real person.
+None is a response from an external identity provider, and none came from a real person.
 
 The capture ran in a remote build job, not on a workstation.
 It built `packages/envoy/cmd/dev-oidc-issuer` from that commit and signed in through its real code flow.

@@ -1533,12 +1533,11 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // enforceCookieOrigin refuses an unsafe request that presents a browser's credential, a session
-// cookie or an IAP assertion, unless its Origin is the origin of the request's own Host
+// cookie, unless its Origin is the origin of the request's own Host
 // (hostOrigins.publicOrigin: the canonical origin or a served address), or it carries none and the
 // browser says the write is same-origin: so neither another site's page nor a page on one of the
 // server's addresses can write as a person signed in on another. A browser sends the credential
-// with a request another site's page makes: its cookie, or under IAP the IAP cookie, for which IAP
-// adds a valid assertion. An Authorization header usually means an agent called the route. At a
+// with a request another site's page makes. An Authorization header usually means an agent called the route. At a
 // former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
@@ -1560,7 +1559,7 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 		personRoute := docSocket || (req.Method == http.MethodPost &&
 			(req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath || req.URL.Path == githubLinkCompletePath))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
-			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
+			!auth.HasSessionCookie(req) {
 			next.ServeHTTP(w, req)
 			return
 		}

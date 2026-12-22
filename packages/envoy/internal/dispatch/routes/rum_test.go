@@ -108,7 +108,7 @@ func TestRUMForwardKeepsOnlyIntakeRequest(t *testing.T) {
 			req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
 			req.Header.Set("User-Agent", "fixture-browser")
 			private := []string{"Cookie", "Authorization", "X-Forwarded-For", "Forwarded", "X-Forwarded-Host", "X-Real-IP",
-				identity.IAPAssertionHeader, "X-Goog-Authenticated-User-Email", "X-Arbitrary"}
+				"X-Arbitrary"}
 			for _, header := range private {
 				req.Header.Set(header, "fixture-private")
 			}
