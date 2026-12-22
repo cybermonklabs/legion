@@ -161,9 +161,9 @@ func TestRigDaemon(t *testing.T) {
 	})
 
 	// The stacked merge before merging: the same merge while ACME-1 stands in reviewing moves no
-	// phase. ACME-1 then walks its remaining steps, and the move into merging takes that merge: it
-	// stands in verifying with the merge snapshot of its own merge, its retro beside the merge moves
-	// it nowhere, and an architect is told once.
+	// phase. ACME-1 then walks its remaining steps and its retro, whose completion moves it into
+	// merging, which takes that merge: it stands in verifying with the merge snapshot of its own
+	// merge, and an architect is told once.
 	t.Run("the stacked merge before merging", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -174,7 +174,6 @@ func TestRigDaemon(t *testing.T) {
 		r.mergeFact(r.number)
 		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
 		r.passSteps(1, len(rigDaemonSteps))
-		r.wantPhaseAfter("the move into merging over its merge", phase.Verifying)
 		rating := stepRecordsRating
 		r.work(claim.RoleImplementer, "", r.retroCompletion(&rating), phase.Verifying)
 		r.wantStackedMerge(doneByChecksMergeCommit)
