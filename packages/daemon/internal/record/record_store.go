@@ -1102,6 +1102,9 @@ type Store interface {
 	// nothing (workflow's OpenUncountedRuns). False, and nothing written, where the place's latest
 	// run is open or ended.
 	OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error)
+	// RenumberTask writes the position of the step task stands at, where a later version moved
+	// that step, changing nothing else of the task (Postgres.RenumberTask).
+	RenumberTask(ctx context.Context, tx pgx.Tx, task TaskID, position int) error
 	// OpenRuns is every open run of each of issues, in one read: what the end of a step's run reads
 	// of the issues one fact touched (workflow's settleRuns).
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)

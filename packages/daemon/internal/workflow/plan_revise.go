@@ -148,17 +148,18 @@ func (e *Engine) endRemovedRuns(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return nil
 }
 
-// moveRevised writes, once the version is written, the place each revised task stands at on its
-// new steps where that place moved (revision.at), keeping its state. A task whose running step the
+// moveRevised writes, once the version is written, the new position of the step each revised task
+// stands at where the version moved it (revision.at), changing nothing else of the task: it is the
+// same step (record.Store.RenumberTask). A task whose running step the
 // version removed moves when it starts there (startRevisedStep).
 func (e *Engine) moveRevised(ctx context.Context, tx pgx.Tx, given givenVersion) error {
 	for _, id := range slices.Sorted(maps.Keys(given.revised)) {
 		rev := given.revised[id]
 		task, ok := given.stored.TaskOf(id)
-		if !ok || rev.removed || rev.at == task.Place {
+		if !ok || rev.removed || rev.at == task.Place || task.Place.Kind != record.PlaceStep {
 			continue
 		}
-		if err := e.store.MoveTask(ctx, tx, task.ID, rev.at, task.State); err != nil {
+		if err := e.store.RenumberTask(ctx, tx, task.ID, rev.at.Position); err != nil {
 			return err
 		}
 	}

@@ -1921,6 +1921,30 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	return nil
 }
 
+// RenumberTask writes the position of the step task stands at in the plan of issue at generation,
+// where a later version moved that step (workflow's reviseTask): the same step, so nothing else of
+// the task changes, its state, hold, step wait and join among them. A task that stands at no step,
+// a position the task has no step at, and a task the plan does not hold are refused.
+func (s *Postgres) RenumberTask(ctx context.Context, tx pgx.Tx, task TaskID, position int) error {
+	describe := fmt.Sprintf("renumber the step of task %s of %s at generation %d to %d", task.id, task.issue, task.generation, position)
+	if task.zero() {
+		return fmt.Errorf("%s: %w", describe, errNoTask)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set position = $4
+		where issue = $1 and generation = $2 and task = $3 and running_kind = 'step'
+		and exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
+			and plan_steps.task = $3 and plan_steps.position = $4)`,
+		task.issue, int64(task.generation), task.id, position)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task at a step, or the task no such step", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // StopTask writes task of the plan of issue at generation stopped for reason, at the place it
 // stands, which a later start of the task reads. A stop of a held task ends its hold, and with it
 // the hold's reason, and a stop ends the wait of the step at its place (StepWait), with what its
