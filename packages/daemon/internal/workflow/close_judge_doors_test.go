@@ -298,41 +298,41 @@ func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
 // Classes: (a) the automatic close through judgeCloseNoting, (b) a leave through an authorized
 // status or close_root, and (n) a site that does not close an issue in verifying.
 var closeDoorSites = map[string]string{
-	"judgeClose: judgeCloseNoting":                            "a: common close judge",
-	"waitNamesDefects: judgeCloseNoting":                      "a: judge reached after a defect withdrawal",
-	"judgeCloseNoting: closeOnChecks":                         "a: judge found no outstanding terms",
-	"closeOnChecks: TriggerChecksPassed":                      "a: select and apply the verifying-to-done row",
-	"closeOnChecks: closeLingeringMember":                     "a: publish the checked close in a lingering tree",
-	`closeOnChecks: leave("done")`:                            "a: publish the checked close in a running tree",
-	"closeLingeringMember: TriggerChecksPassed":               "a: select the verifying-to-done row for a lingering tree member",
-	"closeLingeringMember: moveTask(row.To, record.TaskDone)": "a: apply that row to the member",
-	"TableOf: TriggerChecksPassed":                            "a: the only row out of verifying",
-	"arrive: moveTask(to, state)":                             "a: apply a checked close or finish a step of a line with no merge",
-	"putScopeAt: OwnState = record.IssueStateNone":            "n: leave an open next change to its judge",
-	"putScopeAt: OwnState = record.IssueVerifying":            "n: the last non-merging task finished after another task merged",
-	`transitionReporting: leave("done")`:                      "n: the shared task writer found no merge or open change",
-	"takeMerge: moveTask(row.To, record.TaskDone)":            "n: taken merge enters verifying in a lingering tree",
+	"judgeClose: judgeCloseNoting":                              "a: common close judge",
+	"waitNamesDefects: judgeCloseNoting":                        "a: judge reached after a defect withdrawal",
+	"judgeCloseNoting: closeOnChecks":                           "a: judge found no outstanding terms",
+	"closeOnChecks: TriggerChecksPassed":                        "a: select and apply the verifying-to-done row",
+	"closeOnChecks: closeLingeringMember":                       "a: publish the checked close in a lingering tree",
+	`closeOnChecks: leave("done")`:                              "a: publish the checked close in a running tree",
+	"closeLingeringMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a lingering tree member",
+	"closeLingeringMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
+	"TableOf: TriggerChecksPassed":                              "a: the only row out of verifying",
+	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
+	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
+	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
+	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
+	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
+	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
-	"PutTaskStanding: putScope":                                 "route the core's task completion through the same writer as arrive",
+	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
-	"workflowcore.writeMove: MoveTask(recordState(m.state))":    "persist a deferred core move before deriving the issue standing",
-	"workflowcore.writeMove: PutTaskStanding":                   "derive the issue standing after the deferred move",
 
 	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
 	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
 	// close does not wait (owningArchitectsMove); and close_root.
 	"dispatchIssue: leave(fact.Status)":                  "b: after the writer and wait checks",
-	"leave: endTaskWithLeave":                            "b: end a child's task",
+	"leaveSteps: endTaskWithLeave":                       "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                      "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":               "b: leave a root of the operator's tree",
 	"endTaskWithLeave: endTasks(phase.Done, status)":     "b: end the tasks on leave",
 	"endTasks: moveTask(to, leaveState(s.walk, status))": "b: move to done on leave or verifying when a change ends",
 	"endTasks: OwnState = s.issue.OwnState":              "b: take the state computed by moveTask",
+	"endTasks: OwnState = record.IssueStateNone":         "b: clear each task scope's own state before its move recomputes it",
 	`closeRoot: leave("done")`:                           "b: a root close is refused after the merge",
 	// (n) No write of done for an issue in verifying.
 	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
@@ -512,7 +512,7 @@ func doneSite(node ast.Node, coreWriter bool) string {
 			return fmt.Sprintf("MoveTask(%s)", arg(n, 4))
 		case "PutTaskStanding", "PutStanding":
 			return sel.Sel.Name
-		case "putScope", "putScopeAt", "putStanding", "WriteIssue":
+		case "putScope", "putScopeAt", "putScopeWithFinish", "putStanding", "WriteIssue":
 			if coreWriter {
 				return sel.Sel.Name
 			}
@@ -648,31 +648,106 @@ func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 
 func TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, "")
+	t.Run("without task attestations", func(t *testing.T) {
+		t.Parallel()
+		lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t, false)
+	})
+	t.Run("with task attestations", func(t *testing.T) {
+		t.Parallel()
+		lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t, true)
+	})
+}
+
+func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests bool) {
+	pool := migratedPool
+	if attests {
+		pool = attestationPool
+	}
+	rig := newWaitRigOn(t, pool(t), "")
 	mergedRoot(t, rig)
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	testPlace := stepPlace(2)
-	seedTasks(t, rig.pool, waitRoot, changeGeneration,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+	var needs []string
+	var inputs map[string]string
+	if attests {
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
+		})
+		assertAttestationRun(t, rig.pool, waitRoot, changeGeneration)
+		needs = []string{"input"}
+		inputs = map[string]string{"input": "head-input"}
+	}
+	tasks := []planTask{
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
 			needs: []string{"b"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
-			state: record.TaskRunning, place: testPlace})
+		{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+			needs: needs, state: record.TaskRunning, place: testPlace},
+	}
+	if attests {
+		tasks = append(tasks, planTask{id: "input", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"},
+			state: record.TaskDone, place: stepPlace(1)})
+	}
+	seedTasks(t, rig.pool, waitRoot, changeGeneration, tasks...)
+	if attests {
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			ctx, records := t.Context(), record.NewStore()
+			if err := records.SetPassedHead(ctx, tx, waitRoot, changeGeneration, "b", waitRootMerge); err != nil {
+				return err
+			}
+			return records.SetJoinedHeads(ctx, tx, waitRoot, changeGeneration, "b", waitRootMerge, inputs)
+		})
+	}
 	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleTester, Claim: tester, StepTask: "b", StepPlace: testPlace.Position})
 	seedRunAt(t, rig.pool, waitRoot, changeGeneration, testPlace.StepPlace("b"),
 		tester, record.RunEntry{Entry: 1, Task: "Test b."}, rig.now, true)
 
-	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
-	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	if notices := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(notices) != 1 {
+		t.Fatalf("before the last task finished, next-change notices = %+v; want only the notice opening the change", notices)
+	}
+	wantState := record.TaskDone
+	if attests {
+		mustTake(t, "b's final test report", rig.fact(intake.HandoffComplete{
+			Issue: waitRoot, Generation: changeGeneration, Task: "b", Role: claim.RoleTester, Claim: tester, Entry: 1,
+			Verdict: "pass", Commit: waitRootMerge, Summary: "Tests passed.", HandoffRecord: "b-tested", HandoffVersion: 1,
+		}))
+		wantState = record.TaskPassed
+	} else {
+		taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
+	}
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", wantState, testPlace)
 	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
 		t.Errorf("after the last task, the issue stands in %s with change %d open, want testing with change %d open while its check fails",
 			got.Phase, got.NextChange, changeGeneration)
+	}
+	if got := rig.issue(waitRoot); len(got.Running) != 0 {
+		t.Errorf("after the last task, the issue still lists running steps: %+v", got.Running)
+	}
+	notices := noticesOfKind(t, rig.pool, waitRoot, "next-change")
+	if len(notices) != 2 || notices[1].Role != claim.RoleArchitect || !strings.Contains(notices[1].Reason, "finished without opening a pull request") {
+		t.Errorf("next-change notices = %+v; want one finished-work notice to the architect after the notice opening the change", notices)
+	}
+	if attests {
+		f := &attestationFixture{t: t, pool: rig.pool, engine: rig.engine, issue: rig.issue(waitRoot)}
+		read, queued := f.queuedRead("b")
+		if !queued {
+			t.Fatal("no ancestry read was queued for b's passed head")
+		}
+		f.answerRead(read, waitRootMerge, inputs, map[string]string{"input": "head-input", record.HeadReadKey("b"): waitRootMerge})
+		assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
+		if got := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(got) != 2 {
+			t.Errorf("after b's ancestry read and attestation settle, got %d next-change notices, want 2 (opening the change and finishing its work)", len(got))
+		}
 	}
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
 		t.Fatalf("the read with no result left the issue in %s with change %d open, want testing with change %d open",
 			got.Phase, got.NextChange, changeGeneration)
+	}
+	if notices := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(notices) != 2 {
+		t.Errorf("the next read repeated the notice about the finished work: %+v", notices)
 	}
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	if got := rig.issue(waitRoot); got.NextChange != 0 {

@@ -15,7 +15,7 @@ import (
 
 // closeEntryMigration is the store migration that stamps, once at the upgrade, the entry of each
 // issue that waited before this release.
-const closeEntryMigration = 20261221080954
+const closeEntryMigration = 20261221213719
 
 // upgradeEntries runs closeEntryMigration's statement on the rig's database, as the upgrade does,
 // its text as the migration set holds it.

@@ -56,9 +56,9 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // roles work in that pod. A closed check of the issue's merge that names no generation, as one that
 // closed under an older binary does, stays as it is: it counts for no generation
 // (record.ProductionCheck.CountsFor), so the change's end with no pull request still opens the
-// check of the change's own generation (endChange). Then the reasons are marked as carried by the
-// new generation, so the merge of this change ends them and no later reason starts a second change
-// for them; the record takes its next generation in place, at admitted with the status todo, the
+// check of the change's own generation (endChange). A carried commit still needs containment
+// evidence after a merge, so starting another change takes any such commit that is unproved.
+// The record takes its next generation in place, at admitted with the status todo, the
 // merge snapshot, the mark of the close on checks and the count of changes carried, and the merge
 // its branch starts from is written beside it (record.Store.PutNextChangeStart); the generation's
 // facts are cleared with the gate kept (record.Store.ClearChangeGeneration), so the change asks no
@@ -121,7 +121,8 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	for _, reason := range reasons {
 		ids = append(ids, reason.ID)
 	}
-	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, "", ids); err != nil {
+	carried, err := e.store.CarryNextChangeDefects(ctx, tx, issue.Key, next, ids)
+	if err != nil {
 		return nil, err
 	}
 	// The todo is the row of its own kind, record.NextChangeStatusRow (nextChangeStatus), observed
@@ -203,9 +204,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil, err
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
-		"generation", next, "changes", started.NextChanges, "reasons", ids)
+		"generation", next, "changes", started.NextChanges, "reason_count", len(carried))
 	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
-		Reason: nextChangeReason(started, reasons)}); err != nil {
+		Reason: nextChangeReason(started, carried)}); err != nil {
 		return nil, err
 	}
 	return &started, nil
@@ -422,8 +423,7 @@ func checkFailedText(failed record.CheckWait) string {
 }
 
 // recordUnmergedReasons records one next-change reason per unmerged commit that has no open
-// reason yet. Its kind is unmerged_head and its head is that commit.
-// A head still unmerged after a merged change carried it becomes a reason again.
+// reason yet. A head still missing after a merged change carried it reopens its existing reason.
 func (e *Engine) recordUnmergedReasons(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
 	if len(view.wait.Unmerged) == 0 {
 		return nil
@@ -486,8 +486,10 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 // changeOpenedNoPullRequest says whether the issue's open change has opened no pull request of
 // its own: the record holds none, or the one it holds is the merged pull request the change
 // follows (followedMerge). The change's start deletes every row that is not open
-// (record.Store.ClearChangeGeneration), so any other row the record holds after it is one the
-// change's branch opened, in whatever state. The merge snapshot (Issue.Merge) cannot say which
+// (record.Store.ClearChangeGeneration) but a row whose end was written while its issue worked
+// elsewhere (record's notOpen), which is no row of the issue's own repository, so any other row of
+// the merging task the record holds after it is one the change's branch opened, in whatever state.
+// The merge snapshot (Issue.Merge) cannot say which
 // merge the change follows: a person can merge the change's own pull request before the issue
 // reaches merging, and that merge moves the snapshot to it while the change stays open until
 // merging takes the merge (changeMerged). The row read is the pull request of the task that merges,
@@ -508,8 +510,9 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // same number (Issue.NextChangeFollowsRepo and NextChangeFollows). A pull request is named by both,
 // and the merge a change follows can be a linked pull request's in another repository whose number
 // the change's own pull request carries too. The change's start deletes that merge's row with every
-// row that is not open (record.Store.ClearChangeGeneration), and its opened and its merge delivered
-// again write it back, so such a row is no pull request of the change. It is the one rule of an open
+// row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
+// its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
+// it back, so such a row is no pull request of the change. It is the one rule of an open
 // change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
 // owning architect's done (stoppedMergeVerifies).
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
@@ -685,16 +688,14 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	return e.openChecksInVerifying(ctx, tx, ended, after.assessed)
 }
 
-// changeMerged ends the issue's open next change at its merge: issues.next_change is cleared and
-// each reason that change carries is marked merged (record.Store.MergeDefects), so a reason a
-// merged change carried holds the close no more and starts no change after it. It answers the
-// issue as the end left it and what the stored wait says of that end. A merge of a generation
-// that is no open change of the issue ends nothing.
+// changeMerged ends the issue's open next change at its merge and records the receipt on the
+// reasons it carried (record.Store.MergeDefects). The receipt is not proof that the merge
+// contains a carried commit. It answers the issue as the end left it and what the stored wait
+// says of that end. A merge outside an open change records receipts without ending a change.
 func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
 	carried := issue.Generation
 	if issue.NextChange != carried {
-		// The generation that merged is no open change of the issue, so the reasons it carries
-		// are the ones a return carried into it (D7), which this merge ends all the same.
+		// A task's return can carry reasons into an ordinary run without opening a next change.
 		if err := e.store.MergeDefects(ctx, tx, issue.Key, carried, at); err != nil {
 			return issue, nil, err
 		}
@@ -839,7 +840,7 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // read them. Once tx commits, a change that stays open logs why, by its cause: it opened a pull
 // request of its own (opened_pr), its newest read does not count (unread), that read is of another
 // generation (read_generation_differs), or a reason it carries is not resolved (unresolved_reason).
-func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
+func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal, workFinished bool) error {
 	if !worksOpenChange(issue) {
 		e.logOnCommit(ctx, "workflow: an issue at done works no change, so its open change is not judged", "issue", issue.Key,
 			"phase", issue.Phase, "status", issue.Status, "generation", issue.Generation, "change", issue.NextChange)
@@ -875,6 +876,13 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	cause := changeUnresolved(issue, view)
 	if none && cause == changeResolved {
 		return e.endChange(ctx, tx, issue, withdrawn)
+	}
+	if none && workFinished {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+			"The tasks for change %d of %s finished without opening a pull request. The change is still open. Review close-wait.md and give the change more work if needed.",
+			issue.NextChange, issue.Key)}); err != nil {
+			return err
+		}
 	}
 	resolved := cause == changeResolved
 	if !none {

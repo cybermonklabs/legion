@@ -766,7 +766,7 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 		return err
 	}
 	if record.OnNextChange(*issue) {
-		return e.judgeOpenChange(ctx, tx, *issue, nil)
+		return e.judgeOpenChange(ctx, tx, *issue, nil, false)
 	}
 	if issue.Phase != phase.Verifying {
 		return nil

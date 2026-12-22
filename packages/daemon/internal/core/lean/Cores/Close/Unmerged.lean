@@ -9,6 +9,10 @@ the architect can plan the next change with it as an input.
 The judge takes the heads from `record.CloseFacts.Unmerged`. The daemon uses GitHub's compare to
 find which passed heads and held commits no merged head holds (`readUnmergedHeads`). The workflow
 loads them only from a read that counts (`closeWaitFrom`), so a stale read cannot start a change.
+The carried-head ledger below models the events that supply that input. A merge records a
+receipt, not containment. Only positive evidence in a counted read or a person's close can
+retire a live reason. Starting a change carries every live reason, not just the inputs proposed
+by `judged`. The database, GitHub comparison and admission's read queue are outside the model.
 
 - `ruled_no_close_unmerged`: the judge's wait is done only where the facts hold no such head (`NoCloseOverUnmerged`).
 - `no_close_over_unmerged`: no door but a person's close writes done for a merged issue whose facts hold one. A
@@ -57,7 +61,8 @@ theorem closeWaitOf_unmerged (f : Facts) : (Rules.closeWaitOf f).unmerged = f.un
 inductive Judged where
   /-- The close on its checks (`closeOnChecks`). -/
   | close
-  /-- The next change starts (`StartNextChange`), carrying these heads as its input. -/
+  /-- The judge starts a next change with these newly missing heads. The start also carries any
+  live head reasons already in the ledger. -/
   | change (inputs : List UnmergedHead)
   /-- The close waits, its wait stored. -/
   | waits
@@ -106,6 +111,80 @@ theorem unmerged_waits_for_runs (f : Facts) (lingers : Bool) (hu : f.unmerged �
     · rfl
     · exact absurd (ruled_no_close_unmerged f h) hu
   simp [judged, hnd]
+/-! ## Carried-head reasons -/
+
+inductive ReasonState where
+  | open
+  | pendingProof
+  | proved
+  | withdrawn
+  deriving DecidableEq, Repr
+
+/-- The part of an `unmerged_head` reason the close reads and carries. -/
+structure CarriedHead where
+  input : UnmergedHead
+  carriedBy : UInt64
+  state : ReasonState
+  deriving DecidableEq, Repr
+
+def CarriedHead.live (r : CarriedHead) : Bool := r.state == .open || r.state == .pendingProof
+
+/-- The close reads unproved merge receipts of this or any earlier generation. -/
+def CarriedHead.pendingFor (r : CarriedHead) (generation : UInt64) : Bool :=
+  r.state == .pendingProof && decide (r.carriedBy ≤ generation)
+
+def headsToCompare (generation : UInt64) (reasons : List CarriedHead) : List UnmergedHead :=
+  (reasons.filter fun r => r.pendingFor generation).map (·.input)
+
+/-- A taken merge records the receipt without retiring the reason it carried. -/
+def markCarriedMerge (generation : UInt64) (r : CarriedHead) : CarriedHead :=
+  if r.carriedBy == generation && r.state == .open then { r with state := .pendingProof } else r
+
+/-- `held` is the positive containment list from GitHub in the newest read, not the complement of
+the unmerged list. The engine applies it only if it kept the read and the read counts. -/
+def proveCarried (f : Facts) (held : List String) (r : CarriedHead) : CarriedHead :=
+  if f.fresh.isSome && r.pendingFor f.generation && held.contains r.input.head then
+    { r with state := .proved }
+  else r
+
+/-- An authorized person's close withdraws the reason without creating containment evidence. -/
+def closeCarriedByPerson (byPerson : Bool) (r : CarriedHead) : CarriedHead :=
+  if byPerson && r.live then { r with state := .withdrawn } else r
+
+/-- The head reasons a successfully started next change takes, regardless of the door that
+requested it. Unselected rows stay in the store; this is the carried list, not a new ledger. -/
+def carryNextChange (generation : UInt64) (reasons : List CarriedHead) : List CarriedHead :=
+  (reasons.filter (·.live)).map fun r => { r with carriedBy := generation, state := .open }
+
+theorem carried_merge_keeps_live (generation : UInt64) (r : CarriedHead) (h : r.live = true) :
+    (markCarriedMerge generation r).live = true := by
+  unfold markCarriedMerge
+  split
+  · simp [CarriedHead.live]
+  · exact h
+
+def OnlyProvesCounted (prove : Facts → List String → CarriedHead → CarriedHead) : Prop :=
+  ∀ f held r, (prove f held r).state = .proved → r.state ≠ .proved →
+    f.fresh.isSome = true ∧ r.pendingFor f.generation = true ∧ held.contains r.input.head = true
+
+theorem proves_only_counted : OnlyProvesCounted proveCarried := by
+  intro f held r ha hb
+  by_cases h : (f.fresh.isSome && r.pendingFor f.generation && held.contains r.input.head) = true
+  · simp only [Bool.and_eq_true] at h
+    exact ⟨h.1.1, h.1.2, h.2⟩
+  · unfold proveCarried at ha
+    rw [ite_eq_right h] at ha
+    exact (hb ha).elim
+
+theorem retired_reason_not_read (generation : UInt64) (r : CarriedHead)
+    (h : r.state = .proved ∨ r.state = .withdrawn) : r.pendingFor generation = false := by
+  rcases h with h | h <;> simp [CarriedHead.pendingFor, h]
+
+theorem next_change_carries_live (generation : UInt64) (rs : List CarriedHead) (r : CarriedHead)
+    (hr : r ∈ rs) (hl : r.live = true) :
+    { r with carriedBy := generation, state := .open } ∈ carryNextChange generation rs :=
+  List.mem_map.mpr ⟨r, List.mem_filter.mpr ⟨hr, hl⟩, rfl⟩
+
 
 /-- What the next change's notice says of each head it carries, to the owning architect, who plans it
 (`next-change`, `nextChangeReason`). -/
@@ -143,6 +222,45 @@ theorem main_gate_change :
 theorem main_gate_no_door_closes (d : Door) (by_ : DoneBy) (h : writesDone (Doors.decide d) mainGateFacts = some by_) :
     by_ = .personsClose ∧ ∃ s, d = .status .person s :=
   no_close_over_unmerged d mainGateFacts by_ h (by decide)
+
+namespace CarryCases
+
+def original : CarriedHead := ⟨⟨"t", "h1"⟩, 3, .open⟩
+
+def receipt : CarriedHead := markCarriedMerge 3 original
+
+def counted : Facts :=
+  let read : Read := ⟨3, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩
+  { mainGateFacts with generation := 3, enteredGeneration := 3, unmerged := [], read := some read }
+
+def stale : Facts := { counted with entered := ⟨5, 0⟩ }
+
+/-- The taken merge, a stale read at the entry, or omission of positive evidence leaves the reason
+live. Only the later, counted read that answers containment proves it. -/
+theorem carried_head_needs_positive_counted_read :
+    receipt.state = .pendingProof ∧
+    proveCarried stale ["h1"] receipt = receipt ∧
+    proveCarried counted [] receipt = receipt ∧
+    (proveCarried counted ["h1"] receipt).state = .proved := by
+  decide
+
+/-- The loader asks about an earlier merge receipt until proof or a person's close retires it. -/
+theorem prior_receipt_is_read_until_retired :
+    headsToCompare 4 [receipt] = [original.input] ∧
+    headsToCompare 4 [proveCarried counted ["h1"] receipt] = [] ∧
+    headsToCompare 4 [closeCarriedByPerson true receipt] = [] ∧
+    closeCarriedByPerson false receipt = receipt ∧
+    (closeCarriedByPerson true receipt).state = .withdrawn := by
+  decide
+
+/-- A new request carries an unproved receipt but neither a proved nor a withdrawn reason. -/
+theorem request_carries_only_live_head_reasons :
+    carryNextChange 4 [receipt] = [{ original with carriedBy := 4 }] ∧
+    carryNextChange 4 [proveCarried counted ["h1"] receipt] = [] ∧
+    carryNextChange 4 [closeCarriedByPerson true receipt] = [] := by
+  decide
+
+end CarryCases
 
 /-! ## The axioms check -/
 

@@ -152,6 +152,26 @@ type Store interface {
 	// Dispatch still resolves to the pair's old name after the pass is on the same repository,
 	// which the correction reads as no change (workflow's sameRepository).
 	CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, repo, defaultBranch, githubRepo string, at time.Time) (bool, error)
+	// MarkPullRequestEndedWhileLeft marks the row of repo's pull request number as ended where the
+	// workflow wrote its close or merge on the row alone while the row's issue worked on another
+	// repository, which told nobody and moved nothing (workflow's writeLeftRow). Only the reopens
+	// below clear the mark, and no other write reads or changes it.
+	MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// ReopenPullRequestsEndedWhileLeft sets open again each row of issue's pull requests in repo
+	// that the issue does not link and that carries the mark, taking back a merge with it and
+	// clearing the mark, and answers their numbers (reopened), with every open row of issue's pull
+	// requests in repo that the issue does not link (open): a correction that brings the issue to
+	// repo makes those pull requests its own again, and the end the workflow wrote on them alone, or
+	// the head they moved to while left, applies once a read of each finds it (workflow's
+	// ApplyRepositoryChange).
+	ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error)
+	// ReopenPullRequestEndedWhileLeft sets open again the row of repo's pull request number where it
+	// carries the mark, taking back a merge with it and clearing the mark, and answers whether it
+	// did: an issue that links the pull request makes it its own again (workflow's linkAdded), and
+	// GitHub's reopen at reopenedAt undoes a close written so (workflow's reopenLeftRow, which
+	// reopens only a closed row), which reopens only a row whose clock is no later than reopenedAt
+	// and moves its clock there.
+	ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error)
 	// NoteIssueRepositoryChange records change, the repository Dispatch names for the issue that
 	// the daemon has not applied and why it has not, as Issue.RepoChange; it writes that and
 	// nothing else, and nil clears it. So what the record holds here is always a change still to
@@ -372,6 +392,11 @@ type Store interface {
 	ClearedPullRequestClock(ctx context.Context, tx pgx.Tx, repo string, number int) (time.Time, error)
 	// OpenPullRequests is every open pull request of the Dispatch project key project's issues.
 	OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error)
+	// OpenPullRequestRepositories is each distinct repository an open pull request of the Dispatch
+	// project key project's issues names, or one whose close or merge was written on its row alone
+	// while its issue worked elsewhere (MarkPullRequestEndedWhileLeft), whose reopen GitHub can
+	// still send, as its row spells it, which is GitHub's spelling.
+	OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
 	// OpenPullRequestsOnBase is every open pull request of repo recorded on the base branch base,
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
@@ -769,6 +794,14 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
+	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
+	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
+	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
+	// reads the pull request's comments for the row's marker before it sends again.
+	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
+	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
+	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
+	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -940,6 +973,7 @@ type Store interface {
 	// oldest first.
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
+	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
 	// OpenPersonRequests is, of keys, each issue that holds an open request of a person (a defect
 	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
 	// true by its key, in one read.
@@ -971,12 +1005,13 @@ type Store interface {
 	// plan task whose return carries the defects (workflow's carryReturn) and "" for every other
 	// carry, written over whatever an earlier carry left, so no carry keeps an earlier one's task.
 	CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error
-	// MergeDefects marks each open defect of issue that generation carries as merged at at: the
-	// change that carried it merged, so it holds the close no more.
+	CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error)
+	// A merge receipt alone is not containment evidence for an unmerged-head reason.
 	MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
-	// CloseDefectsByPerson ends, as closed by a person (DefectClosedByPerson) at at, each open
-	// defect of issue that a done whose person is person (empty for a session's done the workflow
-	// takes as a person's move) ends: a request of a person only where person is the one it names,
+	// CloseDefectsByPerson accepts an empty person on the ordinary open-defect path, but
+	// retirement of a carried head pending proof requires a Dispatch user.
+	// It closes open defects and, for a named person, carried heads still awaiting proof, at at.
+	// A person's request is ended only where person is the one it names,
 	// or any person where it names none, and every other defect whoever closed. A person's done
 	// closed the issue. It is the one statement of who ends what on a done. It answers the ids of
 	// the defects it ended, in order, and the rows it left open, oldest first: each open request of

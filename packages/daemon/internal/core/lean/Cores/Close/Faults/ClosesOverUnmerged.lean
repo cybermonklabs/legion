@@ -40,6 +40,51 @@ theorem refutes : ¬ NoCloseOverUnmerged todayJudge := by
   have := h mainGateFacts control.1
   simp [mainGateFacts] at this
 
+namespace CarryFaults
+
+open Close.Unmerged.CarryCases
+
+/-- Treating the receipt as proof loses the carried commit before the read can check it. -/
+def retireAtMerge (generation : UInt64) (r : CarriedHead) : CarriedHead :=
+  let merged := markCarriedMerge generation r
+  if merged.state == .pendingProof then { merged with state := .proved } else merged
+
+theorem refutes_merge_as_proof :
+    (retireAtMerge 3 original).live = false ∧ receipt.live = true := by decide
+
+/-- The old equality fence misses a still-unproved receipt of an earlier change. -/
+def readOnlyCurrent (generation : UInt64) (rs : List CarriedHead) : List UnmergedHead :=
+  headsToCompare generation (rs.filter fun r => r.carriedBy == generation)
+
+theorem refutes_read_only_current :
+    readOnlyCurrent 4 [receipt] = [] ∧ headsToCompare 4 [receipt] = [original.input] := by decide
+
+/-- Copy the positive result without checking the read's entry and generation. -/
+def provesStale (f : Facts) (held : List String) (r : CarriedHead) : CarriedHead :=
+  if r.pendingFor f.generation && held.contains r.input.head then { r with state := .proved } else r
+
+theorem refutes_stale_carried_proof : ¬ OnlyProvesCounted provesStale := by
+  intro h
+  have hc := h stale ["h1"] receipt (by decide) (by decide)
+  exact (by decide : stale.fresh.isSome ≠ true) hc.1
+
+/-- A new request that carries only open rows leaves a pending receipt behind. -/
+def carryOnlyOpen (generation : UInt64) (rs : List CarriedHead) : List CarriedHead :=
+  carryNextChange generation (rs.filter fun r => r.state == .open)
+
+theorem refutes_carry_only_open :
+    carryOnlyOpen 4 [receipt] = [] ∧ carryNextChange 4 [receipt] = [{ original with carriedBy := 4 }] := by
+  decide
+
+/-- A non-person's status write must not withdraw a pending receipt. -/
+def closeWithoutPerson (_byPerson : Bool) (r : CarriedHead) : CarriedHead := closeCarriedByPerson true r
+
+theorem refutes_close_without_person :
+    (closeWithoutPerson false receipt).state = .withdrawn ∧ closeCarriedByPerson false receipt = receipt := by
+  decide
+
+end CarryFaults
+
 /-- info: 'Close.Faults.ClosesOverUnmerged.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 /-- info: 'Close.Faults.ClosesOverUnmerged.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

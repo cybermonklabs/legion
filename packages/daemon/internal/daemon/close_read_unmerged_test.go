@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -298,9 +299,6 @@ func TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID(t *testing.T) {
 	}
 }
 
-// A carried head is read against the merge of the change that carried it. A later generation's
-// merge, of a branch started at the base after a squash merge or of a request's change after a
-// person's close, does not descend from that head and reads it no more.
 func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
@@ -308,18 +306,25 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	passed := repo.Commit(t, "task", map[string]string{"task": "work\n"}, "The earlier task passed")
 	missing := repo.Commit(t, "repair", map[string]string{"repair": "other work\n"}, "Repair without the earlier task")
 	included := repo.Commit(t, "task", map[string]string{"repair": "included\n"}, "Repair after the earlier task")
+	squashed := repo.Commit(t, "main", map[string]string{"task": "work\n", "repair": "included\n"}, "Squash the repair")
+	postSquash := repo.Commit(t, "later", map[string]string{"other": "more work\n"}, "Work after the squash")
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if !repo.Handler(w, req) {
 			githubtest.Unexpected(t, w, req)
 		}
 	}})
 	for _, tc := range []struct {
-		name, mergedHead string
-		earlier, close   bool
+		name, mergedHead                          string
+		request, prove, stale, personClose, close bool
+		agentDone                                 bool
 	}{
 		{name: "missing passed head remains a reason", mergedHead: missing},
 		{name: "merge containing the passed head allows close", mergedHead: included, close: true},
-		{name: "a head an earlier change carried and merged holds no later close", mergedHead: missing, earlier: true, close: true},
+		{name: "a request before the read takes the unproved head", mergedHead: missing, request: true},
+		{name: "agent and controller done do not retire the head", mergedHead: missing, request: true, agentDone: true},
+		{name: "a proved head is not checked again over a squashed base", mergedHead: included, request: true, prove: true, close: true},
+		{name: "a read before entry does not prove the head", mergedHead: included, request: true, prove: true, stale: true},
+		{name: "a person's close retires the unproved head", mergedHead: missing, request: true, personClose: true, close: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -327,41 +332,134 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 			pool, records := isolatedOutboxPool(t), record.NewStore()
 			entered := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 			now := entered.Add(time.Minute)
-			issue := waitingIssue(t, entered, record.StoredWait{Entered: entered, EnteredGeneration: 3})
-			issue.NextChanges = 1
-			if tc.earlier {
-				issue.NextChanges = 2
-			}
+			issue := waitingIssue(t, entered, record.StoredWait{})
+			issue.Generation, issue.NextChange, issue.NextChanges = 3, 3, 1
+			issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
+			issue.HandedOver = true
 			putOutboxIssue(t, pool, records, issue)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{
-					Repo: issue.Repo, Number: 71, Base: "main", SHA: tc.mergedHead, Head: tc.mergedHead, MergedAt: entered,
-				}); err != nil {
-					return err
-				}
-				carrier := issue.Generation
-				if tc.earlier {
-					carrier--
-				}
-				if _, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: carrier - 1,
+				_, err := records.PutDefect(ctx, tx, record.Defect{Issue: issue.Key, Generation: issue.Generation - 1,
 					Kind: record.DefectKindUnmergedHead, Head: passed, UnmergedTask: "t", Text: "Task t passed at " + passed,
-					ReportedAt: entered.Add(-time.Hour), CarriedBy: carrier}); err != nil {
-					return err
-				}
-				return records.MergeDefects(ctx, tx, issue.Key, carrier, entered)
+					ReportedAt: entered.Add(-time.Hour), CarriedBy: issue.Generation})
+				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
 			clock := func() time.Time { return now }
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 2, issue.Project, quietLogger())
+			admission.UseClock(clock)
+			handlers := []intake.Handler{engine, admission}
+			board := &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}}
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: github,
-				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
-				handlers: []intake.Handler{engine}, now: clock}
-			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
-			row.ID = 93
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatal(err)
+				dispatch: board, handlers: handlers, now: clock}
+			merge := func(event string, number int, head, commit string) {
+				t.Helper()
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen,
+						Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: claim.IssueBranch(issue.Key),
+						Base: "main", HeadSHA: head, Failing: []string{}})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				applyFact(t, pool, "github", event, intake.PullRequestMerged{
+					Repo: issue.Repo, Number: number, HeadSHA: head, MergeSHA: commit, MergedAt: now,
+				}, handlers...)
+				got := storedIssueOf(t, ctx, pool, records, issue.Key)
+				if got.Phase != phase.Verifying || got.NextChange != 0 {
+					t.Fatalf("after merge #%d the issue is in %s with change %d, want verifying with no open change", number, got.Phase, got.NextChange)
+				}
 			}
+			read := func(id int64, generation uint64) {
+				t.Helper()
+				now = now.Add(time.Minute)
+				row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: generation}, now)
+				row.ID = id
+				if err := runner.execute(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mergeCommit := tc.mergedHead
+			if tc.mergedHead == included {
+				mergeCommit = squashed
+			}
+			merge("first-merge", 71, tc.mergedHead, mergeCommit)
+			next := issue.Generation
+			if tc.request {
+				if tc.prove {
+					board.children = []dispatch.IssueChild{{Key: "LEGION-209", Status: "in_progress"}}
+					if tc.stale {
+						runner.closeReadClock = func() time.Time { return entered }
+					}
+					read(92, next)
+					runner.closeReadClock = nil
+					board.children = nil
+					if got := storedIssueOf(t, ctx, pool, records, issue.Key); got.Phase != phase.Verifying {
+						t.Fatalf("the read with an open child left the issue in %s, want verifying", got.Phase)
+					}
+				}
+				seq := int64(1)
+				if tc.agentDone {
+					for _, done := range []intake.DispatchIssue{
+						{Key: issue.Key, Type: "issue.closed", Status: "done", Seq: seq, ActorSession: "worker-session"},
+						{Key: issue.Key, Type: "issue.closed", Status: "done", Seq: seq + 1, DaemonActor: true,
+							Requester: claim.RoleController, StatusMoveSeq: seq + 1},
+					} {
+						done.ResolvedRepo, done.HandedOver = issue.Repo, true
+						applyFact(t, pool, "dispatch", done.ActorSession+"-closed", done, handlers...)
+						if got := storedIssueOf(t, ctx, pool, records, issue.Key); got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil {
+							t.Fatalf("an agent or controller's done left phase %s and close-on-checks marker %v", got.Phase, got.ClosedOnChecksAt)
+						}
+					}
+					seq += 2
+				}
+				if tc.personClose {
+					applyFact(t, pool, "dispatch", "person-closed", intake.DispatchIssue{Key: issue.Key,
+						Type: "issue.closed", Status: "done", Seq: seq, PersonActor: "person", ResolvedRepo: issue.Repo, HandedOver: true,
+					}, handlers...)
+					got := storedIssueOf(t, ctx, pool, records, issue.Key)
+					if got.Phase != phase.Done || got.ClosedOnChecksAt != nil {
+						t.Fatalf("a person's close left phase %s and close-on-checks marker %v", got.Phase, got.ClosedOnChecksAt)
+					}
+					var retired bool
+					if err := pool.QueryRow(ctx, `select withdrawn_at is not null and withdraw_reason = $3
+						from defects where issue = $1 and kind = 'unmerged_head' and head = $2`,
+						issue.Key, passed, record.DefectClosedByPerson).Scan(&retired); err != nil || !retired {
+						t.Errorf("person's close retired %s = %v, error %v; want the reason closed by the person", passed, retired, err)
+					}
+					seq++
+				}
+				applyFact(t, pool, "dispatch", "person-requested", intake.DispatchIssue{Key: issue.Key,
+					Type: "issue.updated", Status: "todo", Seq: seq, PersonActor: "person", ResolvedRepo: issue.Repo, HandedOver: true,
+				}, handlers...)
+				next++
+				started := storedIssueOf(t, ctx, pool, records, issue.Key)
+				if started.Generation != next || started.NextChange != next {
+					t.Fatalf("request left the issue at generation %d with change %d, want change %d", started.Generation, started.NextChange, next)
+				}
+				var carried int
+				if err := pool.QueryRow(ctx, `select count(*) from defects where issue = $1 and kind = 'unmerged_head'
+					and head = $2 and carried_by = $3 and unmerged_task = 't' and merged_at is null and withdrawn_at is null`,
+					issue.Key, passed, next).Scan(&carried); err != nil {
+					t.Fatal(err)
+				}
+				want := 0
+				if !tc.close {
+					want = 1
+				}
+				if carried != want {
+					t.Errorf("change %d carries %d open reasons for %s; want %d", next, carried, passed, want)
+				}
+				started.Phase, started.Status, started.DispatchStatus = phase.Merging, "retro", "retro"
+				putOutboxIssue(t, pool, records, *started)
+				now = now.Add(time.Minute)
+				head := missing
+				if tc.prove {
+					head = postSquash
+				}
+				merge("second-merge", 72, head, head)
+			}
+			read(93, next)
 			got := storedIssueOf(t, ctx, pool, records, issue.Key)
 			if tc.close {
 				if got.Phase != phase.Done || got.ClosedOnChecksAt == nil {
@@ -369,14 +467,15 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 				}
 				return
 			}
-			var reasonCount int
-			if err := pool.QueryRow(ctx, `select count(*) from defects where issue = $1 and kind = 'unmerged_head'
-				and head = $2 and generation = $3 and unmerged_task = 't' and merged_at is null and withdrawn_at is null`, issue.Key, passed, issue.Generation).Scan(&reasonCount); err != nil {
+			var reasonCount, open int
+			if err := pool.QueryRow(ctx, `select count(*), count(*) filter (where merged_at is null and withdrawn_at is null)
+				from defects where issue = $1 and kind = 'unmerged_head' and head = $2 and unmerged_task = 't'`,
+				issue.Key, passed).Scan(&reasonCount, &open); err != nil {
 				t.Fatal(err)
 			}
-			if got.Phase == phase.Done || got.ClosedOnChecksAt != nil || reasonCount != 1 {
-				t.Fatalf("issue = %s at generation %d, close marker %v, open reasons for %s = %d; want no automatic close and one new reason",
-					got.Phase, got.Generation, got.ClosedOnChecksAt, passed, reasonCount)
+			if got.Phase == phase.Done || got.ClosedOnChecksAt != nil || reasonCount != 1 || open != 1 {
+				t.Fatalf("issue = %s at generation %d, close marker %v, reasons for %s = %d (%d open); want no automatic close and only the one open reason",
+					got.Phase, got.Generation, got.ClosedOnChecksAt, passed, reasonCount, open)
 			}
 		})
 	}
@@ -385,7 +484,7 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	runner := &outbox{}
-	_, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
+	_, _, err := runner.readUnmergedHeads(t.Context(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets"},
 		closeHeads{candidates: []record.UnmergedHead{{Task: "t", Head: "main~1"}}, mergedHeads: []string{strings.Repeat("c", 40)}})
 	if err == nil || !strings.Contains(err.Error(), "the recorded head is not a GitHub commit ID") {
 		t.Fatalf("read of a non-commit head = %v; want refusal before contacting GitHub", err)

@@ -370,9 +370,11 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}
+	passedBefore := w.State.StepsPassed()
 	if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
 		return "", record.Issue{}, err
 	}
+	taskFinished := !passedBefore && w.State.StepsPassed()
 	if hold != nil {
 		if err := e.holdTask(ctx, tx, s, hold.Reason); err != nil {
 			return "", record.Issue{}, err
@@ -418,7 +420,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		}
 		left = stood.Phase
 	}
-	written, err := e.putScopeAt(ctx, tx, s, at, held, stored, &said)
+	written, err := e.putScopeAt(ctx, tx, s, at, held, stored, &said, taskFinished)
 	if err != nil {
 		return "", record.Issue{}, err
 	}

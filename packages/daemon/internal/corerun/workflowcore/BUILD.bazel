@@ -56,6 +56,8 @@ go_test(
         "close_holds_test.go",
         "closers_test.go",
         "completion_test.go",
+        "completions_backfill_test.go",
+        "completions_completed_test.go",
         "composed_carriers_test.go",
         "composed_points_test.go",
         "composed_project_test.go",
@@ -97,6 +99,7 @@ go_test(
         "take_keeps_move_test.go",
         "wait_end_test.go",
         "workflowcore_test.go",
+        "write_move_test.go",
     ],
     deadline = 900,  # keep
     embed = [":workflowcore"],

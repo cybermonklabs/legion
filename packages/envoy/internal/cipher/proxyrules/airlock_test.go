@@ -1508,3 +1508,69 @@ func TestTheAnthropicKind(t *testing.T) {
 		}
 	})
 }
+
+// TestARowOfAnOperationHoldsTheRequestsItAloneAdmits: Decide reads a row's method, path and
+// host, not its operation, so a POST /graphql row of the operation query admits a POST of
+// /graphql as any row does; Operation names the operation the proxy then holds the request to,
+// where the kind's allow or the profile's admits it by rows of that operation alone, and none
+// where a row of no operation of that list admits it too. Covers holds a row of an operation to a
+// row of no operation or of the same one, never a row of no operation to a row of one; and
+// CheckKind refuses a row of an operation but query, or of one on a method but POST.
+func TestARowOfAnOperationHoldsTheRequestsItAloneAdmits(t *testing.T) {
+	query := Allow{Method: "POST", PathPrefix: "/graphql", Operation: OperationQuery}
+	post := Allow{Method: "POST", PathPrefix: "/graphql"}
+	read := []Allow{{Method: "GET", PathPrefix: "/"}, query}
+	for _, c := range []struct {
+		name                    string
+		kindAllow, profileAllow []Allow
+		method, path, want      string
+	}{
+		{"a POST of /graphql the profile's query row alone admits", nil, read, "POST", "/graphql", OperationQuery},
+		{"a POST of /graphql the kind's query row alone admits", read, nil, "POST", "/graphql", OperationQuery},
+		{"a POST of /graphql a row of no operation admits too", nil, append(slices.Clone(read), post), "POST", "/graphql", ""},
+		{"a GET of a repository", nil, read, "GET", "/repos/o/r", ""},
+		{"a POST of /graphql under no allow", nil, nil, "POST", "/graphql", ""},
+	} {
+		rules := rulesOf([]Kind{{Name: "github", Hosts: []string{"api.github.com"}, Allow: c.kindAllow}}, Binding{Name: "GH", Kind: "github", Way: WaySwap, Allow: c.profileAllow})
+		g := Grant{Secret: "GH", Placeholder: "PH"}
+		r := &Request{ConnectHost: "api.github.com", ConnectPort: 443, SNI: "api.github.com", HostHeader: "api.github.com",
+			Method: c.method, Path: c.path, RawPath: c.path, Headers: [][2]string{{"Authorization", "Bearer PH"}}}
+		if allowed, why := Decide(rules, g, "real", r); !allowed {
+			t.Errorf("%s: Decide refused it, %q; want it admitted", c.name, why)
+		}
+		if got := Operation(rules, g, r); got != c.want {
+			t.Errorf("%s: Operation = %q; want %q", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		old  []Allow
+		row  Allow
+		want bool
+	}{
+		{"a row of no operation covers a row of the operation query", []Allow{post}, query, true},
+		{"a row of the operation query covers itself", []Allow{query}, query, true},
+		{"a row of the operation query does not cover a row of no operation", []Allow{query}, post, false},
+	} {
+		if got := Covers(c.old, c.row); got != c.want {
+			t.Errorf("%s: Covers = %v; want %v", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		row  Allow
+		says string
+	}{
+		{"an operation on a GET", Allow{Method: "GET", PathPrefix: "/graphql", Operation: OperationQuery}, "POST"},
+		{"the operation mutation", Allow{Method: "POST", PathPrefix: "/graphql", Operation: "mutation"}, `"mutation"`},
+		{"the control: the operation query on a POST", query, ""},
+	} {
+		err := CheckKind(Kind{Name: "github", Hosts: []string{"api.github.com"}, Ways: []string{WaySwap}, Allow: []Allow{c.row}})
+		switch {
+		case c.says == "" && err != nil:
+			t.Errorf("%s: CheckKind = %v; want nil", c.name, err)
+		case c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)):
+			t.Errorf("%s: CheckKind = %v; want a refusal naming %s", c.name, err, c.says)
+		}
+	}
+}

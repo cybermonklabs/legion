@@ -672,7 +672,7 @@ type IdleView struct {
 	WorkspaceCheckQueued bool
 	// Declined is the idle release the daemon last declined for this issue, and the zero
 	// IdleDecline where none stands: the release's check read the workspace and found work that no
-	// branch or tag on origin holds on a working copy or a local bookmark, or could not read it
+	// branch or tag on origin holds, or could not read the workspace
 	// (store's idle_release_declines). The rules keep the pod under that reason while the decline
 	// stands (IdleDecline.Stands, HoldsUnpushedWork), so a pass neither marks a release nor asks
 	// the pod again while nothing it reads has changed.
