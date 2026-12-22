@@ -265,9 +265,10 @@ webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  A merge into another Legion issue's branch closes nothing and tells the architect above a
-  child, or the root's own architect, `pr-merged-into-base`. Such a branch is a non-default
-  branch that the daemon records as the head of another Legion issue's pull request in the same
+  A merge into another Legion issue's branch closes nothing. The `pr-merged-into-base` notice
+  starts at the task's own issue architect and uses the usual owner walk if that architect is
+  unavailable. Such a branch is a non-default branch that the daemon records as the head of
+  another Legion issue's pull request in the same
   project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
   task's branch of it, or the join branch of either), whether or not that issue has a pull
   request yet, and whether or not this daemon's project holds that issue. A merge into any join

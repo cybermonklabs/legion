@@ -897,14 +897,14 @@ repository setting or an App permission only a person can change.
 
 On a repository that deletes a merged branch, GitHub points a pull request whose base is another
 Legion issue's branch at the default branch by itself when the base merges. A merge into such a
-base, by a person or by a merger, closes nothing and moves no phase:
-the daemon records the merge and tells the architect that owns the issue (the architect above a
-child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge. The merge that carries the change to the default
-branch or to a branch that is not another issue's closes the open pull requests of the issue's
-other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A wait on the branch of another task of the other issue is carried by the merge of that
+base, by a person or by a merger, closes nothing and moves no phase. The daemon records the merge
+and sends a `pr-merged-into-base` notice that names the pull request and the base. The notice
+starts at the task's own issue architect. If the task still awaits its merge, its architect
+opens a new pull request from the task's branch to `main` instead of closing the issue.
+The merge that carries the change to the default branch or to a branch that is not another
+issue's closes the open pull requests of the issue's other tasks with `Merged in #<n>.`.
+Where the project runs a production check, that check waits for the carrying merge.
+A wait on the branch of another task of the other issue is carried by the merge of that
 issue's task that merges into the default branch only where GitHub shows that task's branch
 holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
 that branch with the head of the merged pull request, whose tree the merge puts on the default
