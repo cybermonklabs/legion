@@ -292,26 +292,6 @@ export function storedTextFor(
   };
 }
 
-let nestingParser: DispatchParser | undefined;
-
-/** A fixture text stored by the real test parser under its embedded block schema with
- *  `plan_task`'s content widened to `block+`, as a schema that lets a task hold any block, a
- *  container or another task among them, would declare it. Every schema Dispatch served a case
- *  declares `paragraph+` (pmdoc/schema/blocks.json), so storedText refuses such a text. */
-export function storedNestingText(markdown: string): ParsedText {
-  if (nestingParser === undefined) {
-    const build = repositoryParser();
-    const schema: { types: { name: string; content: string }[] } = JSON.parse(
-      build.embeddedSchema()
-    );
-    for (const type of schema.types) if (type.name === "plan_task") type.content = "block+";
-    nestingParser = build.under(caseBlockSchema(schema).staged);
-  }
-  const parsed = nestingParser.seed(markdown);
-  if (isRefusal(parsed)) throw new Error(`fixture text refused: ${parsed.body.error}`);
-  return parsed;
-}
-
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */
 export const plansPath = (project: string) =>
   `/api/v1/projects/${project}/plans?planned_or_rated=true&limit=20`;

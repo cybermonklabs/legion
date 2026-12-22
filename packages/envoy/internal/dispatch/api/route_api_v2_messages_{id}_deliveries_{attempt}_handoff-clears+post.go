@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/handoff-clears", Auth: authBearer, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "The accepting session clears its handoff record of the attempt, where its host refused the Send having " +
 			"written nothing: handoff goes back to pending and handed_over_at to null, so that once its session is gone " +
 			"the attempt fails unconfirmed for want of a receipt, as one never handed over does. A clear that finds a " +

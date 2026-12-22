@@ -532,7 +532,7 @@ func coverageUnresumable(t *testing.T, binary string, ca *coverageCA, name strin
 	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: id, Content: prefix + "SEND"}); err != nil {
 		t.Fatal(err)
 	}
-	_ = run.inbox.SetReadDeadline(time.Now().Add(deadlineWait(t)))
+	_ = run.inbox.SetReadDeadline(time.Now().Add(waitBound(t)))
 	line, err := run.answers.ReadBytes('\n')
 	if err != nil {
 		t.Fatalf("the inbox did not answer the Send: %v", err)
@@ -540,7 +540,7 @@ func coverageUnresumable(t *testing.T, binary string, ca *coverageCA, name strin
 	var answer InboxAnswer
 	ours := json.Unmarshal(line, &answer) == nil && answer.ID == id
 	if ours && answer.OK {
-		run.waitWithin("the turn of the Send to end", deadlineWait(t), func() bool {
+		run.waitWithin("the turn of the Send to end", waitBound(t), func() bool {
 			run.mu.Lock()
 			defer run.mu.Unlock()
 			return run.inFlight == 0 && time.Since(run.last) > 3*time.Second &&
@@ -2651,7 +2651,7 @@ func (run *coverageRun) saw(caller string) bool {
 // few seconds.
 func (run *coverageRun) send(text string) {
 	run.t.Helper()
-	run.sendWithin(text, deadlineWait(run.t))
+	run.sendWithin(text, waitBound(run.t))
 }
 
 // sendWithin is send, its wait for the turns to end bounded by bound.
@@ -2671,14 +2671,14 @@ func (run *coverageRun) sendWithin(text string, bound time.Duration) {
 // deliver hands text to the bridge's inbox and waits for Claude Code to take it.
 func (run *coverageRun) deliver(text string) {
 	run.t.Helper()
-	run.deliverWithin(text, deadlineWait(run.t))
+	run.deliverWithin(text, waitBound(run.t))
 }
 
 // deliverWithin is deliver, its wait for the take bounded by bound.
 func (run *coverageRun) deliverWithin(text string, bound time.Duration) {
 	run.t.Helper()
 	id := run.offer(text)
-	bound = min(bound, deadlineWait(run.t))
+	bound = min(bound, waitBound(run.t))
 	_ = run.inbox.SetReadDeadline(time.Now().Add(bound))
 	line, err := run.answers.ReadBytes('\n')
 	if err != nil {
@@ -2737,13 +2737,13 @@ func (run *coverageRun) storeGatewayLogin() {
 
 func (run *coverageRun) waitFor(what string, holds func() bool) {
 	run.t.Helper()
-	run.waitWithin(what, deadlineWait(run.t), holds)
+	run.waitWithin(what, waitBound(run.t), holds)
 }
 
 // waitWithin waits for holds for bound at most.
 func (run *coverageRun) waitWithin(what string, bound time.Duration, holds func() bool) {
 	run.t.Helper()
-	deadline := time.Now().Add(min(bound, deadlineWait(run.t)))
+	deadline := time.Now().Add(min(bound, waitBound(run.t)))
 	for !holds() {
 		if time.Now().After(deadline) {
 			run.t.Fatalf("waited %s for %s; the bridge logged:\n%s", bound, what, run.log)

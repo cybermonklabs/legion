@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -76,6 +77,7 @@ type Pull struct {
 // run.
 type PostedCheckRun struct {
 	Method                                              string
+	Name, Status                                        string
 	ID                                                  int64
 	Head, Conclusion, Title, Summary, Token, ExternalID string
 	CompletedAt                                         time.Time
@@ -337,6 +339,9 @@ func (g *GitHub) latestCheckRun(head string) (PostedCheckRun, bool) {
 			latest = p
 		} else if p.Method == http.MethodPatch && p.ID == latest.ID {
 			latest.Title, latest.Summary = p.Title, p.Summary
+			if p.Conclusion != "" {
+				latest.Conclusion = p.Conclusion
+			}
 		}
 	}
 	return latest, latest.ID != 0
@@ -563,6 +568,13 @@ type Harness struct {
 	reviews   int
 }
 
+// NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
+func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
+	t.Helper()
+	gh := &GitHub{t: t, checks: "write", nextRun: 1000, runs: map[int64]string{}}
+	return gh, appClient(t, gh)
+}
+
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
 // just now and requiring ci-ok. It starts a conflict worker over the origin fixture and an
 // evaluator for Repo on a held fake clock.
@@ -687,6 +699,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 		head := delivery.PullRequestHead{
 			Repo: Repo, Number: number, HeadSHA: fmt.Sprint(payload["head_sha"]), HeadRef: fmt.Sprint(payload["head_ref"]),
 			BaseRef: fmt.Sprint(payload["base_ref"]), State: "open", Title: fmt.Sprint(payload["title"]),
+			URL: fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
 		}
 		now := time.Now()
 		head.CheckedAt, head.AttributionComplete = &now, true
@@ -724,6 +737,14 @@ func (h *Harness) pr(n int, action string) map[string]any {
 func (h *Harness) Open(n int, issue, head, headRef, baseRef string) {
 	h.t.Helper()
 	h.OpenFrom(n, issue, head, headRef, baseRef, Repo)
+}
+
+// OpenLinked opens the pull request and stores the issue's exact external link to it.
+func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
+	h.t.Helper()
+	h.Open(n, issue, head, headRef, baseRef)
+	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n))
 }
 
 // OpenFrom is Open from a branch of headRepo, a fork where it is not Repo. The fake GitHub holds
@@ -1041,9 +1062,20 @@ func (h *Harness) Pass() time.Time {
 
 // Posted is every create and patch the fake GitHub took, in order.
 func (h *Harness) Posted() []PostedCheckRun {
-	h.GitHub.mu.Lock()
-	defer h.GitHub.mu.Unlock()
-	return append([]PostedCheckRun(nil), h.GitHub.posted...)
+	return h.GitHub.Posted()
+}
+
+// LandLatePatch records a PATCH that GitHub applies after the caller lost its answer.
+func (g *GitHub) LandLatePatch(run PostedCheckRun) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.posted = append(g.posted, run)
+}
+
+func (g *GitHub) Posted() []PostedCheckRun {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.posted)
 }
 
 // appClient is a GitHub App client, signed with the test binary's App key (githubtest.Key), of the
@@ -1123,7 +1155,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/"):
 		g.publicationReads++
 		filter := r.URL.Query().Get("filter")
-		if r.URL.Query().Get("check_name") != mergewindow.CheckRunName || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
+		checkName := r.URL.Query().Get("check_name")
+		if (checkName != mergewindow.CheckRunName && checkName != "Dispatch verification") || (filter != "latest" && filter != "all") || r.URL.Query().Get("per_page") != "100" {
 			g.t.Errorf("unbounded or unfiltered check observation: %s", r.URL)
 		}
 		if g.publicationReadFailures > 0 {
@@ -1136,7 +1169,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		accepted := map[int64]PostedCheckRun{}
 		var ids []int64
 		for _, p := range g.posted {
-			if p.Head != head {
+			if p.Head != head || p.Name != checkName {
 				continue
 			}
 			if appID := r.URL.Query().Get("app_id"); appID != "" && appID != strconv.FormatInt(g.runApp(p.ID), 10) {
@@ -1151,6 +1184,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			} else {
 				run := accepted[p.ID]
 				run.Title, run.Summary = p.Title, p.Summary
+				if p.Conclusion != "" {
+					run.Conclusion = p.Conclusion
+				}
 				accepted[p.ID] = run
 			}
 		}
@@ -1176,7 +1212,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]
-			runs = append(runs, map[string]any{"id": run.ID, "name": mergewindow.CheckRunName, "head_sha": head,
+			runs = append(runs, map[string]any{"id": run.ID, "name": run.Name, "head_sha": head,
 				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
 				"external_id": run.ExternalID, "output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
@@ -1291,7 +1327,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || len(run.HeadSHA) != 40 {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || (run.Name != mergewindow.CheckRunName && run.Name != "Dispatch verification") || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault
@@ -1306,7 +1342,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.nextRun++
 		id := g.nextRun
 		g.runs[id] = run.HeadSHA
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Name: run.Name, Status: run.Status, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
 			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ExternalID: run.ExternalID, CompletedAt: run.CompletedAt})
 		if fault != nil {
 			if fault.After != nil {
@@ -1328,13 +1364,14 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPatch && strings.Contains(path, "/check-runs/"):
 		id, _ := strconv.ParseInt(path[strings.LastIndex(path, "/")+1:], 10, 64)
 		var patch struct {
-			Output struct{ Title, Summary string }
+			Conclusion, Status string
+			Output             struct{ Title, Summary string }
 		}
 		head, ok := g.runs[id]
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || !ok {
 			g.t.Errorf("a patch of run %d: %v (known run %v)", id, err, ok)
 		}
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Name: g.latestCheckName(id), Status: patch.Status, Conclusion: patch.Conclusion, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
 			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/pulls/"):
@@ -1342,6 +1379,15 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
+}
+
+func (g *GitHub) latestCheckName(id int64) string {
+	for _, run := range g.posted {
+		if run.Method == http.MethodPost && run.ID == id {
+			return run.Name
+		}
+	}
+	return ""
 }
 
 func (g *GitHub) encode(w http.ResponseWriter, status int, v any) {

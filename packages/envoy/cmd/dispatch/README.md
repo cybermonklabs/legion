@@ -18,8 +18,8 @@ For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/READM
 
 ## Server guides
 
-Add a new guide as a page in `docs/site/src/content/docs/dispatch/server/` and link it below.
-In a change that adds a setting, a route, a mounted path or a migration, `dispatch-readme-guard` refuses a README edit, so link the new page in a change of its own.
+Add new guides in `docs/site/src/content/docs/dispatch/server/`, where the site's sidebar lists them automatically.
+Add no heading, list entry or link to this README; a new server guide adds only its own page.
 
 - [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md)
 
@@ -30,8 +30,6 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 - [Dispatch store and migrations](../../internal/dispatch/store/README.md)
 
 - [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
-
-- [Merge-state reads](../../../../docs/site/src/content/docs/dispatch/server/merge-state-reads.md)
 
 ## Sections that moved
 
@@ -83,7 +81,7 @@ The intake is `legion.Intake`.
 
 ## [Database migrations](../../internal/pgmigrate/doc.go)
 
-The runner's rules are `pgmigrate`'s documentation, and each migration's note is in its own header under [`store/migrations`](../../internal/dispatch/store/migrations).
+The runner's rules are `pgmigrate`'s documentation, and a migration's note, if it has one, is [in its own file](../../internal/dispatch/store/README.md) under `store/migrations`.
 
 ### [Giving a project to another owner](../../../../docs/site/src/content/docs/dispatch/server/project-ownership.md)
 
@@ -94,8 +92,6 @@ The runner's rules are `pgmigrate`'s documentation, and each migration's note is
 Dispatch has no pre-deploy migration census; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration.
 
 ### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
-
-### [Retired indexes](../../internal/dispatch/store/README.md#retired-indexes)
 
 ### [The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)
 
@@ -220,8 +216,10 @@ go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, 
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
 bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
+bash scripts/build-dispatch-build.sh --commit 62dcd0c3176ca25911611e2bb32d07d3f7bd01de --out "$TMPDIR/dispatch-include-parent"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
   DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
+  DISPATCH_INCLUDE_PARENT_BUILD="$TMPDIR/dispatch-include-parent" \
   go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # this build beside earlier ones
 ```
 
@@ -299,7 +297,7 @@ Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
     git -C ../.. archive --format=tar "$sha" > "$source/$role.tar"
     tar -xf "$source/$role.tar" -C "$source/$role"
     (cd "$source/$role/packages/envoy" && GOWORK="$source/$role/go.work" GOTOOLCHAIN=auto \
-      go build -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
+      go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
   done
   name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
   mkdir -p "$EVIDENCE_DIR"

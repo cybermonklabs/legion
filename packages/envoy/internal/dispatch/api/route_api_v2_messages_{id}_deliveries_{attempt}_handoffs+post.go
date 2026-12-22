@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/handoffs", Auth: authBearer, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "The accepting session records that it hands the attempt's Send to its host now, before it does. Under a " +
 			"bearer credential, the session naming itself in actor: a cookie caller, another session and an attempt this session " +
 			"did not accept are 403 ACCEPT_FORBIDDEN. Answers 200 the attempt and the message's stored body with handoff=recorded " +

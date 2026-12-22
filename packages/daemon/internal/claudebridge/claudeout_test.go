@@ -53,7 +53,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 		t.Helper()
 		select {
 		case <-ch:
-		case <-time.After(deadlineWait(t)):
+		case <-time.After(waitBound(t)):
 			t.Fatal("waited for " + what)
 		}
 	}
@@ -75,7 +75,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 		if got := nativeString(t, line); got != result {
 			t.Fatalf("read %q, want %q", got, result)
 		}
-	case <-time.After(deadlineWait(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatal("the reader did not hand over the result")
 	}
 	wait(out.settled, "the reader to park after handing over the result")

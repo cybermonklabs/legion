@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/write-receipts", Auth: authBearer, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "The accepting session records positive native transcript evidence of the attempt, independently " +
 			"of acceptance, queue success and the attempt's outcome. Under a bearer credential, the session naming " +
 			"itself in actor: a cookie caller, another session and an attempt this session did not accept are 403 " +

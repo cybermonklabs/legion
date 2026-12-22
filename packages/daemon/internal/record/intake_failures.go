@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // giveUpNoticeDelay is how long the intake-gave-up notice a give-up opens waits for its publish,
@@ -293,7 +294,7 @@ func utcOrZero(at *time.Time) time.Time {
 // messageArgs is message's key and contents as the statements below take them, $1 to $7: the
 // project, the consumer, the subject as bytes, which the bytea column keeps as they came, the
 // stream sequence, the stored time truncated to the microseconds PostgreSQL keeps (never rounded
-// up, as intake's recordStreamPosition truncates it), the header block and the payload. An empty
+// up), the header block and the payload. An empty
 // payload is written as no bytes rather than as null, which the column refuses: a NATS message may
 // carry none.
 func messageArgs(message IntakeMessage) []any {
@@ -561,10 +562,13 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 // no attempt has run it. Its count rises by one, and it names giveUp while it names fewer than
 // giveUpNoticeNames. A count raised in a row a publish took may never reach the controller: a
 // leased row is being published, and a row the outbox gave back to retry may have reached the
-// controller in the attempt that failed, while its retry publishes under the same key (OutboxKey),
-// which Envoy does not deliver twice. So with no row left to join it opens one on the project
-// key, due giveUpNoticeDelay after now, counting and naming giveUp.
+// controller in the attempt that failed, while its retry publishes under the same key
+// (OutboxPublishKey), which Envoy does not deliver twice. So with no row left to join it opens one
+// on the project key, due giveUpNoticeDelay after now, counting and naming giveUp.
 func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
 		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
 	}

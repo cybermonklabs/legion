@@ -244,19 +244,20 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 // decision 14): a role whose launch waits its turn in the wake pacing can answer no round, so a
 // round that counted from the hold's end would replace the pod, and delete its disk with that
 // role's unpushed work, before the role could take a turn. Pod P holds an idle worker and an
-// architect in a turn, both in a round opened ten minutes before the pause, five minutes short of
-// the rig's grace; 84 other issues hold an idle worker each. The pause stops every worker and
-// holds P's pod, while P's architect runs its turn on in it. Each other worker is given a held
-// wake (a listener's report, as k2's are). P's worker is given one too, or, in the second and the
-// third case, a hook's prompt the pause holds, which wakes it only when the row runs after the
-// resume (wakeForDelivery) and is marked with the pause all the same: the resume marks every row
-// its pause holds (record.OutboxRow.HeldByPause, store.Store.TakePodWake), the third case's row,
-// already due when the pause began, as well as the second's. P's row is held back, under a lease
-// of the test's, until every other worker has reserved its turn, so the pacing lets P's worker
-// out last, 84 turns of 7.5 seconds after the resume. The others' wakes carry a role's message, so
-// they wait in the pacing's first queue (dispatch://INFRA-5682 R1), and so does P's held wake. A
-// hook's prompt carries none, and its launch would wait in the second queue and be let out at
-// that queue's first turn, three turns in: so in those two cases the listener reports a message
+// architect in a turn, both in a round with 30 seconds of grace left when the pause begins.
+// Eight other issues hold an idle worker each. The pause stops every worker and holds P's pod,
+// while P's architect runs its turn on in it. Each other worker is given a held
+// wake (a listener's report, as k2's are). P's worker is given one too, or, in the two hook
+// cases, a hook's prompt the pause holds, which wakes it only when the row runs after the
+// resume (wakeForDelivery) and is marked with the pause all the same. The resume marks every row
+// its pause holds (record.OutboxRow.HeldByPause, store.Store.TakePodWake), including the hook
+// prompt already due when the pause began. P's row is held under a lease until every other
+// worker has reserved its turn, so the pacing lets P's worker
+// out last, eight turns of 7.5 seconds after the resume, past the round's remaining grace.
+// The other wakes carry role messages, so they wait in the pacing's first queue
+// (dispatch://INFRA-5682 R1), and so does P's held wake. A hook's prompt carries none. Its
+// launch would wait in the second queue and be let out at that queue's first turn, three turns
+// in: so in those two cases the listener reports a message
 // for P's worker once its launch waits, which moves it to the back of the first queue, behind
 // every other worker's. The resume ends P's hold, since P's architect is live in the pod.
 //
@@ -265,10 +266,10 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 // so a round whose only process in its pod was a relaunched role would wait for a process and
 // replace nothing.
 //
-// Before the fix the round's bound fell five minutes after the hold's end, and P's pod was
-// replaced while P's worker still waited in the pacing; and before the resume marked the rows its
-// pause held, so did the third case's, whose wake read the pause that stood at the row's due time
-// and found none.
+// A round bound that ends the hold at resume would replace P's pod while P's worker still waits
+// in the pacing. A resume that did not mark the rows its pause held would also replace the pod
+// in the last case, whose wake reads the pause that stood at the row's due time
+// and finds none.
 func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -286,19 +287,17 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 		{name: "a held hook prompt due before the pause", hook: true, dueBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The cases run one at a time: each boots a daemon over 85 pods, and side by side four
-			// such rigs slowed each other and the target's other tests more than they overlapped.
-			const others = 84
+			// One minute of paced starts takes P's last worker past the old round bound.
+			const others, left = 8, 30 * time.Second
 			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
 			// The update rounds' sweep runs beside the machines (overrides.orphanSweep), reading the
 			// test clock at each pass. Each pass asks the fake runtime of every pod, which records each
-			// call, so a second keeps that record small over 85 pods.
+			// call, so a second keeps that record small.
 			r.o.orphanSweep = time.Second
 			P := r.issue(1)
 			worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
 			pausedAt := r.clock.Now().UTC()
-			opened := pausedAt.Add(-10 * time.Minute)
-			left := opened.Add(pauseRigPodUpdateGrace).Sub(pausedAt)
+			opened := pausedAt.Add(-pauseRigPodUpdateGrace + left)
 			r.seed(r.root(P, phase.Implementing), inPodRound(r.running(P, claim.RoleImplementer, supervise.StateIdle), opened),
 				inPodRound(r.running(P, claim.RoleArchitect, supervise.StateWorking), opened))
 			for n := 2; n <= others+1; n++ {
@@ -415,10 +414,10 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			}
 
 			// The roles get what was left of their grace once the pacing let P's worker out.
-			r.clock.advanceTo(letOut.Add(left - time.Minute))
+			r.clock.advanceTo(letOut.Add(left - time.Second))
 			r.awaitFullSweep()
 			if replaced := r.replacedPods(P); replaced != 0 {
-				t.Fatalf("P's pod was replaced %d times a minute before the bound moved to the let-out, want none", replaced)
+				t.Fatalf("P's pod was replaced %d times a second before the bound moved to the let-out, want none", replaced)
 			}
 			r.clock.advanceTo(letOut.Add(left))
 			testwait.Eventually(t, "the replacement of P's pod at the bound the let-out moved", func() bool { return r.replacedPods(P) == 1 })

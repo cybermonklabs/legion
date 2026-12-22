@@ -47,14 +47,15 @@ packages/envoy/deploy/
 # The envoy-infra command needs its module files and non-test Go sources, not its guides, scripts
 # or the held-port wrapper's Dockerfile. Excluding those files by name avoids wildcard
 # negations, which make BuildKit walk otherwise excluded .git and node_modules directories.
-# check-image-trigger-paths.sh refuses a new context input that release-envoy-listener.yaml's
-# push paths do not cover.
 packages/envoy/infra/*.md
 packages/envoy/infra/check-plugin-schema.sh
 packages/envoy/infra/docs/
 packages/envoy/infra/scripts/
 packages/envoy/infra/host/heldportwrapper/Dockerfile
 packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
+# The front-door Tailscale image's recipe, which no build of this image compiles: its servetest is
+# a Go module of its own, and frontdoor-tailscale-image.yaml builds that image.
+packages/envoy/infra/frontdoor-tailscale/
 # The NATS chart the Pulumi plugin's gcp package embeds, with its licence: envoy-infra does not
 # import package natschart (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
 packages/envoy/infra/internal/natschart/LICENSE

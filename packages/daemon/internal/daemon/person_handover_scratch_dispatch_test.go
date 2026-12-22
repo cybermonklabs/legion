@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -513,7 +514,7 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	return &personHandoverRig{t: t, baseURL: baseURL, scratch: scratch, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: blockersGitHub(t),
 		architects: map[string]rigArchitect{}}
@@ -1094,7 +1095,7 @@ func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string)
 // and 0 where its latest version is not approved.
 func (r *personHandoverRig) approvedLatest(artifactID string) int {
 	r.t.Helper()
-	approval, err := dispatch.New(r.baseURL, dispatch.BearerTransport(scratchAgentToken, nil)).Approval(r.t.Context(), artifactID)
+	approval, err := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(scratchAgentToken, nil)).Approval(r.t.Context(), artifactID)
 	if err != nil {
 		r.t.Fatalf("read the approval of %s as the daemon's design gate reads it: %v", artifactID, err)
 	}

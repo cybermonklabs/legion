@@ -19,10 +19,10 @@ import (
 // plan row, with its counts of returns, its passed and joined heads, what its step waits for and
 // the marks of the retro holds told; each attestation it kept, each mark of what the attestation
 // told, each receipt of a merger's completion, and each decision of a linked pull request it
-// changed; the issue's owed merger's completion and its movement; and, where a task moved, the
-// issue where its tasks put it with the status of the phase it entered (Engine.PutTaskStanding),
-// else, where the merger's completion was taken, the issue through the engine's one writer of an
-// issue (WriteIssue).
+// changed; the issue's owed merger's completion and its movement; and, where a task moved or its
+// wait went into or out of a verifying, the issue where its tasks put it with the status of the
+// phase it entered (Engine.PutTaskStanding), else, where the merger's completion was taken, the
+// issue through the engine's one writer of an issue (WriteIssue).
 //
 // A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
@@ -48,7 +48,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
-	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
+	standing, taskFinished, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}
 	}
 	if standing != "" {
-		return c.flow.PutTaskStanding(ctx, tx, *issue, standing)
+		return c.flow.PutTaskStanding(ctx, tx, *issue, standing, taskFinished)
 	}
 	if !completed {
 		return nil
@@ -145,7 +145,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		decision := decisionTo(row.Decision)
+		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
+			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
+			// Only the engine's review handler creates deciding decisions. The core can
+			// carry a decision forward, mark it, or clear it.
+			decision.PullRequest = prior.PullRequest
+		}
+		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}
@@ -154,7 +161,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 }
 
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
-// whose move puts the issue where it stands, "" for none: its place and state, a hold for its
+// whose move, or whose wait into or out of a verifying, puts the issue where it stands, "" for
+// none: its place and state, a hold for its
 // children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
 // for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
@@ -171,8 +179,11 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
 // row, and the step moves it nowhere.
-func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
-	standing, awaiting := "", false
+// The finish signal marks a new pass of the last step. Attesting a task that already passed
+// writes a new task state but supplies no finish signal.
+func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, bool, error) {
+	standing, awaiting, finished := "", false, false
+	returnDeferred := false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
 		l, ok := lineOf(lines, task.ID)
@@ -182,7 +193,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 		// A task the step starts gets its branch first, as the engine's start of a ready task gives
@@ -191,7 +202,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		// and its runs name its own branch.
 		if task.State == workflow.TaskRunning && l.task.Branch == "" && (task.At != before.At || task.Wait != before.Wait || task.State != before.State) {
 			if _, err := c.store.AssignTaskBranch(ctx, tx, l.task.ID); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 		// A task waiting for its needs (record.TaskWaiting) reads as running; the step that starts it
@@ -204,6 +215,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
+				returnDeferred = returnDeferred || task.State == workflow.TaskRunning && passedSteps(before.State)
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -219,7 +231,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				waitEnded = true
 			}
 			if err != nil {
-				return "", err
+				return "", false, err
 			}
 			switch {
 			case task.State == workflow.TaskAwaitingChildren:
@@ -230,48 +242,59 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			// A move past the task's last step starts, at the apply's settle, each task of the plan
 			// that move made ready, as the engine's move past a task's last step starts them after it.
 			if passedSteps(task.State) && !passedSteps(before.State) {
+				finished = true
 				role := ""
 				if before.At >= 1 && before.At <= int64(len(before.Line)) {
 					role = before.Line[before.At-1].Role
 				}
 				if err := queueReady(ctx, issue.Key, task.ID, claim.Role(role)); err != nil {
-					return "", err
+					return "", false, err
 				}
 			}
 		}
 		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if task.Pass != before.Pass {
 			counts, err := c.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID)
 			if err != nil {
-				return "", err
+				return "", false, err
 			}
 			counts.Pass = int(task.Pass)
 			if err := c.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID, counts); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 		if task.PassedHead != before.PassedHead && task.PassedHead != "" {
 			if err := c.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, task.ID, task.PassedHead); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
-				return "", err
+				return "", false, err
 			}
 		}
 		if task.Wait != before.Wait && (task.Wait != "" || !waitEnded) {
 			if err := c.saveWait(ctx, tx, issue, task, clockOf(next.MovedAt)); err != nil {
-				return "", err
+				return "", false, err
 			}
+		}
+		// A wait for a verifying moves no task, but the issue's standing reads it: a running task
+		// held for the verifying stands as a passed one while the issue's own state is verifying
+		// (workflow's derivedStanding, heldForVerifying). So a wait into or out of it, the hold
+		// (waitVerifying) or its release (releaseVerifying), puts the issue where its tasks put it
+		// now, as a move does; a task whose move a carrier enters leaves the write to that carrier.
+		if standing == "" && task.Wait != before.Wait &&
+			(task.Wait == workflow.WaitVerifying || before.Wait == workflow.WaitVerifying) && !deferredMove(ctx, task.ID) {
+			standing = task.ID
 		}
 	}
 	if awaiting {
-		return "", nil
+		return "", false, nil
 	}
-	return standing, nil
+	// A deferred return still looks finished in the store until its carrier moves it.
+	return standing, finished && !returnDeferred, nil
 }
 
 // passedSteps says a task in state passed its own steps: done, or passed and waiting for its

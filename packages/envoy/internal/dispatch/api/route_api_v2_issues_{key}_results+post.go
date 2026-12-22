@@ -3,12 +3,14 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/results", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
@@ -19,8 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"proven sessions (PATCH /api/v2/projects/<project>), a session's role is taken only from a credential " +
 			"that proves that session, and a credential that proves no session, such as the shared token, records " +
 			"with no role whatever session it names. A role the request names is at most 32 characters of a-z, 0-9 and -, " +
-			"verdict pass or fail, commit 40 lowercase " +
-			"hex (400 RESULT_INPUT otherwise), and the counts default to 0; a pass counting any failed, skipped or " +
+			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
+			"to 0; a pass counting any failed, skipped or " +
 			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
 			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
 			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +
@@ -42,7 +44,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"after_merge or default_branch check and any fail may leave it empty. A check reworded by a document " +
 			"version at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, " +
-			"line the pull-request body line the result implies, and appends result.recorded on the " +
+			"line the result line Dispatch writes for the result, and appends result.recorded on the " +
 			"check's issue; the answer carries role_notice where the request named a role, saying which role " +
 			"Dispatch recorded instead, and where a session's result is stored with no role, saying why (the " +
 			"project's proven-sessions setting where the credential does not prove the session, else that the session " +

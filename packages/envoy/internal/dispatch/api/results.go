@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -41,11 +42,6 @@ import (
 // checkResultRole accepts 1 to 32 lowercase letters, digits or hyphens. The requested role is
 // never stored (resultRoleOf); the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-
-const resultCommitHexLength = 40
-
-// resultCommitSHA is the commit a result ran at, as the column's own check spells it.
-var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -507,7 +503,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return unknownCheck(check)
 	}
 	return nil
@@ -766,9 +762,9 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := r.URL.Query().Get("at")
-	if at != noCommitNamed && !resultCommitSHA.MatchString(at) {
+	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
-			"at must be a commit of 40 lowercase hex characters")
+			"at must be a commit of "+commitid.Words)
 		return
 	}
 	issueKey := r.PathValue("key")
@@ -777,7 +773,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -801,7 +797,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
 // document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
 // compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -853,6 +849,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at)
+		reader.gateHeads = claims
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
@@ -871,7 +868,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		checksAtTheCut(ctx, checks)
 	} else {
 		for index := range checks {
-			reader.answer(ctx, &checks[index])
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
 		}
 	}
 	body.Checks = checks
@@ -892,8 +891,8 @@ func (input checkResultInput) refusal() error {
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
-	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the check ran at")
+	if !commitid.Valid(input.Commit) {
+		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
 	}
 	for _, count := range []struct {
 		name  string
@@ -1171,10 +1170,11 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost), a host of this Dispatch's own, or an
-// issue key of a project this Dispatch holds. Each run of consecutive dropped words leaves one
-// `…` in its place. No line is stored: each is written when the record, its dry run or the results
-// read answers it, by the projects Dispatch holds then.
+// (holdsLink), a host of this Dispatch's own, or an issue key of a project this Dispatch holds.
+// Every other host stays, one below `.internal.` included, since a host name is no private
+// reference. Each run of consecutive dropped words leaves one `…` in its place. No line is
+// stored: each is written when the record, its dry run or the results read answers it, by the
+// projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
@@ -1229,20 +1229,6 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-// privateHost is the host rule of .github/scripts/check-private-names.sh, read in any case as that
-// script reads it: a host below `.internal.`. It also takes a host that ends in `.internal` with no
-// ASCII letter or digit after it (a full stop, a parenthesis or a hyphen included). It reads
-// case-insensitively, so the Kelvin sign U+212A and the long s U+017F, which fold to `k` and `s`,
-// count as letters after a host too, while `é` does not. Its trailing `.internal` is what the
-// script refuses only in a pull request's own text (check-pr-text.sh turns it on there), where it
-// still lets metadata.google.internal and host.docker.internal pass: over the whole repository it
-// reads no such ending, since those names are well known and not private there. The line is pasted
-// into public text with no reader in between, so it is stricter than either on purpose. The line
-// drops every word holding one, written without a scheme too, the two well-known names and the
-// script's reserved example hosts with them, since no line needs such a host. A Tailscale MagicDNS
-// host is no private host: the line keeps it.
-var privateHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]internal([^[:alnum:]]|$)`)
-
 // readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
 	rows, err := q.Query(ctx, `select key from projects`)
@@ -1288,11 +1274,10 @@ func (w lineWords) drops(word string) bool {
 	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
 }
 
-// holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
-// issue key of a project this Dispatch holds.
+// holds reports whether word holds `://`, a host of this Dispatch's own or an issue key of a
+// project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
-	return holdsLink(word) || privateHost.MatchString(word) ||
-		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
+	return holdsLink(word) || w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
 }
 
 // holdsHost reports whether word holds a host of this Dispatch's own, in any case: none with no
@@ -1370,11 +1355,11 @@ func blockContent(node *pmdoc.Node) string {
 
 // checkResultLine is the pull-request body line one recorded result implies. Dispatch writes it
 // rather than each caller, so every writer writes one grammar. Its reading carries no word
-// holding `://` (holdsLink), no private or Dispatch host, no word that is not plain but for the
+// holding `://` (holdsLink), no host of this Dispatch's own, no word that is not plain but for the
 // `…` that marks each run of consecutive dropped words or a cut, and no word holding an issue
-// key of a project Dispatch holds as lineWordsFor reads one (lineWords). A public host written as
-// `www.` and a domain, which GitHub renders as a link, is kept, and the check's block id and the
-// role are printed as written.
+// key of a project Dispatch holds as lineWordsFor reads one (lineWords). Every other host written
+// without a scheme is kept, a `www.` one GitHub renders as a link among them, and the check's block
+// id and the role are printed as written.
 //
 // The tail is the reading the role recorded (Observed) and not the check's own words, which
 // every reader of the pull request can read on the issue and which a pass and a fail would

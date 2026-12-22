@@ -77,10 +77,9 @@ import { staleGitLockNote } from "./git-lock";
  * report the agent gave, which the daemon refuses `HANDOFF_REPORT_UNEXPECTED`; the daemon refuses
  * that `@-` `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced. A production
  * check's report (`check_opened_at`) resolves neither: `legion-phase-ops.ts` bypasses this module
- * for it, and so
- * does a completion with a rating and no verdict whose record says the claim serves a retro of no
- * phase (`completionRetroReport`). Without either, even a call on a done issue follows the phase
- * path and asks this module.
+ * for it, and so does a completion it sends as a retro's report (its rule on retro reports).
+ * Without either, even a call on a done issue follows the phase path and asks this module, a
+ * root architect's completion of the phase retro among them.
  *
  * The module also reads the head of the step's branch at origin that a `ready_for_update` signal
  * reports (`findPushedBranchHead`): `legion/<issue>@origin` for the task that holds the issue's own
@@ -460,16 +459,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
-        // The merged head is fetched into a local tag because a workspace built after GitHub
-        // deleted the branch does not hold it and jj imports no fetch to FETCH_HEAD alone, and
-        // because the daemon's release and update-round read of the workspace (`WorkRevset`,
-        // `packages/daemon/internal/workspace/work.go`) subtracts `::tags()`, so a pod standing on
-        // the tagged head holds no unpushed work. The refspec is forced because a clone can hold
-        // that tag at an earlier merged head. Every change of the workspace goes on a bookmark
-        // first: once `jj new` moves the workspace, the old working copy and the commits under it
-        // are reached by no working copy and no bookmark, and `WorkRevset` keeps no pod for such a
-        // side head. A bookmark on `@` reaches `@-` too, and on a clean `@` it rests on an empty
-        // commit that `WorkRevset` leaves out.
+        // Fetch into a local tag: a clone built after GitHub deletes the branch may lack the
+        // merged head, and jj imports no fetch to FETCH_HEAD alone. The daemon sends that merged
+        // head to the workspace read, which excludes it and its ancestors even under a local tag
+        // (`lessMerged`, `packages/daemon/internal/workspace/work.go`). The forced refspec can
+        // replace an older merged head under the same tag.
+        // Bookmark the working copy first so the role can find its changes after `jj new` moves
+        // away. A bookmark on `@` reaches `@-` too; the read ignores an empty, undescribed `@`.
         throw new Error(
           `the pull request on ${bookmark} merged at ${mergedHead}, as the daemon's record of ${issue} holds it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
         );

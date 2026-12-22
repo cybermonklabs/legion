@@ -214,20 +214,9 @@ export function fromEndedRow(): boolean {
 }
 
 /**
- * Runs `body` as the work of the row `generation` names (`rowBody`), as the session that row
- * booted runs: once `advanceRowGeneration` has moved past that row, `fromEndedRow` holds inside
- * `body` and in what it goes on to do. `inRow` runs a row's body this way, as the row running when
- * the body starts; this takes any generation, for a row of `./listener-stand-in.test.ts` that
- * plays a session whose row has ended.
- */
-export function runInRow<T>(generation: number, body: () => T): T {
-  return rowBody.run(generation, body);
-}
-
-/**
  * The names main's `extensions/envoy.test.ts` reads. That file registers its rows with bun's
  * `test` and wraps no body in `inRow`, and its `bootDirectSession` boots its direct session inside
- * `rowScope.run(currentRow, …)`, which is `runInRow(rowGeneration, …)`. `currentRow` is
+ * `rowScope.run(currentRow, …)`. `currentRow` is
  * `rowGeneration` itself, so it reads the generation `advanceRowGeneration` last set. Once that
  * file wraps its rows' bodies in `inRow`, the aliases go.
  */

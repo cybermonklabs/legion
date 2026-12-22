@@ -88,6 +88,9 @@ const (
 	// hidden from them.
 	asOfOtherPerson  = "bob"
 	asOfOtherSession = "ses_f6e5d4c3b2a1"
+	// asOfUntiedSession is the session of the read-only token whose as_of read is its session's
+	// first request (asOfRig.untiedCaller), so that read writes the session's tie.
+	asOfUntiedSession = "ses_7b3e9d1a5c2f"
 )
 
 // asOfAgentSession is the session that asks the world's questions and requests its approval, the
@@ -559,7 +562,7 @@ var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results")},
 	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
-	})},
+	}), window: answersCursorWindow},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
@@ -705,6 +708,18 @@ func (r *asOfRig) cutCaller(t *testing.T, cut asof.Cut) asOfReader {
 	return caller
 }
 
+// untiedCaller is brokerTestPerson's read-only token that holds person, as among callers, for
+// asOfUntiedSession, said to the stub broker and not verified here: a verification ties its
+// session (recordSessionToken), so its first read is the one that ties it.
+func (r *asOfRig) untiedCaller(t *testing.T) asOfReader {
+	t.Helper()
+	answer := ciphertokentest.NarrowedAnswers(t, r.key.jkt, asOfUntiedSession, time.Now().Add(time.Hour).Unix())["machine-login"]
+	answer.Person = brokerTestPerson
+	caller := asOfReader{name: "a read-only token of a session no request has tied", token: "asof-untied", person: true, login: brokerTestPerson}
+	r.broker.Says(caller.token, answer)
+	return caller
+}
+
 // read sends target as caller, with a fresh proof, and keeps the answer. A counted read's
 // statements are the ones markedStatements records.
 func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted bool) asOfAnswer {
@@ -803,8 +818,11 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // written again; and once that has settled, and the keyword table's fill has read every event
 // past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
 // is held to the read at the cut by asOfComparison, and every statement it sends is held to the
-// writes a read may make: the DPoP proof's replay row, a personal token's last_used_at and the
-// caches Dispatch rebuilds.
+// writes a read may make (asOfReadWrites): the DPoP proof's replay row, a personal token's
+// last_used_at and the caches Dispatch rebuilds. The callers' sessions were tied when they were
+// verified, so before the rows a read-only token of a session no request has tied reads the first
+// route with as_of (asOfRig.untiedCaller): its read must send its session's tie, and that insert
+// must be one an as_of read may make.
 //
 // Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
@@ -877,6 +895,23 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	// asOfReachMargin (50 ms) no longer gives that second.
 	awaitDatabasePast(t, rig.database, cut.Time().Add(time.Second))
 	cutCaller := rig.cutCaller(t, cut)
+	// The callers' sessions were tied when callers verified their tokens, so the as_of read that
+	// writes a session's tie (recordSessionToken) is the untied token's, its session's first.
+	untied := rig.untiedCaller(t)
+	first := asOfEqualityRows[0].reads(world)[0]
+	rig.statements.take()
+	if answer := rig.read(t, untied, withAsOf(t, first.target, cut), true); answer.status != http.StatusOK {
+		t.Fatalf("%s as %s, %s: status %d, want 200: %s", asOfEqualityRows[0].route, untied.name, first.target, answer.status, abbreviateAnswer(answer.body))
+	}
+	statements := rig.statements.take()
+	if !slices.ContainsFunc(statements, func(statement string) bool {
+		return strings.Contains(strings.ToLower(statement), "insert into session_owners")
+	}) {
+		t.Fatalf("%s as %s: the as_of read sent no insert into session_owners among its %d statements, want its session's tie", asOfEqualityRows[0].route, untied.name, len(statements))
+	}
+	if problems := asOfReadWrites(statements); len(problems) > 0 {
+		t.Errorf("%s as %s, %s:\n  %s", asOfEqualityRows[0].route, untied.name, first.target, strings.Join(problems, "\n  "))
+	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
 		cut, len(asOfEqualityRows), len(callers), world.hidden, brokerTestPerson)
 
@@ -1045,11 +1080,13 @@ var (
 )
 
 // asOfReadWrites names each write of statements that an as_of read may not make: every write but
-// the DPoP proof's replay row, a personal token's last_used_at, the caches Dispatch rebuilds
-// (text_trees, route_roster) and a search's record (search_records), which a search at a cut
-// stores at the present, outside the cut (storeSearchRecord), since each search runSearch handles
-// stores one. Every read spends a proof, so a trace that holds no insert into
-// dpop_proofs did not see the read, and says so.
+// the DPoP proof's replay row, the insert that ties a broker token's session to its person
+// (session_owners, wherever the process holds no memory of that tie, as recordSessionToken says)
+// and no other write of that table, a personal token's last_used_at, the caches Dispatch rebuilds
+// (text_trees, route_roster) and a search's record (search_records), which a search at a cut stores
+// at the present, outside the cut (storeSearchRecord), since each search runSearch handles stores
+// one. Every read spends a proof, so a trace that holds no insert into dpop_proofs did not see the
+// read, and says so.
 func asOfReadWrites(statements []string) []string {
 	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
@@ -1061,7 +1098,8 @@ func asOfReadWrites(statements []string) []string {
 				table = table[dot+1:]
 			}
 			proofSpent = proofSpent || table == "dpop_proofs"
-			if allowed[table] || (table == "agent_tokens" && lastUsedAtOnly.MatchString(statement)) {
+			tie := table == "session_owners" && strings.HasPrefix(strings.ToLower(match[0]), "insert")
+			if allowed[table] || tie || (table == "agent_tokens" && lastUsedAtOnly.MatchString(statement)) {
 				continue
 			}
 			problems = append(problems, "the read wrote "+table+", which a read at a past time may not: "+abbreviateAnswer([]byte(statement)))
@@ -1520,6 +1558,25 @@ func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 	return problems
 }
 
+// answersCursorWindow holds GET /api/v1/agents/{session_id}/answers to its cursor at the cut: the
+// read at the cut, a read of the present that names no max_chars, carries the position of the
+// event log at its own horizon, and the as_of answer carries none, since nothing changes after any
+// point of a cut (an after read there answers no change). cursor is then taken out of the answer
+// at the cut, which must hold one.
+func answersCursorWindow(_ asof.Cut, then, asOf any) []string {
+	var problems []string
+	asOfRoot, _ := asOf.(map[string]any)
+	if cursor, held := asOfRoot["cursor"]; held {
+		problems = append(problems, fmt.Sprintf("/cursor is %s as of the cut, want none: a read at a cut answers no cursor", abbreviateValue(cursor)))
+	}
+	thenRoot, _ := then.(map[string]any)
+	if _, held := thenRoot["cursor"]; !held {
+		problems = append(problems, "/cursor is not in the answer at the cut, a read of the present that names no max_chars, which carries one")
+	}
+	dropMember(then, []string{"cursor"})
+	return problems
+}
+
 // namesInstant reports whether raw is an RFC 3339 time at instant.
 func namesInstant(raw string, instant time.Time) bool {
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
@@ -1821,7 +1878,9 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 // order (refuseThreadPageAtCut), before the list parses the page or reads anything. A page whose
 // limit the present refuses 400 INVALID_QUERY is refused at the cut for its order all the same,
 // and neither request at the cut runs a statement but the as_of gate's read of the database's
-// clock, so the list's handler read nothing. The same list at the cut with no order answers 200.
+// clock and the sight gate's resolve of the caller's viewer (withoutViewerResolve), both before
+// the handler, so the list's handler read nothing. The same list at the cut with no order answers
+// 200.
 func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1862,7 +1921,7 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 					t.Errorf("%s as of the cut: status=%d body=%s, want 400 %s naming order",
 						target, past.Code, past.Body.String(), contracts.DispatchAsOfNotServed)
 				}
-				ran := slices.DeleteFunc(counted, func(statement string) bool { return strings.TrimSpace(statement) == "select now()" })
+				ran := slices.DeleteFunc(withoutViewerResolve(t, counted), func(statement string) bool { return strings.TrimSpace(statement) == "select now()" })
 				if len(ran) > 0 {
 					t.Errorf("%s as of the cut ran %d statements besides the as_of gate's clock read, want none: the list read before it refused the page:\n%s",
 						target, len(ran), strings.Join(roundTripLines(ran), "\n"))

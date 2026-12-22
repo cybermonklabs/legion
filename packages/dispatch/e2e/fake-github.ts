@@ -32,16 +32,19 @@ import {
 import { harnessPorts } from "./harness-ports";
 
 // Minimal GitHub App API for the architecture-source access check, the
-// architecture importer, the delivery reconcile, the issue header's GitHub link, a
-// reference card and the results read: the installation lookup, the installation-token mint, the
-// repository read that proves the minted token works, the exact branch read a source's save makes,
-// the commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
-// holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
-// request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs, its commits, and the GraphQL read of a GitHub snippet. Tests seed per-repository state
-// through /__fixture/repos and read /__fixture/requests for the check_runs counts by repository
-// and commit, each snippet's file reads, and the paths counts of non-fixture GETs by pathname;
-// the server reaches this via DISPATCH_GITHUB_API_BASE.
+// architecture importer, the delivery reconcile, the CI reconcile's head reads, the issue header's
+// GitHub link, a reference card and the results read: the installation lookup, the
+// installation-token mint, the repository read that proves the minted token works, the exact
+// branch read a source's save makes, the commit/tree/blob reads a sync walks, the commits read
+// whose 422 says a repository holds no such commit, empty delivery listings, and a seeded pull
+// request, read as a pull request and as the issue GitHub also answers it as, with its head's check
+// runs (each with its commit and the pull requests it lists), check suites and workflow runs, its
+// commits, and the GraphQL read of a GitHub snippet. Tests seed per-repository state through
+// /__fixture/repos and read /__fixture/requests for the check_runs counts by repository and
+// commit, each snippet's file reads, and the paths counts of non-fixture GETs by pathname; a
+// commit's check-suites read is counted under the route family `check_suites`, keyed
+// `<owner>/<repo>@<sha>`, as every route below is. The server reaches this via
+// DISPATCH_GITHUB_API_BASE.
 //
 // Every request outside the fixture routes is also counted by the dependency it reads (its route
 // family, its key, its page and its attempt), which /__fixture/requests answers beside those
@@ -57,6 +60,11 @@ import { harnessPorts } from "./harness-ports";
 // count by kind (file, visibility, proof) and by the token that made it, kept apart from the
 // OAuth and installation-token bootstrap traffic, which `GET /__fixture/requests` counts on its
 // own.
+//
+// A seeded pull request names its base repository (`FakePull.base_repo`, the pull request's own
+// repository when unset), a seeded repository says whether it is a fork (`FakeRepo.fork`), and a
+// repository can name commits GitHub no longer holds (`FakeRepo.gone_commits`), which its
+// commit-pulls read and its commits read each answer 422, counted as any other answer.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
@@ -83,6 +91,10 @@ interface FakePull {
    *  request's head only when the two are the same, so a fork's name here is how a fixture
    *  describes a pull request that attributes nobody. */
   readonly head_repo?: string;
+  /** The repository the pull request is opened in, as GitHub's `base.repo.full_name`; the
+   *  repository it is seeded under when unset. A parent repository's name here is how a fixture
+   *  describes a fork's commit that GitHub names a parent's pull request for. */
+  readonly base_repo?: string;
   readonly base_ref?: string;
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
@@ -100,9 +112,11 @@ interface FakePull {
  *  `completed_at`, `html_url` and `output`, so the fake does too: a run that leaves
  *  `completed_at` unset answers null, as a run not yet completed does, one that leaves
  *  `html_url` unset answers the run's page on github.com, and one that leaves `output` unset
- *  answers a null title and summary, as a GitHub Actions job does. A run that leaves `app_id`
- *  unset answers GitHub Actions' App (15368), and one whose `app_id` is null answers a null
- *  `app`, a run GitHub names no App for. */
+ *  answers a null title and summary, as a GitHub Actions job does. A run that omits `app_id`
+ *  names the GitHub Actions App (15368); a null `app_id` gives a null `app`. The fake answers
+ *  `head_sha` with the commit requested. Each `pull_requests` number gives a minimal pull
+ *  request (`listedPulls`), with base repository `pull_requests_base` or the run's own repository.
+ *  An unset `pull_requests` gives an empty list, as for a fork's push. */
 interface FakeCheckRun {
   readonly app_id?: number | null;
   readonly check_suite_id: number;
@@ -113,6 +127,52 @@ interface FakeCheckRun {
   readonly name: string;
   readonly output?: { readonly title: string | null; readonly summary: string | null };
   readonly status: string;
+  readonly pull_requests?: readonly number[];
+  readonly pull_requests_base?: string;
+}
+
+/** One check suite of a commit, as the check-suites read answers it: its App (`app_id`, GitHub
+ *  Actions' 15368, slug `github-actions`, when unset; any other App answers the slug
+ *  `app-<id>`), its head branch (null when unset), the pull requests it lists as a check run lists
+ *  them (`FakeCheckRun`), how many runs it holds and when it last changed. */
+interface FakeCheckSuite {
+  readonly id: number;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly app_id?: number;
+  readonly head_branch?: string | null;
+  readonly pull_requests?: readonly number[];
+  readonly pull_requests_base?: string;
+  readonly latest_check_runs_count?: number;
+  readonly updated_at?: string;
+}
+
+/** GitHub's minimal pull request, as a check run or a check suite of repository `own` lists each
+ *  of `numbers`: its id, number and API URL, and its base and head branches with their
+ *  repositories' names and API URLs. `base` is the base repository's full name, `own` where
+ *  unset; a parent repository's pull request listed on a fork's suite names the parent here. */
+function listedPulls(
+  own: string,
+  numbers: readonly number[] | undefined,
+  base: string | undefined
+) {
+  const baseName = base ?? own;
+  return (numbers ?? []).map((number) => ({
+    base: {
+      ref: "main",
+      repo: {
+        name: baseName.split("/")[1] ?? baseName,
+        url: `https://api.github.com/repos/${baseName}`,
+      },
+    },
+    head: {
+      ref: `topic-${number}`,
+      repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
+    },
+    id: number,
+    number,
+    url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
+  }));
 }
 
 /** What the check-runs read of one commit does in place of answering at once: answers `status`
@@ -137,7 +197,10 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
 /** The single-PR and commit-pulls reads return the same complete GitHub object. */
 function pullResponse(fullName: string, number: number, pull: FakePull) {
   return {
-    base: { ref: pull.base_ref ?? "main", repo: { archived: false } },
+    base: {
+      ref: pull.base_ref ?? "main",
+      repo: { archived: false, full_name: pull.base_repo ?? fullName },
+    },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
@@ -177,6 +240,9 @@ interface FakeRepo {
   /** Check runs keyed by commit sha, in any order. The read pages them as GitHub does
    *  (`pageOf`), so a commit of 101 runs answers 100 on page 1 and one on page 2. */
   readonly check_runs?: Record<string, readonly FakeCheckRun[]>;
+  /** Check suites keyed by commit sha, which the check-suites read pages as the check-runs read
+   *  pages runs. A commit with none answers an empty list. */
+  readonly check_suites?: Record<string, readonly FakeCheckSuite[]>;
   /** What the check-runs read of a commit does instead of answering at once, keyed by commit
    *  sha; a commit not here answers at once. */
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
@@ -194,6 +260,13 @@ interface FakeRepo {
    *  answers 200 for beside the commits the fields above imply. A fixture that wants a commit
    *  refused simply leaves it out of every one of them. */
   readonly commits?: readonly string[];
+  /** Commits GitHub no longer holds, whatever field above names them: the commits read and the
+   *  commit-pulls read of each answer `422 No commit found for SHA`, as GitHub answers a commit a
+   *  force-push left unreachable and its garbage collection removed. */
+  readonly gone_commits?: readonly string[];
+  /** Whether the repository is a fork, as the repository read's `fork` answers it; false when
+   *  unset. */
+  readonly fork?: boolean;
   /** A repository Dispatch's App is not installed on: the installation lookup is GitHub's 404, so
    *  the server can reach no installation token for it, and a user's token, which GitHub limits to
    *  the App's installations beside public repositories, reads it only where it is PUBLIC. */
@@ -243,17 +316,21 @@ function commitFor(repo: FakeRepo): string {
 /** Every commit a repository holds, which the commits read answers 200 for: each commit the
  *  fixture attaches something to — the pull requests GitHub names for a commit, each pull
  *  request's head, the commits a branch holds, and the commits check runs and workflow runs
- *  hang off — the commit `files` derives, and the bare `commits` the fixture names. */
+ *  hang off — the commit `files` derives, and the bare `commits` the fixture names, less the
+ *  `gone_commits`. */
 function heldCommits(repo: FakeRepo): Set<string> {
-  return new Set([
+  const held = new Set([
     commitFor(repo),
     ...Object.keys(repo.commit_pulls ?? {}),
     ...Object.values(repo.pulls ?? {}).map((pull) => pull.head_sha),
     ...Object.values(repo.branch_commits ?? {}).flat(),
     ...Object.keys(repo.check_runs ?? {}),
+    ...Object.keys(repo.check_suites ?? {}),
     ...Object.keys(repo.workflow_runs ?? {}),
     ...(repo.commits ?? []),
   ]);
+  for (const gone of repo.gone_commits ?? []) held.delete(gone);
+  return held;
 }
 
 /** The permissions an installation reports for a repository, in both installation answers. */
@@ -581,6 +658,7 @@ function restRepositoryAnswer(
   return Response.json(
     {
       default_branch: repo.default_branch ?? "main",
+      fork: repo.fork ?? false,
       full_name: fullName,
       id: databaseIdOf(fullName, repo),
       node_id: nodeIdOf(fullName, repo),
@@ -637,6 +715,7 @@ function requestKeyOf(method: string, url: URL): RequestKey {
     [/^\/pulls\/(\d+)$/, "pull", (m) => `${repo}#${m[1]}`, false],
     [/^\/issues\/(\d+)$/, "issue", (m) => `${repo}#${m[1]}`, false],
     [/^\/commits\/([^/]+)\/check-runs$/, "check_runs", (m) => `${repo}@${m[1]}`, true],
+    [/^\/commits\/([^/]+)\/check-suites$/, "check_suites", (m) => `${repo}@${m[1]}`, true],
     [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, false],
     [/^\/compare\/(.+)$/, "compare", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
     [
@@ -1259,29 +1338,85 @@ const fake = {
       const runs = repo.check_runs?.[sha] ?? [];
       return Response.json({
         check_runs: pageOf(runs, url).map(
-          ({ app_id, check_suite_id, completed_at, html_url, output, ...run }) => ({
+          ({
+            app_id,
+            check_suite_id,
+            completed_at,
+            html_url,
+            output,
+            pull_requests,
+            pull_requests_base,
+            ...run
+          }) => ({
             ...run,
             app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
             check_suite: { id: check_suite_id },
             completed_at: completed_at ?? null,
+            head_sha: sha,
             html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
             output: output ?? { summary: null, title: null },
+            pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
           })
         ),
         total_count: runs.length,
       });
     }
 
+    const checkSuites = url.pathname.match(
+      /^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/check-suites$/
+    );
+    if (request.method === "GET" && checkSuites !== null) {
+      const fullName = `${checkSuites[1]}/${checkSuites[2]}`;
+      const sha = checkSuites[3] ?? "";
+      const repo = repos.get(fullName);
+      if (repo === undefined) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const suites = repo.check_suites?.[sha] ?? [];
+      return Response.json({
+        check_suites: pageOf(suites, url).map(
+          ({
+            app_id,
+            head_branch,
+            latest_check_runs_count,
+            pull_requests,
+            pull_requests_base,
+            updated_at,
+            ...suite
+          }) => ({
+            ...suite,
+            // GitHub Actions' suite is the one Dispatch tells apart by its slug (verify's
+            // githubActionsSlug), so another App's suite answers a slug of its own.
+            app: {
+              id: app_id ?? 15368,
+              slug: app_id === undefined || app_id === 15368 ? "github-actions" : `app-${app_id}`,
+            },
+            head_branch: head_branch ?? null,
+            head_sha: sha,
+            latest_check_runs_count: latest_check_runs_count ?? 0,
+            pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
+            repository: { full_name: fullName },
+            updated_at: updated_at ?? "2026-01-01T00:00:00Z",
+          })
+        ),
+        total_count: suites.length,
+      });
+    }
+
     // The pull requests GitHub names for a commit, which Dispatch reads through when a result
-    // names a commit that is the head of no pull request it has an event for. It must match
-    // before the bare `commits/{ref}` route below.
+    // names a commit that is the head of no pull request it has an event for, and GitHub's 422 for
+    // a commit it no longer holds. It must match before the bare `commits/{ref}` route below.
     const commitPulls = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/pulls$/);
     if (request.method === "GET" && commitPulls !== null) {
       const repo = repos.get(`${commitPulls[1]}/${commitPulls[2]}`);
       if (repo === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      const numbers = repo.commit_pulls?.[commitPulls[3] ?? ""] ?? [];
+      const sha = commitPulls[3] ?? "";
+      if (repo.gone_commits?.includes(sha)) {
+        return Response.json({ message: `No commit found for SHA: ${sha}` }, { status: 422 });
+      }
+      const numbers = repo.commit_pulls?.[sha] ?? [];
       return Response.json(
         numbers.flatMap((number) => {
           const seeded = repo.pulls?.[String(number)];
@@ -1326,7 +1461,8 @@ const fake = {
 
     // As GitHub does: the bare sha for `Accept: application/vnd.github.sha` (what the Go
     // client's Ref asks for), the commit's JSON otherwise, and `422 No commit found for SHA`
-    // for a commit the repository does not hold — the one answer HasCommit reads as absence.
+    // for a commit the repository does not hold, a gone commit among them — the one answer
+    // HasCommit reads as absence.
     // Only a 40-hex ref can be refused: any other ref is a commit-ish, which a branch read asks
     // this route for, and answers the repository's head as it always has.
     const commit = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)$/);

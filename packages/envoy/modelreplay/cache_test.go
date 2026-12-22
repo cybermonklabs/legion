@@ -39,7 +39,7 @@ func write(t *testing.T, path, content string) {
 // writeProgram writes a file the test then runs. These tests start commands from goroutines of
 // their own and run beside others that do, so a write by package os could meet a fork that holds
 // its descriptor until its exec, and the run then fails with ETXTBSY; testexec.WriteFile holds
-// the fork lock while the file is open (docs/testing.md, "A file a test runs").
+// the fork lock while the file is open (docs/testing/a-file-a-test-runs.md, "A file a test runs").
 func writeProgram(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

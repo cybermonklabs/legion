@@ -35,6 +35,8 @@ const historicalTreeShapesOutput = resolve(
 const generated = [
   output,
   envelopeOutput,
+  resolve(import.meta.dir, "../src/envelope.generated.ts"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
   ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
@@ -44,6 +46,10 @@ const generated = [
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
   resolve(import.meta.dir, "../../daemon/internal/claudebridge/contracts_generated.go"),
   resolve(import.meta.dir, "../../daemon/internal/claudebridge/contracts_generated_test.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
 ];
 const generator = resolve(import.meta.dir, "gen-go.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");

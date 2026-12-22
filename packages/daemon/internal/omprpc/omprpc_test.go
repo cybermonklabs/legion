@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // peerVariable makes the test binary a stand-in RPC peer (TestMain) whose behaviour the variable's
@@ -44,7 +45,7 @@ func TestMain(m *testing.M) {
 		peer(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // startShortOfDescriptors lowers the process's descriptor limit so that one pipe can be made and
@@ -322,7 +323,7 @@ func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 	}
 	for range c.Events() {
 	}
-	<-c.Exited()
+	testwait.Receive(t, "the peer to exit", c.Exited())
 	if !strings.Contains(fmt.Sprint(c.ExitErr()), "exit status 3") {
 		t.Errorf("exit = %v; want exit status 3", c.ExitErr())
 	}
@@ -336,9 +337,11 @@ func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 // exited, SessionHeld says so.
 func TestClientReadsAProcessStoppedOverItsSession(t *testing.T) {
 	c := startPeer(t, "held", time.Second, nil)
-	for range c.Events() {
-	}
-	<-c.Exited()
+	testwait.Returns(t, "the peer's output to end", func() {
+		for range c.Events() {
+		}
+	})
+	testwait.Receive(t, "the peer to exit", c.Exited())
 	if !c.SessionHeld() {
 		t.Fatalf("SessionHeld = false; stderr %q, exit %v", c.Stderr(), c.ExitErr())
 	}
@@ -458,7 +461,7 @@ func TestStartLeavesNoPipeOpenWhereItFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, "-test.run=^$")
+	cmd := exec.CommandContext(testwait.Context(t), self, "-test.run=^$")
 	cmd.Env = []string{descriptorsVariable + "=1", "PATH=/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

@@ -173,7 +173,7 @@ func guestAnswerObserved(t *testing.T, evidence string) {
 	switch {
 	case !early:
 		free()
-		got, _ = inbox.answerWithin(deadlineWait(t))
+		got, _ = inbox.answerWithin(waitBound(t))
 		if got.ID != "send" || !got.OK || got.Code != "" {
 			t.Fatalf("answer = %+v once the transcript's syncs were freed, want taken", got)
 		}

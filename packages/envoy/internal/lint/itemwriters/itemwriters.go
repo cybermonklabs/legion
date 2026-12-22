@@ -142,6 +142,11 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
 	},
+	"going/eval/write.go": {
+		"writeEvalAsks": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+		"writeComment":  "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+		"writeMessages": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+	},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": holdTableException,
 		"Move":         holdTableException,

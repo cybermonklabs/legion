@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries/{attempt}/recover", Auth: authBearer, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Read only the calling session's existing user-turn acceptance of the attempt; never accept an " +
 			"unaccepted attempt, and write nothing. Under a bearer credential, the session naming itself in actor: a " +
 			"cookie caller and another session's attempt are 403 ACCEPT_FORBIDDEN. Answers 200 the attempt and the " +

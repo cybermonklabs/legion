@@ -7,7 +7,8 @@ import (
 )
 
 // The table of the revoke rule, field for field the Lean copy's Witnesses/RevokeInputs and the
-// restated Witnesses/DoneInputs.
+// restated Witnesses/DoneInputs, but for the rows of inputs on main and of a revoked input done
+// again, which attester_done_inputs_test.go holds.
 
 func inputsIn(aState, cState TaskState, aPull, cPull string) State {
 	s := integrationOverDone(TaskDone)
@@ -44,8 +45,42 @@ func wantWaiting(t *testing.T, got State, effects []Effect, id string, place int
 	}
 }
 
+// wantHeld: while a task of the state verifies, the failure holds the input where it stands, and
+// owes it no start (returnInput's hold, LEGION's rule and ruling (a)).
+func wantHeld(t *testing.T, before, got State, effects []Effect, id string) {
+	t.Helper()
+	was, now := taskIn(t, before, id), taskIn(t, got, id)
+	if now.State != was.State || now.At != was.At || now.Pass != was.Pass {
+		t.Errorf("input %s is %s at place %d, pass %d; want it held where it stood: %s at place %d, pass %d",
+			id, now.State, now.At, now.Pass, was.State, was.At, was.Pass)
+	}
+	if owed, _ := owedAt(effects, id, 1); owed {
+		t.Errorf("a start is owed to input %s at its implementation step; want none: a task verifies", id)
+	}
+}
+
+// wantWaitingVerifying: the attester of a held input waits for the verifying that holds its
+// return, not for its attestation. The settle gives the attestation wait back once no task
+// verifies (releaseVerifying).
+func wantWaitingVerifying(t *testing.T, got State, effects []Effect, id string, place int64) {
+	t.Helper()
+	if x := taskIn(t, got, id); x.Wait != WaitVerifying || x.At != place || x.Pass != 0 {
+		t.Errorf("attester %s waits for %q at place %d, pass %d; want the verifying wait at place %d, pass 0",
+			id, x.Wait, x.At, x.Pass, place)
+	}
+	if owed, ended := owedAt(effects, id, place); owed || ended {
+		t.Errorf("attester %s is owed a start %t, its run ends returning to its place %t; want neither: it does not run again", id, owed, ended)
+	}
+}
+
+// The control of TestRevokeTable_VerifyingInputHeld: no task verifies, so the done input goes
+// back.
 func TestRevokeTable_DoneInputRevoked(t *testing.T) {
-	got, effects := Step(inputsIn(TaskDone, TaskDone, "", ""), NewReport(200, failsA()))
+	start := inputsIn(TaskDone, TaskDone, "", "")
+	if aTaskVerifies(start.Tasks) {
+		t.Fatal("a task of the control's fixture verifies; the control wants none, so that the input goes back")
+	}
+	got, effects := Step(start, NewReport(200, failsA()))
 	wantRevoked(t, got, effects, "a")
 	wantWaiting(t, got, effects, "t", 1)
 	if c := taskIn(t, got, "c"); c.State != TaskDone {
@@ -57,33 +92,23 @@ func TestRevokeTable_DoneInputRevoked(t *testing.T) {
 	}
 }
 
-func TestRevokeTable_VerifyingInputRevoked(t *testing.T) {
-	got, effects := Step(inputsIn(TaskVerifying, TaskDone, "", ""), NewReport(200, failsA()))
-	wantRevoked(t, got, effects, "a")
-	wantWaiting(t, got, effects, "t", 1)
-}
-
-func TestRevokeTable_OnMainInputSkipped(t *testing.T) {
-	start := inputsIn(TaskDone, TaskDone, PullRequestMerged, "")
-	got, effects := Step(start, NewReport(200, failsAC()))
-	if a := taskIn(t, got, "a"); a.State != TaskDone || a.Pass != 0 {
-		t.Errorf("input a is %s, pass %d; want it left done: its own pull request merged, so its work is on main", a.State, a.Pass)
+// While a task of the state verifies, the failure returns no input: the verifying input stays
+// where it stands and its attester waits for the verifying.
+// TestRevokeTable_DoneInputRevoked is the control, where nothing verifies and the input goes back.
+func TestRevokeTable_VerifyingInputHeld(t *testing.T) {
+	start := inputsIn(TaskVerifying, TaskDone, "", "")
+	if !aTaskVerifies(start.Tasks) {
+		t.Fatal("no task of the fixture verifies; the hold wants one")
 	}
-	wantRevoked(t, got, effects, "c")
-	wantWaiting(t, got, effects, "t", 1)
-}
-
-func TestRevokeTable_AllOnMainRefused(t *testing.T) {
-	start := inputsIn(TaskDone, TaskDone, PullRequestMerged, PullRequestMerged)
-	got, effects := Step(start, NewReport(200, failsAC()))
-	want := start
-	want.LastEffect = start.LastEffect + 1
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refused failure changed the state; want it as it was but for LastEffect")
+	got, effects := Step(start, NewReport(200, failsA()))
+	wantHeld(t, start, got, effects, "a")
+	wantWaitingVerifying(t, got, effects, "t", 1)
+	if c := taskIn(t, got, "c"); c.State != TaskDone {
+		t.Errorf("input c is %s, want it left done: the failure does not name it", c.State)
 	}
-	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 ||
-		effects[0].Refuse.Code != "FAILED_INPUTS_ON_MAIN" {
-		t.Errorf("effects %+v, want one refusal 409 FAILED_INPUTS_ON_MAIN", effects)
+	want := []EffectKind{EffectEndStep}
+	if k := effectKinds(effects); !slices.Equal(k, want) {
+		t.Errorf("effects %v, want %v: no input goes back, so no start is owed and no step opens", k, want)
 	}
 }
 
@@ -106,19 +131,6 @@ func TestRevokeTable_PassedAndDoneInputsReturn(t *testing.T) {
 	wantRevoked(t, got, effects, "a")
 	wantRevoked(t, got, effects, "c")
 	wantWaiting(t, got, effects, "t", 1)
-}
-
-func TestRevokeTable_DoneAgainOnlyThroughFinishAttested(t *testing.T) {
-	revoked, _ := Step(inputsIn(TaskDone, TaskDone, "", ""), NewReport(200, failsA()))
-	pass := Report{Key: "a-pass", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 2,
-		Commit: "a2", Summary: "fixed", Body: `{"head":"a2"}`, Record: "rec-a", Version: 1, Session: "s-impl"}
-	got, _ := Step(revoked, NewReport(400, pass))
-	if a := taskIn(t, got, "a"); a.State != TaskPassed || a.PassedHead != "a2" {
-		t.Errorf("input a is %s at head %s after its pass, want passed at a2, done only once finishAttested finds it attested", a.State, a.PassedHead)
-	}
-	if x := taskIn(t, got, "t"); x.Wait != WaitJoin || x.JoinAttempt != 2 {
-		t.Errorf("attester t waits for %q, join attempt %d; want it rejoined, attempt 2", x.Wait, x.JoinAttempt)
-	}
 }
 
 // revokeWithD is Main9982.lean's integration: integrationOverDone with a's own pull request in state

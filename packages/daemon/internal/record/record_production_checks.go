@@ -185,11 +185,22 @@ func (c ProductionCheck) ReassessmentReasons(issue Issue) []WaitReason {
 // pull request: its merge predates the generation. RelookSeq proves the result trigger.
 // The row keeps its actual outcome, but nothing schedules or counts it for the new merge.
 // Both the check's pull request and the newer merge are judged against the followed merge by
-// repository and number (nextChangeFollows).
+// repository and number (nextChangeFollows). The close's production term asks the same rule over
+// its facts (replacedAssessment).
 func (c ProductionCheck) ReplacedAssessment(issue Issue) bool {
-	return c.Issue == issue.Key && c.Generation != 0 && c.Generation == issue.Generation && c.RelookSeq > 0 &&
-		issue.NextChangeFollows != 0 && issue.nextChangeFollows(c.Repo, c.Number) &&
-		issue.Merge.Number != 0 && !issue.nextChangeFollows(issue.Merge.Repo, issue.Merge.Number)
+	return c.Issue == issue.Key && replacedAssessment(c, issue.Generation, issue.Merge, issue.NextChangeFollows, issue.NextChangeFollowsRepo)
+}
+
+// replacedAssessment is ReplacedAssessment of check, of an issue at generation whose newest merge
+// is merge and whose newest next change follows the pull request number of followsRepo
+// (Issue.NextChangeFollows, 0 for none): the one rule the production term leaves an assessment out
+// by (Cores/Close/Rules.lean, Facts.replaced).
+func replacedAssessment(c ProductionCheck, generation uint64, merge Merge, follows int, followsRepo string) bool {
+	followed := func(repo string, number int) bool {
+		return follows != 0 && number == follows && strings.EqualFold(repo, followsRepo)
+	}
+	return c.Generation != 0 && c.Generation == generation && c.RelookSeq > 0 && followed(c.Repo, c.Number) &&
+		merge.Number != 0 && !followed(merge.Repo, merge.Number)
 }
 
 // nextChangeFollows says whether repo and number name the merge issue's newest next change follows
@@ -219,7 +230,7 @@ func (c ProductionCheck) NamedBy(openedAt time.Time) bool {
 // CurrentLookID is the look id of the check's current look: LookID when it was made for this look
 // of this check instance (LookIDLook is Looks, and LookIDOpenedAt is the instant OpenedAt is, as
 // NamedBy compares them), and "" otherwise. An older binary writes none of the look id's columns,
-// so after a rollback (docs/kubernetes.md, "Rolling back the release whose look report gives its
+// so after a rollback (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its
 // look id") the record can hold the id of a look that a later look replaced, or of the check that
 // a later merge replaced. Such an id names no look (R6 of dispatch://INFRA-3518): the look has no
 // id of its own, and workflow.Engine.RepairOpenChecks says when the boot gives it one.

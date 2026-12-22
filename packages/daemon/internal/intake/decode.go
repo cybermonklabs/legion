@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -648,13 +649,14 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	if IsIssueEvent(event.Type) {
 		var issue struct {
-			Key          string          `json:"key"`
-			Status       string          `json:"status"`
-			Title        string          `json:"title"`
-			Parent       *string         `json:"parent"`
-			Rank         string          `json:"rank"`
-			RankRevision *int64          `json:"rank_revision"`
-			Priority     json.RawMessage `json:"priority"`
+			Key          string                     `json:"key"`
+			CreatedAt    dispatch.IssueCreationTime `json:"created_at"`
+			Status       string                     `json:"status"`
+			Title        string                     `json:"title"`
+			Parent       *string                    `json:"parent"`
+			Rank         string                     `json:"rank"`
+			RankRevision *int64                     `json:"rank_revision"`
+			Priority     json.RawMessage            `json:"priority"`
 			// ResolvedPriority and PriorityFrom are the priority Dispatch resolves the issue to and
 			// the issue it comes from (J1 of dispatch://INFRA-5793); an event of a Dispatch release
 			// before it carries neither, and its resolved priority reads as unknown
@@ -715,7 +717,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
@@ -1016,7 +1018,7 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
 // artifact and check version are "" and 0, and an absent serial is 0. A head is a full commit id
-// (record.IsCommitID): 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as
+// (commitid.Valid): 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as
 // Dispatch stores a pull request's head from GitHub's. A payload of another issue, with no
 // repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`, a
 // reason outside the closed list (checkStateReasons), a CI case outside the closed list
@@ -1048,8 +1050,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !record.IsCommitID(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is no full commit id: 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one", payload.Head)
+	case !commitid.Valid(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not a whole commit id: %s", payload.Head, commitid.Words)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):
@@ -1314,13 +1316,6 @@ func isJSONObject(raw json.RawMessage) bool {
 // githubSubjectPrefix is what every GitHub subject Envoy and cipher publish begins with.
 const githubSubjectPrefix = "notifications.github."
 
-// streamKind is the fifth token of every subject cipher's GitHub Event Streams subscriber publishes
-// on, notifications.github.<owner>.<name>.stream.<number>.<type>. No webhook kind is spelled so
-// (Envoy's contracts normalize.go names each kind the listener publishes), so the token alone tells
-// a stream message from a webhook event, and a webhook event's payload on a stream subject is never
-// read as a webhook's.
-const streamKind = "stream"
-
 // streamTypeSources is the envelope source of each type cipher publishes on a stream subject: GitHub's
 // five event types, which cipher relays with source github and GitHub's CloudEvent as the payload,
 // and cipher's own read of the pull request and its notice that it stopped watching it, with source
@@ -1334,8 +1329,8 @@ var streamTypeSources = map[string]string{
 // with no leading zero, so it reads as an int on every platform (pullRequestURL's rule).
 var streamNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
 
-// isStreamSubject says whether subject is a GitHub subject whose fifth token is streamKind, read with
-// no allocation, since every GitHub message the daemon hears passes here.
+// isStreamSubject separates cipher's Event Streams from webhooks without allocating on the
+// daemon's GitHub intake path.
 func isStreamSubject(subject string) bool {
 	rest, ok := strings.CutPrefix(subject, githubSubjectPrefix)
 	if !ok {
@@ -1347,7 +1342,7 @@ func isStreamSubject(subject string) bool {
 		}
 	}
 	kind, _, _ := strings.Cut(rest, ".")
-	return kind == streamKind
+	return kind == subjectforms.GithubEventStreamsKind
 }
 
 // decodeStream decodes one message on a stream subject (isStreamSubject) into its fact, with each
@@ -1752,7 +1747,8 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.
 //
-// A push to an issue's branch whose after is record.NoCommit is no fact either. It is GitHub
+// A push to an issue's branch whose after is GitHub's zero commit (commitid.Zero: 40 zeros, or 64 in
+// a SHA-256 repository) is no fact either. It is GitHub
 // deleting the branch, which a repository that deletes a merged pull request's branch
 // (delete_branch_on_merge) does right after every merge. The deletion names no head, so it is no
 // Push. Workflow's push refuses a deletion from any other source too, and says why. A push to a
@@ -1774,14 +1770,14 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	before, _ := rawString(raw, "before")
 	if _, isIssueBranch := claim.BranchIssue(branch); !isIssueBranch {
 		linked := false
-		if after != record.NoCommit {
+		if !commitid.Zero(after) {
 			named, linked = links.headLinked(named, branch)
 		}
 		if !linked {
 			return BasePush{Repo: repository.String(), Branch: branch, Before: before, After: after}, nil
 		}
 	}
-	if after == record.NoCommit {
+	if commitid.Zero(after) {
 		return nil, nil
 	}
 	pusher, _ := rawString(raw, "pusher")

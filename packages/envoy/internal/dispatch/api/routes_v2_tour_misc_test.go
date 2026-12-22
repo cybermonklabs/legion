@@ -319,7 +319,7 @@ func miscTourSteps() []tourStep {
 				`)
 				caller := newBrokerCaller(t)
 				token := "a-tour-token-for-a-service-" + uuid.NewString()
-				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				tour.brokerSays(token, personlessAccountToken(caller.jkt))
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
 			},
 		},
@@ -334,6 +334,19 @@ func miscTourSteps() []tourStep {
 				}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				createTestProject(t, tour.handler, tourExclusionProject)
+				caller := newBrokerCaller(t)
+				token := "a-tour-roster-token-" + uuid.NewString()
+				answer := readOnlyToken(caller.jkt)
+				answer.Service, answer.Session = tourExclusionService, tourExclusionService
+				tour.brokerTokens.Says(token, answer)
+				return tourRequest{Path: map[string]string{"key": tourExclusionProject}, As: tourCaller{Token: token, Broker: caller}}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
 		},
 	}
 }

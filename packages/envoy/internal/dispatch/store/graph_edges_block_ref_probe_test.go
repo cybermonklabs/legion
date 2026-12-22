@@ -28,10 +28,7 @@ const blockRefProbeKindTest = "projected.kind = edge.stated and "
 func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openTestStore(t)
 	probe := readMigrationText(t, lastRestatement+".up.sql")
 	if count := strings.Count(probe, blockRefProbeKindTest); count != 1 {
 		t.Fatalf("%s holds %q %d times, not once", lastRestatement, blockRefProbeKindTest, count)
@@ -83,10 +80,7 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openTestStore(t)
 	down := readMigrationText(t, lastRestatement+".down.sql")
 	before := readMigrationText(t, storeClassLastRestatement+".up.sql")
 	tx, err := store.Pool.Begin(ctx)

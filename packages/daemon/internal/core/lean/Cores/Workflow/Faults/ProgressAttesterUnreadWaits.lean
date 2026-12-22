@@ -21,7 +21,7 @@ leaves no start to the fact; then its close.
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (its one pass records a read
   head), the fact leaves `t` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
-  `Attest.lean:816-817`), nothing it waits for. `t` carries its test's pass of `a` (`tPass`), so its own attestation
+  `Attest.lean:832-833`), nothing it waits for. `t` carries its test's pass of `a` (`tPass`), so its own attestation
   covers its input: without it `t`'s own evidence for `a` is missing, and the planted result is also a configuration of
   the SHARED stall `StaleOwnEvidence` (`ProgressClose.lean`; #10082 has no stale-evidence rerun), which `tPass` keeps
   this plant's stall apart from.
@@ -51,7 +51,7 @@ def returnsOnlyPass (st : Stepping) : Stepping := Id.run do
 /-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/

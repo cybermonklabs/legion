@@ -147,7 +147,7 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 	inbox := func() string {
 		t.Helper()
 		var found string
-		if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+		if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 			matches, _ := filepath.Glob(filepath.Join(roleTmp, "legion-claude-*", "inbox.sock"))
 			if len(matches) == 1 {
 				found = matches[0]
@@ -192,7 +192,7 @@ func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing
 	}
 
 	r.m.stopActive()
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		r.m.mu.Lock()
 		defer r.m.mu.Unlock()
 		return r.m.child == nil
@@ -272,7 +272,7 @@ func requirePinnedBridge(t *testing.T, r *writerRig, legion, claudeCode string) 
 	r.m.mu.Unlock()
 	var bridge *memoryguard.Process
 	var claude bool
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		table, err := memoryguard.Scan("/proc")
 		if err != nil {
 			t.Fatal(err)
@@ -317,7 +317,7 @@ type liveInbox struct {
 
 func liveInboxOpen(t *testing.T, socket string, first map[string]any) *liveInbox {
 	t.Helper()
-	conn, err := net.DialTimeout("unix", socket, beforeDeadline(t))
+	conn, err := net.DialTimeout("unix", socket, waitBound(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +339,7 @@ func (c *liveInbox) send(t *testing.T, value map[string]any) {
 
 func (c *liveInbox) read(t *testing.T) map[string]any {
 	t.Helper()
-	if err := c.conn.SetReadDeadline(time.Now().Add(beforeDeadline(t))); err != nil {
+	if err := c.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
 	line, err := c.reader.ReadBytes('\n')
@@ -411,7 +411,7 @@ func liveRowHolds(t *testing.T, dsn, path string, ok func([]map[string]any) bool
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	var row []byte
-	if !testwait.Holds(beforeDeadline(t), 50*time.Millisecond, func() bool {
+	if !testwait.Holds(waitBound(t), 50*time.Millisecond, func() bool {
 		content, found, err := ompsessions.Read(context.Background(), conn, path)
 		if err != nil {
 			t.Fatal(err)

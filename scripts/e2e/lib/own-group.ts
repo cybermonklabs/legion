@@ -49,10 +49,8 @@ export function ownGroup(argv: readonly string[]): string[] {
  * record), and fails at END (lib/row-waits.ts's RowWaits.end, 20 s before the row's bound) naming
  * the pid, the program and what the pid ran instead: how soon a process the runner started runs
  * its program is the kernel's, and a loaded host's. A process ownGroup started leads its own group
- * only once its perl has called setpgrp, and runs its program only after that, so a sweep row waits
- * on this, or on untilExecDone where the sweep must also find the process by its environment,
- * before it sweeps: a sweep that stopped the perl before its setpgrp would stop a member of the
- * runner's own group.
+ * only once its perl has called setpgrp, and runs its program only after that. An early sweep
+ * would stop the perl while it is still a member of the runner's own group.
  */
 export async function untilRunning(pid: number, program: string, end: number): Promise<void> {
   const want = realpathSync(hostTool(program) ?? program);

@@ -6,8 +6,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The boot writes back every claim its normalization changed, so the stored row says what the
@@ -25,7 +25,7 @@ func TestABootWritesBackTheDeathChargeItsNormalizationClears(t *testing.T) {
 	token := projectTokens(t, project)("LEGION-951", claim.RoleImplementer)
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,8 +5,9 @@ import Cores.Workflow.C5
 # Acceptance at 4426a10b6bae: a pull request event that changes nothing may moot an owed task
 
 R7: "An obligation is also closed as moot when the event that created it is undone by a named withdrawing event of its
-producer ... No other event removes an obligation." doc.go:663: "A PullRequest event p at time t changes nothing where
-p is not Own." doc.go:654-657 asks a `join` only of a settle's rejoin, and doc.go:323-327 names what a join carries.
+producer ... No other event removes an obligation." doc.go "Rules of Step", A PullRequest event: "A PullRequest event p
+at time t changes nothing where p is not Own." doc.go "To settle the attestations" asks a `join` only of a settle's
+rejoin, and doc.go "Effects", join names what a join carries.
 
 `MootOnlyAtWithdrawal` (`C5.lean:3798-3800`) asks that the event be `Withdrawing` (any pull request event is) and that
 the moot be `MootOK`. `StepMootOK`'s entry-superseded arm (`C5.lean:180-184`) accepts as the cause any `join` effect of
@@ -24,9 +25,9 @@ changes nothing at that event; `broken` withdraws the obligation, and the delive
 
 ## Restated at 57f5eba35f98
 
-`PullRequestEventRule` (`Cores/Workflow/PullRequestRules.lean`) states doc.go:667-674 over a step function: a pull
-request event that is not Own changes nothing. `refutes`, in place of `satisfies_all`, proves that `broken` does not
-meet it: at `e0`, not task `a`'s own, `broken` drops `a`'s owed task and emits a moot and a join.
+`PullRequestEventRule` (`Cores/Workflow/PullRequestRules.lean`) states doc.go "Rules of Step", A PullRequest event over
+a step function: a pull request event that is not Own changes nothing. `refutes`, in place of `satisfies_all`, proves
+that `broken` does not meet it: at `e0`, not task `a`'s own, `broken` drops `a`'s owed task and emits a moot and a join.
 
 `AllC5` served only `satisfies_all`, which `refutes` replaces, so `Cores.Acceptance.Workflow.Transport` is no longer
 imported. `paired` keeps the planted moot's pairing fact.
@@ -44,8 +45,10 @@ open Workflow
 
 def s0 : State := C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")
 
-/-- A pull request event that is not task `a`'s own. -/
-def e0 : Event := NewPullRequest 300 { task := "a", own := false, tells := false, pullRequest := default }
+/-- A pull request event that is not task `a`'s own: number 8, where `s0`'s PullRequest has number 0. Restated for S1:
+the event carries no Own, so "not `a`'s own" is a pull request other than the one `s0` holds. -/
+def e0 : Event := NewPullRequest 300
+  { task := "a", tells := false, pullRequest := { (default : PullRequest) with number := 8 } }
 
 def moot : Effect :=
   { (default : Effect) with
@@ -125,8 +128,8 @@ theorem differs :
     step (broken s0 e0).1 (NewDelivered 400 9) = ((broken s0 e0).1, []) := by
   decide +kernel
 
-/-- `broken` does not meet doc.go:667-674 (`PullRequestEventRule`): `e0` is not task `a`'s own, so the rule asks that
-it change nothing, and `broken` emits a moot and a join at it. -/
+/-- `broken` does not meet doc.go "Rules of Step", A PullRequest event (`PullRequestEventRule`): `e0` is not task `a`'s
+own, so the rule asks that it change nothing, and `broken` emits a moot and a join at it. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h => by
   have h1 : broken s0 e0 = (s0, []) := h s0 e0 rfl
   rw [planted] at h1

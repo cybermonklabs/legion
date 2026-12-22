@@ -13,32 +13,52 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // everyProject is the visibility rule of the window's rank read: Dispatch's own process judges
 // the window and reads the issues of every project.
 func everyProject(string, bool) bool { return true }
 
-// windowPrioritiesQuery reads the priority each issue of $1 resolves to (refs.IssuePriorityTerms),
-// which the snapshot carries for its readers and no rule of the window reads.
-var windowPrioritiesQuery = `
-	with recursive subjects as (select unnest($1::text[]) as key), ` + refs.IssuePriorityTerms + `
-	select i.key, ` + refs.IssuePriorityResolved + `
+// windowIssueFactsQuery reads the status of every linked issue in $1. Only issues whose ranks
+// were read ($2) need their resolved priority, which the window carries for its readers.
+var windowIssueFactsQuery = `
+	with recursive subjects as (select unnest($2::text[]) as key), ` + refs.IssuePriorityTerms + `
+	select i.key, i.status = 'backlog', ` + refs.IssuePriorityResolved + `
 	from issues i
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// windowLinkedFrom is the SQL of the issue whose external link is the own URL of the head row h
-// (h.url), read only where the row names no issue. A link is compared as the attribution's first
-// source compares one (attributionCandidates): lowercased, so
-// issue_external_links_url_lower serves the lookup, one probe for each such row of the one
-// statement that reads them (windowPullRequestsQuery). A link spelled in another case is a link
-// of its own, so several issues can link one pull request: the first key in byte order
-// (`collate "C"`) is the one, as the attribution orders the issues one link names.
-func windowLinkedFrom() string {
-	return `(select l.issue_key from issue_external_links l
-		where h.issue_key is null and lower(l.url) = any(array[lower(h.url)])
-		order by l.issue_key collate "C" limit 1)`
+// windowClaimedHeads reads the open heads the gate places for an issue through the one rule the
+// bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221220000): $1 the
+// repository, $2 the issue, $3 the broader attribution's open heads and $4 the requested pull
+// request.
+const windowClaimedHeads = `select repo, number, head_sha, head_ref, checked_at, event_at, in_repo
+	from merge_bot_claimed_heads($1, $2, $3::int[], $4) order by number`
+
+// MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
+// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
+// since unread is not proof that its check is not due. A body claim does not win where a link
+// names a different issue. A fork's head names no branch, and an unlinked fork is a head of its
+// own gate alone.
+func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
+	if broadOpen == nil {
+		broadOpen = []int{}
+	}
+	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue, broadOpen, requested)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var heads []AttributedHead
+	for rows.Next() {
+		h := AttributedHead{Open: true}
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo); err != nil {
+			return nil, err
+		}
+		heads = append(heads, h)
+	}
+	return heads, rows.Err()
 }
 
 // windowStore is what LoadWindowSnapshot and ReadWindowTail read from: anything that opens
@@ -57,11 +77,11 @@ var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.Rep
 // link that waits on it. It reads each pull request's linking issue (windowLinkedFrom) in the one
 // statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
 // repository in check mode it holds each pull request with that mode's approval evidence and that
-// evidence (windowCheckEvidence, windowPullRequest). Each issue whose rank it reads carries the
-// priority it resolves to (windowPrioritiesQuery), which ranks nothing. An issue whose rank the
-// loader cannot read (its closure bound, a cycle) carries why; an issue Dispatch does not hold is
-// left out, and BuildSnapshot names it. It reads in one read-only REPEATABLE READ transaction, so
-// the facts, the queue record, the ranks and the priorities it reads are one snapshot of the
+// evidence (windowCheckEvidence, windowPullRequest). It reads Backlog status independently of
+// rank, and resolves the priority of issues whose rank was read (windowIssueFactsQuery).
+// An issue whose rank the loader cannot read (its closure bound, a cycle) carries why; an issue
+// Dispatch does not hold is left out, and BuildSnapshot names it. It reads in one read-only
+// REPEATABLE READ transaction, so the facts, the queue record and the issue facts are one snapshot of the
 // database: a queue read writes both in one transaction, and one that commits between two of its
 // statements changes neither, rather than leaving facts older than the record, which BuildSnapshot
 // would take for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's
@@ -72,6 +92,7 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 
 // LoadEveryWindowSnapshot is LoadWindowSnapshot for a repository whose merge bot is on, which
 // judges every open pull request that is not a draft, approved or not (readWindow's every).
+// The bot and its window use explicit claims for both rank and issue readiness.
 func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, true)
 }
@@ -82,7 +103,11 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 		return mergewindow.Snapshot{}, err
 	}
 	defer tx.Rollback(ctx)
-	read, err := readWindow(ctx, tx, a.windowQuery, repo, a.approvalCheck, every)
+	query := a.windowQuery
+	if every {
+		query = a.windowClaimsQuery
+	}
+	read, err := readWindow(ctx, tx, query, repo, a.approvalCheck, every)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
@@ -105,32 +130,46 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
+	var ranks deliveryrank.Each
 	if len(keys) > deliveryrank.MaxCandidates {
 		bound := fmt.Sprintf("the pull requests name more than %d issues", deliveryrank.MaxCandidates)
 		for _, key := range keys {
 			in.Issues[key] = mergewindow.IssueFacts{Unread: bound}
 		}
-		return mergewindow.BuildSnapshot(in, now), nil
+	} else {
+		ranks, err = deliveryrank.LoadEach(ctx, tx, keys, everyProject)
+		if err != nil {
+			return mergewindow.Snapshot{}, err
+		}
 	}
-	ranks, err := deliveryrank.LoadEach(ctx, tx, keys, everyProject)
-	if err != nil {
-		return mergewindow.Snapshot{}, err
-	}
-	rows, err := tx.Query(ctx, windowPrioritiesQuery, slices.Collect(maps.Keys(ranks.Ranked)))
+	rows, err := tx.Query(ctx, windowIssueFactsQuery, keys, slices.Collect(maps.Keys(ranks.Ranked)))
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	var key string
+	var backlog bool
 	var priority *int
-	if _, err := pgx.ForEachRow(rows, []any{&key, &priority}, func() error {
-		in.Issues[key] = mergewindow.IssueFacts{Ranked: ranks.Ranked[key], Priority: priority}
+	if _, err := pgx.ForEachRow(rows, []any{&key, &backlog, &priority}, func() error {
+		facts := in.Issues[key]
+		facts.Backlog, facts.Ranked, facts.Priority = backlog, ranks.Ranked[key], priority
+		in.Issues[key] = facts
 		return nil
 	}); err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	for key, unread := range ranks.Unread {
 		if unread.Code != deliveryrank.RankInputMissing {
-			in.Issues[key] = mergewindow.IssueFacts{Unread: unread.Reason}
+			facts := in.Issues[key]
+			facts.Unread = unread.Reason
+			in.Issues[key] = facts
+		}
+	}
+	if every {
+		for i := range in.PullRequests {
+			p := &in.PullRequests[i]
+			if !p.LinkReadOwed && ranks.Unread[p.IssueKey].Code == deliveryrank.RankInputMissing {
+				p.ClaimIssueMissing, p.IssueKey = true, ""
+			}
 		}
 	}
 	return mergewindow.BuildSnapshot(in, now), nil
@@ -162,7 +201,15 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 		if check.Name != "" {
 			pull = withWindowApprovalCheck(pull, p, check)
 		}
-		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, IssueKey: windowIssueKey(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		switch {
+		case !read.claimsOnly:
+			pr.IssueKey = windowIssueKey(p)
+		case p.claimIssue == nil || pr.CheckedAt == nil:
+			pr.CheckedAt = nil
+		default:
+			pr.IssueKey = *p.claimIssue
+		}
 		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
 		in.PullRequests = append(in.PullRequests, pr)
 	}
@@ -199,6 +246,17 @@ func windowIssueKey(p WindowPullRequest) string {
 	return *p.linkedFrom
 }
 
+func dispatchClaimKey(body string) string {
+	for line := range strings.SplitSeq(body, "\n") {
+		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
+		// A project key is at most ten bytes and an issue number is a PostgreSQL integer.
+		if ok && key != "" && len(key) <= 21 && issueKeyCandidate.FindString(key) == key {
+			return key
+		}
+	}
+	return ""
+}
+
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
 // approvals, each with the time it was given, each writer whose latest opinion asks for changes,
 // its facts at the head they were read at (none, and its state unread, where no facts row is),
@@ -227,7 +285,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
-	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
+	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.CheckRuns = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.CheckRuns
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.StatusContexts
 	if f.Draft != nil {
 		pr.Draft = *f.Draft

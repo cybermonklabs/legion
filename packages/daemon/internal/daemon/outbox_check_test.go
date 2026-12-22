@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -179,7 +181,7 @@ func suspendedImplementer(t *testing.T, sup *supervisor, issue record.Issue, by 
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: by, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -585,7 +587,7 @@ func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testi
 		at := time.Now()
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
 		w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), release: "v2"}
-		if err := w.recordBoot(ctx, st); err != nil {
+		if err := w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 			t.Fatalf("record a boot of release v2: %v", err)
 		}
 		return w
@@ -648,7 +650,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the boot's start row: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != by || got.LastStartRow != 0 || got.Pending != nil ||
 				len(resumesOf(rt, token)) != 0 || outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 1 {
 				t.Fatalf("under the %s's hold the implementer is %s by %s with last start %d, pending %+v, %d resumes and %d start rows; want it held, nothing queued, the row waiting",
@@ -668,7 +670,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the boot's start row after the resume: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 0 || got.LastStartRow != row || got.Pending == nil || got.Pending.LookID != id ||
 				got.Pending.CheckLook.Look != 1 || !strings.Contains(got.Pending.Task, intake.LookIDLine(id)) {
 				t.Fatalf("after the %s's resume: %d start rows, last start %d, pending %+v; want the boot's row %d run and look 1's new task held for the implementer",
@@ -719,7 +721,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the two start rows: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			got := machine.Claim()
 			if outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 0 || got.LastStartRow != row || len(resumesOf(rt, token)) != 1 || got.Pending == nil || got.Pending.LookID != id ||
 				!strings.Contains(got.Pending.Task, intake.LookIDLine(id)) || got.Pending.Task == olderTask {
@@ -904,7 +906,7 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			ctx := context.Background()
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -992,7 +994,7 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1115,7 +1117,7 @@ func TestACheckLooksReadOfTheLatestPauseOpensReadOnlyAndReadsNoID(t *testing.T) 
 		t.Fatalf("open the recording pool: %v", err)
 	}
 	t.Cleanup(traced.Close)
-	runner := &outbox{pool: store.NewPool(traced), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
+	runner := &outbox{pool: testpg.ForProject(traced).(*store.Pool), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
 		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound))
 	err = runner.lookBoundAfterPause(ctx, row, 1, check)
@@ -1431,7 +1433,7 @@ func (r *lookRetirement) claimIn(state supervise.ClaimState, by supervise.Suspen
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		c.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: r.token, Incarnation: "4242:77", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 	}
-	machine, _, err := r.sup.Create(r.ctx, c, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, "")
 	if err != nil {
 		r.t.Fatalf("create the tester's claim %s: %v", state, err)
 	}
@@ -1554,7 +1556,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 
 	t.Run("a send in flight waits", func(t *testing.T) {
 		r := newLookRetirement(t)
-		machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
+		machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
 			Role: claim.RoleTester, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create the tester's claim: %v", err)
@@ -1590,7 +1592,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		}
 
 		gated.release <- struct{}{}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		r.retire(false)
 		if got := machine.Claim().Pending; got != nil {
 			t.Fatalf("tester holds %+v once the send settled, want nothing: the row run again retires look 1's task", got)
@@ -1650,16 +1652,16 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		})
 	}
 
-	t.Run("no claim of the role on this daemon finishes the row", func(t *testing.T) {
+	t.Run("no claim of the role in the store finishes the row", func(t *testing.T) {
 		r := newLookRetirement(t)
 		enqueueOutbox(t, r.pool, r.records, r.row(true))
 		if err := r.runner.RunOnce(r.ctx); err != nil {
 			t.Fatalf("run once: %v", err)
 		}
 		if left := outboxRows(t, r.pool); left != 0 {
-			t.Fatalf("outbox rows after the retirement of a claim this daemon does not hold = %d, want the row finished", left)
+			t.Fatalf("outbox rows after the retirement of a claim the store does not hold = %d, want the row finished", left)
 		}
-		if !strings.Contains(r.logged.String(), "this daemon supervises no claim of the check's role") {
+		if !strings.Contains(r.logged.String(), "the store holds no claim of the check's role") {
 			t.Fatalf("the log = %q, want the row finished because no claim is held", r.logged.String())
 		}
 		r.noSecretLogged()

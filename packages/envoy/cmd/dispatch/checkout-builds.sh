@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # The action of dispatch_checkout_builds (checkout_builds.bzl): builds the main package of this
-# tree's <package> twice, for dispatch_checkout_builds_test, into <output>:
+# tree's <package> three times, for dispatch_checkout_builds_test and
+# dispatch_merge_bot_runtime_test, into <output>:
 #   envoy-dispatch-observations  stamped as the image build stamps a server,
 #                                -ldflags "-X main.buildCommit=<COMMIT>"
-#                                (legion_observations_process_test.go)
+#                                (legion_observations_process_test.go, and the merge bot runtime
+#                                proof's server)
 #   COMMIT                       the commit the declared files make as a git repository of one
 #                                commit with the fixed author, committer, date and message of the
 #                                source_tree_git tool's tree (bazel/tools/with-tools.sh), so it is a
@@ -16,6 +18,11 @@
 #                                a go test run's overlay, which the test holds it to: jq -S -c -j
 #                                writes them only while <schema> holds no <, >, &, U+2028 or U+2029
 #                                (Go escapes those characters, jq does not) and only integer numbers
+#   envoy-dispatch-runtime-inactive
+#                                stamped as envoy-dispatch-observations is, with a Go overlay of
+#                                the merge bot's bot.go that logs each step the bot completes: the
+#                                server of the merge bot runtime proof's inactive cases
+#                                (overlayFlags, merge_bot_runtime_harness_test.go)
 #
 # Usage (the rule writes it):
 #   checkout-builds.sh <go> <proxy> <jq> <files> <package> <schema> <output>
@@ -26,7 +33,7 @@
 #
 # Go runs with a HOME, a build cache and a module cache of the action's own, and reads every module
 # from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum pins each): no step reaches the
-# network. Both builds take -trimpath, since the copy is in a fresh mktemp directory, and
+# network. Each build takes -trimpath, since the copy is in a fresh mktemp directory, and
 # -buildvcs=false, as cmdtest's builds do: the copy is a git repository, whose state go build would
 # otherwise record in the binary.
 set -euo pipefail
@@ -80,7 +87,7 @@ export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
 # One build of the main package; go names each module it extracts from the tree, so its output is
 # shown only where the build fails.
 build() {
-  if ! "$go" -C "$ws/$package" build -buildvcs=false -trimpath "$@" >"$work/build.log" 2>&1; then
+  if ! "$go" -C "$ws/$package" build -tags testhooks -buildvcs=false -trimpath "$@" >"$work/build.log" 2>&1; then
     cat "$work/build.log" >&2
     return 1
   fi
@@ -97,3 +104,15 @@ printf '%s\n' "$commit" >"$output/COMMIT"
   attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$output/newer-blocks.json"
 printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$output/newer-blocks.json" >"$work/overlay.json"
 build -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
+
+# The inactive cases' server: bot.go with the log line overlayFlags adds for a go test run after
+# its one b.Step(ctx). The builds share this action's GOCACHE, so this one reuses each package the
+# change to bot.go does not reach.
+bot=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
+"$jq" -R -s -j 'split("b.Step(ctx)") |
+  if length != 2 then error("expected one merge bot step") else
+    .[0] + "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")" + .[1]
+  end' "$bot" >"$work/inactive-bot.go"
+printf '{"Replace":{"%s":"%s"}}\n' "$bot" "$work/inactive-bot.go" >"$work/inactive.json"
+build -overlay "$work/inactive.json" -ldflags "-X main.buildCommit=$commit" \
+  -o "$output/envoy-dispatch-runtime-inactive" .

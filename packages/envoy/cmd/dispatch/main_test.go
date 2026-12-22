@@ -654,8 +654,8 @@ func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t
 
 // Dispatch's shape refusals of a URL setting print the value through redact.URL, so a credential
 // in a value no credential refusal can read (one with no http scheme, written <name>:<secret>@<host>,
-// where net/url finds an opaque part and no user) prints in none: ENVOY_URL and the embeddings and
-// chat endpoints. Each still names its setting.
+// where net/url finds an opaque part and no user) prints in none: ENVOY_URL, the embeddings endpoint
+// and the command bar's model endpoint. Each still names its setting.
 func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	t.Parallel()
 	const secret = "madeUpEndpointSecret0123"
@@ -668,8 +668,8 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
 	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
-	_, chatErr := chatEndpoint(envGetter(map[string]string{"DISPATCH_CHAT_ENDPOINT": "chat:" + secret + at + "chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT", "endpoint")
-	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, "DISPATCH_CHAT_ENDPOINT=": chatErr} {
+	_, chatErr := resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false)
+	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("the refusal = %v, want one naming %s", err, setting)
 			continue
@@ -680,7 +680,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	}
 }
 
-// ENVOY_URL, the three model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
+// ENVOY_URL, the embeddings and command bar model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
 // password, an "@" past the host, a query and a fragment, each by the setting alone, as
 // DISPATCH_AGENT_SECRETS_URL does (credentialURLRefusal): each URL booted with any of them, and
 // Dispatch's clients printed it in their errors, which reach the API's answers (the listener
@@ -704,11 +704,8 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 		"DISPATCH_AZURE_EMBED_ENDPOINT": func(value string) map[string]string {
 			return azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": value})
 		},
-		"DISPATCH_AZURE_CHAT_ENDPOINT": func(value string) map[string]string {
-			return azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": value})
-		},
-		"DISPATCH_CHAT_ENDPOINT": func(value string) map[string]string {
-			return endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": value})
+		commandBarModel + "ENDPOINT": func(value string) map[string]string {
+			return signInEnvironment(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": value}))
 		},
 		"DISPATCH_GITHUB_API_BASE": func(value string) map[string]string {
 			return signInEnvironment(map[string]string{"DISPATCH_GITHUB_API_BASE": value})
@@ -1635,9 +1632,9 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // makes this the cold case; the warm one, which production actually runs, is the unbounded one,
 // and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound measures it: a
 // probe over a health connection already open, to a database that then stops answering.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 5 s timeout around a 2 s unanswered probe).
 func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 5 s timeout
-	// around a 2 s unanswered probe).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -1701,9 +1698,9 @@ func (unansweringBucket) Healthy(ctx context.Context) error {
 // file store's bucket both stop answering. Each probe is bounded at two seconds on its own, so
 // run one after the other they took four, and the compose healthcheck and the deploy script
 // read that silence as a dead process; run side by side they take two.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 3 s timeout around a 2 s probe and a 2 s bucket).
 func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 3 s timeout
-	// around a 2 s probe and a 2 s bucket).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -1949,6 +1946,9 @@ func envGetter(values map[string]string) settingValues {
 // under the `memory` tag) drive a real Dispatch process and read its own resident memory.
 const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 
+// lazyTemplatesEnv lets comparisons that use their own database fixtures skip eager preparation.
+const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
+
 // dispatchTestParallelism is how many of this package's parallel tests run at once when the
 // command line names no -parallel (TestMain). Most of them wait - on a Dispatch process they
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
@@ -1960,7 +1960,20 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
 var dispatchTestParallelism = 8
 
+// stopFailoverBroker stops the failover drill's broker server (proof_failover_test.go, built under
+// the failover tag), the one Postgres server that every drill test of this binary that starts a
+// secrets broker shares: pg_ctl's immediate shutdown when the server runs, then the removal of its
+// directory, answering the first error. It is nil unless a failover build made that directory,
+// and the drill sets it before initdb runs, so a start that failed is removed too. No test's
+// cleanup stops that server, so TestMain calls it once the tests have ended.
+var stopFailoverBroker func() error
+
 var twoBuildCLIDir string
+
+// serverTag is the build tag of every Dispatch server these tests build, as every launcher of a
+// server for a test builds it: testhooks, the build that holds the test hooks and the
+// DISPATCH_TEST_* settings the tests start servers with.
+const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server, or, run by the e2e harness with iapFixtureServeEnv set, is a Dispatch
@@ -1971,12 +1984,11 @@ var twoBuildCLIDir string
 // restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
 // storetest.RunProcesses, so no test pays for them: made by that test's OpenFilled,
 // restoreTemplate's write and fill of the short specs would be in the test's own time. So making
-// it here moves them out of that test, and saves no work. Every run of the binary that runs the
-// tests pays for it, 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in
-// the test's first leaf: the rest is the template's copy of Open's and storetest's checks of it.
-// That is paid by a run of other tests by name too, such as dispatch_alone_test's run of the rows
-// whose bound is on time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose
-// origin each merge-window harness copies. Before the templates, RunProcesses takes the binary's
+// it here saves no work: it moves 0.45 to 0.7 s of fixture preparation on the pod out of the
+// tests' own times. A named run such as dispatch_alone_test pays it too. The build comparisons
+// set lazyTemplatesEnv because none of their selected tests uses Open's template or either
+// filled template. The tests run through mergewindowtest.Run, whose origin each merge-window
+// harness copies. Before the templates, RunProcesses takes the binary's
 // slots of the test connection budget for its tests and for up to
 // testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
 // testlimits.FewestProcesses, and TestMain sizes dispatchSlots at the processes the take allows,
@@ -1996,6 +2008,11 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
+	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
+	if set && lazyTemplates != "1" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+		os.Exit(1)
+	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -2007,13 +2024,21 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return m.Run()
-			}, issueSessionsBootTemplate, restoreTemplate)
+				return testwait.Run(m)
+			}, !set, issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if stopFailoverBroker != nil {
+			if err := stopFailoverBroker(); err != nil {
+				fmt.Fprintf(os.Stderr, "stop the failover drill's broker server and remove its directory: %v\n", err)
 				if code == 0 {
 					code = 1
 				}
@@ -2754,10 +2779,11 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
-	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
+	// Leave the fleet capabilities at their defaults, but use the supported owner lock protocol.
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, signing_keys) values (gen_random_uuid(), 'older0commit', '{fingerprint}')
-		returning instance::text`).Scan(&older); err != nil {
+		insert into server_processes (instance, commit, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), 'older0commit', '{fingerprint}', $1)
+		returning instance::text`, store.OwnerLockProtocol).Scan(&older); err != nil {
 		t.Fatalf("add a server process of a build that predates the fleet columns: %v", err)
 	}
 
@@ -2933,8 +2959,16 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if len(gone) == 0 || len(gone) > 10 {
 			t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
 		}
-		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
-			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		// The update that sets the markdown null keeps the row's vector (artifact_versions_search
+		// keeps it, as for a row turned into a delta), so a statement of its own nulls the vector
+		// after it.
+		for _, statement := range []string{
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, artifact, number); err != nil {
+				t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+			}
 		}
 		code, out := runKeywordVersionsRestore(t, database)
 		want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
@@ -3194,9 +3228,8 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
 	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
-	// (processes.Live) for the whole test with no heartbeat of its own. The peer has the owner
-	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
-	// process does not find an earlier build in the fleet.
+	// (processes.Live) for the whole test with no heartbeat of its own. It registers at this
+	// build's owner lock protocol, so only the mismatched signing keys refuse the boot.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
@@ -3528,9 +3561,9 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 // bounds and with the client's deadline on a fake clock; this one holds how soon, at a
 // deployment's. Each reading is the machine's load as much as the read's work, so CI never runs
 // this row.
+//
+//nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
-	// Not parallel: it holds each read's time on the machine's clock to the client's deadline, which
-	// the load of the package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
 }
 

@@ -594,8 +594,8 @@ func TestDispatchSendReconciliationLeavesTheBridgeFreeToEnd(t *testing.T) {
 	select {
 	case code := <-r.done:
 		r.done <- code
-	case <-time.After(deadlineWait(t)):
-		t.Fatalf("the bridge told to stop while it read the native transcript did not end, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	case <-time.After(waitBound(t)):
+		t.Fatalf("the bridge told to stop while it read the native transcript did not end before its testwait bound expired; the bridge logged:\n%s", r.log)
 	}
 	if strings.Contains(r.recorded(), "say never reconciled") {
 		t.Fatalf("Claude Code read a Send whose transcript was never read:\n%s", r.recorded())

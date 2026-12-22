@@ -346,7 +346,9 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // running alone it stands the issue in awaiting_children, and beside b at its checker's step the
 // issue stands where b stands. A task at its retro or its merge ranks after b's step, as the
 // function ranks it. A hold of no phase the record knows, which the table holds to a task at no act
-// (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. The
+// (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. Where a
+// needs nothing, task z, needing a and b and never started, is the plan's one task that no task
+// needs, as intake requires (record.HoldPlanSinks); it runs no step, so no case reads it. The
 // fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
 // tie of rank in another order than the plan's read, that reads a held or stopped task while another
 // task runs, a hold for the children as a hold from step, or the owner of the wait on open children
@@ -443,7 +445,12 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			if tc.b.Kind != "" {
 				b.state, b.place = record.TaskRunning, tc.b
 			}
-			seedTasks(t, pool, root.Key, root.Generation, a, b)
+			planned := []planTask{a, b}
+			if len(tc.needs) == 0 {
+				planned = append(planned, planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"},
+					needs: []string{ids[0], ids[1]}, state: record.TaskWaiting})
+			}
+			seedTasks(t, pool, root.Key, root.Generation, planned...)
 			for _, task := range []planTask{a, b} {
 				// The open run of a running task's step. A retro's or a merge's run names no role the
 				// read serves (record's stepRoleSQL), and the boot pass before the read opens it

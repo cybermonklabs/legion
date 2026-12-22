@@ -97,11 +97,13 @@ func agentPreloadEnv(env []string, preloads bool) []string {
 // a direct child of the shim, because a shim under role-init never makes itself a subreaper, so an
 // orphan goes to role-init: only the controller pod's single-role shim is told to (reapingShim),
 // and that form runs no session peer check. An orphan that runs `legion worker-shim` is younger
-// than the real shim, and roleShim takes the oldest. The shim's other children (the secrets
-// renewer, the working copy's adoption, the CodeGraph warm-up) run other executables, and Oh My
-// Pi's own helpers are the agent's children. While a start wrapper (`/bin/sh -c … legion-start`,
-// and a Claude Code start's plugin selector after it) runs, the shim's child runs another
-// executable, so nothing is pinned until the last wrapper's exec.
+// than the real shim, and roleShim takes the oldest: a task's working copy's detached CodeGraph
+// build, which the role-init takes over once the role's `legion working-copy` that started it
+// exits, is one. The shim's other children (the secrets renewer, the jj of a workspace read, the
+// CodeGraph warm-up) run other executables, and Oh My Pi's own helpers are the agent's children.
+// While a start wrapper (`/bin/sh -c … legion-start`, and a Claude Code start's plugin selector
+// after it) runs, the shim's child runs another executable, so nothing is pinned until the last
+// wrapper's exec.
 //
 // The first connection whose check finds the process pins it, by its pid and its start time, under
 // the check's own lock. Every later connection must come from that pid, and the pid must still

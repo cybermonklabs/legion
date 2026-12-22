@@ -41,7 +41,7 @@ const fakeClaudeEnv = "LEGION_TEST_FAKE_CLAUDE"
 const fakeClaudeGateEnv = "FAKE_CLAUDE_GATE"
 
 // fakeClaudeGateDeadlineEnv names, in RFC 3339 with nanoseconds, the moment a replay stops waiting
-// for the gate: the test binary's deadline less deadlineMargin (deadlineWait), which no wait of the
+// for the gate: the test binary's deadline less deadlineMargin (gateWait), which no wait of the
 // rig outlasts.
 const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 
@@ -132,7 +132,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // packageTestdata is the package's testdata directory, absolute, read before any test changes
@@ -181,7 +181,7 @@ func TestAProcessStartedAsTheFakeClaudeStartsNoCopy(t *testing.T) {
 func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 	t.Parallel()
 	record := filepath.Join(t.TempDir(), "record")
-	cmd := exec.Command(fakeClaudeCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), fakeClaudeCopy(t), "-h")
 	cmd.Env = append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record)
 	out, err := cmd.CombinedOutput()
 	recorded, readErr := os.ReadFile(record)
@@ -1023,10 +1023,10 @@ func replay(record *os.File, file string, write func([]byte)) {
 }
 
 // waitForGate waits for the test to open the gate, and answers at once when none is set. Its one
-// bound is the test binary's deadline less deadlineMargin (fakeClaudeGateDeadlineEnv), which no
-// wait of the rig outlasts: a test a loaded machine makes slow to open the gate still opens it
-// first, and one that never does fails by name at its own wait, the held line never written,
-// rather than reading a line the gate let through on its own.
+// bound is the moment fakeClaudeGateDeadlineEnv names, which no wait of the rig outlasts
+// (gateWait): a test a loaded machine makes slow to open the gate still opens it first, and one
+// that never does fails by name at its own wait, the held line never written, rather than reading
+// a line the gate let through on its own.
 func waitForGate(record *os.File) bool {
 	gate := os.Getenv(fakeClaudeGateEnv)
 	if gate == "" {
@@ -1106,7 +1106,7 @@ func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Con
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
 	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate, fakeClaudeTestdataEnv+"="+packageTestdata,
-		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
+		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(gateWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
 	// A provider switch the pod sets would keep the capture from starting (captureBypass); a
 	// test that wants one names it in extra.
@@ -2105,7 +2105,7 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	defer conn.Close()
 	// An answer proves the inbox accepted the connection and serves it, so its client is one the
 	// inbox's close waits for: a malformed delivery is answered with its refusal.
-	if err := conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Write([]byte("{}\n")); err != nil {
@@ -2155,11 +2155,11 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 		select {
 		case code := <-r.done:
 			r.done <- code
-		case <-time.After(deadlineWait(t)):
-			t.Fatalf("the bridge held on the wall clock did not end either; waited until %s before the test binary's deadline", deadlineMargin)
+		case <-time.After(waitBound(t)):
+			t.Fatal("the bridge held on the wall clock did not end either before its testwait bound expired")
 		}
-	case <-time.After(deadlineWait(t)):
-		t.Fatalf("the bridge told to stop with an inbox client connected did not end within its own bound of %s on its clock; waited until %s before the test binary's deadline", bound, deadlineMargin)
+	case <-time.After(waitBound(t)):
+		t.Fatalf("the bridge told to stop with an inbox client connected did not end within its own bound of %s on its clock, nor before its testwait bound expired", bound)
 	}
 	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the inbox's directory %s is still there (%v)", filepath.Dir(path), err)
@@ -2204,13 +2204,13 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 		if end.code != 128+int(syscall.SIGTERM) {
 			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", end.code, 128+int(syscall.SIGTERM), logged)
 		}
-	case <-time.After(deadlineWait(t)):
+	case <-time.After(waitBound(t)):
 		// Claude Code still runs, unreaped, under a bridge that never ended.
 		if match := regexp.MustCompile(`\(pid (\d+)\)`).FindStringSubmatch(logged.String()); match != nil {
 			pid, _ := strconv.Atoi(match[1])
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
-		t.Fatalf("the bridge did not end after Claude Code no longer read, %s before the test binary's deadline:\n%s", deadlineMargin, logged)
+		t.Fatalf("the bridge did not end after Claude Code no longer read, before its testwait bound expired:\n%s", logged)
 	}
 	overflow := "Claude Code has left " + strconv.Itoa(claudeQueueLength) + " lines unread"
 	if n := strings.Count(logged.String(), overflow); n != 1 {
@@ -2237,16 +2237,26 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 // lockedBuffer is a log the bridge's goroutines write while a test reads it.
 type lockedBuffer = testlog.Buffer
 
-// deadlineMargin is how long before the test binary's deadline a wait of these tests gives up:
-// the time a row whose fact never came has to fail by name, and its cleanups to run, before go
-// test's alarm panics the binary.
+// deadlineMargin is how long before the test binary's deadline the fake's gate closes (gateWait).
+// It is no longer than testwait.Margin: every wait of the rig (rigWait, waitBound) ends by
+// testwait.Margin before that deadline, so none outlasts the gate.
 const deadlineMargin = 30 * time.Second
 
-// deadlineWait is the bound of a wait a test makes outside the rig's own (rigWait) for something
-// the bridge or the fake Claude Code does: what is left of the test binary's deadline less
-// deadlineMargin. Each of these waits is for a fact, so a step a loaded machine makes slow is
-// waited for, and a fact that never comes fails its row by name before go test's alarm.
-func deadlineWait(t *testing.T) time.Duration {
+// waitBound is the bound of a wait a test makes outside the rig's own (rigWait) for something the
+// bridge or the fake Claude Code does: testwait.Remaining. Each of these waits is for a fact, so a
+// step a loaded machine makes slow is waited for, and a fact that never comes fails its row by name
+// within the span.
+func waitBound(t *testing.T) time.Duration {
+	return testwait.Remaining(t)
+}
+
+// gateWait is how long a replay waits for its gate (fakeClaudeGateDeadlineEnv): what is left of
+// the test binary's deadline less deadlineMargin, and under -timeout 0 longer than any run. The
+// rig takes it once, as it starts, and it must outlast every wait of the rig: each begins later
+// and ends no later than that moment (rigWait, waitBound), so a test a loaded machine makes slow
+// still opens the gate before it closes. A span taken at the rig's start could close the gate
+// before a later wait gives up.
+func gateWait(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 1<<60, deadlineMargin)
 }
 
@@ -2306,8 +2316,8 @@ func TestTheShimClosingInputEndsClaudeCode(t *testing.T) {
 			t.Errorf("exit status %d, want Claude Code's 0", code)
 		}
 		r.done <- code
-	case <-time.After(deadlineWait(t)):
-		t.Fatalf("the bridge outlived its input, %s before the test binary's deadline", deadlineMargin)
+	case <-time.After(waitBound(t)):
+		t.Fatal("the bridge outlived its input: it did not end before its testwait bound expired")
 	}
 }
 

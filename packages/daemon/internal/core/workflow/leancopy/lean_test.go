@@ -21,7 +21,7 @@ var codec = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Co
 	"Workflow.attestationRead_get_put", "Workflow.pullRequestEvent_get_put", "Workflow.stepRecord_get_put",
 	"Workflow.pullRequestKey_get_put", "Workflow.tell_get_put", "Workflow.lateReview_get_put",
 	"Workflow.readInputs_get_put", "Workflow.join_get_put", "Workflow.message_get_put",
-	"Workflow.failedInput_get_put",
+	"Workflow.failedInput_get_put", "Workflow.forward_get_put", "Workflow.readForward_get_put",
 }}
 
 func TestLean_state_get_put(t *testing.T)       { codec.Check(t, "Workflow.state_get_put") }
@@ -82,6 +82,8 @@ func TestLean_readInputs_get_put(t *testing.T)  { codec.Check(t, "Workflow.readI
 func TestLean_join_get_put(t *testing.T)        { codec.Check(t, "Workflow.join_get_put") }
 func TestLean_message_get_put(t *testing.T)     { codec.Check(t, "Workflow.message_get_put") }
 func TestLean_failedInput_get_put(t *testing.T) { codec.Check(t, "Workflow.failedInput_get_put") }
+func TestLean_forward_get_put(t *testing.T)     { codec.Check(t, "Workflow.forward_get_put") }
+func TestLean_readForward_get_put(t *testing.T) { codec.Check(t, "Workflow.readForward_get_put") }
 
 var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_0", "Workflow.valid_report_advances_coverage_3",
@@ -869,6 +871,7 @@ var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsRe
 	"Workflow.oweFailedFrom_shape", "Workflow.oweFailedFrom_account",
 	"Workflow.oweFailedFrom_none", "Workflow.oweFailedFrom_last", "Workflow.returnInputStep_effects",
 	"Workflow.returnInputTrace_chain", "Workflow.enter_attests", "Workflow.enter_append", "Workflow.enter_shape",
+	"Workflow.returnAttested_held_trace", "Workflow.holdInputs_frame",
 )
 
 func TestLean_enter_append(t *testing.T) { returnedInputs.Check(t, "Workflow.enter_append") }
@@ -876,6 +879,35 @@ func TestLean_enter_shape(t *testing.T)  { returnedInputs.Check(t, "Workflow.ent
 
 func TestLean_returnAttested_input_trace(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnAttested_input_trace")
+}
+func TestLean_returnAttested_held_trace(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnAttested_held_trace")
+}
+func TestLean_holdInputs_frame(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.holdInputs_frame")
+}
+
+var revokeHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
+	"Workflow.revoke_holds", "Workflow.revoke_returns_or_holds")
+
+func TestLean_revoke_holds(t *testing.T) { revokeHolds.Check(t, "Workflow.revoke_holds") }
+func TestLean_revoke_returns_or_holds(t *testing.T) {
+	revokeHolds.Check(t, "Workflow.revoke_returns_or_holds")
+}
+
+var faultsRevokeWhileVerifying = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RevokeWhileVerifying",
+	"Workflow.Faults.RevokeWhileVerifying.fires",
+	"Workflow.Faults.RevokeWhileVerifying.refutes",
+	"Workflow.Faults.RevokeWhileVerifying.control")
+
+func TestLean_Faults_RevokeWhileVerifying_fires(t *testing.T) {
+	faultsRevokeWhileVerifying.Check(t, "Workflow.Faults.RevokeWhileVerifying.fires")
+}
+func TestLean_Faults_RevokeWhileVerifying_refutes(t *testing.T) {
+	faultsRevokeWhileVerifying.Check(t, "Workflow.Faults.RevokeWhileVerifying.refutes")
+}
+func TestLean_Faults_RevokeWhileVerifying_control(t *testing.T) {
+	faultsRevokeWhileVerifying.Check(t, "Workflow.Faults.RevokeWhileVerifying.control")
 }
 func TestLean_returnInputTrace_inputs(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnInputTrace_inputs")

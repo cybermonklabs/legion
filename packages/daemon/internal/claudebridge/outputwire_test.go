@@ -737,7 +737,7 @@ func TestNativeOutputWaitsForTheStoreNotOnlyLocalSync(t *testing.T) {
 	case <-sink.entered:
 	case frame := <-r.frames:
 		t.Fatalf("native output reached the shim without entering its store append: %v", frame["type"])
-	case <-time.After(deadlineWait(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatal("neither the store append nor output forwarding occurred")
 	}
 	r.quiet()

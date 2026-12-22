@@ -9,14 +9,10 @@
 # or `schedule`, the two e2e.yaml starts on; REQUESTED, the script a `workflow_dispatch` asks for,
 # with or without its `.sh`; and GITHUB_OUTPUT, the file the matrix is written to. A
 # `workflow_dispatch` selects the one row it names. The nightly `schedule` selects every row of
-# `hosted`, in name order, but a row carrying `"dispatch_only": true`: such a proof runs on the
-# commit its dispatch names alone (`gh workflow run e2e.yaml --ref <branch>`, whose checkout is
-# that branch's head), never on the nightly's main, because it runs the image of its checkout's
-# own commit (shared-clone-kind.sh's worker image), or because it holds the head's whole answer to
-# a frozen baseline commit's (results-many-heads.sh), which a later intended change of that answer
-# would fail. release.yaml builds main's head only when its paths call it, so a nightly cannot
-# rely on the tag existing yet. A run that selects a row carrying `"head_worker_image": true`
-# writes head_worker_image=true, and every other run writes head_worker_image=false.
+# `hosted`, in name order, except a row carrying `"dispatch_only": true`. A dispatch can check
+# out a branch head and build its worker image before a proof that needs that exact image
+# (shared-clone-kind.sh). It can also select a head whose answer must match a frozen baseline
+# (results-many-heads.sh), without treating later intended changes on main as defects.
 #
 # Every refusal names the file, the row and the remedy, and no input reaches a traceback. The
 # script prints one `::error::` line per problem and exits 1 on:

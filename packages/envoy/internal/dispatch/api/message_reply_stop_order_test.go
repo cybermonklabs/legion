@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -177,14 +178,14 @@ func (w stopOrderWorld) read(message model.Message) stopOrderRead {
 }
 
 // answers is the session's answers list as a reader that marks commands reads it.
-func (w stopOrderWorld) answers() []model.SessionAnswer {
+func (w stopOrderWorld) answers() []displaymodel.SessionAnswerWithTrees {
 	w.t.Helper()
 	response := dispatchRequest(w.t, w.handler, http.MethodGet,
 		w.prefix()+"/agents/"+interruptTestSession+"/answers?command_outcomes=true", nil, "alice")
 	if response.Code != http.StatusOK {
 		w.t.Fatalf("answers: %d %s", response.Code, response.Body)
 	}
-	return decodeBody[model.SessionAnswersResponse](w.t, response).Items
+	return decodeBody[displaymodel.SessionAnswersResponse](w.t, response).Items
 }
 
 // requireTheReplyStands fails the test unless the session's reply answer is the attempt's stored

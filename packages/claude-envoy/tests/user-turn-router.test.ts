@@ -1128,23 +1128,6 @@ test("a person's message whose answer was late is one write with the card its re
   }
 })
 
-// A message the mod took as the prompt of a new turn answers with the prompt alone and no row
-// of its own: the row Claude Code writes for a prompt is the prompt's, the router recognises
-// the message by its text instead, and nothing is recorded here (`../src/mod-session`,
-// `deliver`).
-test("a body the mod took as a prompt is recorded as no row of its own", async () => {
-  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
-  const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
-  try {
-    expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
-    await session.state.idle()
-
-    expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
-  } finally {
-    await session.close()
-  }
-})
-
 // A terminal session's rows are under Claude Code's own ids, which tie a row to no message. The row
 // the mod answered the Send's write with, and the row the mod stamped as the Send's message, are
 // tied to it by identity, which the turn file marks, so they show the Send delivered
