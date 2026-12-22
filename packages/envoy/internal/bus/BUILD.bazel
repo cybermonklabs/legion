@@ -197,6 +197,7 @@ go_test(
         "kv_key_test.go",
         "kv_leader_read_test.go",
         "kv_legacy_no_stream_test.go",
+        "kv_marker_test.go",
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",

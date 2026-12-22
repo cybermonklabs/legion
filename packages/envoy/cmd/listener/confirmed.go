@@ -214,6 +214,10 @@ type roleSend struct {
 	handoffAsked *bool
 	arrived      time.Time
 	holder       string
+	// holderEpoch is the holder epoch of the claim the resolution that named holder read
+	// (roles.Resolution.HolderEpoch), which this send's forward to holder carries (forwarded,
+	// sendToRole), and so does the 200 that answers that forward; 0 for a claim that carries none.
+	holderEpoch uint64
 	// shown is the resolution that named holder as this send's answers name it (shownHolder,
 	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
 	// edge the resolution of a role no claim holds for a holder the scope does not show, which the
@@ -261,10 +265,10 @@ func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
 	return shown
 }
 
-// hold makes result's holder the one this send forwards to, and result as the scope shows it the
-// one its answers name (shownHolder).
+// hold makes result's holder the one this send forwards to, with the holder epoch of the claim
+// that resolution read, and result as the scope shows it the one its answers name (shownHolder).
 func (s *roleSend) hold(result roles.Resolution) {
-	s.holder, s.shown = result.Holder, s.shownHolder(result)
+	s.holder, s.holderEpoch, s.shown = result.Holder, result.HolderEpoch, s.shownHolder(result)
 }
 
 // settle counts and logs the send's outcome, the one delivery line a send writes, once its answer
@@ -294,10 +298,21 @@ func (s *roleSend) settle(outcome sendOutcome) {
 
 // delivered answers 200 with the envelope, the holder shown names and the state that holder's
 // record put it in, which GET /v1/roles/<role> names the same way: the send's own resolution
-// (shown), or none for a frame of another role (deliveredCopy).
-func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution) {
+// (shown), or none for a frame of another role (deliveredCopy). epochOf is the holder whose claim
+// the envelope's holder_epoch is the epoch of: the holder its forward went to. An answer carries a
+// claim's epoch only where it names that claim's holder, so an answer that names no holder (an
+// edge listener's holder the scope hides, shownHolder, or a frame of another role) and one that
+// names another holder than epochOf (an echo's repeat, which answers the forward stored for the
+// earlier holder) are answered with a copy of the envelope without it: the epoch of a claim the
+// answer does not name never reaches the sender. s.item itself, which the request's record keeps,
+// is left whole.
+func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution, epochOf string) {
 	s.record.holder = s.holder
-	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Holder: shown.Holder, HolderState: shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
+	answered := s.item
+	if shown.Holder == "" || shown.Holder != epochOf {
+		answered.HolderEpoch = nil
+	}
+	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: answered, ExpectsReply: expectsReplyAnswer(s.expectsReply, answered.ExpectsReply), Holder: shown.Holder, HolderState: shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
 	s.settle(outcome)
 }
 
@@ -309,7 +324,7 @@ func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution) {
 // that cannot be read is answered as heldCopy answers it.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
 	if held, _, read := s.heldCopy(ctx, recipient, seq); read {
-		s.deliveredCopy(held, outcome)
+		s.deliveredCopy(held, recipient, outcome)
 	}
 }
 
@@ -347,24 +362,25 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 	return contracts.Envelope{}, bus.StoredMessage{}, false
 }
 
-// deliveredCopy answers held, a forward the stream holds for this send's key as heldCopy read it
-// back, as delivered does: with the forward mark taken off its dedupe key, so the request's
-// record line and the delivery line name the copy the stream holds; the forward whole for its
-// own sender, and for anyone else the key-taken answer or the envelope this send built
-// (requestSender.answer). duplicate is whether the copy is another request's, which is when its
-// event_id is not this send's: a forward this very send made on an earlier attempt, whose
+// deliveredCopy answers held, a forward the stream holds for this send's key on recipient's agent
+// subject as heldCopy read it back, as delivered does: with the forward mark taken off its dedupe
+// key, so the request's record line and the delivery line name the copy the stream holds; the
+// forward whole for its own sender, and for anyone else the key-taken answer or the envelope this
+// send built (requestSender.answer). duplicate is whether the copy is another request's, which is
+// when its event_id is not this send's: a forward this very send made on an earlier attempt, whose
 // acknowledgement was lost, carries this send's own. A frame of another role than this send's
 // (frameRole) - a send under a key its sender used for another role meets that role's frame -
 // names no holder: the session relay and a takeover pass hand the frame to that role's holder,
-// and this send resolved no holder of that role.
-func (s *roleSend) deliveredCopy(held contracts.Envelope, outcome sendOutcome) {
+// and this send resolved no holder of that role. The copy's holder_epoch is recipient's claim's
+// (delivered).
+func (s *roleSend) deliveredCopy(held contracts.Envelope, recipient string, outcome sendOutcome) {
 	shown := s.shown
 	if frameRole(held, s.role) != s.role {
 		shown = roles.Resolution{}
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
-	s.delivered(outcome, shown)
+	s.delivered(outcome, shown, recipient)
 }
 
 // noSourceSessionNotKept ends the error of the 404 a role publish that names no source session
@@ -647,10 +663,11 @@ func (s *roleSend) missConfirmed() bool {
 // claim whose holder is not live (roleKeepable) - and kept_until names the end of the copy's
 // keep window, until which the walk forwards it to the next session that holds the role live.
 // A lapsed holder's answer names that holder, its state and when it last registered, as the 404
-// holder_lapsed names them, so its sender learns all the 404 told it and that the claim stands.
-// The message reaches the role's next live holder through a handover (drainKeptRole), so this is
-// an answer rather than a refusal, and it settles under its own outcome so the send still writes
-// exactly one delivery line.
+// holder_lapsed names them, and that the claim stands. Unlike that 404 it carries no holder_epoch:
+// its envelope is the kept copy, which carries none, and the walk that forwards the copy writes the
+// epoch of the claim it then reads. The message reaches the role's next live holder through a
+// handover (drainKeptRole), so this is an answer rather than a refusal, and it settles under its
+// own outcome so the send still writes exactly one delivery line.
 //
 // A repeat of a dedupe key whose copy is still on the lane inside its keep window stored
 // nothing new (storeKeptRoleCopy), so the answer comes from that first copy, and the request's
@@ -861,7 +878,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		if earlier, seq, stored := s.d.confirmed.Forward(forwardRequest(s.item)); stored {
 			s.deliveredHeld(ctx, earlier, seq, sendSkipped)
 		} else {
-			s.delivered(sendSkipped, s.shown)
+			s.delivered(sendSkipped, s.shown, s.holder)
 		}
 	case forwardRepeat:
 		// The route stored this key's forward for this holder, and its record keeps the
@@ -882,7 +899,7 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		// Recorded under this request too, as a forward the stream confirmed is (confirm), so
 		// its sender's repeat after it takes the role, an echo, answers the same copy.
 		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, seq)
-		s.deliveredCopy(held, sendDedupe)
+		s.deliveredCopy(held, s.holder, sendDedupe)
 	default:
 		s.record.holder = s.holder
 		// The refusal names the holder and its title, which an edge answer names only for a
@@ -1022,7 +1039,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
+			// Whichever envelope this pass forwards, the send's own or a withdrawn frame with its
+			// first sender's event id, it carries the holder epoch of the claim this pass's
+			// resolution read.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
+			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			// A send whose sender asked for receipts owes it one once the holder's session answers
 			// the frame done to its relay (owedReceipt, settleOwedReceipt): the 200 this
 			// route answers says the frame is on the holder's subject, not that the session read
@@ -1105,10 +1126,14 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				}
 				d.confirm(item, send.holder, ack.Sequence)
 				if ack.Duplicate || past.msgID != "" {
-					send.deliveredCopy(held, sendDelivered)
+					send.deliveredCopy(held, send.holder, sendDelivered)
 					return
 				}
-				send.delivered(sendDelivered, send.shown)
+				// The 200 is the forward the stream stored, its holder epoch included, as the
+				// answer of a repeat that reads that forward back (deliveredCopy) is; an answer
+				// that names no holder (an edge listener's hidden holder) carries none (delivered).
+				send.item.HolderEpoch = attempt.HolderEpoch
+				send.delivered(sendDelivered, send.shown, send.holder)
 				return
 			}
 			if errors.Is(err, bus.ErrDuplicateWithoutSequence) {
@@ -1149,9 +1174,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 }
 
 // forwarded is the envelope this send forwards to a holder: its own, under the role forward's
-// dedupe key (roleForwardDedupePrefix and the envelope's key), on the holder's agent subject.
+// dedupe key (roleForwardDedupePrefix and the envelope's key), on the holder's agent subject,
+// with the holder epoch of the claim the resolution that named that holder read.
 func (s *roleSend) forwarded() contracts.Envelope {
 	forwarded := s.item
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
+	forwarded.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
 	return forwarded
 }
