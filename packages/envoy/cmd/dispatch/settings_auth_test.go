@@ -241,6 +241,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_PROOF_ORIGINS": public + "/"}, `DISPATCH_PROOF_ORIGINS entry 1 of 1 is "`+public+`/"`)
 		// What the verifier main builds takes from it is TestDispatchReadsItsProofOrigins'.
 	},
+	"DISPATCH_EXCLUSION_ROSTER_READERS": func(t *testing.T) {
+		const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
+		if got := resolveWith(t, map[string]string{setting: "ACME=roster-job OTHER=another-job"}).ExclusionRosterReaders; len(got) != 2 || got["ACME"] != "roster-job" || got["OTHER"] != "another-job" {
+			t.Errorf("wrong project-to-service grants: %v", got)
+		}
+		if got := resolveWith(t, nil).ExclusionRosterReaders; len(got) != 0 {
+			t.Errorf("unset setting admits a reader: %v", got)
+		}
+		for _, invalid := range []string{"*=roster-job", "ACME=", "ACME=*", "acme=roster-job", "ACME=roster-job ACME=other-job"} {
+			refusedWith(t, map[string]string{setting: invalid}, setting)
+		}
+	},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": func(t *testing.T) {
 		const reader, other = "system:serviceaccount:cipher:cipherd", "system:serviceaccount:legion:legion-worker"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_REPOSITORY_READERS": " " + reader + "\n\t" + other + " "}); !slices.Equal(boot.ProjectRepositoryReaders, []api.ServiceSubject{{Subject: reader}, {Subject: other}}) {

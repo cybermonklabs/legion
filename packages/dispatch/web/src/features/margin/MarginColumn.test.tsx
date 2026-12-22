@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { render } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { act, render, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { buildIssuePath } from "../refs/page-routes";
 import type { MarginProps } from "./Margin";
-import { MarginColumnFallback } from "./MarginColumn";
+import { MarginColumnFallback, useMarginNeeded } from "./MarginColumn";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "./margin-fixture";
-import { MARGIN_COLUMN_CLASS } from "./useMarginLayout";
+import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 
 const ISSUE_PATH = buildIssuePath({ key: "CORE-1", kind: "issue" });
 
@@ -86,4 +87,66 @@ test("the fallback draws nothing where the margin draws no desktop column", () =
   ] as const) {
     expect(drawn, where).toBeNull();
   }
+});
+
+const steering: { navigate?: NavigateFunction } = {};
+
+function Steering(): null {
+  steering.navigate = useNavigate();
+  return null;
+}
+
+/** What `useMarginNeeded`, over the shell's own layout, answers on `path` in a window `viewport`
+ *  px wide, under the new issue page's `drawer` where one is given: once at first, and again after
+ *  `moves` sends the reader on through `steering.navigate`. */
+function marginNeeded(
+  viewport: number,
+  path: string,
+  drawer?: MarginDrawer,
+  moves: () => void = () => {}
+): { first: boolean; after: boolean } {
+  const restoreViewport = stubViewport(viewport);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter initialEntries={[path]}>
+      <MarginSlotProvider drawer={drawer}>
+        <Steering />
+        {children}
+      </MarginSlotProvider>
+    </MemoryRouter>
+  );
+  const hook = renderHook(() => useMarginNeeded(useMarginLayout({})), { wrapper });
+  try {
+    const first = hook.result.current;
+    act(moves);
+    return { after: hook.result.current, first };
+  } finally {
+    hook.unmount();
+    restoreViewport();
+  }
+}
+
+// The shell mounts the margin, and so fetches its code, only once the margin draws: a desktop
+// route with no margin draws none (`Margin.tsx`), so it fetches none of it
+// (`MarginColumn.load.test.tsx` watches that load).
+test("useMarginNeeded is false on a desktop route with no margin", () => {
+  expect(marginNeeded(DESKTOP_WIDTH, "/").first).toBe(false);
+});
+
+// Once mounted, the margin stays mounted, as it was before it loaded lazily: what its composer
+// holds is there when the reader comes back.
+test("it turns true on an issue route and stays true after the reader leaves for Settings", () => {
+  const needed = marginNeeded(DESKTOP_WIDTH, ISSUE_PATH, undefined, () => {
+    void steering.navigate?.("/settings");
+  });
+  expect(needed).toEqual({ after: true, first: true });
+});
+
+// Below the compact width the margin is a sheet at the foot of the screen on every route.
+test("it is true on any route below the compact width", () => {
+  expect(marginNeeded(PHONE_WIDTH, "/").first).toBe(true);
+});
+
+// On the new issue page the margin is Details, which that page's frame hands the shell.
+test("it is true where the new issue page hands a drawer", () => {
+  expect(marginNeeded(DESKTOP_WIDTH, "/", closedDetails).first).toBe(true);
 });
