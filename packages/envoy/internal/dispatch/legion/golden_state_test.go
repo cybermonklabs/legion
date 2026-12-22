@@ -148,7 +148,7 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 				}
 			}
 
-			// The role of the running step of an issue at step, a role the deployment defines, which
+			// The role of the running step of an issue at step, a role the issue's plan defines, which
 			// metric 2 puts that step's hours on: each golden's LEGION-240 stands at the checker's
 			// step, and LEGION-241 is held from it, its step's role kept. An issue at no such step
 			// observes none.
