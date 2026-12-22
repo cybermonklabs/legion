@@ -13,7 +13,7 @@ deadline_test(
         "classify_test",
         "report_test",
     ],
-    data = glob(["**"], exclude = ["**/__pycache__/**"]),
+    data = glob(["**"], exclude = ["**/__pycache__/**"]) + ["//:bazel_pins"],
 )
 
 filegroup(
