@@ -3,6 +3,7 @@ import { type ComponentProps, useLayoutEffect, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
 import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/types";
+import { armHeldControl } from "../../components/focus-place";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
@@ -26,8 +27,9 @@ export interface AskRewrite {
   /** Whether a rewrite runs: the reader's press is out, or the ask's read says one runs. */
   readonly running: boolean;
   /** The reader's Rewrite, which the card's menu and its `r` press. It sends nothing for an ask
-   *  that is not open, for an approval request, and while a rewrite runs. */
-  readonly start: () => void;
+   *  that is not open, for an approval request, and while a rewrite runs. `r` passes the control
+   *  it acted from (`keyTarget`); the menu's item and the badge's own press pass none. */
+  readonly start: (keyTarget?: Element | null) => void;
   /** Shows the wording the agent wrote in place of the rewrite, or hides it (the card's `w`):
    *  present while the card shows a rewrite in place. */
   readonly toggleOriginal: (() => void) | undefined;
@@ -109,8 +111,13 @@ export function useAskRewrite({
     return () => frameElement.removeAttribute("data-ask-original");
   }, [root, showsOriginalInBlock]);
   const isOpen = ask.state === "open";
-  const startRewrite = () => {
+  const startRewrite = (keyTarget: Element | null = null) => {
     if (!isOpen || isApproval || rewriteRunning) return;
+    // A key presses no control, so it arms none of the hand-offs a press arms, and the press
+    // draws Rewriting… in the badge's place at once. So the control `r` acted from is armed here,
+    // as the badge's own press arms itself (`heldPress`): when that control is the badge, the
+    // focus goes on to a control that stays rather than to the page body.
+    if (keyTarget !== null && root?.contains(keyTarget) === true) armHeldControl(keyTarget);
     setShowingOriginal(false);
     setPress({ askId: ask.id, at: performance.now() });
     rewriting.mutate({ ask, questionWords: questionLabel() });

@@ -10,8 +10,9 @@ import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
  */
 export interface AskCardActions {
   /** Absent on an approval request, which is not rewritten, and while the reader changes a
-   *  recorded answer. */
-  rewrite?: () => void;
+   *  recorded answer. `r` passes the control it acted from, which a key does not press
+   *  (`useAskRewrite`'s `start`). */
+  rewrite?: (keyTarget: Element | null) => void;
   /** Sends what the answer box holds as a question back, at once, as the menu's Ask back does.
    *  Absent while the reader changes a recorded answer, where the card offers Save answer alone. */
   askBack?: () => void;
@@ -132,7 +133,7 @@ export function useAskCardKeys(
       id: "rewrite",
       keys: "r",
       label: "Rewrite",
-      run: () => actions()?.rewrite?.(),
+      run: () => actions()?.rewrite?.(document.activeElement),
       when: () => actions()?.rewrite !== undefined,
     },
     {
