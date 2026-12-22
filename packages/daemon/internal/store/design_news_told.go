@@ -19,8 +19,7 @@ import (
 // restart's turn of a prompt an earlier daemon sent, or the late turn of a prompt whose wait ran
 // out while a later send was answered busy. So the machine keeps, beside the news, the copy the
 // prompt whose turn its confirmation takes carried (supervise.Delivery.Carried, persisted as
-// pending_task_deliveries.carried_news), written when a prompt is acknowledged, after its
-// working-copy adoption and identity mint went through.
+// pending_task_deliveries.carried_news), written when a prompt is acknowledged.
 //
 // That copy, on a confirmed delivery, is the delivery's credit, and it is held nowhere else but in
 // the copies a fresh agent's record inherited of it, each bound to its confirmation

@@ -200,12 +200,14 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act} while a child of another project is open",
 			step:  "{again} once each open child of another project is done or in icebox"},
-		{name: "Dispatch's parent status rule names a child", only: "close_root", arrange: func(statuses *statusRecorder) {
+		// A close is refused for each open child and for the nearest open issue below each closed
+		// child (relation descendant), which the daemon's Dispatch client keeps in one list.
+		{name: "Dispatch's parent status rule names the issues below it", only: "close_root", arrange: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
 				Message: "this change would leave a parent's status out of line with its children's.",
-				Issues:  []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}}}
+				Issues:  []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}, {Key: "OTHR-7", Project: "OTHR", Status: "todo"}}}
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
-			cause: "these Dispatch children of it are not done: LEGION-209 (LEGION, in_progress). Dispatch's parent status rule refused the {writes} write",
+			cause: "these Dispatch issues below it are not done: LEGION-209 (LEGION, in_progress), OTHR-7 (OTHR, todo). Dispatch's parent status rule refused the {writes} write",
 			step:  "{again} once each one is done"},
 
 		{name: "the judgement's read of the record fails", judgeErr: errors.New("the read of the record failed"),
