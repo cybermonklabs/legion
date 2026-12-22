@@ -137,6 +137,13 @@ func BranchName(branch string) (issue, name string, ok bool) {
 	return issue, strings.TrimPrefix(branch, issueBranchPrefix), true
 }
 
+// LiteralImportedRef rules out special names, checkout shorthand and values that cannot be
+// sent as a branch on one line. Git checks the branch syntax at checkout.
+func LiteralImportedRef(ref string) bool {
+	return ref != "" && ref != "HEAD" && ref[0] != '-' && !strings.HasPrefix(ref, "refs/") &&
+		!strings.HasPrefix(ref, "@{-") && !strings.ContainsAny(ref, "\x00\r\n")
+}
+
 // isTaskPart reports whether part, a task's branch after legion/<KEY>., is a slug (IsTaskSlug) or
 // a later give of one (laterGive).
 func isTaskPart(part string) bool {

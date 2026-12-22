@@ -90,8 +90,8 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // that records no issues — and its caller starts such an agent another way.
 //
 //   - an issue held for that worker's own role (a running step of the role held at the phase the
-//     issue is held from, record.Issue.RunningAt, at step a role the deployment or the issue's
-//     plan defines, or the step a stop of its task ended there, record.Store.StoppedStep:
+//     issue is held from, record.Issue.RunningAt, at step a role the issue's plan defines, or the
+//     step a stop of its task ended there, record.Store.StoppedStep:
 //     worksPhase) is
 //     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
 //     it was held from comes back, and its role is started on it. The retry names the held task
@@ -115,10 +115,10 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
 // waits on its children, naming them through the reason the held start keeps, and where the
 // return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
-// first step of its walk after implementing where that step stands at or before that start,
+// first step of its walk after implementing where the held start's place stands after that step,
 // testing on today's line, and to that start where the walk holds no such step or its pull
-// request merged during the wait (record.ReturnStep, R12); a held planning or implementing to
-// that start. The answer says this without reading the walk.
+// request merged during the wait (workflow's Walk.returnPlace, R12); a held planning or
+// implementing to that start. The answer says this without reading the walk.
 //
 // A restart that ran can still start nothing yet: the workflow writes the worker's start marked
 // for the issue's admission slot wherever the issue's phase keeps one (workflow.StartOrOwe), and

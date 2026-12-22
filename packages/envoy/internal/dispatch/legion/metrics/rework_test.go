@@ -38,7 +38,7 @@ func TestReviewRoundsAndSendBacksComeFromThePhaseTimeline(t *testing.T) {
 
 // TestASendBackThatWaitedOnChildrenIsCounted: a review that requests changes while a Dispatch child
 // of the issue is open moves it into `awaiting_children` first, and the return from there brings it
-// to implementing (dispatch://INFRA-3320, record.ReturnStep in packages/daemon/internal/record).
+// to implementing (dispatch://INFRA-3320, Walk.returnPlace in packages/daemon/internal/workflow).
 // The move from reviewing to implementing across that wait is the send-back.
 func TestASendBackThatWaitedOnChildrenIsCounted(t *testing.T) {
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(8)).

@@ -81,8 +81,8 @@ def AllOnMain (s : State) (ids : List String) : Prop :=
 
 instance (s : State) (ids : List String) : Decidable (AllOnMain s ids) := by unfold AllOnMain; infer_instance
 
-/-- `r`, of `T`'s current step, would send `T` back, and `T`'s own pull request merged to main: a test or step that
-fails, or, at `T`'s review, the reviewer's row requests changes on `T`'s own pull request, which rejects its round. -/
+/-- `r` would send `T` back when `T`'s work is already on main (`onMain`): a test or custom step fails, or `T`
+stands at review and the reviewer's row requests changes on `T`'s own pull request, rejecting its round. -/
 def OwnOnMain (t : Task) (row : Row) (r : Report) : Prop :=
   onMain t = true ∧
     ((standing t = Testing ∨ standing t = StepPhase) ∧ r.verdict = VerdictFail ∨
@@ -107,14 +107,14 @@ work being on main through its merged head (confirmed 2026-12-18 00:00Z). The se
 names only work on main (22:48Z, (i)(a); 16:46Z for a task that implements nothing), before the no-input case, so
 whatever evidence it would keep; it does NOT refuse a LATE report, which is taken as main takes it (LEGION 2026-12-18
 17:14Z; main 689380f4 `workflow/attestation.go:43-45` keeps no evidence for a late report, and `:510-529` with
-`:182-188` reads that evidence). HANDOFF_NO_PULL_REQUEST is LEGION's rulings of 2026-12-18 09:36Z and 15:40Z on its
-progress decision of 2026-12-17 23:07Z: an implementer's completion while `T`'s own pull request can change no more
-and does not hold its commit (`Settled`) is refused, with its reason, and the issue stays in implementing; one with no
-pull request known yet is held, as on main, and not refused. Each records nothing. -/
+`:182-188` reads that evidence). HANDOFF_NO_PULL_REQUEST is the settled-pull-request refusal (`attest.go`):
+an implementation completion, built-in or a passing custom implementation step, is refused if its pull request can
+change no more and does not hold its commit (`Settled`); the task stays at its step. A completion with no known pull
+request is held, not refused. Neither the refusal nor the hold advances the task. The refusal records nothing. -/
 def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) : String :=
   if current = true ∧ OwnOnMain t row r then "FAILED_INPUTS_ON_MAIN"
-  else if current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r then
-    "HANDOFF_NO_PULL_REQUEST"
+  else if current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧
+      Settled s.pullRequest r then "HANDOFF_NO_PULL_REQUEST"
   else if ¬ (current = true ∧ s.attests = true ∧ isStepPlace t t.«at» = true) then
     if r.failedTasks ≠ [] then "FAILED_TASKS_UNEXPECTED" else ""
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
@@ -430,7 +430,8 @@ theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s f
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, ne_eq]
 
 theorem implementsOnSettledPullRequest_iff (s : State) (t : Task) (r : Report) :
-    implementsOnSettledPullRequest s t r = true ↔ standing t = Implementing ∧ Settled s.pullRequest r := by
+    implementsOnSettledPullRequest s t r = true ↔
+      implementationCompletion t (standing t) r.verdict = true ∧ Settled s.pullRequest r := by
   unfold implementsOnSettledPullRequest Settled
   simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne]
 
@@ -449,7 +450,8 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
     simp only [Bool.and_eq_true] at h
     exact hO ⟨h.1, (ownOnMainFailure_iff t row r).mp h.2⟩
   rw [ite_f hb, ite_f hO]
-  by_cases hP : current = true ∧ standing t = Implementing ∧ Settled s.pullRequest r
+  by_cases hP : current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧
+      Settled s.pullRequest r
   · have hb2 : (current && implementsOnSettledPullRequest s t r) = true := by
       simp only [Bool.and_eq_true]
       exact ⟨hP.1, (implementsOnSettledPullRequest_iff s t r).mpr hP.2⟩

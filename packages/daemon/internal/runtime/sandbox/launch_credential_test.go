@@ -27,7 +27,7 @@ const (
 
 func namedAppBundle(lease string) appauth.RoleCredential {
 	return func(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+		app, err := appauth.AppRoleFor(role, appauth.Planned{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}

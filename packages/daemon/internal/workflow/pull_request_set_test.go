@@ -24,7 +24,11 @@ func linksOf(key string, seq int64, status string, links ...intake.PullRequestLi
 }
 
 func linkRead(key, repo string, number int, state record.PullRequestState, branch string) intake.PullRequestLinkReadDone {
-	read := intake.PullRequestLinkReadDone{Issue: key, Repo: repo, Number: number, State: state, HeadSHA: fmt.Sprintf("head-%d", number), HeadRepo: repo,
+	return intake.PullRequestLinkReadDone{Issue: key, PullRequestObservation: pullRequestObservation(repo, number, state, branch)}
+}
+
+func pullRequestObservation(repo string, number int, state record.PullRequestState, branch string) intake.PullRequestObservation {
+	read := intake.PullRequestObservation{Repo: repo, Number: number, State: state, HeadSHA: fmt.Sprintf("head-%d", number), HeadRepo: repo,
 		BaseRepo: repo, Branch: branch, Base: "main", URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), UpdatedAt: linkedAt}
 	if state == record.PullRequestMerged {
 		read.MergeSHA = fmt.Sprintf("merge-%d", number)

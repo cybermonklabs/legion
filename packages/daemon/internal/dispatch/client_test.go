@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/pullrequestissue"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -500,6 +502,38 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			}
 			if lines := records.kept(); !reflect.DeepEqual(lines, tc.warns) && (len(lines) != 0 || len(tc.warns) != 0) {
 				t.Errorf("logged %#v, want %#v", lines, tc.warns)
+			}
+		})
+	}
+}
+
+func TestIssueRowReadsThePullRequestDispatchOpenedItFor(t *testing.T) {
+	const creator = `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"` + pullrequestissue.ActorID + `"},`
+	captured := issueRowFixture(t, http.StatusOK, "row.json")
+	for _, tc := range []struct {
+		name, creator, links string
+		want                 OpenedFor
+	}{
+		{"import", creator, `[{"url":"HTTPS://GITHUB.COM/Acme/Widgets/ISSUES/41"},{"url":"https://example.com/notes"},{"url":"https://github.com/acme/other/issues/9"}]`, OpenedFor{Repo: "acme/widgets", Number: 41}},
+		{"creator absent", "", `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"user with the system actor ID", `"created_by":{"kind":"user","id":"` + pullrequestissue.ActorID + `"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"different system actor", `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"something-else"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"different repository", creator, `[{"url":"https://github.com/acme/other/issues/41"}]`, OpenedFor{}},
+		{"two matching links", creator, `[{"url":"https://github.com/acme/widgets/issues/41"},{"url":"https://github.com/ACME/widgets/issues/41"}]`, OpenedFor{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.NewReplacer(
+				`"created_by": { "kind": "user", "id": "alice", "proven": true },`, tc.creator,
+				`"external_links": []`, `"external_links": `+tc.links,
+			).Replace(captured.body)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", captured.contentType)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(t.Context(), "ACME-1")
+			if err != nil || !got.LinksKnown || got.OpenedFor != tc.want {
+				t.Fatalf("IssueRow: OpenedFor = %+v, LinksKnown = %t, err = %v; want %+v with known links", got.OpenedFor, got.LinksKnown, err, tc.want)
 			}
 		})
 	}

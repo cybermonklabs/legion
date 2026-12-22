@@ -131,6 +131,77 @@ func TestWorkingCopyMakesATaskCopyAndAgainChangesNothing(t *testing.T) {
 	}
 }
 
+func TestWorkingCopyUsesTheTaskDirectoryForAnImportedRef(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	issue := v.issueCopy(t)
+	const branch, ref = "legion/DEMO-1.a", "deps/x"
+	task := filepath.Join(filepath.Dir(issue), "demo-1.a")
+	remote := v.env["WINIT_REMOTE"]
+	v.jj(t, "-R", v.clone(), "config", "set", "--repo", "remotes.origin.auto-track-bookmarks", `"*"`)
+	for _, content := range []string{"first\n", "second\n"} {
+		v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/"+ref, "task.txt", content)
+		head := v.remoteCommit(t, "refs/heads/"+ref)
+		before := v.git(t, "--git-dir="+remote, "show-ref")
+		code, out, errOut := v.workingCopy("--branch", branch, "--ref", ref)
+		if code != 0 || out != task+"\n" {
+			t.Fatalf("working-copy for %s at %s = exit %d, stdout %q, stderr %q; want %s", ref, head, code, out, errOut, task)
+		}
+		if parent := v.commitAt(t, task, "@-"); parent != head {
+			t.Fatalf("the copy has parent %s, want origin's %s", parent, head)
+		}
+		if body, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(body) != content {
+			t.Fatalf("task.txt in the copy = %q, %v; want %q", body, err, content)
+		}
+		if after := v.git(t, "--git-dir="+remote, "show-ref"); after != before {
+			t.Fatalf("the command changed origin's refs:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+		if got := v.jj(t, "-R", task, "--ignore-working-copy", "bookmark", "list", "--all-remotes", "exact:"+ref,
+			"-T", `remote ++ "|" ++ tracked`); got != "origin|false" {
+			t.Fatalf("imported bookmark = %q, want only origin's untracked bookmark", got)
+		}
+		if got := v.jj(t, "-R", task, "--ignore-working-copy", "bookmark", "list", "--all-remotes", "exact:"+branch); got != "" {
+			t.Fatalf("the command created a bookmark for the directory's name: %s", got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(issue, "task.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the issue's own working copy has task.txt: %v", err)
+	}
+	v.git(t, "--git-dir="+remote, "update-ref", "-d", "refs/heads/"+ref)
+	if code, out, errOut := v.workingCopy("--branch", branch, "--ref", ref); code == 0 || out != "" || !strings.Contains(errOut, ref) {
+		t.Fatalf("working-copy after deleting %s = exit %d, stdout %q, stderr %q; want a refusal naming the ref", ref, code, out, errOut)
+	}
+}
+
+func TestWorkingCopyClassifiesImportedRefErrors(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	v.issueCopy(t)
+	const branch = "legion/DEMO-1.a"
+
+	t.Run("invalid Git grammar is a usage error", func(t *testing.T) {
+		const ref = "../x"
+		code, stdout, stderr := v.workingCopy("--branch", branch, "--ref", ref)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "--ref") || !strings.Contains(stderr, ref) {
+			t.Fatalf("working-copy with --ref %q = exit %d, stdout %q, stderr %q; want exit 2 and a refusal naming --ref and %q", ref, code, stdout, stderr, ref)
+		}
+	})
+
+	t.Run("failure to start Git is not a usage error", func(t *testing.T) {
+		gitDir := t.TempDir()
+		git := filepath.Join(gitDir, "git")
+		// PATH finds an executable file, but the OS cannot start it as a program.
+		if err := execfile.Write(git, []byte("not a Git executable\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		v.env["PATH"] = gitDir + string(filepath.ListSeparator) + v.env["PATH"]
+		code, stdout, stderr := v.workingCopy("--branch", branch, "--ref", "main")
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "check-ref-format") || !strings.Contains(stderr, git) {
+			t.Fatalf("working-copy with unstartable Git = exit %d, stdout %q, stderr %q; want exit 1 and a Git start failure for check-ref-format", code, stdout, stderr)
+		}
+	})
+}
+
 // Every role of a task runs the task's `legion working-copy --branch legion/<KEY>.<part>` in its
 // own turn, and each is given the one working copy of the task, a workspace of the issue's shared
 // clone: the tester and the reviewer reuse the copy the implementer made, and an edit the
@@ -452,6 +523,13 @@ func TestWorkingCopyRefusesWhatItCannotActOn(t *testing.T) {
 		{name: "no --branch", args: []string{"--base", "main", "--merged-head", head}, code: 2, says: "--branch"},
 		{name: "--base without --merged-head", args: []string{"--branch", "legion/" + workingCopyIssue, "--base", "main"}, code: 2, says: "--merged-head"},
 		{name: "--base with a task's branch", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--base", "main", "--merged-head", head}, code: 1, says: "a task's branch"},
+		{name: "--ref cannot start a next change", args: []string{"--branch", "legion/" + workingCopyIssue, "--ref", "deps/x", "--base", "main", "--merged-head", head}, code: 2, says: "--ref"},
+		{name: "--ref needs a task directory", args: []string{"--branch", "legion/" + workingCopyIssue, "--ref", "deps/x"}, code: 2, says: "task"},
+		{name: "--ref cannot be explicitly empty", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref="}, code: 2, says: "--ref"},
+		{name: "--ref cannot name HEAD", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref", "HEAD"}, code: 2, says: "--ref"},
+		{name: "--ref cannot start with a dash", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref=-deps/x"}, code: 2, says: "--ref"},
+		{name: "--ref cannot be qualified", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref", "refs/heads/deps/x"}, code: 2, says: "--ref"},
+		{name: "--ref cannot contain NUL", args: []string{"--branch", "legion/" + workingCopyIssue + ".a", "--ref", "deps/x\x00y"}, code: 2, says: "--ref"},
 		{name: "a branch of another issue", args: []string{"--branch", "legion/OTHER-2.a"}, code: 1, says: "legion/OTHER-2.a"},
 		{name: "no LEGION_WORKSPACE", args: []string{"--branch", "legion/" + workingCopyIssue + ".a"}, noWorkspace: true, code: 1, says: "LEGION_WORKSPACE"},
 	} {

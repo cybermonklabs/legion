@@ -438,7 +438,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return err
 	}
 	if member.Status == "todo" {
-		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member))
+		return e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member), member.OpenedFor)
 	}
 	// The member is parked at done at its next run, and no task moves (moveTask): the write takes it
 	// out of the workflow without ending a task, its own state done (record.IssueDone), which the

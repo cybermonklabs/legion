@@ -100,7 +100,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			attesting = true
 		}
 	}
-	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
+	if w.TaskAttestations && !w.PullRequestWork && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
 		return e.returnAttested(ctx, tx, s, trigger, handoff, reports)
 	}
 	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
@@ -110,17 +110,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if stops {
 		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
-	// A move back out of merging into the task's steps, including one that stops the task at a step
-	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
+	// A return from merging ends the retro beside the merge even if the target step
+	// needs a model the deployment no longer lists and the task stops here.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
 		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
-	// A move into a step no role may start (lostAt: its role neither the deployment nor the plan in
-	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
+	// A move into a step no role may start (lostAt: the plan in force defines its role on a model the
+	// deployment no longer lists) starts no
 	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
 	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
 	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
@@ -129,20 +128,11 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
 	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
-	// A step of that type before it, such as a deployment's coder before the implementer, passes
+	// A step of that type before it, such as a plan's coder before the implementer, passes
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
-	//
-	// The owner's sign-off of a task that implements nothing falls back, last, on the head its join
-	// recorded (record.PlanTask.JoinedHead, taskJoined): a planner's report names no commit, and a
-	// task has no pull request where its branch holds nothing its base lacks (the outbox's
-	// openTaskPullRequest), so without the fallback the head would be empty, which SetPassedHead
-	// refuses. Such a task must need a task (plan's noImplementer), so it always joins, and its join
-	// records a head on a plan that attests. The fallback is last so that after a merge forward the
-	// head the reviewer approved, the pull request's new one, is passed rather than the joined one
-	// (LEGION, 2026-12-20 04:37:26Z).
-	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
+	if w.TaskAttestations && !w.PullRequestWork && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
@@ -158,6 +148,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
+			// An integration task may have a join but no pull request or commit of its own.
 			if head == "" && trigger == TriggerSignOff && implementsNothing {
 				head = task.JoinedHead
 			}
@@ -175,6 +166,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 	}
 	if w.TaskAttestations && w.Merges && row.To == w.afterSteps() && !movedBack {
+		if w.PullRequestWork {
+			return e.waitAttestation(ctx, tx, s, trigger, handoff)
+		}
 		ready, err := e.mergeAttested(ctx, tx, &s)
 		if err != nil {
 			return err
@@ -317,7 +311,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// the walk moveTask moved: the role the step at the task's new place names (Walk.endingRole, the
 	// role whose step a later move of the task out of that phase ends), so a step of the task is
 	// never read as another task's step at the same phase, as startAgent reads the role whose token
-	// it names. A move of the table can enter a step of a role the deployment defines (phase.Step),
+	// it names. A move of the table can enter a step of a role the issue's plan defines (phase.Step),
 	// whose phase names no role of its own, so only the moved task's
 	// step names its role; the release of a held parent enters only the retro or the merge, and
 	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another

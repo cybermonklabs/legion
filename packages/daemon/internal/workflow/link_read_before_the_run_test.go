@@ -227,7 +227,7 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 				`"closed_at":"2026-11-25T08:00:00Z","updated_at":"2026-11-25T09:30:00Z"}`), &pull); err != nil {
 				t.Fatalf("decode GitHub's answer for acme/deploy#7001: %v", err)
 			}
-			read, _ := intake.LinkRead("LEGION", child, closed.Repo, pull)
+			read, _ := intake.LinkRead("LEGION", child, intake.ObservePullRequest(closed.Repo, &pull))
 			mustSpend(t, "the read of acme/deploy#7001", r.apply("read-7001", read))
 			nothingRecorded(t, r, closed, "the read of acme/deploy#7001, closed at 08:00")
 		}},

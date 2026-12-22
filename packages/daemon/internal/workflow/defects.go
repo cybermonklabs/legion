@@ -218,21 +218,29 @@ func (e *Engine) defectIssue(ctx context.Context, tx pgx.Tx, key, did string) (r
 }
 
 // mayReportDefect says whether fact's caller may report a defect of issue, which stands past its
-// task's last step: the worker of an open retro of this run, the implementer in the legacy retro
-// phase, the merger in merging and in verifying until its completion of the merged generation
-// lands (Issue.MergerCompletionOwed), and the architect that owns the issue by the rule of
-// sign_off from retro on, a hold included. The open retro names its actual agent, which may work
-// another role's step (retroAgent).
+// task's last step: the worker of its open retro, the merger in merging and in verifying until
+// its completion of the merged generation lands (Issue.MergerCompletionOwed), and the architect
+// that owns the issue by the rule of sign_off from retro on, a hold included.
 func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DefectReport) (bool, error) {
-	switch fact.Role {
-	case claim.RoleImplementer:
-		if issue.Phase == phase.Retro {
-			return true, nil
-		}
-	case claim.RoleMerger:
-		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
-	case claim.RoleArchitect:
+	if fact.Role == claim.RoleArchitect {
 		return e.ownsBySignOff(ctx, tx, fact.By, issue)
+	}
+	if issue.Phase == phase.Retro {
+		runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return false, err
+		}
+		for i := range runs {
+			run := &runs[i]
+			if run.Ref.Generation() == issue.Generation && run.Ref.Kind() == record.PlaceRetro {
+				return fact.By == run.Claim, nil
+			}
+		}
+		// A legacy retro without a run record belongs to the issue's implementer.
+		return fact.Role == claim.RoleImplementer, nil
+	}
+	if fact.Role == claim.RoleMerger {
+		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
 	}
 	if fact.By == "" {
 		return false, nil

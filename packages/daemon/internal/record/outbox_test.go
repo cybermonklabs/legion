@@ -531,7 +531,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
+		OutboxKindPullRequestLinkRead, OutboxKindTaskPullRequestRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass)
@@ -651,6 +651,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// The read of a pull request an issue links reads it from GitHub in its own repository and
 		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindPullRequestLinkRead: "",
+		// Like a link read, the binding read starts no turn itself; the role start its fact queues is held.
+		OutboxKindTaskPullRequestRead: "",
 		// The read of the branches of an issue's tasks reads GitHub and applies what it read as a
 		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
 		// writes is held (dispatch://INFRA-5910 D5).
@@ -1383,9 +1385,9 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 
 // droppedMergeForwardRoleRefusal is the validation's words for a phase-ended message whose
 // dropped merge forward names no role, or a role no merge forward is asked of: the role is the
-// one the message names the merge forward to, the implementer, the merger or a role the deployment
-// or the plan defines (MergeForwardReaches).
-const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines"
+// one the message names the merge forward to, the implementer, the merger or a role the issue's
+// plan defines (MergeForwardReaches).
+const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines"
 
 // A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
@@ -1938,6 +1940,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "LEGION-208's tester is waiting on background work of its own that has stood too long: its session reports async-job running and last said so at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment sets (worker_background_hours). Nothing was sent to it and nothing will be: the daemon cannot tell a background job that hung from a long one, so this is yours to read."},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
+		{Kind: "merge-returned", Role: claim.RoleMerger, Phase: phase.Merging, Reason: "pull request acme/widgets#42 conflicts with main"},
 		{Kind: PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: "pull request #42 merged into legion/LEGION-208"},
 		{Kind: BaseMergedNotice, Role: claim.RoleArchitect,
 			Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"},
@@ -2009,6 +2012,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
+		{Kind: "worker-restarts-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+			Reason: "the tester's session of task a of LEGION-208, the claim legion-legion-legion-208-tester at run 1 of the step at place 3, ended at least 3 times, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim legion-legion-legion-208-tester (legion claims retry) once that is fixed."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
 		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
 		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
@@ -2301,7 +2306,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // At step the worker a merge forward's hold reaches is the role of the running step, which the
 // issue names (Issue.RunWorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
 // implementer made after implementing, in step or carried into it, holds the checker of a task at
-// the checker's step and no other role, another role of the deployment and Legion's tester
+// the checker's step and no other role, another role of the issue's plan and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
 // they hold no worker of any other phase; and an issue at step that runs no step there
 // holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
@@ -2421,7 +2426,6 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 	for at, want := range map[phase.Phase]claim.Role{
 		phase.Testing:   claim.RoleTester,
 		phase.Accepting: "",
-		phase.Retro:     claim.RoleImplementer,
 		phase.Merging:   claim.RoleMerger,
 	} {
 		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
@@ -2429,6 +2433,15 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 		if got := review.tells(); got != want {
 			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
 		}
+	}
+}
+
+func TestAQueuedMergeForwardReviewInRetroDoesNotAssumeTheImplementer(t *testing.T) {
+	review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d",
+		Base: "main", Phase: phase.Retro, PullRequest: 42}
+	got := review.MessageOf("LEGION-208", PullRequest{Repo: "acme/gadgets"}, true)
+	if !strings.Contains(got, "tell the architect") || !strings.Contains(got, "agent doing the retro") || strings.Contains(got, "implementer") {
+		t.Fatalf("queued review in retro tells the wrong recipients: %q", got)
 	}
 }
 

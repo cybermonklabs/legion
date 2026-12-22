@@ -24,7 +24,7 @@ func mergedDeployRead(key string, mergedAt, updatedAt time.Time) intake.PullRequ
 	pull.Base.Ref, pull.Base.Repo = "main", &githubrest.Repo{FullName: deployLink.Repo}
 	pull.Head.Ref, pull.Head.SHA, pull.Head.Repo = "fix/deploy", "head-6990", &githubrest.Repo{FullName: deployLink.Repo}
 	pull.UpdatedAt, pull.Merged, pull.MergedAt, pull.MergeCommitSHA = updatedAt, true, &mergedAt, "merge-6990"
-	read, _ := intake.LinkRead("LEGION", key, deployLink.Repo, pull)
+	read, _ := intake.LinkRead("LEGION", key, intake.ObservePullRequest(deployLink.Repo, &pull))
 	return read
 }
 

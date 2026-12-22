@@ -164,11 +164,13 @@ export function checkLabelPlan(
     });
     if (result.exitCode !== 0) {
       const printed = `${result.stdout.toString()}${result.stderr.toString()}`;
-      const roles = printed.split("\n").find((line) => line.includes('unknown field "roles"'));
+      const rolesDir = printed
+        .split("\n")
+        .find((line) => line.includes('unknown field "rolesDir"'));
       throw new Error(
-        roles === undefined
+        rolesDir === undefined
           ? `label-texts.sh plan-check exited ${result.exitCode}: ${printed}`
-          : `label-texts.sh plan-check refuses the request field roles: ${roles.trim()}`
+          : `label-texts.sh plan-check refuses the request field rolesDir: ${rolesDir.trim()}`
       );
     }
     return { request, answer: PlanAnswer.parse(JSON.parse(readFileSync(output, "utf8"))) };
@@ -453,19 +455,23 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ? "the step roles were not read"
         : `${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}`;
     const roles = declared("daemon", "DeploymentRolesFragment");
-    const offered = entry("launch", { ...request, roles: [] });
-    let launchable = false;
-    let launchEvidence: string;
-    if (offered.status === 0) {
-      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8")));
-      launchable = true;
-      launchEvidence = 'launch with "roles": [] -> exit 0, LaunchAnswer';
-    } else {
-      const refusal = offered.log.split("\n").find((line) => /unknown field "roles"/.test(line));
-      if (refusal === undefined)
-        throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
-      launchEvidence = `launch with "roles": [] -> exit ${offered.status}: ${refusal.trim()}`;
-    }
+    // A case of B3 gives its roles as its checkout's role files: the label runs it where its
+    // owner's launch reads a role file of the workspace and tells the owner that role. The probe
+    // plants one, of a type every label's daemon holds, and reads the owner's prompt for it.
+    const planted = "zqprobedrole (testing)";
+    mkdirSync(path.join(scratch, ".legion", "roles"), { recursive: true });
+    file(".legion/roles/zqprobedrole.md", "---\ntype: testing\n---\n# Probed\n");
+    const offered = entry("launch", request);
+    if (offered.status !== 0)
+      throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
+    const told = readFileSync(
+      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8"))).systemPromptFile,
+      "utf8"
+    );
+    const launchable = told.includes(planted);
+    const launchEvidence = `launch of an owner whose workspace holds .legion/roles/zqprobedrole.md -> its prompt ${
+      launchable ? "names" : "does not name"
+    } ${planted}`;
     const manyTasks = plan("manyTasks");
     // A taken task count, even one whose independent tasks are limited, gets the chained probe.
     const needs = manyTasks.present

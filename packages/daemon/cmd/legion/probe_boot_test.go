@@ -86,23 +86,18 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 	}
 }
 
-// probe-boot reads a role's prompt file as boot reads a hook's (internal/daemon's readBoot, through
-// the one reader of a prompt file): a missing or an empty one is refused in a hook's words, naming
-// the key and the path beside the file, before anything of the cluster is read, and no OK line
-// is printed.
+// probe-boot uses the same prompt-file reader as daemon boot, so it refuses a missing or
+// empty hook prompt before reading the cluster.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
-func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
+//nolint:paralleltest // legionState sets process-wide environment variables.
+func TestProbeBootRefusesAHooksMissingOrEmptyPromptFile(t *testing.T) {
 	legionState(t)
-	const checker = "roles: {checker: {type: testing, prompt_file: checker.md}}\n"
 	for _, tc := range []struct {
 		name, extra, file, key string
 		empty                  bool
 	}{
 		{"a hook's missing file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
 		{"a hook's empty file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
-		{"a role's missing file", checker, "checker.md", "roles.checker.prompt_file", false},
-		{"a role's empty file", checker, "checker.md", "roles.checker.prompt_file", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := kubernetesCheckConfig(t, tc.extra)

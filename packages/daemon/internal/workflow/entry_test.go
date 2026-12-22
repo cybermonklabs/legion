@@ -80,7 +80,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 
 	// The implementer's completion sends the issue to testing and starts the tester, whose own
 	// record counts from its own first entry.
-	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "fix-1",
+	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "head",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Testing)
 	if got := entryOfStart(t, pool, claim.RoleTester, engine.now()); got != 1 {
@@ -107,7 +107,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	if secondTask == firstTask {
 		t.Fatalf("the implementer's entry carries %q after its second start, want the second entry's own task: the first was %q", secondTask, firstTask)
 	}
-	apply("implement-2", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "fix-2",
+	apply("implement-2", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "head",
 		HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
 	if got := entryOfStart(t, pool, claim.RoleTester, engine.now()); got != 2 {
@@ -300,7 +300,7 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	// The implementer's completion moves the issue forward into testing. The entry that start
 	// raises is of no move back, and says so above the reading the tester's entry stood at.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer,
-		Claim: implementer, Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+		Claim: implementer, Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 	assertPhase(t, pool, phase.Testing)
 	if run := entryRunOf(t, pool, claim.RoleTester); run.Entry.Entry != seededEntry+1 || run.Entry.MovedBack {

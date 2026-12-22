@@ -10,7 +10,7 @@ import (
 )
 
 // A move decided on an older run entry cannot send the task's newer work back. The same fence
-// applies to the built-in tester and to a deployment role running as phase.Step.
+// applies to the built-in tester and to a role of the issue's plan running as phase.Step.
 func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 	t.Parallel()
 	type entryCase struct {
@@ -38,8 +38,8 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 			},
 		},
 		{
-			name:     "deployment role",
-			engine:   deploymentEngine,
+			name:     "role of the plan",
+			engine:   returnEngine,
 			role:     "checker",
 			phase:    phase.Step,
 			stepType: "testing",
@@ -63,12 +63,12 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 						}
 					}
 					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-					stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+					stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 					assertWalksAt(t, pool, engine, root.Key, roleCase.phase, stepPlace(2))
 					first := roleEntryOf(t, pool, engine, root.Key, roleCase.role).Entry.Entry
 
 					move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
-					stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
+					stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2", stepRootHead)
 					assertWalksAt(t, pool, engine, root.Key, roleCase.phase, stepPlace(2))
 					second := roleEntryOf(t, pool, engine, root.Key, roleCase.role)
 					if second.Entry.Entry <= first {
@@ -123,7 +123,7 @@ func TestOnlyTheStepsWorkerMovesItsIssueBack(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+			stepReportsAt(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			keyed := wakeTokenOf(t, root.Key, claim.RoleImplementer)
 			own := wakeTokenOf(t, root.Key, claim.RoleTester)

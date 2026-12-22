@@ -633,54 +633,6 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	assertProcessedEvent(t, w.h, id)
 }
 
-// The plan in force of LEGION-209 is version 1 of childDoc, its task a with the one step
-// implementer, as a release before the check of attestation took it from the root's architect. A
-// later version given through register_plan, which the daemon's workflow decides, is judged
-// against it (workflow's compareVersion, plan.UnattestedSince): one that leaves a as it was is
-// taken and stored as version 2; one that changes a's steps and leaves it unattested is refused
-// naming a, and the workflow stores nothing. The control is a version that attests a, taken and
-// stored. The workflow's own tests read the line each give logs.
-func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.T) {
-	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
-		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
-	for _, tc := range []struct {
-		name    string
-		steps   string // the steps of task a in version 2
-		refused bool
-	}{
-		{name: "a version that leaves a as it was", steps: "implementer"},
-		{name: "a version that changes a's steps and leaves it unattested", steps: "implementer planner", refused: true},
-		{name: "a version that attests a", steps: "implementer reviewer"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newPlanWorld(t, true)
-			if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc, Source: record.PlanSourceOwner,
-					GivenBy: w.root.token, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
-				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
-				step := record.PlanStep{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}
-				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, []record.PlanStep{step})
-			}); err != nil {
-				t.Fatalf("record version 1 of the plan of LEGION-209: %v", err)
-			}
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer"))
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
-
-			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
-			want := []versionRow{ownersVersion(1, w.root), ownersVersion(2, w.root)}
-			if tc.refused {
-				assertPlanRefused(t, answer, reason)
-				want = want[:1]
-			} else if answer.Code != http.StatusOK {
-				t.Fatalf("register version 2 = %d %s, want 200", answer.Code, answer.Body)
-			}
-			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, want) {
-				t.Fatalf("the versions of LEGION-209 = %+v, want %+v", got, want)
-			}
-		})
-	}
-}
-
 // A later version taken on a closed child starts the task it adds, and the end of the child's
 // retro stops nothing of the issue, since the version takes it back into its work.
 func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {

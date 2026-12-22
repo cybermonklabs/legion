@@ -90,14 +90,39 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
-  Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
-  The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
+  A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
+  The first implementation step of a task opens its pull request, whichever role runs it.
+  All testing and review steps except the owner's acceptance follow the last implementation step.
+  The owner may accept at more than one place; if a task has more than one acceptance, the sign-off must name its place.
+  A task with no implementation step and no existing pull request must need other tasks; Legion opens its pull request, and its testing and review steps attest the work it needs.
+  An unnamed return from a test or review of its own task goes to the last implementation step before it.
+  An unnamed return from a non-attesting step goes to the first.
+  The last implementation step's agent does the retro.
+  For a task with no implementation step, the owner does it.
+  A plan may omit testing and review steps.
+  When a plan has them, the engine uses the stored step type to decide which steps attest; the owner's sign-off does not attest.
+  A task can name an existing pull request of the issue's repository as its work (`pull_request`).
+  No agent of the task makes that work: its steps read the pull request at its head, in the task's own working copy checked out at the pull request's head branch, and its merger merges it.
+  The daemon writes nothing to such a pull request: it reads its state and head, and creates, resets, joins, opens or closes nothing.
+  Its own testing and review steps attest it; a plan that names no such step for it runs as written.
+  A failure of its own attesting step returns nothing: the task goes on with the report, and the step runs again at the pull request's current head once the task's last step has passed.
+  Its needs gate its start, and their work is not joined into the pull request, since that would write someone else's branch.
+  One live task reserves a pull request in the daemon, whether the task opens it or names it as its work.
+  A live issue without a plan also holds pull requests on its own branch.
+  Registration refuses a competing plan and identifies the holder, even on the same issue.
+  A default or resumed plan with a competing assignment starts no task, and Legion tells the architect who holds it.
+  If a pull request becomes held before the binding read applies, Legion tells the architect and leaves the task unbound.
+  A later plan version cannot give a bound pull request to another task by dropping the task that holds it.
+  Legion refuses a plan that names a pull request in another repository.
+  If the read cannot find the pull request's head in the issue's repository, as with a fork, the task stays unbound and Legion tells the architect.
+  At the merge gate, a head reached only through merges of main keeps every pass, including the owner's acceptance.
+  If GitHub refuses a merge for a conflict or a required check that the change fails, the merger returns the task with the reason and no step.
+  Legion wakes the named attester, or tells the owner if the plan names none, without moving the task out of merging.
+  An issue that Dispatch opened for a pull request no issue owned carries that pull request, and with no plan of its owner its default task has it as its work and runs the project's default steps less every implementation step.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
+  A task that needs others joins their work before its first step starts, unless its work is an existing pull request.
+  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementation step and no existing pull request, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step or an existing pull request, those steps attest only that task's own work.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
@@ -114,6 +139,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
+  For a task that names an existing pull request, the workflow core alone decides whether the recorded report and GitHub's observations end the review.
+  Each observation uses the intake source and event ID, generation and task; replay of a kept observation uses its own identity, not the event that recorded the pull request.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
@@ -159,6 +186,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
   The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
+  For a task whose work is an existing pull request, `--branch` names the task's directory and `--ref` selects its pull request's head on origin without tracking that branch for a push.
   Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
@@ -194,7 +222,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon serves a repository only where both role Apps are installed.
   Legion's roles that write an issue branch act as the implement App and its other roles as the review App, so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
-  A plan's role acts by its type, and a deployment's role as the App the deployment names.
+  A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.

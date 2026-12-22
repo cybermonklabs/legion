@@ -151,3 +151,16 @@ func TestAJoinBranchIsMergedIntoTheBranchItWasMadeOf(t *testing.T) {
 		}
 	}
 }
+
+func TestImportedRefRejectsNonliteralBranchNames(t *testing.T) {
+	for _, ref := range []string{"main", "deps/x", "@", "topic/日本語#3", "deps/x.lock"} {
+		if !LiteralImportedRef(ref) {
+			t.Errorf("LiteralImportedRef(%q) = false; the name must reach Git's syntax check", ref)
+		}
+	}
+	for _, ref := range []string{"", "refs/heads/deps/x", "refs/pull/41/head", "-deps/x", "HEAD", "@{-1}", "x\x00y", "x\ny", "x\ry"} {
+		if LiteralImportedRef(ref) {
+			t.Errorf("LiteralImportedRef(%q) = true", ref)
+		}
+	}
+}

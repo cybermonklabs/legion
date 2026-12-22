@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	workflowplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -42,6 +43,155 @@ import (
 // (linkDetails). The fake GitHub records every request it was asked, so a test reads which
 // repository a read of one pull request was made in. The whole-daemon tests of D3, D4 and D10 are
 // in linked_pull_requests_live_test.go.
+
+func TestTaskPullRequestReadUsesTheReviewAppAndTheRequestedNumber(t *testing.T) {
+	t.Parallel()
+	fixture := linkedPull{repo: "acme/widgets", number: 41, branch: "deps/widgets", base: "main", head: "head-41", state: "open"}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer review-app-token-for-acme" {
+			t.Errorf("task pull request read: %s with authorization %q", r.Method, r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls/41":
+			_ = json.NewEncoder(w).Encode((&linkedGitHub{}).pullAnswer(fixture))
+		case "/repos/acme/widgets/pulls/42":
+			http.NotFound(w, r)
+		case "/repos/acme/widgets/pulls/43":
+			_ = json.NewEncoder(w).Encode((&linkedGitHub{}).pullAnswer(fixture))
+		default:
+			t.Errorf("unexpected request path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}})
+	runtime := workflowRuntime{repositories: newRepositories("CAPTURE", ghrepo.Renames{}), tokens: roleTokens{}, githubAPI: api}
+	read, err := runtime.readTaskPullRequest(t.Context(), fixture.repo, 41)
+	if err != nil || read.Repo != fixture.repo || read.Branch != fixture.branch || read.HeadSHA != fixture.head ||
+		read.Number != 41 || read.State != record.PullRequestOpen || read.StreamAt != testStreamPoint {
+		t.Fatalf("open pull request read = %+v, %v", read, err)
+	}
+	missing, err := runtime.readTaskPullRequest(t.Context(), fixture.repo, 42)
+	if err != nil || !missing.NotFound || missing.Repo != fixture.repo || missing.Number != 42 ||
+		missing.State != "" || missing.StreamAt != (intake.StreamPoint{}) {
+		t.Fatalf("missing pull request read = %+v, %v; want GitHub's 404 for #42", missing, err)
+	}
+	if _, err := runtime.readTaskPullRequest(t.Context(), fixture.repo, 43); err == nil || !strings.Contains(err.Error(), "acme/widgets#43: GitHub answered #41") {
+		t.Fatalf("mismatched pull request read = %v; want rejection of GitHub's #41 for #43", err)
+	}
+}
+
+func TestTaskPullRequestBindingFinishesAfterAnObservedRefusal(t *testing.T) {
+	t.Parallel()
+	const key, repo, pull, branch = "CAPTURE-1", "acme/widgets", "acme/widgets#41", "deps/widgets"
+	for _, tc := range []struct {
+		name, base, headRepo, branch, head, reason string
+		status                                     int
+	}{
+		{name: "not_found", status: http.StatusNotFound, reason: "404"},
+		{name: "wrong_base_repository", base: "acme/other", headRepo: repo, branch: branch, head: "observed-head", reason: "acme/other"},
+		{name: "missing_head", base: repo, headRepo: repo, branch: branch, reason: "head"},
+		{name: "missing_branch", base: repo, headRepo: repo, head: "observed-head", reason: "branch"},
+		{name: "fork", base: repo, headRepo: "contributor/widgets", branch: branch, head: "observed-head", reason: "contributor/widgets"},
+		{name: "transport_error", status: http.StatusBadGateway},
+		{name: "same_repository", base: repo, headRepo: repo, branch: branch, head: "observed-head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			github := &linkedGitHub{url: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/41" {
+					t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if tc.status != 0 {
+					http.Error(w, "GitHub could not serve the pull request", tc.status)
+					return
+				}
+				fixture := linkedPull{repo: repo, number: 41, branch: tc.branch, base: "main", head: tc.head, state: "open"}
+				answer := (&linkedGitHub{}).pullAnswer(fixture)
+				answer["base"].(map[string]any)["repo"] = map[string]any{"full_name": tc.base}
+				answer["head"].(map[string]any)["repo"] = map[string]any{"full_name": tc.headRepo}
+				_ = json.NewEncoder(w).Encode(answer)
+			}})}
+			steps, err := workflowplan.ParseSteps("reviewer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig := newLinkedRig(t, pool, github, func(cfg *workflow.Config) { cfg.DefaultSteps = steps })
+			ctx := t.Context()
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, rig.w.records, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Repo: repo,
+					GitHubRepo: repo, DefaultBranch: "main", Title: key, Status: "in_progress", Rank: "U",
+					Phase: phase.Admitted, Generation: 1, OpenedFor: workflowplan.MustParsePullRequest(pull)}, phase.Admitted)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			offer := func() {
+				t.Helper()
+				issue := linkedIssue(t, pool, key)
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return rig.w.engine.StartFirstPhase(ctx, tx, issue, nil)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			offer()
+			row := record.OutboxRow{Issue: key, Kind: record.OutboxKindTaskPullRequestRead}
+			if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", key, string(row.Kind)).Scan(&row.ID); err != nil {
+				t.Fatalf("read the binding row: %v", err)
+			}
+			runner := rig.outbox()
+			runner.readTaskPullRequest = rig.w.readTaskPullRequest
+			if err := runner.runRow(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			notice := func() []record.Notice { return noticesOfKind(t, pool, key, "pull-request-missing") }
+			if tc.status == http.StatusBadGateway {
+				var attempts int
+				if err := pool.QueryRow(ctx, "select attempts from outbox where id = $1", row.ID).Scan(&attempts); err != nil || attempts != 1 || len(notice()) != 0 {
+					t.Fatalf("GitHub's 502: attempts = %d (%v), notices = %+v; want the row kept for retry and no notice", attempts, err, notice())
+				}
+				return
+			}
+			assertNoBindingRead := func() {
+				t.Helper()
+				var reads int
+				if err := pool.QueryRow(ctx, "select count(*) from outbox where issue = $1 and kind = $2", key, string(row.Kind)).Scan(&reads); err != nil || reads != 0 {
+					t.Errorf("outstanding binding reads = %d (%v), want none", reads, err)
+				}
+			}
+			assertNoBindingRead()
+			if tc.reason != "" {
+				offer()
+				assertNoBindingRead()
+			}
+			pr := linkedRow(t, pool, repo, 41)
+			var starts int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+				and payload->>'op' = 'start' and payload->>'role' = 'reviewer'`, key).Scan(&starts); err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason == "" {
+				if pr == nil || pr.Task != "default" || pr.Branch != branch || starts != 1 || len(notice()) != 0 {
+					t.Fatalf("same-repository read: pull request = %+v, reviewer starts = %d, notices = %+v; want one bound task and start", pr, starts, notice())
+				}
+				return
+			}
+			var boundBranch string
+			if err := pool.QueryRow(ctx, "select branch from plan_tasks where issue = $1 and task = 'default'", key).Scan(&boundBranch); err != nil {
+				t.Fatal(err)
+			}
+			if pr != nil || boundBranch != "" || starts != 0 {
+				t.Errorf("unreadable work: pull request = %+v, branch = %q, reviewer starts = %d; want none", pr, boundBranch, starts)
+			}
+			got := notice()
+			if len(got) != 1 || got[0].Role != claim.RoleArchitect || !strings.Contains(got[0].Reason, pull) ||
+				!strings.Contains(got[0].Reason, "default") || !strings.Contains(got[0].Reason, tc.reason) {
+				t.Errorf("notices = %+v, want one architect notice naming task default, %s and %s", got, pull, tc.reason)
+			}
+		})
+	}
+}
 
 // linkedDeploy is the second repository of the tests that link a pull request of another
 // repository than the issue's own.
@@ -558,6 +708,22 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		read, err := rig.w.readLinkedPullRequest(context.Background(), "CAPTURE-1", linkedDeploy, 86)
 		if err != nil || read.fact.State != record.PullRequestOpen || read.fact.HeadSHA != "linked-head" || read.fact.HeadRepo != linkedDeploy {
 			t.Fatalf("the link read = %+v, %v; want acme/deploy#86 open at linked-head", read.fact, err)
+		}
+		notInWidgets(t, github, "the link read")
+	})
+
+	t.Run("the link read of a missing pull request", func(t *testing.T) {
+		t.Parallel()
+		github := newLinkedGitHub(t, pulls()...)
+		rig := seed(t, github)
+		read, err := rig.w.readLinkedPullRequest(t.Context(), "CAPTURE-1", linkedDeploy, 87)
+		if err != nil || !read.fact.NotFound || read.fact.Repo != linkedDeploy || read.fact.Number != 87 ||
+			read.fact.State != "" || read.fact.StreamAt != (intake.StreamPoint{}) {
+			t.Fatalf("the link read = %+v, %v; want only a 404 observation of acme/deploy#87", read.fact, err)
+		}
+		const wantID = "link-read:CAPTURE:CAPTURE-1:acme/deploy#87:not-found"
+		if read.eventID != wantID {
+			t.Fatalf("the link read's event ID = %q; want %q", read.eventID, wantID)
 		}
 		notInWidgets(t, github, "the link read")
 	})

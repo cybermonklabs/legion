@@ -5,13 +5,118 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
+
+// PullRequestConflict names a proposed task by index. An empty HolderIssue means another project
+// owns the row. A nonempty issue without a HolderTask owns it without a plan.
+type PullRequestConflict struct {
+	TaskIndex   int
+	HolderIssue string
+	HolderTask  string
+}
+
+// PullRequestHolder checks the project's reservations and live owned rows under its fact lock.
+// The proposed plan replaces this issue's authored reservations, but not an existing owner
+// of the pull request. A link alone does not own it. An uncarried generation-zero plan reserves a
+// pull request until its issue finishes. A physical row owned by another project is not a
+// reservation: it prevents using the same repository-and-number key without touching that row.
+func PullRequestHolder(ctx context.Context, tx pgx.Tx, project, issue string, tasks []PlanTask, renames ghrepo.Renames) (*PullRequestConflict, error) {
+	var positions []int32
+	var numbers []int64
+	var repos, aliases []string
+	for index, task := range tasks {
+		pull := task.PullRequest
+		if pull.IsZero() {
+			continue
+		}
+		repo := pull.Repo.String()
+		alias, _ := renames.Partner(repo)
+		positions = append(positions, int32(index))
+		numbers = append(numbers, pull.Number)
+		repos = append(repos, strings.ToLower(repo))
+		aliases = append(aliases, strings.ToLower(alias.StringOrEmpty()))
+	}
+	if len(positions) == 0 {
+		return nil, nil
+	}
+
+	rows, err := tx.Query(ctx, `
+		with wanted as (
+			select * from unnest($3::int[], $4::bigint[], $5::text[], $6::text[]) as w(position, number, repo, alias)
+		)
+		select w.position, t.issue, t.task, '', 0, '', null::json
+		from wanted w
+		join plan_tasks t on t.work_number = w.number and lower(t.work_repo) in (w.repo, w.alias)
+		left join issues i on i.key = t.issue
+		where t.issue <> $1 and t.state <> 'left' and i.phase is distinct from 'done'
+			and (i.project = $2 or (i.key is null and starts_with(t.issue, $2 || '-')))
+			and (
+				t.generation = i.generation
+				or (t.generation = 0 and not exists (
+					select 1
+					from issue_plans waiting
+					join issue_plans carried on carried.issue = waiting.issue
+						and carried.version = waiting.version and carried.artifact_id = waiting.artifact_id
+						and carried.generation > 0
+					where waiting.issue = t.issue and waiting.generation = 0 and waiting.version = t.plan_version
+				))
+			)
+		union all
+		select w.position, pull_requests.issue, '', pull_requests.repo, pull_requests.number, pull_requests.branch, `+pullRequestPlan+`
+		from wanted w
+		join pull_requests on pull_requests.number = w.number and lower(pull_requests.repo) in (w.repo, w.alias)
+		join issues i on i.key = pull_requests.issue
+		where i.project = $2 and i.phase <> 'done'
+		union all
+		select w.position, '', '', '', 0, '', null::json
+		from wanted w
+		where exists (select 1 from pull_requests p join issues i on i.key = p.issue
+			where p.number = w.number and lower(p.repo) in (w.repo, w.alias) and i.project <> $2)
+		order by 1, 2, 3`, issue, project, positions, numbers, repos, aliases)
+	if err != nil {
+		return nil, fmt.Errorf("read pull request holders for %s: %w", issue, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var position int
+		var holderIssue, holderTask, repo, branch string
+		var number int
+		var taskPlan []byte
+		if err := rows.Scan(&position, &holderIssue, &holderTask, &repo, &number, &branch, &taskPlan); err != nil {
+			return nil, fmt.Errorf("read a pull request holder for %s: %w", issue, err)
+		}
+		if holderIssue == "" {
+			return &PullRequestConflict{TaskIndex: position}, nil
+		}
+		if holderTask == "" {
+			owner, stored, err := pullRequestIssuePlan(holderIssue, taskPlan)
+			if err != nil {
+				return nil, err
+			}
+			task, held := stored.TaskOfPullRequest(owner, repo, number, branch)
+			if !held {
+				continue
+			}
+			holderTask = task
+		}
+		if holderTask != "" && holderIssue == issue && holderTask == tasks[position].Task {
+			continue
+		}
+		return &PullRequestConflict{TaskIndex: position, HolderIssue: holderIssue, HolderTask: holderTask}, nil
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read pull request holders for %s: %w", issue, err)
+	}
+	return nil, nil
+}
 
 // AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
 // the branch its row holds already, else the first name the generation has not given, in this
@@ -53,7 +158,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if task.zero() {
 		return "", fmt.Errorf("%s: %w", describe, errNoTask)
 	}
-	rows, err := tx.Query(ctx, `select task, branch, state from plan_tasks where issue = $1 and generation = $2
+	rows, err := tx.Query(ctx, `select task, branch, state, work_number from plan_tasks where issue = $1 and generation = $2
 		order by task for update`, task.issue, int64(task.generation))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
@@ -61,10 +166,11 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	type taskRow struct {
 		task, branch string
 		state        TaskState
+		work         int64
 	}
 	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskRow, error) {
 		var r taskRow
-		return r, row.Scan(&r.task, &r.branch, &r.state)
+		return r, row.Scan(&r.task, &r.branch, &r.state, &r.work)
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
@@ -73,6 +179,13 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	held := false
 	for _, r := range tasks {
 		switch {
+		case r.task == task.id && r.work != 0:
+			if r.branch == "" {
+				return "", fmt.Errorf("%s: its pull request is not bound", describe)
+			}
+			return r.branch, nil
+		case r.work != 0 && r.branch == "":
+			continue
 		case r.task == task.id && r.branch != "":
 			return r.branch, nil
 		case r.task == task.id:
@@ -132,6 +245,75 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	}
 	noteRecordWrite(ctx)
 	return branch, nil
+}
+
+// BindTaskPullRequest records the observed branch and head on the task after the caller owns
+// the pull request row. The caller holds the project's fact lock throughout.
+func BindTaskPullRequest(ctx context.Context, tx pgx.Tx, task PlanTask, branch, head string) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set branch = $4, passed_head = $5
+		where issue = $1 and generation = $2 and task = $3 and branch = '' and work_number <> 0`,
+		task.Issue, int64(task.Generation), task.Task, branch, head)
+	if err != nil {
+		return fmt.Errorf("bind the pull request of task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("bind the pull request of task %s of %s: no unbound task", task.Task, task.Issue)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func ClearTaskBranch(ctx context.Context, tx pgx.Tx, task PlanTask) error {
+	_, err := tx.Exec(ctx, `update plan_tasks set branch = '', passed_head = '', joined_head = '', joined_inputs = '{}'
+		where issue = $1 and generation = $2 and task = $3`, task.Issue, int64(task.Generation), task.Task)
+	if err != nil {
+		return fmt.Errorf("clear the branch of task %s of %s: %w", task.Task, task.Issue, err)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+func (p *StoredPlan) NeedsIssueBranch() bool {
+	return p == nil || slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return t.PullRequest.IsZero() })
+}
+
+func PullRequestCopyBranch(key, task string) string {
+	return claim.TaskBranch(key, plan.TaskSlug(task))
+}
+
+func (p *StoredPlan) NamesPullRequest(issue Issue, repo string, number int) bool {
+	return p != nil && slices.ContainsFunc(p.Tasks, func(t PlanTask) bool {
+		return t.namesPullRequest(issue, repo, number)
+	})
+}
+
+// An imported task can name its issue repository by a configured rename partner. The
+// registration and binding checks validate that identity; the pull request row uses the
+// issue's repository spelling, not necessarily the one the architect wrote in the plan.
+func (t PlanTask) namesPullRequest(issue Issue, repo string, number int) bool {
+	return number > 0 && t.PullRequest.Number == int64(number) &&
+		(strings.EqualFold(t.PullRequest.Repo.String(), repo) ||
+			(issue.GitHubRepo != "" || issue.Repo != "") && inIssueRepository(issue, repo))
+}
+
+func (p *StoredPlan) TaskOfPullRequest(issue Issue, repo string, number int, branch string) (string, bool) {
+	if p == nil {
+		return "", p.HoldsBranch(issue, repo, branch)
+	}
+	for _, task := range p.Tasks {
+		if task.Branch != "" && task.namesPullRequest(issue, repo, number) {
+			return task.Task, true
+		}
+	}
+	id, ok := p.TaskOfBranch(issue, repo, branch)
+	if !ok {
+		return "", false
+	}
+	task, _ := p.TaskOf(id)
+	if !task.PullRequest.IsZero() {
+		return "", false
+	}
+	return id, true
 }
 
 // SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
@@ -291,11 +473,12 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
-		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18
+		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18,
+		start_fresh = $19
 		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
-		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect)
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect, start.StartFresh)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

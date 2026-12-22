@@ -612,8 +612,8 @@ func heldParentReaders() []heldParentReader {
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
 			w := readOnlyWalk(t, h.r.pool, h.r.engine, key)
 			place, _ := w.placeIn(record.PlacedAt(issue))
-			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, issue.ReviewOpen(), h.line, &pr, nil, rules, nil),
-				classify.MergeComesNext(issue.Phase, issue.Hold, h.line), mergeForwardStands(w, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
+			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, issue.ReviewOpen(), h.line, place, &pr, nil, rules, nil),
+				classify.MergeComesNext(issue.Phase, issue.Hold, h.line, place), mergeForwardStands(w, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
 		}},
 		{"classify MergeStateReadOnce, and basePush's batch of reads of a push onto the held parent's base (Config.ReadBaseMergeStates), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			p := heldParentOn(t, h.onOldLine())
@@ -700,7 +700,7 @@ func heldParentReaders() []heldParentReader {
 					for _, role := range roles {
 						for _, step := range steps {
 							answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step,
-								leftMergeForwardAt(issue, s.standsAt(), false, &asked, h.r.engine.Deployment(), role, step, ask.Head, withdrawnAt{})))
+								leftMergeForwardAt(issue, s.standsAt(), false, &asked, role, step, ask.Head, withdrawnAt{})))
 						}
 					}
 				}
@@ -843,8 +843,9 @@ func heldParentReaders() []heldParentReader {
 						return nil, err
 					}
 					merged := h.pr(t)
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, record.MergeForwardMessage{Repo: merged.Repo,
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Repo: merged.Repo,
 						PullRequest: merged.Number, Role: role, Step: record.MergeForwardAsk, Head: ask.Head})
+
 					if err != nil {
 						return nil, err
 					}

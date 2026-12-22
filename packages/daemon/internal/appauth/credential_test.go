@@ -221,7 +221,7 @@ func TestGitHubCredentialBundlesEveryOwnerTheAppIsInstalledOn(t *testing.T) {
 			if err := bundle.Validate(); err != nil {
 				t.Errorf("the bundle does not validate: %v", err)
 			}
-			app, err := AppRoleFor(tc.role, nil, Planned{})
+			app, err := AppRoleFor(tc.role, Planned{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -569,7 +569,7 @@ func TestGitHubCredentialBundlesARenamedPairAsOneOwner(t *testing.T) {
 			if err := bundle.Validate(); err != nil {
 				t.Errorf("the bundle does not validate: %v", err)
 			}
-			app, err := AppRoleFor(tc.role, nil, Planned{})
+			app, err := AppRoleFor(tc.role, Planned{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -642,7 +642,7 @@ func TestGitHubCredentialBundlesARenamedPairAsOneOwner(t *testing.T) {
 // App is installed on holds that owner's own lease, asked for at the role's permissions and whichever
 // repository the issue is recorded on, and only a name no installation answers for — an owner a
 // pair moved a repository away from while the App is installed on no such account — holds the
-// lease of the owner that serves the moved repository (INFRA-2543 R2).
+// lease of the owner that serves the moved repository.
 //
 // The cases are the state production was in on 2026-11-06: the pair sjawhar/legion ->
 // cybermonklabs/legion resolving while the project also serves sjawhar/oh-my-pi. Redirecting
@@ -1100,7 +1100,7 @@ const refusedNarrowingAnswer = `{"message":"The permissions requested are not gr
 // window is served from that memory with GitHub asked nothing, and the first bundle past it
 // holds the directory again once the account has granted what the mint asks for. The rest of
 // the bundle — the issue owner's own directory, the launch and the controller's own pod —
-// waits on none of it (INFRA-513).
+// waits on none of it.
 func TestADirectoryGitHubRefusesIsLeftOutAndHeldAgainOnceGitHubAnswers(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
@@ -1154,8 +1154,7 @@ func TestADirectoryGitHubRefusesIsLeftOutAndHeldAgainOnceGitHubAnswers(t *testin
 // installation is served the token minted before it: a cached answer says a token was minted
 // within the hour, never what GitHub would mint now. The directory it belongs to goes when the
 // lease nears its expiry and the ask that replaces it is GitHub's answer of that moment, which
-// is what a caller reading a directory as the installation's reach must know (lease,
-// INFRA-513).
+// is what a caller reading a directory as the installation's reach must know (lease).
 func TestADirectoryIsServedFromTheOwnersCachedLeaseUntilItNearsExpiry(t *testing.T) {
 	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 	var stderr bytes.Buffer
@@ -1330,7 +1329,7 @@ func TestGitHubDirsAnswersFromWhatTheLastBundleOfEachAppRead(t *testing.T) {
 // against it (GitHubDirs). No mint has run at boot, so nothing is recorded left out (LeftOut),
 // and a set built from the boot's read would name an owner whose mint GitHub refuses and read
 // every pod as lacking that owner's directory: an issue pod would be sent an update round and
-// the controller's pod replaced at its relaunch (INFRA-513). So GitHubDirs names nothing until a
+// the controller's pod replaced at its relaunch. So GitHubDirs names nothing until a
 // bundle of each of a pod's Apps is built, and then names what those bundles read, as Owners
 // then answers.
 //

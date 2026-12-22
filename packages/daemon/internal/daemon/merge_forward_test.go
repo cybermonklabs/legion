@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
@@ -68,7 +66,13 @@ func mergeForwardRunnerAtStep(t *testing.T, publisher outboxNotices, role claim.
 			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: planwords.TypeImplementation},
 			{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 2, Role: string(role), Type: typ},
 		}
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil || claim.IsBuiltin(role) {
+			return err
+		}
+		// A role outside Legion's is a role the plan defines, kept with the plan as register_plan
+		// keeps it, whose type the runner reads from the store.
+		return records.PutPlanRoles(ctx, tx, "LEGION-208", 1, 1, []record.PlanRole{{Issue: "LEGION-208", Generation: 1, PlanVersion: 1,
+			Role: string(role), Type: typ, Prompt: "# " + string(role)}})
 	}); err != nil {
 		t.Fatalf("seed the plan `implementer %s` of LEGION-208: %v", role, err)
 	}
@@ -283,33 +287,28 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 }
 
 // The outbox composes each hold and landed message with its role's review policy, read for the
-// row's issue (supervise.Deps.RoleCommits): the deployment's type of the role, and, where the
-// issue's plan defines the role, the plan's type over the deployment's. A review role is told that
-// its process starts again at the new head, and every other role is told as a writer is.
+// row's issue (supervise.Deps.RoleCommits): the type the issue's plan gives the role. A review
+// role is told that its process starts again at the new head, and every other role is told as a
+// writer is.
 func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name              string
-		role              claim.Role
-		deployed, planned planwords.Type
-		reviews           bool
+		name    string
+		role    claim.Role
+		planned planwords.Type
+		reviews bool
 	}{
-		{name: "the deployment's review role", role: "critic", deployed: planwords.TypeReview, reviews: true},
-		{name: "the deployment's testing role", role: "checker", deployed: planwords.TypeTesting},
-		{name: "the plan's review role over the deployment's testing role", role: "critic", deployed: planwords.TypeTesting, planned: planwords.TypeReview, reviews: true},
-		{name: "the plan's testing role over the deployment's review role", role: "critic", deployed: planwords.TypeReview, planned: planwords.TypeTesting},
+		{name: "the plan's review role", role: "critic", planned: planwords.TypeReview, reviews: true},
+		{name: "the plan's testing role", role: "checker", planned: planwords.TypeTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// The issue stands at the role's step, of the type the role has on the issue.
-			planned, typ := map[claim.Role]planwords.Type{}, tc.deployed
-			if tc.planned != "" {
-				planned[tc.role], typ = tc.planned, tc.planned
-			}
+			planned, typ := map[claim.Role]planwords.Type{tc.role: tc.planned}, tc.planned
 			for _, step := range []record.MergeForwardStep{record.MergeForwardHold, record.MergeForwardLanded} {
 				t.Run(string(step), func(t *testing.T) {
 					t.Parallel()
-					deployment, planRole := planRolesFixture("LEGION-208", map[claim.Role]planwords.Type{tc.role: tc.deployed}, planned, nil)
+					deployment, planRole := planRolesFixture("LEGION-208", planned, nil)
 					asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Step,
 						Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 					payload := record.MergeForwardMessage{Role: tc.role, Step: step, Head: asked.Head, Base: asked.Base,
@@ -319,7 +318,7 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 					}
 					publisher := &holderPublisher{}
 					runner, sup, pool, _ := mergeForwardRunnerAtStep(t, publisher, tc.role, typ, asked)
-					runner.deployment, sup.deps.RoleCommits = deployment, roleCommits(deployment, planRole)
+					sup.deps.RoleCommits = roleCommits(deployment, planRole)
 					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.role)
 					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
 					drainAt(t, runner, 0, "the role's merge-forward message")
@@ -337,80 +336,6 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 						t.Fatalf("%d outbox rows remain after delivery, want none", left)
 					}
 				})
-			}
-		})
-	}
-}
-
-// A merge forward's hold or landed to a role of the deployment, queued by the daemon before a
-// restart whose settings no longer define that role, ends undelivered at the restarted daemon's
-// attempt, its released claim not woken: the boot stopped that role's task (the workflow's
-// stopLostRoles), so the message is no work of the issue's, and its wake would resume a claim
-// whose launch then fails for want of the role (specs' rolePromptPaths). The restarted daemon's
-// outbox is built with the deployment its settings read (attach), which is what the restart
-// changes here; the row is in the store from before it. The control is the same row under the
-// deployment of the daemon before the restart, which defines the role: its attempt wakes the
-// released claim, as every held message does.
-func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered(t *testing.T) {
-	t.Parallel()
-	roles := deploymentRoles(t)
-	withoutChecker := slices.DeleteFunc(slices.Clone(roles), func(role config.Role) bool { return role.Name == deploymentChecker })
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Step, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
-	landed := *asked
-	landed.Landed = "sha-2"
-	hold := record.MergeForwardMessage{Role: deploymentChecker, Step: record.MergeForwardHold, Head: "sha-1", Base: "main",
-		Phase: phase.Step, PullRequest: 86, Why: record.ConflictCheckNotGreen}
-	told := record.MergeForwardMessage{Role: deploymentChecker, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-		Base: "main", Phase: phase.Step, PullRequest: 86, Why: record.ConflictCheckNotGreen}
-	for _, tc := range []struct {
-		name      string
-		roles     []config.Role
-		asked     *record.MergeForward
-		message   record.MergeForwardMessage
-		delivered bool
-	}{
-		{name: "a hold to the checker the restart dropped ends undelivered", roles: withoutChecker, asked: asked, message: hold},
-		{name: "a landed to the checker the restart dropped ends undelivered", roles: withoutChecker, asked: &landed, message: told},
-		{name: "control: a hold to the checker the deployment defines wakes it", roles: roles, asked: asked, message: hold, delivered: true},
-		{name: "control: a landed to the checker the deployment defines wakes it", roles: roles, asked: &landed, message: told, delivered: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			logs := &syncBuffer{}
-			publisher := &holderPublisher{}
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			seedCheckerStep(t, pool, records, "LEGION-208", 1)
-			runner, _ := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, slog.New(slog.NewJSONHandler(logs, nil)))
-			runner.deployment = config.Config{Roles: tc.roles}.Deployment()
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
-					Repo: "acme/widgets", Number: 86, Branch: "legion/LEGION-208", HeadSHA: "sha-1", HeadUpdatedAt: time.Now(),
-					Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: tc.asked})
-			}); err != nil {
-				t.Fatalf("seed the pull request: %v", err)
-			}
-			// The claim's row is in the store the runner reads, since a delivery wake takes nothing
-			// for a claim the record holds no row of (store.Store.TakeDeliveryWake).
-			machine := recordedReleasedClaim(t, runner, deploymentChecker)
-			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", tc.message, time.Now().Add(-time.Minute)))
-
-			drainAt(t, runner, 0, "the row's attempt")
-			attempts, _ := publisher.snapshot()
-			woken := !machine.Claim().Released()
-			if !tc.delivered {
-				if attempts != 0 || outboxRows(t, pool) != 0 || woken {
-					t.Fatalf("the row made %d publishes, left %d rows and woke the checker: %t; want the row finished with nothing published and the checker still released",
-						attempts, outboxRows(t, pool), woken)
-				}
-				const why = "the deployment no longer defines the role checker"
-				if lines := loggedLines(t, logs.String(), mergeForwardLeftLine); len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["why"]), why) {
-					t.Fatalf("the row logged %v, want one line naming %q", lines, why)
-				}
-				return
-			}
-			if !woken || outboxRows(t, pool) != 1 {
-				t.Fatalf("the row woke the checker: %t and left %d rows, want the checker woken and the row waiting for its pod", woken, outboxRows(t, pool))
 			}
 		})
 	}

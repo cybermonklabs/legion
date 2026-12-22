@@ -5,13 +5,7 @@ import (
 	"testing"
 )
 
-// Split reads back only the sentence that ends a task of a worker that reviews, and only at the
-// task's very end: the one RoundSentence writes for the reviewer, naming a head or `none`, and the
-// one CommitSentence writes for a review step of a role of the deployment come off whole and leave
-// the text before them. A task whose earlier text quotes the words, as a retry's reason can, is cut
-// at its own end where the daemon's sentence stands there, and not at all where it does not. Words
-// of the same shape that the daemon never writes there (a commit that is no head or in capitals,
-// text after the last period) leave the task whole.
+// A retry can quote an earlier footer without changing the current review head.
 func TestSplitReadsOnlyTheSentenceTheDaemonWritesAtTheVeryEnd(t *testing.T) {
 	const (
 		head = "0123456789abcdef0123456789abcdef01234567"

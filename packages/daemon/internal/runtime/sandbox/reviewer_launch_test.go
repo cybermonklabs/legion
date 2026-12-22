@@ -189,26 +189,22 @@ func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	}
 }
 
-// Each review role the deployment defines is told what a pod's reviewer is told: the issue's
-// workspace, as every role is, and the recorded head and base of its launch, by which its role-init
-// prepares them, by the answer its machine gives the launch of whether the role commits in its
-// phase (runtime.SpawnSpec.PhaseCommits, launch.reviewRole). Every other role is told the workspace
-// and none of the review variables, though its spec carries a head and a base.
-func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
+// The reviewer is told, besides the issue's workspace every role is told, the recorded head and
+// base of its launch, by which its role-init prepares them, by the answer its machine gives the
+// launch of whether the role commits in its phase (runtime.SpawnSpec.PhaseCommits,
+// launch.reviewRole). Every other role of Legion's is told the workspace and none of the review
+// variables, though its spec carries a head and a base.
+func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	for _, role := range []string{"security-reviewer", "critic"} {
-		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
-	}
 	options := goldenOptions()
-	options.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
 	r, err := configure(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
-	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic", claim.RoleTester, claim.RoleImplementer} {
+	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
 		token, err := claim.NewToken(testProject, testTree, role)
 		if err != nil {
 			t.Fatal(err)
@@ -239,77 +235,6 @@ func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	}
 }
 
-// A review role the deployment defines starts only in a pod whose role-init prepares its recorded
-// review commits (Contracts.ReviewRoles): a launch that keeps a pod recorded below that capability
-// is refused with the rule's one reason, naming the pod's contract, which the targeted read
-// (PodLacksReviewCommits) gives too. The pod's drift judges no role and gives no such reason:
-// the daemon's sweep gives it, by the claim's role (internal/daemon's groupDrift), and its round
-// replaces the pod. The built-in reviewer and every other role start in that same pod, which
-// stands above the general floor, and the review role starts in the kept pod once the capability
-// covers it.
-func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
-	t.Parallel()
-	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
-	for _, role := range []claim.Role{"security-reviewer", "critic"} {
-		t.Run(string(role), func(t *testing.T) {
-			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-			deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
-			deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
-			options := func(o *Options) {
-				o.Contracts = contracts
-				o.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
-				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, o)
-			}
-			g := newRig(t, nil, withOptions(options))
-			loc := g.spawn(workerSpec(t))
-			r := restartedOver(t, g, loc, options)
-			holdContract(t, g, r, loc.Sandbox.Name, "240")
-			token, err := claim.NewToken(testProject, testTree, role)
-			if err != nil {
-				t.Fatal(err)
-			}
-			g.launcher(token)
-			spec := testSpec(t, token, role, testTree)
-			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
-			l := launchOf(t, r, spec)
-			s, err := r.storedSandbox(loc.Sandbox.Name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if s == nil {
-				t.Fatal("the fixture has no stored Sandbox")
-			}
-			_, err = r.Spawn(g.ctx, spec)
-			var wait *runtime.AwaitingPodRound
-			if !errors.As(err, &wait) || !strings.Contains(err.Error(), "prepares its recorded review commits (contract 245), and its pod was made at contract 240") {
-				t.Fatalf("%s start at contract 240 = %v, want a targeted capability wait naming the pod's contract", role, err)
-			}
-			pod, gap, lacks := r.PodLacksReviewCommits(testTree, role)
-			if !lacks || pod != loc.Sandbox.PodUID || gap.Kind != runtime.DriftRoles || !strings.Contains(err.Error(), gap.Text) {
-				t.Fatalf("targeted read = %s, %+v, %t, want the old pod %s and the launch's reason", pod, gap, lacks, loc.Sandbox.PodUID)
-			}
-			drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{role})
-			if err != nil || slices.Contains(drift, gap) {
-				t.Fatalf("the waiting review start's drift = %+v, %v, want no error and no review commits reason %+v", drift, err, gap)
-			}
-			for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
-				control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
-				if err := r.reviewRoleAwaitsCommits(control, s, g.pod(loc.Sandbox.Name)); err != nil {
-					t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
-				}
-			}
-			r.contracts.ReviewRoles = 240
-			if err := r.reviewRoleAwaitsCommits(l, s, g.pod(loc.Sandbox.Name)); err != nil {
-				t.Fatalf("%s at the capability waited: %v", role, err)
-			}
-			started, err := r.Spawn(g.ctx, spec)
-			if err != nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Fatalf("%s at the capability did not start in the kept pod: %+v, %v", role, started, err)
-			}
-		})
-	}
-}
-
 // planRolesOf is the reading of the plan in force of testTree that defines roles, and of no other
 // issue's (plan.Deployment.CommitsOf's read, internal/daemon's planRoleReader).
 func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (plan.PlanRole, bool, error) {
@@ -336,35 +261,23 @@ func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Rol
 // head and base of its launch, by the answer its machine gives the launch of whether the role
 // commits in its phase, which the plan's role of the name decides (runtime.SpawnSpec.PhaseCommits,
 // plan.Deployment.CommitsInPhase, launch.reviewRole). A role of another type the plan defines is
-// told neither, though its spec carries both. Where the plan and the deployment define one name,
-// the plan's type decides, both ways: the plan's critic of type review over the deployment's critic
-// of type testing is told them, and the plan's critic of type testing over the deployment's critic
-// of type review is not.
+// told neither, though its spec carries both.
 func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	t.Parallel()
 	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
-		name              string
-		deployed, planned plan.Type
-		told              bool
+		name    string
+		planned plan.Type
+		told    bool
 	}{
-		{name: "a role of type review of the plan alone", planned: plan.TypeReview, told: true},
-		{name: "a role of type testing of the plan alone", planned: plan.TypeTesting},
-		{name: "the plan's review role over the deployment's testing role", deployed: plan.TypeTesting, planned: plan.TypeReview, told: true},
-		{name: "the plan's testing role over the deployment's review role", deployed: plan.TypeReview, planned: plan.TypeTesting},
+		{name: "a role of type review of the plan", planned: plan.TypeReview, told: true},
+		{name: "a role of type testing of the plan", planned: plan.TypeTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 			critic := plan.PlanRole{Name: "critic", Type: tc.planned}
-			if tc.deployed != "" {
-				deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
-			}
-			g := newRig(t, nil, withOptions(func(o *Options) {
-				if tc.deployed != "" {
-					o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
-				}
-			}), withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic)))
+			g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic)))
 			g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic"})
 			token, err := claim.NewToken(testProject, testTree, "critic")
 			if err != nil {
@@ -392,25 +305,24 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 }
 
 // A role of type review the issue's plan defines starts only in a pod whose role-init prepares its
-// recorded review commits, as a review role of the deployment does: its launch into a kept pod
-// recorded below that capability is refused with the rule's one reason, which the targeted read
-// gives too (PodLacksReviewCommits). The plan's role of type testing over the deployment's review
-// role of its name starts in that same pod. Each launch carries the answer its machine gives it of
-// whether the role commits in its phase, which the plan's role of the name decides
-// (runtime.SpawnSpec.PhaseCommits). The pod's drift judges no role: read by the issue or for a
-// claim's process, it gives neither role a review commits reason. Whether a claim's role reviews is
-// the daemon's sweep's to read, by the claim's role and the plan in force (internal/daemon's
-// readPodPlanRoles).
+// recorded review commits (Contracts.ReviewRoles): its launch into a kept pod recorded below that
+// capability is refused with the rule's one reason, which the targeted read gives too
+// (PodLacksReviewCommits). The plan's role of type testing starts in that same pod, and so do the
+// built-in reviewer and every other role of Legion's, since the pod stands above the general floor;
+// the review role starts in the kept pod once the capability covers it. Each launch carries the
+// answer its machine gives it of whether the role commits in its phase, which the plan's role of
+// the name decides (runtime.SpawnSpec.PhaseCommits). The pod's drift judges no role: read by the
+// issue or for a claim's process, it gives neither role a review commits reason. Whether a claim's
+// role reviews is the daemon's sweep's to read, by the claim's role and the plan in force
+// (internal/daemon's groupDrift and readPodPlanRoles), and its round replaces the pod.
 func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	deployment.Roles["prober"] = plan.RoleDef{Name: "prober", Type: plan.TypeReview}
 	critic, prober := plan.PlanRole{Name: "critic", Type: plan.TypeReview}, plan.PlanRole{Name: "prober", Type: plan.TypeTesting}
 	planned := map[claim.Role]plan.PlanRole{"critic": critic, "prober": prober}
 	options := func(o *Options) {
 		o.Contracts = contracts
-		o.RoleApps.Deployed = appauth.DeploymentApps{"prober": appauth.Review}
 		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic, prober))(nil, o)
 	}
 	g := newRig(t, nil, withOptions(options))
@@ -418,15 +330,19 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	loc := g.spawn(workerSpec(t))
 	r := restartedOver(t, g, loc, options)
 	holdContract(t, g, r, loc.Sandbox.Name, "240")
-	start := func(role claim.Role) (runtime.Locator, error) {
+	specOf := func(role claim.Role) runtime.SpawnSpec {
 		token, err := claim.NewToken(testProject, testTree, role)
 		if err != nil {
 			t.Fatal(err)
 		}
-		g.launcher(token)
 		spec := testSpec(t, token, role, testTree)
 		defined := planned[role]
 		spec.PlanRole, spec.PhaseCommits = true, runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, &defined)}
+		return spec
+	}
+	start := func(role claim.Role) (runtime.Locator, error) {
+		spec := specOf(role)
+		g.launcher(spec.Claim)
 		return r.Spawn(g.ctx, spec)
 	}
 	_, err := start("critic")
@@ -441,7 +357,7 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	}
 	probing, err := start("prober")
 	if err != nil {
-		t.Fatalf("the plan's prober of type testing over the deployment's review role started = %v, want it started in the kept pod", err)
+		t.Fatalf("the plan's prober of type testing started = %v, want it started in the kept pod", err)
 	}
 	// The reasons the rule gives the critic and the prober in this pod, which the drift must not give.
 	_, proberGap, proberLacks := r.PodLacksReviewCommits(testTree, "prober")
@@ -458,6 +374,21 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	noReviewReason("the pod's drift read by the issue for the plan's critic and prober", drift, err)
 	drift, err = r.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
 	noReviewReason("the prober's drift", drift, err)
+
+	s, err := r.storedSandbox(loc.Sandbox.Name)
+	if err != nil || s == nil {
+		t.Fatalf("the stored Sandbox of %s = %v, %v; want it read", loc.Sandbox.Name, s, err)
+	}
+	for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
+		control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
+		if err := r.reviewRoleAwaitsCommits(control, s, g.pod(loc.Sandbox.Name)); err != nil {
+			t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
+		}
+	}
+	r.contracts.ReviewRoles = 240
+	if started, err := r.Spawn(g.ctx, specOf("critic")); err != nil || started.Sandbox == nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the plan's critic at the capability did not start in the kept pod: %+v, %v", started, err)
+	}
 }
 
 // A review role's start frame carries its recorded commits (LEGION_REVIEW_HEAD,

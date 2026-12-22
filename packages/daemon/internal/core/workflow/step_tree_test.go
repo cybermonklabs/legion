@@ -38,6 +38,40 @@ func TestStepTree(t *testing.T) {
 	}
 }
 
+func TestRetroHeldNoticeNamesTheLastImplementationRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		besideMerge bool
+	}{
+		{name: "retro phase"},
+		{name: "beside the merge", besideMerge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+				s.Beneath = []string{"LEG-9"}
+				line := s.Tasks[0].Line
+				line[1].Role = "coder"
+				if tc.besideMerge {
+					s.Tasks[0].Line = slices.Delete(line, 4, 5)
+				} else {
+					line[4].Role = "coder"
+				}
+			})
+			_, effects := Step(s, NewReport(200, reviewerReport()))
+			for _, effect := range effects {
+				if effect.Kind == EffectNotice && effect.Notice.Kind == NoticeRetroHeld {
+					if got := effect.Notice; got.Role != "coder" || got.Phase != Retro || got.To != owner {
+						t.Fatalf("retro-held notice = %+v, want coder's retro told to %s", got, owner)
+					}
+					return
+				}
+			}
+			t.Fatalf("no retro-held notice in %+v", effects)
+		})
+	}
+}
+
 // The words the tree's texts share with the daemon's other texts are the daemon's.
 func TestTheTreeWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()
@@ -125,7 +159,7 @@ func treeSequences() []sequence {
 		})
 	}
 	awaitReviewer := Effect{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
-		Report: testHandoff(VerdictPass, "tests pass", testBody)}}
+		Report: testHandoff(VerdictPass, "tests pass", testBody)}, Notice: Notice{Why: "the tester completed testing"}}
 	reviewerWaitNotice := func(why string) Effect {
 		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 4, Role: Architect,
 			Phase: Testing, Summary: "tests pass", Verdict: VerdictPass, Why: why}}
@@ -239,7 +273,7 @@ func treeSequences() []sequence {
 			steps: []step{
 				{NewReport(200, fail), implementerWaits, []Effect{
 					{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-						MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}},
+						MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}, Notice: Notice{Why: "the tester completed testing"}},
 					{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
 						Phase: Testing, Summary: "tests fail", Verdict: VerdictFail,
 						Why: awaitingWords("implementing", "the tester completed testing", "LEG-8 (todo)", "", "")}},
@@ -306,7 +340,7 @@ func treeSequences() []sequence {
 					s.LastEffect = 3
 				}), []Effect{
 					{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-						MovedBack: true, Report: reviewHandoff()}},
+						MovedBack: true, Report: reviewHandoff()}, Notice: Notice{Why: "a review asked for changes"}},
 					{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
 						Phase: Reviewing, Summary: "reviewed", Why: awaitingWords("implementing", "a review asked for changes", "LEG-8 (todo)", "", "")}},
 					reviewerEnd(3, ResultFailed, 2),

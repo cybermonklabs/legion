@@ -1,0 +1,4 @@
+{
+  "code": "SIGNOFF_STALE_ENTRY",
+  "error": "the sign-off names step 1 of task a of LEGION-208, and LEGION-208 stands at the step at place 4 of that task now. Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."
+}

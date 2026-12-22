@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -49,11 +50,14 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 		return refusal, nil
 	}
 	if !s.walk.Stored {
-		if err := e.planFirstStep(ctx, tx, s.issue); err != nil {
+		conflict, err := e.planFirstStep(ctx, tx, s.issue)
+		if err != nil {
 			return nil, err
 		}
+		if conflict != nil {
+			return intake.PlanRefused([]plan.Refusal{*conflict}), nil
+		}
 		// The scope of the stopped task of the plan the first step settled.
-		var err error
 		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
 			return nil, err
 		}
@@ -151,7 +155,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 // (stopTask's step_stop): the role that works the step the task stands at while it stands stopped
 // (record.Store.StoppedStep of that task, read in tx on s, since a stopped task's step is no
 // running step), and for task "" the step of the first stopped task while a task-stopped hold holds
-// the issue, at step the role of the deployment that runs it, and no role for a task that is not
+// the issue, at step the role of the plan that runs it, and no role for a task that is not
 // stopped, for a stop at no act, and for a stop at accepting, whose architect is the owner itself
 // and runs no process of Legion's for the step. That role starts again only when its task does: a
 // later version of the plan that starts the task again, or a person's todo on a stopped root,
@@ -373,8 +377,12 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 		if refusal := stopRefusal(target); refusal != nil {
 			return intake.Result{Refusal: refusal}, nil
 		}
-		if err := e.applyFirstPlan(ctx, tx, target.issue, *first); err != nil {
+		conflict, err := e.applyFirstPlan(ctx, tx, target.issue, *first)
+		if err != nil {
 			return intake.Result{}, err
+		}
+		if conflict != nil {
+			return intake.Result{Refusal: intake.PlanRefused([]plan.Refusal{*conflict})}, nil
 		}
 		if target, err = e.scopeOf(ctx, tx, target.issue, w.Task); err != nil {
 			return intake.Result{}, err
@@ -513,7 +521,13 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
 	}
-	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
+	if !row.PullRequest.IsZero() && row.Branch == "" {
+		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
+			return err
+		}
+	}
+	copied, err := e.startTaskCopy(ctx, tx, &s)
+	if err != nil || !copied {
 		return err
 	}
 	first := steps[0]

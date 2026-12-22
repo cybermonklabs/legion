@@ -62,16 +62,18 @@ type retroHold struct {
 }
 
 // holdsStart says whether the move that put t at its place holds the start there rather than
-// entering it, and makes that hold; ended is the move's notice of the step it ended. A task that
-// enters its retro enters a new run of it, whose holds its owner has not been told yet.
-func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, ended Notice) bool {
+// entering it, and makes that hold; reason is the move's reason and ended its notice of the step it
+// ended. A task that enters its retro enters a new run of it, whose holds its owner has not been
+// told yet.
+func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
+		t.RetroHeldMovedBack = movedBack
 		st.holdRetro(ti, t, hold, ended)
 		return true
 	}
 	if st.childrenHold(t, ended.Phase) {
-		st.awaitChildren(ti, t, movedBack, carried, ended)
+		st.awaitChildren(ti, t, movedBack, carried, reason, ended)
 		return true
 	}
 	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
@@ -120,7 +122,8 @@ func heldBefore(t Task) (string, bool) {
 
 // holdRetro holds t at its retro, which starts nothing: the owner is told the step finished, and
 // told the hold once for each hold and each run of the retro, since a later fact that finds the
-// same hold tells nothing new.
+// same hold tells nothing new, in the words of the move that entered the hold, which t carries
+// (RetroHeldMovedBack, set by holdsStart from its move and kept by the settle's later tells).
 func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	t.State = TaskHeldForChildren
 	tells := !slices.Contains(t.RetroHeldTold, hold.code)
@@ -131,8 +134,14 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
 	if tells {
+		role := Implementer
+		if step := t.Line[t.At-1]; step.Phase == Retro && step.Role != "" {
+			role = step.Role
+		} else if place := lastImplementation(t); place != 0 && t.Line[place-1].Role != "" {
+			role = t.Line[place-1].Role
+		}
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
-			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold)}})
+			Role: role, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold, t.RetroHeldMovedBack)}})
 	}
 }
 
@@ -158,12 +167,15 @@ func openChildHolds(p Phase) bool {
 // awaitChildren holds t's start at its place on the issue's wait on its open children. The moment
 // of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
 // return starts that work again on an entry of its own, so no such run reports its phase. The owner
-// is told the wait in place of the step's end (ended), since no phase starts.
-func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, ended Notice) {
+// is told the wait in place of the step's end (ended), since no phase starts. The wait's reason
+// names what the held start was for (heldCause). The await_children effect carries the move's own
+// reason (Owe.Reason), which the held task names, and that cause (Notice.Why), which names the
+// record's wait, as main's engine did for its own held move (holdForChildren).
+func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
-	cause := heldCause(from, ended.Role, movedBack)
+	cause := heldCause(from, ended.Role, movedBack, ended.Why)
 	var children []string
 	for _, child := range s.OpenChildren {
 		if !slices.Contains(children, child.Key) {
@@ -182,27 +194,31 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
 }
 
 // childrenReturnPlace is the place the return out of the wait takes the start held at t's place
-// where its pull request has not merged: a held testing, reviewing, step or accepting after the
-// implementer's step comes back as the first step after it, whose round reads the children's
-// merges; every other held start comes back as itself.
+// where its pull request has not merged (the engine's Walk.returnPlace): a held testing, reviewing,
+// step or accepting comes back as the step right after the last step of the type implementation at
+// or before its place (ImplementationBefore, read backward), whose round reads the children's
+// merges. A held step of that type, a held start with no such step before it, and every other held
+// start come back as themselves.
 func childrenReturnPlace(t Task) int64 {
 	switch t.Line[t.At-1].Phase {
 	case Testing, Reviewing, StepPhase, Accepting:
 	default:
 		return t.At
 	}
-	implementing := int64(slices.IndexFunc(t.Line[:stepCount(t)], func(step LineStep) bool { return step.Phase == Implementing }))
-	if implementing < 0 || t.At-1 <= implementing {
+	implemented := int64(ImplementationBefore(int(t.At), true, func(place int) bool {
+		return t.Line[place-1].Implements && isStepPlace(t, int64(place))
+	}))
+	if implemented == 0 || implemented == t.At {
 		return t.At
 	}
-	return implementing + 2
+	return implemented + 1
 }
 
 // claimOf is the claim a start of t's step at place runs on: the line step's, but at the retro of a

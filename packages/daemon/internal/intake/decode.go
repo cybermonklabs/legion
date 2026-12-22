@@ -671,7 +671,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy []string `json:"blocked_by"`
 			// Claim is present on every issue event of a Dispatch that has claims (null for none),
 			// and absent from an event retained from before it did, which says nothing of the claim.
-			Claim json.RawMessage `json:"claim"`
+			Claim     json.RawMessage `json:"claim"`
+			CreatedBy dispatch.Actor  `json:"created_by"`
 			// ExternalLinks is the issue's links (issueEventLinks).
 			ExternalLinks json.RawMessage `json:"external_links"`
 			// WriteID is on the issue of the event of a marked status write alone
@@ -709,7 +710,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
-		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
+		repo := deref(resolved)
+		links, linksKnown, openedFor := issueEventLinks(issue.ExternalLinks, unread, issue.CreatedBy, repo)
 		// The event that carries a write id is that write's status event, so its own sequence is
 		// the write's (DispatchIssue.WriteSeq).
 		var writeSeq int64
@@ -719,7 +721,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
-			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
+			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: repo, OpenedFor: openedFor,
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
@@ -1114,33 +1116,26 @@ func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 // UnreadExternalLinksPrefix identifies the unreadable external-links field note.
 const UnreadExternalLinksPrefix = "external_links "
 
-// issueEventLinks reads an issue event's links (external_links) as the pull requests they name,
-// each once, in Dispatch's order (pullRequestLink), and whether the event named the links at all.
-// An absent field (an event of a Dispatch before it sent them) says nothing of them, and so does a
-// null, which Dispatch writes for an issue whose links it did not read (model.Issue's
-// ExternalLinks left nil); a value that is no list of links does too, and is named in unread
-// rather than making the event poison, for the reason a bad priority is. A link whose URL names
-// no pull request is no pull request of the issue, with no note: Dispatch takes any absolute
-// HTTP(S) URL as a link.
-func issueEventLinks(raw json.RawMessage, unread *[]string) ([]PullRequestLink, bool) {
+// An absent or null external_links says nothing about the issue's links. An unreadable value
+// also says nothing and must not stop the rest of the event from applying. The import marker
+// is separate from the ordinary links to pull requests.
+func issueEventLinks(raw json.RawMessage, unread *[]string, creator dispatch.Actor, repo string) ([]PullRequestLink, bool, dispatch.OpenedFor) {
 	if raw == nil {
-		return nil, false
+		return nil, false, dispatch.OpenedFor{}
 	}
-	var listed *[]struct {
-		URL string `json:"url"`
-	}
+	var listed []dispatch.IssueLink
 	if err := json.Unmarshal(raw, &listed); err != nil {
 		*unread = append(*unread, fmt.Sprintf(UnreadExternalLinksPrefix+"%s is no list of links: %v", raw, err))
-		return nil, false
+		return nil, false, dispatch.OpenedFor{}
 	}
 	if listed == nil {
-		return nil, false
+		return nil, false, dispatch.OpenedFor{}
 	}
 	var links []PullRequestLink
-	for _, link := range *listed {
+	for _, link := range listed {
 		links = appendPullRequestLink(links, link.URL)
 	}
-	return links, true
+	return links, true, dispatch.OpenedForOf(creator, listed, repo)
 }
 
 // pullRequestURL is the form of a link that names a pull request, the rule of Dispatch's

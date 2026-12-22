@@ -19,14 +19,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
-// in engine_dispatch.go's dispatchIssue). Every write of a pull request row in this package goes
-// through it but five, named below. It is written where a pull request is opened, reopened,
-// synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
+// in engine_dispatch.go's dispatchIssue). An insert-only task binding uses the same effects
+// through pullRequestWritten as soon as the bound task is visible in the transaction. Other
+// writes in this package go through putPullRequest but five, named below.
+// A pull request is written here when it is opened, reopened, synchronized, pushed to, closed
+// or merged, on a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
 // (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
@@ -88,11 +91,8 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
 	}
-	// A pull request new to the record is a new pull request of its issue, and it ends the slot
-	// binding of an approval of another pull request (endsSlotBinding). A row found is this pull
-	// request's own, since the row is read by its repository and number, and it ends nothing.
-	// A row found under neither name of its pair is a recording: the facts intake kept for the pull
-	// request apply after this fact's handlers (intake.NoteRecorded).
+	// If neither spelling has a row, intake can replay the facts it kept for the pull request
+	// after this fact's handlers.
 	recording := false
 	if recorded == nil {
 		other, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, pr.Repo, pr.Number)
@@ -100,57 +100,56 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			return err
 		}
 		recording = other == nil
-		issue, err := e.store.Issue(ctx, tx, pr.Issue)
-		if err != nil {
-			return err
-		}
-		if issue != nil && issue.SlotBinding != nil {
-			ends, err := e.endsSlotBinding(ctx, tx, *issue, pr)
-			if err != nil {
-				return err
-			}
-			if ends {
-				stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-				if err != nil {
-					return err
-				}
-				// A sibling task's pull request does not replace this slot binding's pull request:
-				// only a pull request of the binding's task does, the task whose branch it is on,
-				// else the task that merges, as every read of a pull request's task reads it
-				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
-				if stored != nil {
-					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
-					if !held {
-						task, _ = stored.MergingTask()
-					}
-					ends = task == issue.SlotBinding.Task
-				}
-			}
-			if ends {
-				if err := e.endSlotBinding(ctx, tx, issue); err != nil {
-					return err
-				}
-			}
-		}
 	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
-	if recording {
-		if err := e.noteRecorded(ctx, tx, pr); err != nil {
+	return e.pullRequestWritten(ctx, tx, &pr, recorded, recording)
+}
+
+// pullRequestWritten publishes the write after the row and any task binding are visible.
+// A new row can replace the pull request whose approval kept an admission slot.
+func (e *Engine) pullRequestWritten(ctx context.Context, tx pgx.Tx, pr, recorded *record.PullRequest, recording bool) error {
+	if recorded == nil {
+		if err := e.endSlotBindingForNewPullRequest(ctx, tx, *pr); err != nil {
 			return err
 		}
 	}
-	if recorded != nil && !pullRequestNews(*recorded, pr) {
+	if recording {
+		if err := intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number); err != nil {
+			return err
+		}
+	}
+	if recorded != nil && !pullRequestNews(*recorded, *pr) {
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
 }
 
-// noteRecorded tells intake that this fact recorded pr as a new row, under both names of its pair
-// (intake.NoteRecorded), so the facts kept for it apply after this fact's handlers.
-func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	return intake.NoteRecorded(ctx, tx, e.PullRequestNames(pr.Repo), pr.Number)
+func (e *Engine) endSlotBindingForNewPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	issue, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || issue == nil || issue.SlotBinding == nil {
+		return err
+	}
+	ends, err := e.endsSlotBinding(ctx, tx, *issue, pr)
+	if err != nil || !ends {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	// A sibling task's pull request does not replace the pull request in the slot binding.
+	if stored != nil {
+		task, held := stored.TaskOfPullRequest(*issue, pr.Repo, pr.Number, pr.Branch)
+		if !held {
+			task, _ = stored.MergingTask()
+		}
+		if task != issue.SlotBinding.Task {
+			return nil
+		}
+	}
+	return e.endSlotBinding(ctx, tx, issue)
 }
 
 // PullRequestNames is intake's ReviewResolver's: repo and the other name of its configured rename
@@ -360,7 +359,11 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // The reopen of a row its issue left on another repository whose close was written on the row
 // alone is written so too (reopenLeftRow): open again, at the reopen's clock, and nothing more.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
-	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
+	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Number, fact.Branch, recorded)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -376,10 +379,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, e.reopenLeftRow(ctx, tx, fact)
 		}
 		linked = true
-	}
-	recorded, err := e.replacedPullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil {
-		return intake.Result{}, err
 	}
 	if recorded != nil && recorded.Issue != issue.Key {
 		e.logOnCommit(ctx, "workflow: a pull request the record holds for another issue stays with it, and its open records nothing",
@@ -443,7 +442,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	if s.plan != nil {
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
-		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+		pr.Task, _ = s.plan.TaskOfPullRequest(*issue, pr.Repo, pr.Number, pr.Branch)
 	}
 	if recorded != nil {
 		e.holdPrior(ctx, *recorded)
@@ -455,11 +454,18 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, err
 	}
 	if fact.Draft != nil {
-		var member *record.PullRequest
-		if recorded != nil && recorded.State == record.PullRequestOpen {
-			member = recorded
+		var observed *record.PullRequest
+		var err error
+		if s.walk.PullRequestWork {
+			// The open or reopen raises the core event after recording the whole observation.
+			observed, _, err = e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		} else {
+			var member *record.PullRequest
+			if recorded != nil && recorded.State == record.PullRequestOpen {
+				member = recorded
+			}
+			observed, err = e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt, member)
 		}
-		observed, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt, member)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -490,6 +496,15 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	kind := "opened"
 	if reopened {
 		kind = "reopened"
+		if s.walk.PullRequestWork && s.walk.State == record.TaskWaiting && pr.Task == s.walk.Task {
+			if err := record.UpdateBoundTaskHead(ctx, tx, pr); err != nil {
+				return intake.Result{}, err
+			}
+			if err := e.startBoundTask(ctx, tx, *issue); err != nil {
+				return intake.Result{}, err
+			}
+			return intake.Result{}, e.observeImportedPullRequest(ctx, tx, s, fact.UpdatedAt)
+		}
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, pr, !fact.ForCompletion, fact.UpdatedAt)
 }
@@ -519,13 +534,19 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 }
 
 // raisePullRequest raises the workflow core's pull_request event of an opened, a reopen, a
-// synchronize, a merge or a close of pr for s's task, wherever it stands, under the key of kind's
-// observation of pr at at, GitHub's clock of the fact (pullRequestEventKey), which is also the
-// event's source time. The core alone decides: it moves the task on its implementer's held
-// completion only where the task stands in implementing and pr is the task's own pull request, the
-// one its State holds, at that completion's commit, and tells the architect of another head where
-// tells. Another pull request on the branch, and a linked pull request, move nothing.
+// synchronize, a merge or a close of pr for s's task, wherever it stands. An existing pull
+// request uses the intake fact's identity and also checks for a reported review that can end.
+// For regular tasks, the core checks for an implementer's held completion at this pull request's
+// head and can tell the architect of another head when tells is set.
 func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
+	if s.walk.PullRequestWork {
+		if pr.Task == s.walk.Task && pr.HeadSHA != "" {
+			if err := record.UpdateBoundTaskHead(ctx, tx, pr); err != nil {
+				return err
+			}
+		}
+		return e.observeImportedPullRequest(ctx, tx, s, at)
+	}
 	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, at))
 }
 
@@ -606,14 +627,14 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	draftMoves := false
+	draftChanged := false
 	if fact.Draft != nil {
-		observed, _, moves, err := e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		observed, changed, err := e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		pr.Draft, pr.DraftAt, pr.MergeState = observed.Draft, observed.DraftAt, observed.MergeState
-		draftMoves = moves
+		draftChanged = changed
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
@@ -627,14 +648,21 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	if s.reviewRoundOpen() {
+	if !s.walk.PullRequestWork && s.reviewRoundOpen() {
 		// One re-ask covers both a head move and a draft flag change, including at a join.
 		switch {
 		case moved:
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byPush); err != nil {
 				return intake.Result{}, err
 			}
-		case draftMoves:
+		case draftChanged && pr.Linked:
+			own, err := e.scopePullRequestRow(ctx, tx, s)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if e.roundsOwn(own, *pr) {
+				break
+			}
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
 				return intake.Result{}, err
 			}
@@ -716,6 +744,9 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	if err != nil || !ok {
 		return err
 	}
+	if s.walk.PullRequestWork {
+		return e.observeImportedPullRequest(ctx, tx, s, time.Time{})
+	}
 	return e.reaskRound(ctx, tx, s, pr, prior, byPush)
 }
 
@@ -728,16 +759,26 @@ func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	return intake.Result{}, err
 }
 
-// recordDraft writes GitHub's draft flag of the pull request number of repo (writeDraft) and, where
-// that moves the pull request into or out of its task's review round, re-asks the round from
-// member, the pull request as the round held it before the fact that carries the flag. A nil member
-// is a pull request that fact first recorded open - an opened, a reopen, a new link's read - so the
-// round before the fact is judged with it as a draft, which the round leaves out as it left out the
-// missing row. A round judged from a state that never stood would tell a stuck round again
-// (stuckAs).
+// recordDraft records the flag and rechecks existing pull request work in the core. A regular
+// round is re-asked only if a linked pull request entered or left it. member is the prior row; a
+// nil member was not in the round, so the baseline treats it as a linked draft.
 func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time, member *record.PullRequest) (*record.PullRequest, error) {
-	pr, s, moves, err := e.writeDraft(ctx, tx, repo, number, draft, at)
-	if err != nil || !moves {
+	pr, changed, err := e.writeDraft(ctx, tx, repo, number, draft, at)
+	if err != nil || !changed || !pr.Linked && (member == nil || pr.Task == "") {
+		return pr, err
+	}
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
+		return pr, err
+	}
+	if s.walk.PullRequestWork {
+		return pr, e.observeImportedPullRequest(ctx, tx, s, at)
+	}
+	if !pr.Linked {
+		return pr, nil
+	}
+	own, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil || e.roundsOwn(own, *pr) {
 		return pr, err
 	}
 	before := *pr
@@ -748,11 +789,9 @@ func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number
 	return pr, e.reaskRound(ctx, tx, s, pr, before, byDraft)
 }
 
-// writeDraft writes GitHub's draft flag of the pull request number of repo, observed at at, and
-// says whether the change can move the review round of the pull request's task, s: the flag changed
-// on a linked pull request that is not the task's own, which the round holds draft or not. A merge
-// state GitHub reported while the pull request was a draft says only that it was one, so a pull
-// request marked ready keeps it as unread rather than letting a stuck round be told on an answer
+// writeDraft records GitHub's draft flag and reports whether it changed. A merge state GitHub
+// reported while the pull request was a draft says only that it was one, so a pull request marked
+// ready clears that state rather than letting a round be told it is stuck on an answer
 // GitHub no longer gives. The round then waits for a read of that pull request. A ready_for_review
 // event, a reopen, a push and a branch read each ask for one on the commit of the fact that
 // carried the flag (askMergeState, whose switch names those facts). A link read and a boot's read
@@ -761,52 +800,41 @@ func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number
 // settlement of its head. The daemon reads the links of a running issue again
 // (daemon/pull_request_link_reads.go), and GitHub sends the ready_for_review event that asks, so
 // that wait is what a missed event costs, not a round that nothing can move.
-func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, TaskScope, bool, error) {
+func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, bool, error) {
 	prior, err := e.pullRequestRow(ctx, tx, repo, number)
 	if err != nil || prior == nil {
-		return prior, TaskScope{}, false, err
+		return prior, false, err
 	}
 	changed, err := e.store.SetPullRequestDraft(ctx, tx, prior.Repo, prior.Number, draft, at, e.now())
 	if err != nil {
-		return nil, TaskScope{}, false, err
+		return nil, false, err
 	}
 	pr, err := e.pullRequestRow(ctx, tx, prior.Repo, prior.Number)
-	if err != nil || !changed {
-		return pr, TaskScope{}, false, err
+	if err != nil || pr == nil || !changed {
+		return pr, false, err
 	}
 	if !pr.Draft && pr.MergeState == record.MergeStateDraft {
 		full, err := e.pullRequest(ctx, tx, pr.Repo, pr.Number)
 		if err != nil || full == nil {
-			return nil, TaskScope{}, false, err
+			return nil, false, err
 		}
 		full.MergeState = record.MergeStateUnread
 		if err := e.putPullRequest(ctx, tx, *full); err != nil {
-			return nil, TaskScope{}, false, err
+			return nil, false, err
 		}
 		pr.MergeState = record.MergeStateUnread
 	}
-	if !pr.Linked {
-		return pr, TaskScope{}, false, nil
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return pr, TaskScope{}, false, err
-	}
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil || e.roundsOwn(own, *pr) {
-		return pr, TaskScope{}, false, err
-	}
-	return pr, s, true, nil
+	return pr, true, nil
 }
 
-// reaskRound re-asks the review round of s's task (settleRound) after a fact that changed one of
-// its pull requests - a push, the head it left arriving, GitHub's merge state, the merge - with by
-// the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
-// the fact found it. A task whose review round is not open has no round to re-ask.
+// reaskRound re-asks a regular task's legacy review round (settleRound) after a fact that changed
+// one of its pull requests, with by the fact's summary. pr is the pull request as the fact left
+// it, and prior is the pull request as the fact found it. A task whose review round is not open
+// has no round to re-ask. Imported work goes to the core instead.
 // Inside settleRoundsAfter, the baseline is the round as the whole batch found it
 // (heldBatch.priors), so deduplication does not depend on observation order.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
-	if !s.reviewRoundOpen() {
+	if s.walk.PullRequestWork || !s.reviewRoundOpen() {
 		return nil
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
@@ -865,11 +893,18 @@ type heldRound struct {
 	by     string
 }
 
-// heldBatch is what settleRoundsAfter holds while one fact's observations are recorded: the rounds
-// they reached, and each touched pull request as the batch found it (holdPrior).
+type importedObservation struct {
+	scope TaskScope
+	at    time.Time
+}
+
+// heldBatch keeps the rounds one fact reaches while recording several observations. Regular
+// rounds need the earlier pull request rows for notice deduplication; the core reads the final
+// records once per imported task.
 type heldBatch struct {
-	rounds []heldRound
-	priors map[PullRequestKey]record.PullRequest
+	rounds   []heldRound
+	priors   map[PullRequestKey]record.PullRequest
+	imported []importedObservation
 }
 
 type heldRoundsKey struct{}
@@ -908,6 +943,11 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 			return err
 		}
 		if _, err := e.settleRound(ctx, tx, s, reviewer, pulls, pending.before, pending.by); err != nil {
+			return err
+		}
+	}
+	for _, pending := range batch.imported {
+		if err := e.observeImportedPullRequest(ctx, tx, pending.scope, pending.at); err != nil {
 			return err
 		}
 	}
@@ -1269,9 +1309,14 @@ func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged rec
 	if err != nil {
 		return fmt.Errorf("read the pull requests of the tasks of %s: %w", merged.Issue, err)
 	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
 	var open []int
 	for _, pr := range prs {
-		if pr.State == record.PullRequestOpen && pr.Task != "" && (pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
+		if pr.State == record.PullRequestOpen && pr.Task != "" && !stored.NamesPullRequest(issue, pr.Repo, pr.Number) &&
+			(pr.Number != merged.Number || !e.sameRepository(pr.Repo, merged.Repo)) {
 			open = append(open, pr.Number)
 		}
 	}
@@ -2912,25 +2957,52 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
 // lookup is reserved for scopes without a task row.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
-	if err != nil || !ok || s.at() != phase.Implementing {
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	role, waits := implementationRole(s)
+	if !waits {
+		return intake.Result{}, nil
+	}
 	issue := s.issue
-	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
-	if err != nil || row.HandoffCommit != fact.HandoffCommit {
+	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, role)
+	// A failed step returns its work rather than waiting for a pull request.
+	if err != nil || row.HandoffCommit != fact.HandoffCommit || role != claim.RoleImplementer && row.Verdict != "pass" {
 		return intake.Result{}, err
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
+	worker, err := e.taskWorkerOf(ctx, tx, s, role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
+	var reason string
+	if role == claim.RoleImplementer {
+		reason = fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
 			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)
+	} else {
+		reason = fmt.Sprintf("Task %s of %s stays at its %s step: the %s passed at %s, and GitHub shows no open pull request on %s %s. "+
+			"Tell the %s (envoy_publish to `%s%s`) to open the task's pull request from %s; the daemon records it and moves the task to its next step once it is open at %s. "+
+			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
+			s.walk.Task, issue.Key, role, role, fact.HandoffCommit, fact.Repo, fact.Branch, role, notify.RoleTopicPrefix, worker, fact.Branch, fact.HandoffCommit, issue.Key)
+	}
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: reason})
+}
+
+// implementationRole is the role whose pass s's task waits on for the task's own pull request
+// where the task stands: the implementer in implementing, or the role of a step of the type
+// implementation; false anywhere else.
+func implementationRole(s TaskScope) (claim.Role, bool) {
+	switch s.at() {
+	case phase.Implementing:
+		return claim.RoleImplementer, true
+	case phase.Step:
+		step, found := s.walk.stepAt(s.walk.Place)
+		return claim.Role(step.Role), found && step.Type == plan.TypeImplementation
+	}
+	return "", false
 }

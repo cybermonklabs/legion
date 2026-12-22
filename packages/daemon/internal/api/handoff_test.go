@@ -533,6 +533,20 @@ func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T
 	}
 }
 
+func TestAnImplementationCompletionMarksAnUnconfirmedPullRequest(t *testing.T) {
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA}))
+	if calls := github.serves(); len(calls) != 0 {
+		t.Fatalf("the completion without its handoff report made GitHub reads: %v", calls)
+	}
+	if fact := lastCompletion(t, facts); !fact.GitHubUnread {
+		t.Fatalf("the route sent a completion without its handoff report as GitHub-confirmed: %+v", fact)
+	}
+}
+
 // A merger's READY from a plugin below contract 86 sends `ready: true`, which at 85 armed the
 // daemon's merge. No daemon at 86 or later merges, so accepting it would record a completion that
 // merges nothing: the call is refused with a code of its own, and nothing is recorded.
@@ -1497,7 +1511,7 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // The commit is a phase completion's field, read once the grant is redeemed and the record says
 // the call is one: an expired grant is refused before the missing commit is, a phase completion
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a field of the tester's and of a role of the deployment's alone.
+// still a field of the tester's and of a role of the issue's plan's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
@@ -1782,6 +1796,8 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	// It fixes the head, pushes, and completes with the move back's report, which moves the issue
 	// on.
 	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
+	applyEntryFact(t, h, engine, "synchronize-fixed", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42,
+		Branch: "legion/LEGION-208", Base: "main", Before: "head", HeadSHA: "fixed"})
 	if recorder := complete("fixed", implementer.report("implement", 2)); recorder.Code != http.StatusOK || phaseNow() != phase.Testing {
 		t.Fatalf("the move back's completion = %d (%s), phase %s; want 200 and testing", recorder.Code, recorder.Body, phaseNow())
 	}

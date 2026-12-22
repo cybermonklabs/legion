@@ -268,6 +268,15 @@ theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (h
     · decide
     · exact absurd hO ‹_›
 
+private theorem moves_of_completion {s : State} {r : Report}
+    (hg : ((Case.task s r).state == TaskPassed) = false)
+    (hi : implementationCompletion (Case.task s r) (standing (Case.task s r)) r.verdict = true) :
+    Moves s r := by
+  simp only [implementationCompletion, Bool.or_eq_true, Bool.and_eq_true] at hi
+  rcases hi with hb | ⟨⟨⟨hs, -⟩, -⟩, -⟩
+  · exact moves_of_one hg hb (by decide)
+  · exact moves_of_one hg hs (by decide)
+
 set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `MReach` stepping, settled. -/
 theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
@@ -280,8 +289,6 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
@@ -293,6 +300,7 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
     | (apply C5Reach.Pre.base'; rfl)
     | exact moves_of_one g3 ‹_› (by decide)
     | exact moves_of_two g3 ‹_› (by decide) (by decide)
+    | exact moves_of_completion g3 ‹_›
     | skip
   all_goals exact notMerged_of_fail hR fc ‹_› ‹_›
 
@@ -309,8 +317,6 @@ theorem report_mfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
-  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-  rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
@@ -393,8 +399,8 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     · exact iha
     · exact ihb
 
-theorem mout_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String}
-    (h : KeepsMerged { s, effects := [], «at» := t } X) : MOut s (refuse X status code w) := by
+theorem mout_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsMerged { s, effects := [], «at» := t } X) : MOut s (refuse X status code w unspent) := by
   unfold refuse
   exact mout_keeps (KeepsMerged.emit h)
 
@@ -464,6 +470,33 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
+private theorem pr_facts_by_phase {s : State} (hc : Rows.Contract s) {id : String}
+    (h1 : ¬(!(taskIndex s.tasks id).2 || stepsPassed (s.tasks.getD (taskIndex s.tasks id).1 default)) = true)
+    (h2 : ¬(standing (s.tasks.getD (taskIndex s.tasks id).1 default) != Implementing &&
+      standing (s.tasks.getD (taskIndex s.tasks id).1 default) != StepPhase) = true) :
+    (taskIndex s.tasks id).1 < s.tasks.length ∧ Low s (taskIndex s.tasks id).1 ∧
+      (stepAt (s.tasks.getD (taskIndex s.tasks id).1 default)
+        (s.tasks.getD (taskIndex s.tasks id).1 default).«at»).2 = true ∧
+      (s.tasks.getD (taskIndex s.tasks id).1 default).line.length < 2 ^ 62 := by
+  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false, Bool.not_eq_true] at h1
+  obtain ⟨hf, hp⟩ := h1
+  have hti := (C5Frames.taskIndex_found hf).1
+  have hs : standing (s.tasks.getD (taskIndex s.tasks id).1 default) = Implementing ∨
+      standing (s.tasks.getD (taskIndex s.tasks id).1 default) = StepPhase := by
+    by_cases hi : standing (s.tasks.getD (taskIndex s.tasks id).1 default) = Implementing
+    · exact Or.inl hi
+    · right
+      by_cases ht : standing (s.tasks.getD (taskIndex s.tasks id).1 default) = StepPhase
+      · exact ht
+      · apply False.elim (h2 ?_)
+        simp only [Bool.and_eq_true]
+        exact ⟨bne_iff_ne.mpr hi, bne_iff_ne.mpr ht⟩
+  have hs' : (stepAt (s.tasks.getD (taskIndex s.tasks id).1 default)
+      (s.tasks.getD (taskIndex s.tasks id).1 default).«at»).2 = true := by
+    rcases hs with h | h <;>
+      exact stepAt_ok_of_standing h (by decide) (by decide) (by decide) (by decide) (by decide)
+  exact ⟨hti, low_of_passed_false hp, hs', hc.2.2 _ (Rows.getD_mem hti)⟩
+
 /-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on only a task
 that stands at its implementation step with its steps not passed (a passed task holds no completion, on main or not:
 the review of cybermonklabs/legion#11055, F1 and D1); it ends a hold as a refusal only of a task not on main, and a
@@ -472,7 +505,8 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
   unfold pullRequestEvent
-  simp only [Id.run_pure, Id.run_bind]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2,
+    Id.run_pure, Id.run_bind]
   repeat' split
   all_goals first
     | exact mout_same hN []
@@ -480,10 +514,10 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | (refine mout_keeps (t := t) ?_
        repeat' km_step)
   all_goals first
-    | exact (pr_facts hc ‹_›).1
-    | exact (pr_facts hc ‹_›).2.1
-    | exact (pr_facts hc ‹_›).2.2.1
-    | exact (pr_facts hc ‹_›).2.2.2
+    | exact (pr_facts_by_phase hc ‹_› ‹_›).1
+    | exact (pr_facts_by_phase hc ‹_› ‹_›).2.1
+    | exact (pr_facts_by_phase hc ‹_› ‹_›).2.2.1
+    | exact (pr_facts_by_phase hc ‹_› ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
 
 /-- R7's refusal in the copy: a current report it judges, which is not a late review, whose failure names only tasks on

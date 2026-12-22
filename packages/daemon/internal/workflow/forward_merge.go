@@ -57,7 +57,7 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {
 		return err
 	}
-	if read := own.ForwardRead; read != nil && read.From == from && read.Head == to {
+	if read := own.ForwardRead; read != nil && read.From == from && read.MatchesPullRequest(*own, issue.Generation) {
 		if answerDecided(read.Answer) {
 			return nil
 		}
@@ -79,7 +79,19 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	pr := prs[at]
 	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: issue.Generation, Task: pr.Task, Repo: pr.Repo,
 		Number: pr.Number, BaseBranch: pr.Base, From: from, Head: to, Carry: true}
-	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+	next := record.ForwardRead{ForwardMergeRead: read}
+	if prev := pr.ForwardRead; prev != nil && prev.MatchesPullRequest(pr, issue.Generation) {
+		next.History = prev.History
+		if prev.From != "" && prev.From != from && prev.Answer != nil {
+			if carries, decided := prev.Answer.Carries(); decided {
+				if next.History == nil {
+					next.History = make(map[string]bool)
+				}
+				next.History[prev.From] = carries
+			}
+		}
+	}
+	pr.ForwardRead = &next
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}

@@ -65,7 +65,7 @@ export interface CapabilitySchedule {
  * the host's managed interval.
  *
  * `claim` is the registered claim, read for its `role` (which spreads the six roles of an issue
- * pod one tick apart, and puts a role of the deployment after them), and for its `issue` and
+ * pod one tick apart, and puts any other role, such as one an issue's plan defines, after them), and for its `issue` and
  * `claimToken` (the log lines). `isIdle` is the live
  * idle answer, read afresh at every reading: `undefined` is a host that answers nothing about its
  * idleness, and counts as idle. `measure` is one whole measurement of the six rows, `send` is one
@@ -88,7 +88,7 @@ export function createCapabilitySchedule(deps: {
   /** The ticks since the interval was registered; `1` at the first tick. */
   let count = 0;
   /** The tick the next attempt is due at: the architect at the sixth (30 s), the merger at the
-   * eleventh (55 s), and a role of the deployment, which `LEGION_ROLES` does not hold, at the
+   * eleventh (55 s), and a role `LEGION_ROLES` does not hold, such as one an issue's plan defines, at the
    * twelfth (60 s), so one pod's roles start their attempts on different ticks. Each role counts
    * from its own interval, which starts at its own boot, and a role busy at its due tick measures
    * at its first idle tick instead, so the offset spreads the attempts rather than keeping two

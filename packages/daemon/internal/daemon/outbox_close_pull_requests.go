@@ -25,6 +25,11 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 			"generation", payload.Generation, "current", issue.Generation)
 		return nil
 	}
+	// A later plan version can bind a pull request after the close was queued.
+	plan, err := r.storedPlan(ctx, issue)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)
@@ -36,6 +41,9 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 		return err
 	}
 	for _, number := range payload.Numbers {
+		if plan.NamesPullRequest(issue, recorded.String(), number) {
+			continue
+		}
 		failed := func(err error) error {
 			return fmt.Errorf("close the pull request #%d of a task of %s: %w", number, issue.Key, err)
 		}

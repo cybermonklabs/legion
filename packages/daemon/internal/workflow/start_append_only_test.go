@@ -100,7 +100,7 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	// The implementer completes before the slot comes, which sends the issue to testing and
 	// writes the tester's start over the one the issue owes.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: appendOnlyIssue, Role: claim.RoleImplementer,
-		Claim: wakeTokenOf(t, appendOnlyIssue, claim.RoleImplementer), Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+		Claim: wakeTokenOf(t, appendOnlyIssue, claim.RoleImplementer), Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 	second := owedStartsOf(t, pool, appendOnlyIssue)
 	if len(second) != 1 {

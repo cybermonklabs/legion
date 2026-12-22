@@ -196,6 +196,9 @@ type DispatchIssue struct {
 	// links are replaced from an observation that named them alone.
 	Links      []PullRequestLink
 	LinksKnown bool
+	// OpenedFor is the pull request for which Dispatch opened the issue (dispatch.OpenedFor), read
+	// with the links: the zero value where the observation names none or does not name the links.
+	OpenedFor dispatch.OpenedFor
 	// Observed is a fact made from Dispatch's view of an issue the workflow did not record when the
 	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
 	// its state. It reaches only an issue still unrecorded when it applies, and only while no later
@@ -365,23 +368,32 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links.Links, LinksKnown: linksKnown, OpenedFor: links.OpenedFor, Observed: true}
 }
 
-// DetailLinks is each pull request the external links of issue, Dispatch's row of it
-// (dispatch.Client.IssueRow), name (pullRequestLink), each once, in Dispatch's order, nil for
-// none, and whether the row named its links at all (dispatch.Issue.LinksKnown): the links an
-// event's decode reads from its external_links (issueEventLinks), read from the row. The boot
-// reads each running issue's links from it.
-func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
+// DetailLinks keeps the import marker beside the ordinary pull request links, since neither is
+// known when Dispatch did not read the issue's external links.
+func DetailLinks(issue dispatch.Issue) (IssueLinks, bool) {
 	if !issue.LinksKnown {
-		return nil, false
+		return IssueLinks{}, false
 	}
 	var links []PullRequestLink
 	for _, link := range issue.Links {
 		links = appendPullRequestLink(links, link.URL)
 	}
-	return links, true
+	return IssueLinks{Seq: issue.LastSeq, Links: links, OpenedFor: issue.OpenedFor}, true
+}
+
+func (i DispatchIssue) OpenedForOr(held plan.PullRequest) plan.PullRequest {
+	if !i.LinksKnown {
+		return held
+	}
+	return OpenedPullRequest(i.OpenedFor)
+}
+
+func OpenedPullRequest(opened dispatch.OpenedFor) plan.PullRequest {
+	p, _ := plan.PullRequestOf("opened pull request repository", opened.Repo, opened.Number)
+	return p
 }
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
@@ -1865,42 +1877,11 @@ type ConflictConfirmDone struct {
 
 func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
 
-// PullRequestLinkReadDone is the daemon's read of a pull request that Issue links in Dispatch
-// (record.PullRequestLinkRead) ending: never decoded from an event. Repo and Number are the link,
-// the repository as the link names it (PullRequestLink), which need not be the issue's. A read
-// GitHub answered gives the pull request as GitHub shows it (LinkRead): State, open, merged or
-// closed unmerged; its head commit (HeadSHA); the repository its head lives in (HeadRepo, GitHub's
-// head.repo.full_name, "" once GitHub no longer has a fork); the repository it merges into
-// (BaseRepo, GitHub's base.repo.full_name), the pull request's own repository under the name GitHub
-// holds it under now, which a link that names a repository by a name GitHub renamed spells
-// otherwise, and which the decoder's index of the links takes as a name of the pull request's
-// events as soon as the read has it, before the fact applies (Consumers.SetLinkRepository); a
-// HeadRepo another than BaseRepo is a fork's head (record.LinkRefusedFork); its head
-// branch (Branch), which the decoder's index of the links takes at the read's commit
-// (Consumers.SetLinkHead); its base; its merge commit (MergeSHA) and GitHub's merge time
-// (MergedAt, its merged_at), only where it merged; GitHub's close time (ClosedAt, its closed_at),
-// only where it closed unmerged; its page (URL); and GitHub's updated_at.
-// NotFound is a read GitHub answered 404 (record.LinkRefusedUnreadable). Unserved is why the
-// daemon read nothing: Repo fails the checks the daemon makes of a recorded repository
-// (record.LinkRefusedUnserved), and it names the App that is not installed on it, as the
-// architect is told. Each of the two leaves GitHub's fields empty. Cleared marks the read a clear
-// of the issue's generation queued (record.PullRequestLinkRead.Cleared), which records the pull
-// request only where GitHub shows it open: a merge or a close the clear deleted belongs to the
-// earlier run. The outbox's executor sets it from its row, and every other read leaves it false and
-// records what GitHub shows, save two. A read of a link marked read with nothing recorded
-// (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
-// too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it unless the record holds it open as the own pull request of a task standing at its
-// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
-// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
-// which no merge or close is later than, says it only where it is before the run began. The
-// workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
-// request, or holds the link refused, and moves no phase of its own. The outbox's executor of
-// record.PullRequestLinkRead applies it for a link read after the link came, and the boot's fact
-// carries the reads the boot made (DaemonBooted.Links). Like every fact, it applies under the
-// project barrier held exclusive (ApplyFact).
-type PullRequestLinkReadDone struct {
-	Issue     string
+// PullRequestObservation is the answer to a GitHub read, independent of who asked. Repo is
+// the requested repository; Number is GitHub's number, or the requested number on a 404.
+// HeadRepo is empty if GitHub no longer has the fork; BaseRepo is GitHub's current spelling
+// of the repository that owns the pull request, which may differ from Repo after a rename.
+type PullRequestObservation struct {
 	Repo      string
 	Number    int
 	State     record.PullRequestState
@@ -1916,28 +1897,40 @@ type PullRequestLinkReadDone struct {
 	UpdatedAt time.Time
 	Draft     bool
 	NotFound  bool
-	Unserved  string
-	Cleared   bool
-	// StreamAt is the notification stream's position read just before the read of GitHub began,
-	// the point at which the read records its pull request (kept.go).
+	// StreamAt precedes the GitHub read, so kept facts replay from the recording point.
+	// A 404 records no pull request and carries no point.
 	StreamAt StreamPoint
+}
+
+// PullRequestLinkReadDone is the answer to the outbox's or boot's read of a Dispatch link.
+// Unserved says why the daemon read nothing: the requested repository did not pass its
+// service checks. Cleared marks a read queued by a generation clear: it can record an open
+// pull request, but a merge or close deleted by the clear belongs to the earlier run.
+type PullRequestLinkReadDone struct {
+	Issue string
+	PullRequestObservation
+	Unserved string
+	Cleared  bool
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
-// LinkRead is the PullRequestLinkReadDone a read of GitHub that found pull, the pull request
-// issue links in repo, stands for, and the event id it is applied under: the project, the issue,
-// the repository and number, and what the read observed, the state, the head and GitHub's
-// updated_at. The id holds no read time and no boot, so the same answer read twice is one fact
-// (ApplyFact answers the second Duplicate), whichever reader applies it, while a pull request that
-// changed since makes a new one. GitHub's state is closed for a merged pull request, so the merge
-// decides first (githubrest.PullRequest.IsMerged). The merge commit and the merge time are kept
-// only for a merge: GitHub's merge_commit_sha of an open pull request names its test merge, which
-// is no merge. The merge time is GitHub's merged_at, which a merge event carries too
-// (PullRequestMerged.MergedAt), so the read records it as the merge's event would. The close time,
-// GitHub's closed_at, is kept only for a pull request closed unmerged, the one change whose time
-// it is: a merge's is its merged_at.
-func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullRequestLinkReadDone, string) {
+// TaskPullRequestReadDone is the outbox's answer to a plan task's binding read. The workflow
+// only takes it for the generation, task and plan version that requested the read.
+type TaskPullRequestReadDone struct {
+	Issue string
+	PullRequestObservation
+	Generation  uint64
+	Task        string
+	PlanVersion int
+}
+
+func (f TaskPullRequestReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
+// ObservePullRequest maps a successful GitHub answer. GitHub calls a merged pull request
+// closed, and sends merge_commit_sha for an open pull request's test merge. Only a real merge
+// carries the merge commit and time; only a close without a merge carries the close time.
+func ObservePullRequest(repo string, pull *githubrest.PullRequest) PullRequestObservation {
 	state := record.PullRequestClosed
 	switch {
 	case pull.IsMerged():
@@ -1945,38 +1938,45 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	case pull.State == "open":
 		state = record.PullRequestOpen
 	}
-	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
+	read := PullRequestObservation{Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
 		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
 	switch {
 	case state == record.PullRequestMerged:
-		fact.MergeSHA = pull.MergeCommitSHA
+		read.MergeSHA = pull.MergeCommitSHA
 		if pull.MergedAt != nil {
-			fact.MergedAt = pull.MergedAt.UTC()
+			read.MergedAt = pull.MergedAt.UTC()
 		}
 	case state == record.PullRequestClosed && pull.ClosedAt != nil:
-		fact.ClosedAt = pull.ClosedAt.UTC()
+		read.ClosedAt = pull.ClosedAt.UTC()
 	}
-	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
-	if pull.Draft {
-		// Replaying an answer processed before draft tracking must not hide its flag;
-		// ready answers retain their existing identity.
-		id += ":draft"
-	}
-	return fact, id
+	return read
 }
 
-// LinkUnserved is the PullRequestLinkReadDone of the link of issue to pull request number of repo,
-// a repository the daemon does not serve (detail says why, in the notice's clause), and its event
-// id; LinkNotFound is the one of a link GitHub answered 404 for. Like LinkRead's, neither id holds
-// a read time or a boot, so the same answer read twice is one fact.
+// PullRequestReadEventID uses what GitHub observed, not when the daemon read it, so
+// rereading the same answer for the same caller deduplicates. The caller owns the prefix.
+func PullRequestReadEventID(prefix, project, issue string, read *PullRequestObservation) string {
+	if read.NotFound {
+		return fmt.Sprintf("%s:%s:%s:%s#%d:not-found", prefix, project, issue, read.Repo, read.Number)
+	}
+	suffix := ""
+	if read.Draft {
+		// A replay of an answer processed without draft tracking must not hide its flag.
+		suffix = ":draft"
+	}
+	return fmt.Sprintf("%s:%s:%s:%s#%d:%s:%s:%s%s", prefix, project, issue, read.Repo, read.Number,
+		read.State, read.HeadSHA, read.UpdatedAt.UTC().Format(time.RFC3339Nano), suffix)
+}
+
+// LinkRead is the fact and event ID for GitHub's answer to a link read, including a 404.
+func LinkRead(project, issue string, read PullRequestObservation) (PullRequestLinkReadDone, string) {
+	return PullRequestLinkReadDone{Issue: issue, PullRequestObservation: read}, PullRequestReadEventID("link-read", project, issue, &read)
+}
+
+// LinkUnserved is the fact and event ID for a link to a repository the daemon does not serve.
+// Detail names the failed service check in the clause sent to the architect.
 func LinkUnserved(project, issue, repo string, number int, detail string) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, Unserved: detail},
+	return PullRequestLinkReadDone{Issue: issue, PullRequestObservation: PullRequestObservation{Repo: repo, Number: number}, Unserved: detail},
 		fmt.Sprintf("link-read:%s:%s:%s#%d:unserved", project, issue, repo, number)
-}
-
-func LinkNotFound(project, issue, repo string, number int) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, NotFound: true},
-		fmt.Sprintf("link-read:%s:%s:%s#%d:not-found", project, issue, repo, number)
 }
 
 // PullRequestBranchReadDone is the daemon's read of the branches of Issue's tasks
@@ -2127,14 +2127,9 @@ type HandoffComplete struct {
 	// round, the tester and the reviewer the head their report names, empty where a planner's, a
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
-	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
-	// an implementer completing implementing (api's implementationPullRequest: a repository the
-	// record cannot name, a failed token mint or a failed read), so that only the record says where
-	// that pull request stands. The workflow core then moves the issue on a pull request the record
-	// holds open only at Commit, and holds the completion otherwise. A
-	// completion the route read GitHub for found its pull request open at Commit, a push the
-	// record's head can lag, or found none open with the record holding it merged, and it moves
-	// on the record as it stands.
+	// GitHubUnread means the implementation route did not confirm the open pull request at Commit.
+	// A missed read permits conditional carry advice in the held notice, not a move: only the
+	// task's recorded pull request can release the completion.
 	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
@@ -2209,7 +2204,7 @@ type BackwardMove struct {
 	Entry      record.StepEntry
 	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
 	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
-	// a failed step's returnTo is (workflow's returnStep), and its To must be the phase that step
+	// a failed step's returnTo is, and its To must be the phase that step
 	// runs as. 0 names none, and the move goes to the one earlier place of its task that runs as
 	// To.
 	ReturnTo int
@@ -2303,13 +2298,17 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // "" for none named: a sign-off that names none is of the one task at accepting, refused
 // TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
 // refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
-// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
+// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan). Place
+// is the place of the acceptance step it signs off, from 1, 0 for none named (the route refuses
+// one below 1): the workflow refuses a place other than the acceptance its task stands at
+// (PlaceStale), and no place where that task has more than one acceptance (PlaceRequired).
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
 	Task       string
+	Place      int
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -2637,25 +2636,48 @@ func (f SignOff) StaleGeneration(now uint64) *Refusal {
 func (f SignOff) ReadEntry() record.StepEntry { return f.Entry }
 
 func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
+	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, signOffStaleThen)
 }
 
-// Request is the architect's move from accepting alone (Requester claim.RoleArchitect): a phase
-// worker's move is judged by its role (workflow's backwardRefusal).
+// signOffStaleThen is what a sign-off refused for the run or the acceptance it was asked of tells
+// the architect to do.
+const signOffStaleThen = "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."
+
+// PlaceStale is the refusal of f, which names Place, where its task, task, stands at the
+// acceptance at place stands instead (workflow's signOffPlaceRefusal).
+func (f SignOff) PlaceStale(task string, stands int) *Refusal {
+	return &Refusal{Status: 409, Code: "SIGNOFF_STALE_ENTRY", Message: fmt.Sprintf(
+		"the sign-off names step %d of task %s of %s, and %s stands at the step at place %d of that task now. %s",
+		f.Place, task, f.Issue, f.Issue, stands, signOffStaleThen)}
+}
+
+// PlaceRequired is the refusal of f, which names no place, where its task, task, has an owner's
+// acceptance at each of places and stands at the one at stands (workflow's signOffPlaceRefusal).
+// Its words send the architect to the evidence of the acceptance that stands, since a sign-off of
+// an earlier acceptance, sent again by an earlier plugin's restart retry, is refused the same way.
+func (f SignOff) PlaceRequired(task string, places []int, stands int) *Refusal {
+	steps := make([]string, len(places))
+	for i, place := range places {
+		steps[i] = fmt.Sprint(place)
+	}
+	return &Refusal{Status: 400, Code: "PLACE_REQUIRED", Message: fmt.Sprintf(
+		"task %s of %s has more than one acceptance:owner step (steps %s) and stands at step %d now: name the step you sign off with place, "+
+			"and sign off step %d only once you have read the evidence of the run that stands. This sign-off changed nothing.",
+		task, f.Issue, strings.Join(steps, ", "), stands, stands)}
+}
+
+// Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
+// on its ownership of the issue alone: the workflow core fences its generation and the run of
+// accepting its route read (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), so the request names
+// no generation for requestRefusal to judge. A phase worker's move is judged by the core.
 func (f BackwardMove) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
+	return Request{Issue: f.Issue, By: f.By, Owners: record.OwnerAbove, Operation: "request_backward_move"},
 		f.Requester == claim.RoleArchitect
 }
 
-func (f BackwardMove) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("BACKWARD_STALE_GENERATION", "the backward move", f.Issue, f.Generation, now, "Read the issue again before you move it back. This move changed nothing.")
-}
-
-func (f BackwardMove) ReadEntry() record.StepEntry { return f.Entry }
-
-func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("BACKWARD_STALE_ENTRY", "the backward move", f.Issue, f.Entry, now, "Read the run that stands before you move it back. This move changed nothing.")
-}
+// StaleGeneration is never asked: the request names no generation (Request), and the workflow core
+// judges the move's own (Generation) in its words.
+func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 // Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
 func (f RetryOrEscalate) Request() (Request, bool) {
@@ -2791,6 +2813,12 @@ type ClaimFailed struct {
 	// newer look, and its zero look tells the workflow that, on an issue working its next change,
 	// the pending task, not the look the claim served, owns the failure.
 	PendingLook *supervise.CheckLook `json:",omitempty"`
+	// StartRow names the attempt that failed: the outbox start row the claim's launch ran for
+	// (supervise.Claim.LastStartRow), which a relaunch raises and every report of the same failure
+	// keeps, the boot's replay of it among them. The workflow core takes the failure once per attempt
+	// (workflow's workerLostKey); 0 for a claim no start row ran for, or a fact an older daemon
+	// recorded, each report of which is a failure of its own.
+	StartRow int64 `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2817,7 +2845,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
@@ -3096,8 +3124,9 @@ type BootLinks struct {
 // row of the issue (DetailLinks), at Seq, that row's last_seq: an event the record applied since,
 // at a higher sequence, keeps its own links.
 type IssueLinks struct {
-	Seq   int64
-	Links []PullRequestLink
+	Seq       int64
+	Links     []PullRequestLink
+	OpenedFor dispatch.OpenedFor
 }
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
@@ -3390,8 +3419,7 @@ type Refusal struct {
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a task with implementation work
 // (TaskWorkRemoved), removes a running task or changes more of it than its text
-// (plan.RunningChange), moves the merge away from a running task (MergeMovedFromRunningTask), or
-// holds a task no step attests that is new or newly so (plan.Unattested, plan.UnattestedSince).
+// (plan.RunningChange), or moves the merge away from a running task (MergeMovedFromRunningTask).
 // The message holds every reason given, in its order, so a reader of the sentence alone reads
 // every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
@@ -3859,6 +3887,21 @@ func LookIDLine(id string) string {
 	return LookIDLineOpen + id + LookIDLineClose + ". Your report gives check_opened_at and look_id from this task."
 }
 
+type factIdentityKey struct{}
+
+type factIdentity struct{ source, eventID string }
+
+func withFactIdentity(ctx context.Context, source, eventID string) context.Context {
+	return context.WithValue(ctx, factIdentityKey{}, factIdentity{source, eventID})
+}
+
+// FactIdentity returns the source and event ID under which intake marked the fact. During replay
+// it names the kept fact, not the recorder whose transaction applies it.
+func FactIdentity(ctx context.Context) (source, eventID string, ok bool) {
+	id, ok := ctx.Value(factIdentityKey{}).(factIdentity)
+	return id.source, id.eventID, ok
+}
+
 // ApplyFact is the only transaction path for facts, whether they arrived through JetStream, the
 // API, or supervision. It records the event before running handlers, skips duplicates before any
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
@@ -4024,6 +4067,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	all := handlers
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+		ctx = withFactIdentity(ctx, source, eventID)
 		// The identity locks of the pull requests the fact can keep a fact of or record come
 		// right after the barrier and before anything the fact reads (kept.go).
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}

@@ -48,8 +48,9 @@ type Standing struct {
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
 	// that works the issue's links, each it links (pullRequestPart), which a resume names. own is
 	// that line of its own pull request alone, pullNotes what a start is told of that pull request
-	// after it (pullRequestNotes) and links the linked pull requests alone (linkedPart): a start
-	// names the three in that order (taskReported). Each is "" where the task has none.
+	// after it (pullRequestNotes, and pushesOntoOwnPullRequest for a step of the type implementation
+	// where it is open) and links the linked pull requests alone (linkedPart): a start names the
+	// three in that order (taskReported). Each is "" where the task has none.
 	pull, own, pullNotes, links string
 	// where is the directory the working copy line names, "" where it names none (workingCopyOf):
 	// the working copy the repair of a join that standingText tells is made in (joinToRepair), and
@@ -100,6 +101,27 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	if name != issue.Key {
 		standing.offer = workingCopyOffer(claim.IssueBranch(name), name)
 	}
+	return standing, nil
+}
+
+// walkWorkingCopy is the working copy of w's task, which taskWorkingCopy gives an ordinary task. A
+// task whose work is an existing pull request has a copy of its own named for its Legion branch
+// (Walk.copyBranch), checked out at the pull request's head branch, w.Branch, which no agent pushes
+// to: its line names that head and its offer the `legion working-copy --ref` that makes the copy.
+func walkWorkingCopy(issue record.Issue, at phase.Phase, w Walk, dir WorkspaceDir) (Standing, error) {
+	if !w.PullRequestWork {
+		return taskWorkingCopy(issue, at, w.Branch, dir)
+	}
+	branch := w.copyBranch(issue.Key)
+	name, ok := workingCopyName(issue.Key, branch)
+	if !ok || !claim.LiteralImportedRef(w.Branch) {
+		return Standing{}, fmt.Errorf("task %s of %s cannot check out pull request head branch %q", w.Task, issue.Key, w.Branch)
+	}
+	standing := workingCopyOf(issue, at, name, dir)
+	ref := shellprefix.Word(w.Branch)
+	standing.workingCopy = workingCopyLineOfRef(ref, standing.where)
+	standing.offer = "`legion working-copy --branch " + branch + " --ref " + ref +
+		"` checks out the pull request's head in this task's working copy without tracking the branch." + workingCopyEnd
 	return standing, nil
 }
 
@@ -209,10 +231,15 @@ func workingCopyWhere(name string, repo ghrepo.Repository, dir WorkspaceDir) str
 // when where is empty: the one writer of the line, for a composing (workingCopyOf, under
 // WorkingCopy and taskWorkingCopy) and for a send (workingCopyAt).
 func workingCopyLineOf(name, where string) string {
+	return workingCopyLineOfRef(claim.IssueBranch(name), where)
+}
+
+func workingCopyLineOfRef(ref, where string) string {
+	line := workingCopyBranch + ref
 	if where == "" {
-		return workingCopyOpening(name) + "."
+		return line + "."
 	}
-	return workingCopyOpening(name) + workingCopyDirectory + where + "."
+	return line + workingCopyDirectory + where + "."
 }
 
 // workingCopyOpening is how the working copy line of the working copy name begins, up to its
@@ -252,6 +279,29 @@ func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) str
 		return task
 	}
 	return task[:start] + line + task[end:]
+}
+
+// WorkingCopyAtSendForBranch takes the import's directory name from branch, not from the
+// Working copy line. That line names the imported pull request's head.
+func (e *Engine) WorkingCopyAtSendForBranch(task, key string, repo ghrepo.Repository, branch string) string {
+	line, rest, ok := strings.Cut(task, workingCopyEnd)
+	if !ok || branch == "" || !strings.HasPrefix(rest, "`legion working-copy --branch "+branch+" --ref ") {
+		return e.WorkingCopyAtSend(task, key, repo)
+	}
+	name, named := workingCopyName(key, branch)
+	head, namesHead := strings.CutPrefix(line, workingCopyBranch)
+	if !named || !namesHead {
+		return task
+	}
+	ref, _, hasDirectory := strings.Cut(head, workingCopyDirectory)
+	if !hasDirectory {
+		ref = strings.TrimSuffix(ref, ".")
+	}
+	sent := workingCopyLineOfRef(ref, workingCopyWhere(name, repo, e.cfg.WorkspaceDir))
+	if sent == line {
+		return task
+	}
+	return sent + workingCopyEnd + rest
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept
@@ -525,9 +575,8 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
 		return Standing{}, err
 	}
-	// A task's first start names no pull request in its text, whatever row its start resolved.
 	pr := pull.row
-	if pull.first {
+	if pull.first && !w.PullRequestWork {
 		pr = nil
 	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, told, pr)
@@ -634,7 +683,7 @@ func (e *Engine) resolvedFirst(ctx context.Context, tx pgx.Tx, s TaskScope, pull
 		return taskPull{}, err
 	}
 	resolved := decidedPull(pr)
-	resolved.first = true
+	resolved.first = !s.walk.PullRequestWork
 	return resolved, nil
 }
 
@@ -755,16 +804,28 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return fmt.Sprintf(" %s: %s.", pullRequestLabel, strings.Join(named, "; ")), nil
 }
 
+// copyBranch is the branch that names w's task's working copy: its own branch, or, for a task whose
+// work is an existing pull request, the Legion branch of its own copy (record.PullRequestCopyBranch),
+// since its own branch is the pull request's head.
+func (w Walk) copyBranch(key string) string {
+	if w.PullRequestWork {
+		return record.PullRequestCopyBranch(key, w.Task)
+	}
+	return w.Branch
+}
+
 // standingText is standingPart's text for the worker of w's task, a task of issue's run, at the
 // phase it works there (Walk.workPhase), from the directory dir gives each working copy, its
 // phases rows, which only a step's text reads, told, what the issue's plan tells the task of its
 // join and of its pull request's base (planTold), and pr, the task's own pull request, nil for
-// none: the line that names it (Standing.own) and what a start is told of it (pullRequestNotes).
+// none: the line that names it (Standing.own) and what a start is told of it (pullRequestNotes). A
+// step of the type implementation whose task's own pull request is open is told to push onto it
+// (pushesOntoOwnPullRequest) and no base to open one against (pullRequestBase).
 // The pull requests the issue links are a read of the store, which standingPart adds
 // (pullRequestText); here the line of the task's pull requests names its own alone (Standing.pull).
 func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
 	works := w.workPhase(issue)
-	at, err := taskWorkingCopy(issue, works, w.Branch, dir)
+	at, err := walkWorkingCopy(issue, works, w, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
@@ -781,6 +842,9 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, works, w.Task, works)
 	}
 	lines := taskSentence(w)
+	if w.PullRequestWork {
+		lines += " Existing pull request work."
+	}
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
@@ -795,8 +859,13 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if place.Position == 1 {
 		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
-	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
-		lines += pullRequestBase(told.base)
+	if step := w.Steps[place.Position-1]; step.Type == plan.TypeImplementation {
+		lines += opensOwnPullRequest(step, w.Branch)
+		if pr != nil && pr.Number != 0 && pr.State == record.PullRequestOpen {
+			at.pullNotes += pushesOntoOwnPullRequest
+		} else {
+			lines += pullRequestBase(told.base)
+		}
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
 	at.lines, at.owners, at.reports = lines, ownersText(strings.TrimSpace(w.Text)), priorReports{task: w.Task, place: place.Position}
@@ -881,14 +950,33 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 
 // pullRequestBase is what a step of the type implementation is told of the base of its task's
 // pull request, base, where the plan gives one other than the issue's default branch
-// (planTold.base): the branch to open it against, and the command that does, so the review of the
-// task reads its own work alone. Nothing where base is "", the issue's default branch.
+// (planTold.base) and that pull request is not open: the branch to open it against, and the command
+// that does, so the review of the task reads its own work alone. Nothing where base is "", the
+// issue's default branch.
 func pullRequestBase(base string) string {
 	if base == "" {
 		return ""
 	}
 	return fmt.Sprintf(" Open the pull request of this task against %s: gh pr create --base %s.", base, base)
 }
+
+// opensOwnPullRequest is what a step of the type implementation that a role of the plan runs is told of
+// its task's pull request: its pass moves the task on only once that pull request, open from
+// branch, stands at the commit the pass reports, so the first step of the type opens it, whatever
+// its role. The built-in implementer's role prompt tells it so, and nothing else tells a role the
+// plan defines. A later step, whose task's pull request is open, is also told to push onto it
+// (pushesOntoOwnPullRequest).
+func opensOwnPullRequest(step record.PlanStep, branch string) string {
+	if claim.Role(step.Role) == claim.RoleImplementer {
+		return ""
+	}
+	return fmt.Sprintf(" Your pass moves this task on only once its own pull request, open from %s, stands at the commit you report: if none is open, open it, then pass.", branch)
+}
+
+// pushesOntoOwnPullRequest is what a step of the type implementation is told right after the line
+// that names its task's own pull request where that pull request is open (Standing.pullNotes): an
+// earlier step opened it, so this step pushes onto it and opens none.
+const pushesOntoOwnPullRequest = " Push your work onto it and open no other pull request."
 
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
 // (Standing.pull), pr being its task's own and pulls the linked ones beside it
@@ -1016,7 +1104,7 @@ func startsFrom(needs []string) string {
 // reportsBefore is one report line for each step of w's task before the step at place. A step of
 // Legion's own roles that runs as a phase ending with a handoff record (phase.Handoff) is
 // ` Step <j> (<step>) reported: <word> version <v>.`, the record its completion named, which
-// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the deployment
+// `dispatch handoff-read --phase <word> --version <v>` reads. A step of a role the issue's plan
 // defines runs as step and writes no record, so its line is its verdict and summary
 // (deploymentStepReport). Each step is named as its plan writes it, its word of words (plan.Words),
 // and its role is the one that works its place (record.PlaceRole). Its report is that role's row of
@@ -1037,7 +1125,7 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) st
 			continue
 		}
 		row, _ := record.StepRowOf(rows, role, w.Task, j)
-		if claim.IsDeploymentRole(role) {
+		if claim.IsPlanRoleName(role) {
 			if row.Verdict != "" {
 				text.WriteString(deploymentStepReport(j, words[j-1], row.Verdict, row.Summary))
 			}

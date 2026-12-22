@@ -106,7 +106,7 @@ set_option maxHeartbeats 4000000 in
 /-- An entry owes no start but its task's at its place and role. -/
 theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    count (stray t.id t.«at» step.role) (enterReady st t step claim mb c reason ended fromAgent failed) =
+    count (stray t.id t.«at» step.role) (enterReady st t step claim mb c reason ended fromAgent failed fresh) =
       count (stray t.id t.«at» step.role) st := by
   have htm := fun x => stray_takeMerge t.id t.«at» step.role x t step claim ended
   have hmo := fun x m b => count_mootOwed (stray t.id t.«at» step.role) (stray_moot _ _ _) x m b
@@ -195,7 +195,7 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
       unfold AwaitAgentRepeat.owes
       have := Rows.starts_enterReady_le (s.tasks.getD ti default).id { s, effects := [], «at» := e.«at» }
         (s.tasks.getD ti default) stp e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
-        default true e.agentStart.failed
+        default true e.agentStart.failed e.agentStart.fresh
       simpa [Rows.one, Rows.starts, Rows.count] using this
     have hstarts := hstarts _ rfl
     generalize AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp = out at hrf hstray hstarts ⊢

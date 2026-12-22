@@ -249,9 +249,6 @@ def reviewerClaim (s : State) (t : Task) : String :=
 def isLegionRole (role : String) : Bool :=
   role == Architect || role == Planner || role == Implementer || role == Tester || role == Reviewer || role == Merger
 
-def keepsOneCommit (s : State) (role : String) : Bool :=
-  !isLegionRole role && !s.planRoles.contains role
-
 def decisionHeld (d : ReviewDecision) : Bool :=
   d.state != "" || d.head != "" || d.body != "" || d.person || d.refused != "" || d.deferred != default ||
     d.toldHead != "" || d.toldState != "" || d.told.length != 0
@@ -275,9 +272,8 @@ def isIssueKey (key : String) : Bool := Id.run do
       return false
   return true
 
-def reviewHistory (s : State) (t : Task) (row : Row) (role : String) : List ReviewRead := Id.run do
-  if row.reviews.length != 0 || row.reviewedHead == "" || keepsOneCommit s role || isLegionRole row.role ||
-      !isStepPlace t row.place then
+def reviewHistory (s : State) (t : Task) (row : Row) : List ReviewRead := Id.run do
+  if row.reviews.length != 0 || row.reviewedHead == "" || isLegionRole row.role || !isStepPlace t row.place then
     return row.reviews
   let mut proven : Run := default
   let mut found := false
@@ -307,15 +303,15 @@ def enteredRow (s : State) (t : Task) (step : LineStep) : Row × Bool := Id.run 
                                   reviewedHead := found.reviewedHead, reviews := found.reviews }
   else
     row := { (default : Row) with task := t.id, place := t.«at», role := step.role }
-  if !isIssueKey s.issue || keepsOneCommit s step.role then
+  if !isIssueKey s.issue then
     return (row, kept)
-  row := { row with reviews := reviewHistory s t row step.role }
+  row := { row with reviews := reviewHistory s t row }
   if step.claim == "" || t.id == "" then
     return (row, kept || row.reviews.length != 0)
   let mut own : ReviewRead := default
   for other in s.rows do
     if other.task == t.id && other.role == step.role && other.place != t.«at» then
-      own := newestRead step.claim own (reviewHistory s t other step.role)
+      own := newestRead step.claim own (reviewHistory s t other)
   own := newestRead step.claim own row.reviews
   if own.head != "" && !row.reviews.contains own then
     row := { row with reviews := put row.reviews own fun x y => compare x.claim y.claim }
@@ -468,8 +464,9 @@ def tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind 
 
 - `t`'s own pull request merged to main: no step changes `t` except to close it, and its own pull request alone decides
   that its work is on main, so no rejection returns it, a linked pull request's included.
-- A task that implements is failed by the rejection, and returns.
-- A task that implements nothing fails its inputs, never itself: the inputs its evidence of this entry and join
+- A task that implements returns its work.
+- An existing pull request keeps a fail at the current head and moves on with the report.
+- An integration task fails its inputs, never itself: the inputs its evidence of this entry and join
   attempt failed at the decision's head, or the one input it attests. Where every one is on main the failure is main's
   (`onMainFailure`), and no fail is written.
 
@@ -477,7 +474,17 @@ It writes only evidence; what a rejection that returns nothing tells the reviewe
 def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
   if onMain t then
     return (false, st)
-  if implements t then
+  if ownsWork t then
+    let head := row.decision.head
+    if t.pullRequestWork && row.decision.state == DecisionChangesRequested &&
+        head != "" && head == row.commit && head == t.passedHead && !(attestedInputs st.s t t.«at»).isEmpty then
+      let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
+      let failed : Attestation :=
+        { task := t.id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
+          sourceHead := head, readHead := head, verdict := VerdictFail, report := row.record }
+      let (prior, _) := evidenceOf st.s.evidence t.id t.id t.«at»
+      if prior != failed then
+        return (true, { st with s.evidence := putAttestation st.s.evidence failed })
     return (true, st)
   let inputs := attestedInputs st.s t t.«at»
   if inputs.length == 0 then
@@ -514,7 +521,7 @@ rejection where `t`'s own row holds no decision tells that it names no task; any
 def rejectionTell (s : State) (t : Task) (row : Row) (other : Nat) : Option (String × List String) := Id.run do
   if onMain t then
     return some (ToldFailureOnMain, [t.id])
-  if implements t then
+  if ownsWork t then
     return none
   let inputs := attestedInputs s t t.«at»
   if inputs.length == 0 then

@@ -382,7 +382,8 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
 	var reviewer record.PhaseRow
-	if s.reviewRoundOpen() {
+	roundOpen := s.reviewRoundOpen()
+	if roundOpen {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
@@ -390,7 +391,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
-		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, pr, &reviewer, fact.Rules, green)
+		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, s.linePlace(), pr, &reviewer, fact.Rules, green)
 		if why != "" {
 			var checks []string
 			if why == record.ConflictCheckNotGreen {
@@ -418,13 +419,18 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	if !s.reviewRoundOpen() {
-		return intake.Result{}, nil
-	}
-	if fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded {
-		if deferredReviewOf(reviewer, pr) != nil {
-			return intake.Result{}, e.finishDeferredReview(ctx, tx, s, reviewer, pr, byMergeState)
+	if roundOpen && (fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded) &&
+		deferredReviewOf(reviewer, pr) != nil {
+		// This consumes a pending notice; it does not decide whether an imported review ends.
+		if err := e.finishDeferredReview(ctx, tx, s, reviewer, pr, byMergeState); err != nil || !s.walk.PullRequestWork {
+			return intake.Result{}, err
 		}
+	}
+	if s.walk.PullRequestWork {
+		return intake.Result{}, e.observeImportedPullRequest(ctx, tx, s, fact.ReadAt)
+	}
+	if !roundOpen {
+		return intake.Result{}, nil
 	}
 	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
 	if err != nil {
@@ -1119,12 +1125,25 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
-	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
-	// changes how the round is stuck.
-	before, by := e.reviewRound(s.roundAt(), reviewer, pulls), byOtherReview
-	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerClaim)
-	if reviewerAnswered {
-		before, by = round{}, byAnswer
+	var before round
+	var reviewerAnswered bool
+	by := byOtherReview
+	if !s.walk.PullRequestWork {
+		// The reviewer's answer tells whenever it leaves the round stuck; any other review,
+		// only when it changes how the round is stuck.
+		reviewerAnswered = e.reviewersAnswer(fact, reviewer, reviewerClaim)
+		if reviewerAnswered {
+			by = byAnswer
+		} else {
+			before = e.reviewRound(s.roundAt(), reviewer, pulls)
+		}
+	}
+	settle := func() (intake.Result, error) {
+		if s.walk.PullRequestWork {
+			return intake.Result{}, e.observeImportedPullRequest(ctx, tx, s, fact.SubmittedAt)
+		}
+		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
+		return intake.Result{}, err
 	}
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides()
@@ -1189,8 +1208,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			}
 			pulls = e.withPull(pulls, *pr)
 		}
-		_, err := e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
-		return intake.Result{}, err
+		return settle()
 	}
 	if err := e.seeReview(ctx, tx, pr, fact); err != nil {
 		return intake.Result{}, err
@@ -1211,6 +1229,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// verifies, so a review of its pull request decides nothing, and the next change, after the
 	// verifying ends, opens the round again (LEGION's rule and ruling (a)).
 	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
+		if s.walk.PullRequestWork {
+			return settle()
+		}
 		return intake.Result{}, nil
 	}
 	decision := record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp}
@@ -1233,8 +1254,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 			return intake.Result{}, err
 		}
 	}
-	_, err = e.settleReview(ctx, tx, s, reviewer, pulls, before, by, reviewerAnswered)
-	return intake.Result{}, err
+	return settle()
 }
 
 // decideEach writes decision, a deciding review of pr, as the decision of each pull request of
@@ -1392,6 +1412,9 @@ func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
 		return intake.Result{}, err
+	}
+	if s.walk.PullRequestWork {
+		return intake.Result{}, e.observeImportedPullRequest(ctx, tx, s, time.Time{})
 	}
 	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, *pr, byMergeStateUnread)
 }
@@ -2202,7 +2225,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	if _, owed := record.OwedMergeForward(pr, s.issue, nil, record.StandsAtOf(at, hold)); owed {
 		return false
 	}
-	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, reviewer, pr)
+	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, s.linePlace(), reviewer, pr)
 }
 
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which

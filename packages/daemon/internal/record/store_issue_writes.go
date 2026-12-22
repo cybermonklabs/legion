@@ -143,7 +143,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	}
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
-	args = append(args, raiseGatewaySeq)
+	args = append(args, raiseGatewaySeq, issue.OpenedFor.Repo.StringOrEmpty(), issue.OpenedFor.Number)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {

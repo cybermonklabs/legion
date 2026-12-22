@@ -103,15 +103,14 @@ const startName = "legion-start"
 // worse than racing — an unserialised cold fill fails the launch anyway.
 //
 // The other half of the bound is the queue the lock itself creates, and it is why the wait may
-// not shrink freely: the last of the six roles of a pod whose deployment defines none of its own
-// waits for the five installs before it, which the defaults' 120 seconds allows 24 seconds each,
-// and each role of the deployment queues one install more, which the wait, a third of the
-// deadline whatever the pod's roles, does not grow for. That lower bound is held by
+// not shrink freely: the last of the six roles of a pod waits for the five installs before it,
+// which the defaults' 120 seconds allows 24 seconds each, and each slot of an agent of the issue's
+// plan queues one install more, which the wait, a third of the deadline whatever the pod's roles,
+// does not grow for. That lower bound is held by
 // TestTheInstallLockWaitIsABoundInProportionToTheRegistrationDeadline for Legion's six alone
 // (its five queued installs), against the installs themselves rather than against this
 // derivation, so a divisor that made the wait too small to cover that queue fails there rather
-// than passing as a different proportion; no test holds the queue of a pod with roles of the
-// deployment.
+// than passing as a different proportion; no test holds the queue of a pod with slots of a plan.
 //
 // The sum at the defaults is the sanity check: worker_boot_timeout_seconds (120) times
 // worker_boot_registration_deadline_intervals (3) is a 360 second deadline, two waits take two

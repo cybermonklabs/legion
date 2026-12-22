@@ -170,7 +170,7 @@ func keptOf(t *testing.T, pool *store.Pool, number int) int {
 // bootLinkRead is the boot's read of acme/widgets#number linked from CAPTURE-1, open at captureHead
 // on branch, recorded at stream sequence 11.
 func bootLinkRead(number int, branch string) intake.PullRequestLinkReadDone {
-	return intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: number, State: record.PullRequestOpen, HeadSHA: captureHead,
-		HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Branch: branch, Base: "main",
-		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), StreamAt: intake.StreamPoint{Created: keptStream, Seq: 11}}
+	return intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", PullRequestObservation: intake.PullRequestObservation{
+		Repo: "acme/widgets", Number: number, State: record.PullRequestOpen, HeadSHA: captureHead, HeadRepo: "acme/widgets", BaseRepo: "acme/widgets",
+		Branch: branch, Base: "main", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), StreamAt: intake.StreamPoint{Created: keptStream, Seq: 11}}}
 }

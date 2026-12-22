@@ -789,7 +789,7 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // so it is answered true where it has an open child and every one is released or of another
 // project, and false where any is a child of its own project nobody released, which leaves it to
 // waitsByDesign. One whose last open child has gone waits on nothing here: the pass takes it back
-// to the step its return takes (workflow's ReturnFromChildren, record.ReturnStep).
+// to the step its return takes (workflow's ReturnFromChildren and Walk.returnPlace).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {

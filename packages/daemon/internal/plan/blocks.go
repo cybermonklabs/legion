@@ -132,6 +132,13 @@ func taskOf(block Block) (Task, error) {
 			return Task{}, fmt.Errorf("task %s: issue %s must be a canonical issue reference, dispatch://<KEY>", block.ID, quoted(task.IssueRef))
 		}
 	}
+	if pullRequest, named := attributes["pull_request"]; named {
+		parsed, err := ParsePullRequest(pullRequest)
+		if err != nil {
+			return Task{}, fmt.Errorf("task %s: %w", block.ID, err)
+		}
+		task.PullRequest = parsed
+	}
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
 	}
@@ -440,9 +447,9 @@ func sameBlock(a, b Task) bool {
 }
 
 // sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
-// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
-// (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
+// steps, `needs`, `owner`, `issue`, `pull_request` and `merges`, the same task they are a part of,
+// and the same parent (sameParent). It is the one rule of a change that is only text: the change a
+// running task takes (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
 // a word that names none of these (Unresolved). register_plan's Validate refuses a version that
 // holds a word of the last three before the workflow compares it, and a held plan, whose needs are
@@ -451,6 +458,7 @@ func sameBlock(a, b Task) bool {
 // of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
+		a.PullRequest.Same(b.PullRequest) &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }

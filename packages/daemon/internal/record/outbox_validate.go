@@ -498,7 +498,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		// forward (DroppedMergeForward.Role): a row with another role, or none, would address its
 		// message to no role that was asked.
 		if dropped := value.MergeForward; dropped != nil && !MergeForwardReaches(MergeForwardAsk, dropped.Role) {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines; it names %q", dropped.Role)
+			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines; it names %q", dropped.Role)
 		}
 	case HookPrompt:
 		if value.Hook == "" {
@@ -572,7 +572,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)
 		}
 		if !MergeForwardReaches(value.Step, value.Role) {
-			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the deployment or the plan defines; a %s to %q is none of these", value.Step, value.Role)
+			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the issue's plan defines; a %s to %q is none of these", value.Step, value.Role)
 		}
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
@@ -583,10 +583,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step == MergeForwardHold || value.Step == MergeForwardLanded {
 			if value.Phase == phase.Step {
 				// A row names no step of the task, so at step the worker it goes to, the role of the
-				// open run (MergeForwardWorker), must be a role the deployment or the issue's
-				// plan defines, the only kind of role that runs as step.
-				if !claim.IsDeploymentRole(value.Role) {
-					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment or the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
+				// open run (MergeForwardWorker), must be a role the issue's plan defines, the only
+				// kind of role that runs as step.
+				if !claim.IsPlanRoleName(value.Role) {
+					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
 			} else if !roleRunsAs(value.Role, value.Phase) {
 				// Outside step the worker of a phase is a role whose step runs as that phase,
@@ -720,6 +720,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Repo == "" || value.Number < 1 {
 			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
 				value.Repo, value.Number)
+		}
+	case TaskPullRequestRead:
+		if value.Generation == 0 || value.Task == "" || value.Repo == "" || value.Number < 1 || value.PlanVersion < 0 {
+			return fmt.Errorf("a task pull request read must name its task, generation, plan version, repository and pull request number")
 		}
 	case PullRequestBranchRead:
 		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {

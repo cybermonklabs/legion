@@ -39,7 +39,7 @@ const issueFloor = 200
 // The history holds one tree the sampler never saw whose issues ran a plan of the steps
 // `implementer reviewer acceptance:owner` (legiontest.Spec's PlannedTree), so the two sides also
 // meet where an issue's plan orders its phases before observations (k28). It holds another whose
-// plan has a step of `checker`, a role the deployment defines, between the implementer's and the
+// plan has a step of `checker`, a role the issue's plan defines, between the implementer's and the
 // reviewer's, and whose implemented child ran that step once, the run returning the task to the
 // implementer's step (legiontest.Spec's CheckedTree), so the two sides also meet where such a run
 // moves an issue's phases and puts hours on that role's bar.
@@ -47,7 +47,7 @@ const issueFloor = 200
 // It fails where the two disagree on any fact, below the floor of issues, where the history's
 // issue with no measured work is missing from either side, where no issue of the planned tree has
 // hours that the order of the default steps would put in another phase, and where no issue of the
-// checked tree holds hours on the bar of a role the deployment defines on both sides and was sent
+// checked tree holds hours on the bar of a role the issue's plan defines on both sides and was sent
 // back by a run that returned.
 func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 	database := storetest.Open(t)
@@ -141,7 +141,7 @@ func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 		}
 	}
 	if returned == 0 {
-		t.Errorf("no issue of the %d of the tree whose plan has a step of a role the deployment defines holds hours on that role's bar on both sides and was sent back by a run that returned, so the comparison read no rule of such a step",
+		t.Errorf("no issue of the %d of the tree whose plan has a step of a role the issue's plan defines holds hours on that role's bar on both sides and was sent back by a run that returned, so the comparison read no rule of such a step",
 			len(fixture.Checked))
 	}
 	t.Logf("the independent reading covered scope %s over window %s; the computation covered scope %s over window %s",
@@ -158,10 +158,9 @@ func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 // hold them (metrics.ProjectFactsClosed) grown to now, beside the same facts under the default
 // steps and the population they were computed from. The defaults are computed from that one
 // population with every issue's plans taken out, so each issue reads the order of the default
-// steps: what that order makes of the same history, its runs of the steps of roles the deployment
-// defines included. No rule of the computation writes to the population it reads
-// (metrics.Population.at), so the second computation reads the inputs the first read, less the
-// plans, and the population answered holds no plan.
+// steps: what that order makes of the same history, including runs of roles the plans defined.
+// The computation does not write to its input (metrics.Population.at), so the second computation
+// reads the same input without the plans, and the returned population has no plan.
 func computedFacts(t *testing.T, pool *store.Pool, project string, now time.Time) (computed, defaults map[string]metrics.IssueFacts, population *metrics.Population) {
 	t.Helper()
 	population, err := metrics.ReadProject(t.Context(), pool, project, now)
@@ -284,7 +283,7 @@ func (c *planCase) ran(generation int64, hours float64, tasks ...[]string) {
 }
 
 // stepRan writes one run of the step at place of the task of the issue's run of generation 1, a
-// step of role, a role the deployment defines, as the daemon writes it (workflowstore.PutStep): its
+// step of role, a role the issue's plan defines, as the daemon writes it (workflowstore.PutStep): its
 // start at hours from, and its end at hours to, failed and returned to the implementer's step where
 // returned, and passed where not.
 func (c *planCase) stepRan(role string, place int, from, to float64, returned bool) {
@@ -316,7 +315,7 @@ func (c *planCase) stepRan(role string, place int, from, to float64, returned bo
 
 // TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes: before an issue's first
 // observation its phases are ordered by its plan, and the reading states that rule in its own code
-// and reads the plan rows with a statement of its own. A step of a role the deployment defines
+// and reads the plan rows with a statement of its own. A step of a role the issue's plan defines
 // stands in that order as `step`, and the runs of such a step move the issue's phases and put its
 // hours on that role's bar, which the reading reads with a statement of its own as well. One row
 // for each case of those rules: each seeds one issue that is never observed, writes the plan of
@@ -352,7 +351,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 		closed float64
 		write  func(c *planCase)
 		moves  bool
-		// bars is the hours on the bar of each role the deployment defines that each side holds.
+		// bars is the hours on the bar of each role an issue's plan defines that each side holds.
 		bars map[string]float64
 	}{
 		{"no plan reads the default steps", 10, throughEveryStep, false, nil},
@@ -407,11 +406,11 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 			c.worked("implementer", 0)
 			c.status("needs_review", 2)
 		}, true, nil},
-		// `writer` is a role the deployment defines, so under `implementer reviewer tester writer`
+		// `writer` is a role the issue's plan defines, so under `implementer reviewer tester writer`
 		// the step after the tester's is `step`, which only a run of it starts: the test handoff
 		// starts nothing, and the issue tests from the review handoff at hour 5 to its close. By the
 		// default steps it is accepting 5-8 and reviewing 8-10.
-		{"a step of a role the deployment defines stands in the plan's line, and the handoff before it starts nothing", 10, func(c *planCase) {
+		{"a step of a role the issue's plan defines stands in the plan's line, and the handoff before it starts nothing", 10, func(c *planCase) {
 			c.ran(1, 0, []string{"implementer", "reviewer", "tester", "writer"})
 			throughEveryStep(c)
 		}, true, nil},
@@ -488,8 +487,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 				t.Errorf("the plan moves hours into another phase: %t, want %t; by the plan %v, by the default steps %v",
 					moved, row.moves, theirs.PhaseHours, defaults[c.key].PhaseHours)
 			}
-			// Each side on its own holds the row's hours on the bar of each role the deployment
-			// defines, so two sides that both lost a run cannot pass as agreeing.
+			// Check each side's hours against the expected bars so losing the same run cannot pass.
 			for side, bars := range map[string]map[string]float64{"the reading": mine.StepBars, "the computation": stepBarsOf(theirs.Bars)} {
 				for _, role := range slices.Sorted(maps.Keys(union(bars, row.bars))) {
 					if math.Abs(bars[role]-row.bars[role]) > hourTolerance {
@@ -505,7 +503,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 
 // TestAStepOfADeploymentRoleReadsAlikeOnBothSides is R1's check over the phase `step`, which the
 // history of the check above never reaches: the two sides compared over issues the sampler saw
-// at a step of a role the deployment defines, `checker`, which is none of Legion's six. STEP-1, a
+// at a step of a role the issue's plan defines, `checker`, which is none of Legion's six. STEP-1, a
 // root with no children, implements for 2 h, stands at the checker's step for 3 h and is reviewed
 // for 3 h, so 3 h are under `step` on both sides and none is under `other`. STEP-2 waits in
 // `awaiting_children` from hour 2 to hour 6 while its child STEP-3 stands at the checker's step,
@@ -881,7 +879,7 @@ func compareFacts(t *testing.T, key string, mine independent.Facts, theirs metri
 			differences++
 		}
 	}
-	// The same holds of the bars of the roles the deployment defines: a role one side gave no bar
+	// The same holds of the bars of the roles the issues' plans define: a role one side gave no bar
 	// holds no hours on one.
 	theirBars := stepBarsOf(theirs.Bars)
 	for _, role := range slices.Sorted(maps.Keys(union(mine.StepBars, theirBars))) {
@@ -898,7 +896,7 @@ func compareFacts(t *testing.T, key string, mine independent.Facts, theirs metri
 // six roles and the bar of no role.
 var ownBars = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger", "no_role"}
 
-// stepBarsOf is the hours on the bar of each role the deployment defines of the computation's
+// stepBarsOf is the hours on the bar of each role an issue's plan defines of the computation's
 // bars of one issue, by role.
 func stepBarsOf(bars map[string]metrics.BarPart) map[string]float64 {
 	held := map[string]float64{}
@@ -910,7 +908,7 @@ func stepBarsOf(bars map[string]metrics.BarPart) map[string]float64 {
 	return held
 }
 
-// onAStepBar is whether some bar of a role the deployment defines holds hours.
+// onAStepBar is whether some bar of a role the issue's plan defines holds hours.
 func onAStepBar(bars map[string]float64) bool {
 	for _, hours := range bars {
 		if hours > 0 {

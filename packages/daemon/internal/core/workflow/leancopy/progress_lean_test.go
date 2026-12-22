@@ -646,7 +646,7 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.grows_returnAttested",
 	"Workflow.ProgressEntry.returnAttested_true_keeps",
 	"Workflow.ProgressEntry.returnAttested_keeps",
-	"Workflow.ProgressEntry.firstImpl_step",
+	"Workflow.ProgressEntry.implementationBefore_step",
 	"Workflow.ProgressEntry.isStepPlace_step",
 	"Workflow.ProgressEntry.returnTarget_step",
 	"Workflow.ProgressEntry.returnWork_zero",
@@ -829,8 +829,8 @@ func TestLean_ProgressEntry_returnAttested_keeps(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.returnAttested_keeps")
 }
 
-func TestLean_ProgressEntry_firstImpl_step(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.firstImpl_step")
+func TestLean_ProgressEntry_implementationBefore_step(t *testing.T) {
+	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.implementationBefore_step")
 }
 
 func TestLean_ProgressEntry_isStepPlace_step(t *testing.T) {
@@ -1301,7 +1301,9 @@ func TestLean_ProgressReport_reportKeeps(t *testing.T) {
 
 var progressModProgressReportFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReportFrame",
 	"Workflow.ProgressReport.entry_spec",
-	"Workflow.ProgressReport.returnTo_lt")
+	"Workflow.ProgressReport.returnTo_lt",
+	"Workflow.ProgressReport.returnTo_lt_active",
+	"Workflow.ProgressReport.place_zero_return")
 
 func TestLean_ProgressReport_entry_spec(t *testing.T) {
 	progressModProgressReportFrame.Check(t, "Workflow.ProgressReport.entry_spec")
@@ -1309,6 +1311,14 @@ func TestLean_ProgressReport_entry_spec(t *testing.T) {
 
 func TestLean_ProgressReport_returnTo_lt(t *testing.T) {
 	progressModProgressReportFrame.Check(t, "Workflow.ProgressReport.returnTo_lt")
+}
+
+func TestLean_ProgressReport_returnTo_lt_active(t *testing.T) {
+	progressModProgressReportFrame.Check(t, "Workflow.ProgressReport.returnTo_lt_active")
+}
+
+func TestLean_ProgressReport_place_zero_return(t *testing.T) {
+	progressModProgressReportFrame.Check(t, "Workflow.ProgressReport.place_zero_return")
 }
 
 var progressModProgressReportRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressReportRound",
@@ -1335,6 +1345,38 @@ var progressModProgressReportTaken = leanlink.NewTheorems("../../lean", "Cores.W
 
 func TestLean_ProgressReport_taken_keeps_of(t *testing.T) {
 	progressModProgressReportTaken.Check(t, "Workflow.ProgressReport.taken_keeps_of")
+}
+
+var progressModProgressRequests = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRequests",
+	"Workflow.ProgressRequests.moveBack_keeps",
+	"Workflow.ProgressRequests.waitAgent_unwaited",
+	"Workflow.ProgressRequests.restartOut_keeps",
+	"Workflow.ProgressRequests.eventKeeps_backward",
+	"Workflow.ProgressRequests.eventKeeps_retry",
+	"Workflow.ProgressRequests.eventKeeps_workerLost")
+
+func TestLean_ProgressRequests_moveBack_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.moveBack_keeps")
+}
+
+func TestLean_ProgressRequests_waitAgent_unwaited(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.waitAgent_unwaited")
+}
+
+func TestLean_ProgressRequests_restartOut_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.restartOut_keeps")
+}
+
+func TestLean_ProgressRequests_eventKeeps_backward(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_backward")
+}
+
+func TestLean_ProgressRequests_eventKeeps_retry(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_retry")
+}
+
+func TestLean_ProgressRequests_eventKeeps_workerLost(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_workerLost")
 }
 
 var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCovered",

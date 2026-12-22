@@ -27,12 +27,8 @@ type BackendInfo struct {
 	// Name is the harness as an operator reads it in a refusal or a log line.
 	Name string
 	// Roles are Legion's roles it may run; nil is every role. `worker_backends` (config) and every
-	// launch (ValidateSpawnSpec) are held to it, and to StepRoles.
+	// launch (ValidateSpawnSpec) are held to it.
 	Roles []claim.Role
-	// StepRoles is whether it also runs each role a deployment defines: a role of a claim
-	// (claim.IsRole) that is none of Legion's six (claim.IsBuiltin), which leaves out the
-	// controller.
-	StepRoles bool
 	// Why is the reason it runs no other role, the rest of the refusal of one it does not run.
 	Why string
 	// Runtimes are the runtimes that launch it, by their configuration names (`runtime:`).
@@ -43,7 +39,7 @@ type BackendInfo struct {
 }
 
 // Backends is every harness a launch can run on. Oh My Pi runs every role under either runtime,
-// and Claude Code the phase workers and each role of the deployment under either: the worker image
+// and Claude Code the phase workers under either: the worker image
 // carries Claude Code's pin and its Legion plugin, and a pod installs the pinned release at launch
 // (sandbox.claudeCodeBlock), while a pane resolves the host's own binary. It is told
 // claude-mechanics.md, the role prompts' Oh My Pi tool names as Claude Code names them. A harness
@@ -51,11 +47,10 @@ type BackendInfo struct {
 var Backends = map[Backend]BackendInfo{
 	BackendOmp: {Name: "OMP", Runtimes: []string{"tmux", "kubernetes"}},
 	BackendClaude: {
-		Name:      "Claude Code",
-		Roles:     []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
-		StepRoles: true,
+		Name:  "Claude Code",
+		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
 		Why: "the architect's loop and the controller's are proven only on Oh My Pi; " +
-			"Legion's live proofs cover the phase workers' loops on Claude Code, and none covers a role of the deployment's",
+			"Legion's live proofs cover the phase workers' loops on Claude Code",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
 	},
@@ -88,18 +83,13 @@ func LookupBackend(backend Backend) (BackendInfo, error) {
 	return info, nil
 }
 
-// Runs is whether the backend may run role: one of its Roles (every role where it names none), or,
-// where it runs StepRoles, a role the deployment defines.
+// Runs is whether the backend may run role: one of its Roles, every role where it names none.
 func (b BackendInfo) Runs(role claim.Role) bool {
-	return b.Roles == nil || slices.Contains(b.Roles, role) || b.StepRoles && claim.IsDeploymentRole(role)
+	return b.Roles == nil || slices.Contains(b.Roles, role)
 }
 
-// RunsWhat is what a refusal of a role the backend does not run says it runs: its Roles, followed
-// by " and each role of the deployment" where it runs StepRoles.
+// RunsWhat is what a refusal of a role the backend does not run says it runs: its Roles.
 func (b BackendInfo) RunsWhat() string {
-	if b.StepRoles {
-		return JoinRoles(b.Roles) + " and each role of the deployment"
-	}
 	return JoinRoles(b.Roles)
 }
 

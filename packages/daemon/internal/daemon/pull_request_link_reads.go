@@ -83,34 +83,21 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	if err != nil {
 		return linkRead{}, err
 	}
-	// The stream's position just before the read is the point at which the read records the pull
-	// request (intake.PullRequestLinkReadDone.StreamAt), so the facts intake kept for it apply in
-	// stream order; a position that cannot be read fails the read, which its caller makes again.
-	at, err := w.streamAt(ctx)
+	read, err := w.observePullRequest(ctx, github, repo, number, "the linked pull request", true)
 	if err != nil {
-		return linkRead{}, fmt.Errorf("read the stream's position before the read of the linked pull request %s#%d: %w", repo, number, err)
+		return linkRead{}, err
 	}
-	bounded, cancel := context.WithTimeout(ctx, issueRead)
-	defer cancel()
-	var pull githubrest.PullRequest
-	err = github.Get(bounded, fmt.Sprintf("/pulls/%d", number), &pull)
-	if githubAnswered(err, http.StatusNotFound) {
-		fact, eventID := intake.LinkNotFound(w.dispatchProject, issue, repo, number)
-		return linkRead{fact: fact, eventID: eventID}, nil
+	if !read.NotFound {
+		if w.consumers != nil {
+			w.consumers.SetLinkRepository(repo, number, read.BaseRepo, read.Branch)
+		}
+		if spelled, err := ghrepo.Parse("the repository of a linked pull request's head", read.HeadRepo); err == nil && spelled.String() != repo &&
+			(strings.EqualFold(spelled.String(), repo) ||
+				strings.EqualFold(spelled.String(), read.BaseRepo) && !w.repositories.renames.Same(spelled.String(), repo)) {
+			w.hearGitHubSpelling(ctx, spelled)
+		}
 	}
-	if err != nil {
-		return linkRead{}, fmt.Errorf("read the linked pull request %s#%d: %w", repo, number, err)
-	}
-	if w.consumers != nil {
-		w.consumers.SetLinkRepository(repo, number, pull.BaseRepository(), pull.Head.Ref)
-	}
-	if spelled, err := ghrepo.Parse("the repository of a linked pull request's head", pull.HeadRepository()); err == nil && spelled.String() != repo &&
-		(strings.EqualFold(spelled.String(), repo) ||
-			strings.EqualFold(spelled.String(), pull.BaseRepository()) && !w.repositories.renames.Same(spelled.String(), repo)) {
-		w.hearGitHubSpelling(ctx, spelled)
-	}
-	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
-	fact.StreamAt = at
+	fact, eventID := intake.LinkRead(w.dispatchProject, issue, read)
 	return linkRead{fact: fact, eventID: eventID}, nil
 }
 
@@ -242,6 +229,73 @@ func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, 
 	return nil
 }
 
+// observePullRequest reads the stream position before asking GitHub, so later events can replay
+// after a successful observation. A 404 names what was asked for but records no pull request.
+func (w *workflowRuntime) observePullRequest(ctx context.Context, client githubrest.Client, repo string, number int, what string, describePositionError bool) (intake.PullRequestObservation, error) {
+	at, err := w.streamAt(ctx)
+	if err != nil {
+		if describePositionError {
+			err = fmt.Errorf("read the stream's position before the read of %s %s#%d: %w", what, repo, number, err)
+		}
+		return intake.PullRequestObservation{}, err
+	}
+	bounded, cancel := context.WithTimeout(ctx, issueRead)
+	defer cancel()
+	var pull githubrest.PullRequest
+	err = client.Get(bounded, fmt.Sprintf("/pulls/%d", number), &pull)
+	if githubAnswered(err, http.StatusNotFound) {
+		return intake.PullRequestObservation{Repo: repo, Number: number, NotFound: true}, nil
+	}
+	if err != nil {
+		return intake.PullRequestObservation{}, fmt.Errorf("read %s %s#%d: %w", what, repo, number, err)
+	}
+	read := intake.ObservePullRequest(repo, &pull)
+	read.StreamAt = at
+	return read, nil
+}
+
+func (w *workflowRuntime) readTaskPullRequest(ctx context.Context, repo string, number int) (intake.PullRequestObservation, error) {
+	parsed, err := ghrepo.Parse("the task's pull request repository", repo)
+	if err != nil {
+		return intake.PullRequestObservation{}, err
+	}
+	client, _, _, err := w.reviewAppClient(ctx, parsed)
+	if err != nil {
+		return intake.PullRequestObservation{}, err
+	}
+	read, err := w.observePullRequest(ctx, client, repo, number, "task pull request", false)
+	if err != nil {
+		return intake.PullRequestObservation{}, err
+	}
+	if read.Number != number {
+		return intake.PullRequestObservation{}, fmt.Errorf("read task pull request %s#%d: GitHub answered #%d", repo, number, read.Number)
+	}
+	return read, nil
+}
+
+func (r *outbox) taskPullRequestRead(ctx context.Context, row record.OutboxRow, payload record.TaskPullRequestRead) error {
+	if r.readTaskPullRequest == nil {
+		return errors.New("task pull request read executor has no GitHub reader")
+	}
+	read, err := r.readTaskPullRequest(ctx, payload.Repo, payload.Number)
+	if err != nil {
+		return err
+	}
+	fact := intake.TaskPullRequestReadDone{Issue: row.Issue, PullRequestObservation: read, Generation: payload.Generation,
+		Task: payload.Task, PlanVersion: payload.PlanVersion}
+	eventID := fmt.Sprintf("%s:row-%d", intake.PullRequestReadEventID("task:link-read", r.dispatchProject, row.Issue, &read), row.ID)
+	_, err = intake.ApplyFact(ctx, r.pool, "outbox", eventID, fact, r.handlers...)
+	return err
+}
+
+func (w *workflowRuntime) boundPullRequest(ctx context.Context, repo string, number int, branch string) {
+	pg.OnCommit(ctx, func() {
+		if w.consumers != nil {
+			w.consumers.SetBoundPullRequest(repo, number, branch)
+		}
+	})
+}
+
 // loadLinksAtBoot loads the decoder's index of the pull requests the issues link
 // (intake.Consumers.LoadLinks) from the record: each row of pull_request_links with the head branch
 // of the pull request the record holds for it, "" where it holds none yet, in one statement
@@ -252,6 +306,7 @@ func (r *outbox) pullRequestLinkRead(ctx context.Context, row record.OutboxRow, 
 // the heard repositories come from does (heardAtBoot).
 func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 	var linked []intake.LinkedPullRequest
+	var bound []record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		links, err := w.records.PullRequestLinksWithRows(ctx, tx)
 		if err != nil {
@@ -262,11 +317,15 @@ func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 				linked = append(linked, intake.LinkedPullRequest{Issue: link.Issue, Repo: link.Repo, Number: link.Number, Branch: link.RowBranch})
 			}
 		}
-		return nil
+		bound, err = record.BoundPullRequests(ctx, tx, w.dispatchProject)
+		return err
 	}); err != nil {
 		return fmt.Errorf("read the links of the issues to pull requests: %w", err)
 	}
 	w.consumers.LoadLinks(linked)
+	for _, pr := range bound {
+		w.consumers.SetBoundPullRequest(pr.Repo, pr.Number, pr.Branch)
+	}
 	return nil
 }
 
@@ -418,8 +477,8 @@ func (w *workflowRuntime) readIssueLinksAtBoot(ctx, bounded context.Context, iss
 	if !known {
 		return issueLinksAtBoot{}
 	}
-	links := issueLinksAtBoot{known: true, links: intake.IssueLinks{Seq: detail.LastSeq, Links: given}}
-	for _, link := range given {
+	links := issueLinksAtBoot{known: true, links: given}
+	for _, link := range given.Links {
 		read, err := w.readLink(bounded, issue, link.Repo, link.Number, unserved)
 		if err != nil {
 			if ctx.Err() == nil {

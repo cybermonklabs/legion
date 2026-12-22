@@ -51,9 +51,9 @@ func TestANewPullRequestOfAnotherRepositoryWithTheBoundNumberEndsTheBinding(t *t
 			t.Fatalf("link %s#42 on %s: %v", deploy, work, err)
 		}
 	})
-	pwApplied(t, pool, admission, "github", "linked-42-read", intake.PullRequestLinkReadDone{Issue: work, Repo: deploy, Number: 42,
-		State: record.PullRequestOpen, HeadSHA: "deploy-head-42", HeadRepo: deploy, BaseRepo: deploy, Branch: "fix-deploy", Base: "main",
-		URL: "https://github.com/acme/deploy/pull/42", UpdatedAt: fixedNow.Add(time.Minute)})
+	pwApplied(t, pool, admission, "github", "linked-42-read", intake.PullRequestLinkReadDone{Issue: work, PullRequestObservation: intake.PullRequestObservation{
+		Repo: deploy, Number: 42, State: record.PullRequestOpen, HeadSHA: "deploy-head-42", HeadRepo: deploy, BaseRepo: deploy,
+		Branch: "fix-deploy", Base: "main", URL: "https://github.com/acme/deploy/pull/42", UpdatedAt: fixedNow.Add(time.Minute)}})
 	standsIn(t, pool, work, phase.Retro, "recording a linked pull request does not move the task")
 	if pr := pullRequestOf(t, pool, deploy, 42); pr == nil || pr.Issue != work || pr.HeadSHA != "deploy-head-42" {
 		t.Fatalf("recorded %s#42 = %+v, want %s's linked pull request at deploy-head-42", deploy, pr, work)
