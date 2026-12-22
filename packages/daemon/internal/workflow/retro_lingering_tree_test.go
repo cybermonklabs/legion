@@ -93,14 +93,15 @@ func lingerEndComesDue(r *retroRig) error {
 	return err
 }
 
-// rootParks is a person's backlog on the root LEGION-208, which lingers its tree, as the rows of
-// the outbox show it newer than the mark it answers.
+// rootParks is a person's icebox on the root LEGION-208, which lingers its tree, as the rows of
+// the outbox show it newer than the mark it answers. A backlog would stop the tree and keep it in
+// the workflow (R36 of dispatch://INFRA-3570/spec), so it lingers nothing.
 func rootParks(t *testing.T, r *retroRig) int64 {
 	t.Helper()
 	mark := lastOutboxID(t, r.pool)
-	r.person(t, "LEGION-208", "backlog")
+	r.person(t, "LEGION-208", "icebox")
 	if root := issueRecord(t, r.pool, "LEGION-208"); root.Phase != phase.Done || !root.Lingers() || InWorkflow(*root) {
-		t.Fatalf("the root after a person's backlog = %+v, want it out of the workflow with its tree lingering", root)
+		t.Fatalf("the root after a person's icebox = %+v, want it out of the workflow with its tree lingering", root)
 	}
 	return mark
 }
@@ -167,7 +168,7 @@ var retroLines = []struct {
 	oldLine bool
 }{{"beside the merge", false}, {"the release before", true}}
 
-// A member of a tree whose root a person moved to the backlog, its merger having sent its work
+// A member of a tree whose root a person moved to icebox, its merger having sent its work
 // back, or held for its children after that return, has no open retro on either line: on the line
 // of the retro beside the merge, the return stopped the retro (record.RetroEndReturn); on the line
 // of the release before, its retro ran before the merge. So the linger's start suspends every claim

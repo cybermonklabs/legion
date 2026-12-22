@@ -903,7 +903,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	// retires the claim and frees the pod. The other claims are suspended as at any park. A park
 	// reads no path the check takes (checkPathsAtClose), so a merge recorded into another issue's
 	// branch with no merge time, whose stacked merges the close could not follow
-	// (stackedMergePath), keeps the running check the same way.
+	// (stackedMergePath), keeps the running check the same way. The park is a person's icebox: a
+	// backlog stops the child and keeps it in the workflow (R36 of dispatch://INFRA-3570/spec).
 	for _, tc := range []struct {
 		name string
 		// unfollowable rewrites the child's merged row as a merge into the root's branch whose
@@ -960,23 +961,23 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 				return count
 			}
 			checkers, others, pods := sessionEnds(true), sessionEnds(false), len(issueSuspensions(t, rig.pool, waitChild))
-			backlog := closedBy("a-person", 2)
-			backlog.Status, backlog.Type = "backlog", "issue.updated"
-			rig.observe(backlog)
-			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
-				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+			icebox := closedBy("a-person", 2)
+			icebox.Status, icebox.Type = "icebox", "issue.updated"
+			rig.observe(icebox)
+			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "icebox" {
+				t.Fatalf("%s after a-person's icebox stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
 			}
 			if got := sessionEnds(true); got != checkers {
-				t.Errorf("the session ends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+				t.Errorf("the session ends of %s's checking role after a-person's icebox = %d, want %d: the park keeps its running check", waitChild, got, checkers)
 			}
 			if got := sessionEnds(false); got <= others {
-				t.Errorf("the session ends of %s's other roles after a-person's backlog = %d, want more than %d: a park ends their sessions", waitChild, got, others)
+				t.Errorf("the session ends of %s's other roles after a-person's icebox = %d, want more than %d: a park ends their sessions", waitChild, got, others)
 			}
 			if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
-				t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
+				t.Errorf("the issue suspensions of %s after a-person's icebox = %d, want %d: the running check keeps the pod", waitChild, got, pods)
 			}
 			if check := rig.check(waitChild); !check.Open() {
-				t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
+				t.Errorf("the check of %s after a-person's icebox = %+v, want it open", waitChild, check)
 			}
 		})
 	}

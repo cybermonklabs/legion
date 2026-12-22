@@ -26,9 +26,14 @@ import (
 // write follows. The root keeps its phase, its linger stays unarmed, none of its claims is stopped,
 // and the architect is told which child left and how. What the child's claims get is the
 // status's: a child closed as done by a human has every claim closed (issue_close), and one
-// parked in backlog, icebox or triage has every claim suspended, and its pod goes with the Sandbox
-// the one IssueSuspend its leave writes deletes. A merge no longer takes a child out of the
-// workflow: it waits in verifying for the checks of its goal (close_wait_test.go).
+// parked in icebox or triage has every claim suspended, and its pod goes with the Sandbox the one
+// IssueSuspend its leave writes deletes. A merge no longer takes a child out of the workflow: it
+// waits in verifying for the checks of its goal (close_wait_test.go).
+//
+// A human's backlog of the child is no leave (R36 of dispatch://INFRA-3570/spec): the child stays
+// in the workflow at merging, and the one backlog stop the move queues (workflow's stopForBacklog)
+// is what ends its writers and sessions and suspends its pod, later, in the outbox. The move ends
+// no claim of its own, suspends nothing, tells the architect of no leave, and touches the root.
 func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -36,9 +41,11 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 		fact   intake.Fact
 		notice record.NoticeKind
 		op     string
+		// stops is a backlog: the child stays in the workflow and one backlog stop is queued.
+		stops bool
 	}{
 		{name: "closed by a human", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-closed", op: "issue_close"},
-		{name: "moved to backlog", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "end_session"},
+		{name: "moved to backlog", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", stops: true},
 		{name: "moved to icebox", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "end_session"},
 		{name: "moved to triage", fact: intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "triage", Title: "child", Parent: "LEGION-208", Rank: "V"}, notice: "child-status", op: "end_session"},
 	} {
@@ -69,10 +76,36 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 			if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-209'").Scan(&childPhase); err != nil {
 				t.Fatalf("read child: %v", err)
 			}
+			assertOutboxCount(t, pool, "linger_close", 0)
+			if started := superviseRequests(t, pool, "start"); len(started) != 0 {
+				t.Fatalf("starts = %v, want none", started)
+			}
+			if got := issueSuspensions(t, pool, "LEGION-208"); len(got) != 0 {
+				t.Fatalf("the child's move suspended the root's issue: %+v", got)
+			}
+			if tc.stops {
+				if childPhase != phase.Merging {
+					t.Fatalf("child phase = %s after the human's backlog, want merging: a backlog stops the child and keeps it in the workflow", childPhase)
+				}
+				for _, op := range []string{"end_session", "issue_close", "tree_close"} {
+					if rows := superviseRequests(t, pool, op); len(rows) != 0 {
+						t.Fatalf("the child's backlog queued %s rows %v, want none: its backlog stop ends its sessions", op, rows)
+					}
+				}
+				if got := issueSuspensions(t, pool, "LEGION-209"); len(got) != 0 {
+					t.Fatalf("the child's backlog queued its suspensions %+v, want none: its backlog stop suspends its pod", got)
+				}
+				if stops := outboxOf(t, pool, string(record.OutboxKindBacklogStop)); len(stops) != 1 || stops[0].issue != "LEGION-209" {
+					t.Fatalf("the backlog stops queued = %+v, want one stop of LEGION-209", stops)
+				}
+				if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, tc.notice) {
+					t.Fatalf("child notices = %v, want no %s: the child did not leave", got, tc.notice)
+				}
+				return
+			}
 			if childPhase != phase.Done {
 				t.Fatalf("child phase = %s, want parked in done", childPhase)
 			}
-			assertOutboxCount(t, pool, "linger_close", 0)
 			stopped := superviseRequests(t, pool, tc.op)
 			for _, role := range claim.Roles {
 				if stopped["LEGION-209/"+string(role)] != 1 || stopped["LEGION-208/"+string(role)] != 0 {
@@ -84,15 +117,9 @@ func TestAChildLeavingTheWorkflowNeverClosesItsTree(t *testing.T) {
 					t.Fatalf("the child's leave as %s queued %s rows %v, want %s rows alone", tc.notice, other, superviseRequests(t, pool, other), tc.op)
 				}
 			}
-			if started := superviseRequests(t, pool, "start"); len(started) != 0 {
-				t.Fatalf("starts = %v, want none", started)
-			}
 			got := issueSuspensions(t, pool, "LEGION-209")
 			if len(got) != 1 || got[0].Tree != "LEGION-208" || got[0].Generation != 7 || got[0].TreeGeneration != 7 {
 				t.Fatalf("issue suspensions of the child = %+v, want one of its tree at both generations 7", got)
-			}
-			if got := issueSuspensions(t, pool, "LEGION-208"); len(got) != 0 {
-				t.Fatalf("the child's leave suspended the root's issue: %+v", got)
 			}
 			if got := noticeKinds(t, pool, "LEGION-209"); !containsNotice(got, tc.notice) {
 				t.Fatalf("child notices = %v, want %s for the tree's architect", got, tc.notice)

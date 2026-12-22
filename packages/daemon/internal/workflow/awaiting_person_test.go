@@ -499,7 +499,9 @@ func TestAnUnplaceableChangesRequestIsNeitherToldNorRecorded(t *testing.T) {
 }
 
 // A changes request recorded as told because the resume task would name it is no longer recorded
-// that way when the root leaves the workflow before it resumed: the next admission tells it.
+// that way when the root leaves the workflow before it resumed: the next admission tells it. The
+// root leaves on a person's icebox; a backlog stops it and keeps its run, the wait and the told
+// record with it (R36 of dispatch://INFRA-3570/spec).
 func TestAChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
@@ -511,7 +513,7 @@ func TestAChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.T) {
 	version := 2
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2,
 		ToldChangesVersion: &version, ToldChangesReason: "say more"})
-	apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 20, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+	apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 20, Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"})
 	if gate := recordedGate(t, pool); gate == nil || gate.ToldChangesVersion != nil {
 		t.Fatalf("gate = %+v, want the told record cleared with the root's leaving", gate)
 	}
@@ -609,8 +611,9 @@ func TestANewerVersionAnswersAGateWaitOnlyWhenItFollowsIt(t *testing.T) {
 }
 
 // A changes request the resume would name though an ask act answered the wait first, placed after
-// the wait began, is likewise no longer recorded as told when the root leaves unresumed; one placed
-// before it, which a notice told, keeps its record. (Round 3, adversarial P3-1.)
+// the wait began, is likewise no longer recorded as told when the root leaves unresumed (a
+// person's icebox, as above); one placed before it, which a notice told, keeps its record. (Round
+// 3, adversarial P3-1.)
 func TestALaterChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -627,7 +630,7 @@ func TestALaterChangesRequestARootNeverResumedForIsNotRecordedAsTold(t *testing.
 			version := 2
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2,
 				ToldChangesVersion: &version, ToldChangesReason: "say more", ToldChangesMark: record.EventMark{Seq: tc.seq}})
-			apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 20, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+			apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 20, Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"})
 			gate := recordedGate(t, pool)
 			if gate == nil || (gate.ToldChangesVersion == nil) != tc.cleared {
 				t.Fatalf("gate = %+v, want the told record cleared = %v", gate, tc.cleared)

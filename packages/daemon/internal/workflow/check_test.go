@@ -946,18 +946,19 @@ type ranAgainLeave struct {
 }
 
 // ranAgainLeaves is every way an issue that ran again leaves the workflow with no merge of its new
-// run: a re-entered child parked in backlog, icebox or triage, or set done with no merged pull
-// request; a re-admitted root parked in backlog, set done with no merge, and closed by close_root;
-// and a child whose check an older binary opened, with no generation, which re-enters after the
-// boot gave the check the child's generation (olderBinarysChildCheckRig) and is parked. A run that
-// merges leaves no earlier check for its leave to close: the merge stands the issue in verifying,
-// and that entry closes the check the earlier run left open, as replaced by that merge
+// run: a re-entered child parked in icebox or triage, or set done with no merged pull request; a
+// re-admitted root parked in icebox, set done with no merge, and closed by close_root; and a child
+// whose check an older binary opened, with no generation, which re-enters after the boot gave the
+// check the child's generation (olderBinarysChildCheckRig) and is parked. A backlog is no leave: it
+// stops the issue and keeps its run in the workflow (R36 of dispatch://INFRA-3570/spec). A run
+// that merges leaves no earlier check for its leave to close: the merge stands the issue in
+// verifying, and that entry closes the check the earlier run left open, as replaced by that merge
 // (closeEarlierCheck, TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt), in a
 // project whose `production_check` went off while the check was open too, where no check of the
 // merge opens after it.
 func ranAgainLeaves() []ranAgainLeave {
 	var leaves []ranAgainLeave
-	for _, status := range []string{"backlog", "icebox", "triage", "done"} {
+	for _, status := range []string{"icebox", "triage", "done"} {
 		leaves = append(leaves, ranAgainLeave{
 			name: "a re-entered child to " + status, issue: "LEGION-209",
 			setup: func(t *testing.T) checkRig {
@@ -970,7 +971,7 @@ func ranAgainLeaves() []ranAgainLeave {
 			},
 		})
 	}
-	for _, status := range []string{"backlog", "done"} {
+	for _, status := range []string{"icebox", "done"} {
 		leaves = append(leaves, ranAgainLeave{
 			name: "a re-admitted root to " + status, issue: "LEGION-208", setup: readmittedRootRig,
 			leave: func(t *testing.T, rig checkRig) {
@@ -980,14 +981,14 @@ func ranAgainLeaves() []ranAgainLeave {
 	}
 	return append(leaves,
 		ranAgainLeave{
-			name: "a re-entered child whose check an older binary opened, given its generation at the boot, to backlog", issue: "LEGION-209",
+			name: "a re-entered child whose check an older binary opened, given its generation at the boot, to icebox", issue: "LEGION-209",
 			setup: func(t *testing.T) checkRig {
 				rig := olderBinarysChildCheckRig(t)
 				reenterChild(t, rig)
 				return rig
 			},
 			leave: func(t *testing.T, rig checkRig) {
-				rig.apply("leave", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "backlog", Title: "child", Parent: "LEGION-208", Rank: "V"})
+				rig.apply("leave", intake.DispatchIssue{Key: "LEGION-209", Seq: 4, Type: "issue.updated", Status: "icebox", Title: "child", Parent: "LEGION-208", Rank: "V"})
 			},
 		},
 		ranAgainLeave{

@@ -17,13 +17,14 @@ import (
 
 // A root that leaves the workflow takes its step's wait on the ancestor's request with it
 // (dispatch://INFRA-3320, R3 and R8): the ancestor's architect hears that the root left, and
-// nothing of the root after that. Moved to the backlog or closed, the root keeps its step closed
-// with no basis when the person then approves the ancestor's version, whether that approval comes
-// as its live event, followed by a pending-basis seed's read of it, or as that read alone, as the
-// boot queues a seed for each step still waiting: the root's issue gets no message, its architect
-// no notice, and the ancestor's architect no notice after the one that says the root left. A step
+// nothing of the root after that. Moved to icebox or closed, the root keeps its step closed with
+// no basis when the person then approves the ancestor's version, whether that approval comes as its
+// live event, followed by a pending-basis seed's read of it, or as that read alone, as the boot
+// queues a seed for each step still waiting: the root's issue gets no message, its architect no
+// notice, and the ancestor's architect no notice after the one that says the root left. A step
 // still waiting on a root out of the workflow, as one written before a leave ended such waits,
-// opens on neither, and its wait ends with nobody told.
+// opens on neither, and its wait ends with nobody told. A backlog is no leave: it stops the root
+// and keeps it in the workflow (R36 of dispatch://INFRA-3570/spec), so the leave here is an icebox.
 func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	approved := dispatch.Approval{IssueKey: basisAncestor, State: "approved", LatestVersion: 4, Version: new(4), At: basisApprovedAt.Add(24 * time.Hour),
@@ -35,14 +36,14 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 		// stands there: the pending registration's, and the leave's where the engine applied one.
 		told int
 	}{
-		{"moved to the backlog", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
-			closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)
+		{"moved to icebox", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+			closeIssue(t, pool, engine, gatedRoot, "", "icebox", 20)
 		}, 2},
 		{"closed", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 			closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 		}, 2},
 		{"out of the workflow with its step still waiting", func(t *testing.T, pool *pgxpool.Pool, _ *Engine) {
-			leave(t, pool, gatedRoot, phase.Done, "backlog")
+			leave(t, pool, gatedRoot, phase.Done, "icebox")
 		}, 1},
 	} {
 		read := seedRead(approved, ancestorAtWork)
@@ -91,18 +92,18 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 // does not end such waits at a root's leave leaves it (a rollback, then this release again), ends
 // with nobody told when the pending-basis seed that request's close queues reads it closed with no
 // approval, as the person's approval opens nothing there (dispatch://INFRA-3320, R3 and R8): the
-// root's tree runs nothing, so neither architect has a step to hear of. The root is moved to the
-// backlog in the store, with no leave of this release, and the ancestor's close withdraws the
+// root's tree runs nothing, so neither architect has a step to hear of. The root is moved to
+// icebox in the store, with no leave of this release, and the ancestor's close withdraws the
 // request: the step stays closed, registered on the root's own document with no basis and resting
 // on nothing, and beside the seed the close queues no basis-ended notice, no resting-root notice,
 // no message and no other row.
 func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := registeredPending(t)
-	leave(t, pool, gatedRoot, phase.Done, "backlog")
+	leave(t, pool, gatedRoot, phase.Done, "icebox")
 	rows, messages := outboxRows(t, pool), messageBodies(t, pool)
 	if told := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(told) != 1 {
-		t.Fatalf("resting-root notices once the root is on the backlog = %#v, want the pending registration's alone", told)
+		t.Fatalf("resting-root notices once the root is in icebox = %#v, want the pending registration's alone", told)
 	}
 
 	cueThenRead(t, pool, apply, "request-withdrawn", intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval,
@@ -141,7 +142,7 @@ func TestARegistrationOnABasisOfARootThatLeftTheWorkflowTakesNoBasis(t *testing.
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
 	seedLiveAncestor(t, pool)
-	closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)
+	closeIssue(t, pool, engine, gatedRoot, "", "icebox", 20)
 	messages := messageBodies(t, pool)
 
 	for _, registration := range []struct {

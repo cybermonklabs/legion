@@ -212,6 +212,8 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 
 // A held root moved out of the workflow ends its hold, and an escalation with it: its tree lingers
 // with the root's phase done and no hold reason, so the state never shows a closed root escalated.
+// The move is a person's icebox: a backlog stops the root and keeps it in the workflow, held
+// (R36 of dispatch://INFRA-3570/spec).
 func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -220,15 +222,15 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("move the root to backlog: %v", err)
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-icebox", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("move the root to icebox: %v", err)
 	}
 	var held bool
 	if err := pool.QueryRow(ctx, "select held_from is not null from issues where key = $1", "LEGION-208").Scan(&held); err != nil {
 		t.Fatalf("read the root: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Done || reason != "" || held {
-		t.Fatalf("after the backlog move the state reads phase %s hold reason %q, held from a phase %t; want done, none, and not held", got, reason, held)
+		t.Fatalf("after the icebox move the state reads phase %s hold reason %q, held from a phase %t; want done, none, and not held", got, reason, held)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
@@ -236,7 +238,8 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 // A held child keeps its hold when its tree closes, escalation included, since the tree's
 // re-admission leaves it held and the escalation still unanswered. While the tree lingers or is
 // closed, the escalation waits on nobody, so the state the controller reads at every start shows
-// the child held with no hold reason.
+// the child held with no hold reason. The tree closes on a person's icebox of its root: a backlog
+// stops the tree and keeps it in the workflow (R36 of dispatch://INFRA-3570/spec).
 func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -250,8 +253,8 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "escalated" {
 		t.Fatalf("in a running tree the state reads the child's phase %s hold reason %q, want held and escalated", got, reason)
 	}
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("move the root to backlog: %v", err)
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-icebox", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("move the root to icebox: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "" {
 		t.Fatalf("with its tree closed the state reads the child's phase %s hold reason %q, want held and none", got, reason)

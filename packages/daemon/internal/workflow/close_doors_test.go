@@ -34,13 +34,15 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 }
 
 // A merge in a tree a person parked stands its member in verifying: the member has not closed, so
-// nobody is told child-closed, and its checks are read as in a running tree.
+// nobody is told child-closed, and its checks are read as in a running tree. The person parks the
+// tree with an icebox of its root, which lingers it; a backlog stops the tree and keeps it in the
+// workflow (R36 of dispatch://INFRA-3570/spec).
 func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"})
 	if !rig.issue(waitRoot).Lingers() {
 		t.Fatalf("the parked root does not linger")
 	}

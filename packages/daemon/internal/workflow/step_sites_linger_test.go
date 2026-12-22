@@ -70,6 +70,8 @@ func TestALingeringTreesMergeEndsTheMergeStep(t *testing.T) {
 
 // A merge event closes a held merging phase too, both in a live tree and after its root parks.
 // Calling closeMerged directly would miss the event handler's choice of which phases it closes.
+// The root parks on a person's icebox: a backlog stops the tree and keeps it in the workflow
+// (R36 of dispatch://INFRA-3570/spec), so it does not linger.
 func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 	t.Parallel()
 	for _, lingering := range []bool{false, true} {
@@ -86,7 +88,7 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			if lingering {
 				apply("park-root", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-					Status: "backlog", Title: "root", Rank: "U"})
+					Status: "icebox", Title: "root", Rank: "U"})
 			}
 			apply("merge-held", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
 			writes := stepWrites(t, pool, "LEGION-209")
@@ -107,7 +109,8 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 // can still land, so its merge stays open until it does, and ends passed (the one end no move of
 // the table writes that is not stopped), or until the pull request closes unmerged, which ends it
 // stopped, once. A member handed over keeps its merge open for its readmit to end, whatever its
-// pull request does.
+// pull request does. The tree parks on a person's icebox of its root, which takes it out of the
+// workflow; a backlog stops the tree and keeps it there (R36 of dispatch://INFRA-3570/spec).
 func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"}
@@ -140,7 +143,7 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			}
 			apply := applyFacts(t, pool, engine)
 			apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U"})
+				Status: "icebox", Title: "root", Rank: "U"})
 			if tc.closedPR {
 				apply("close-unmerged", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"})
 			}
@@ -226,15 +229,16 @@ func TestALingeringRootEndsEachMembersStep(t *testing.T) {
 }
 
 // A held issue's step runs through its hold, so the issue's leave ends the step of the phase the
-// hold is from.
+// hold is from. The leave is a person's icebox: a backlog stops the issue and keeps its step open
+// (R36 of dispatch://INFRA-3570/spec).
 func TestAHeldIssueThatLeavesEndsItsHeldStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Held)
 	root.Hold = &record.Hold{From: phase.Testing}
 	seedAt(t, pool, root, phase.Held)
-	applyFacts(t, pool, stepEngine(nil))("backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "U"})
+	applyFacts(t, pool, stepEngine(nil))("icebox", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "U"})
 	writes := stepWrites(t, pool, "LEGION-208")
 	if len(writes) != 1 {
 		t.Fatalf("step rows = %+v, want one end", writes)
@@ -261,7 +265,9 @@ func TestAPersonsMoveToDoneEndsTheRunningStep(t *testing.T) {
 // record and counts no start, for the root or for its member, though the root's record carries a
 // phase, as a root taken back with its run does while it waits for its slot. The same departure of
 // a tree the workflow holds stops each one's step (leave, beginLinger). Each step started under the
-// release before, which counted none of their starts, so the store holds no run of either.
+// release before, which counted none of their starts, so the store holds no run of either. The
+// departure is a person's icebox: a backlog stops a tree and keeps it in the workflow (R36 of
+// dispatch://INFRA-3570/spec).
 func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -280,8 +286,8 @@ func TestAnOperatorsTreeLeavesNoStepRecord(t *testing.T) {
 			} else {
 				seedTreeLifecycle(t, pool, root.Tree)
 			}
-			applyFacts(t, pool, stepEngine(nil))("backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U"})
+			applyFacts(t, pool, stepEngine(nil))("icebox", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+				Status: "icebox", Title: "root", Rank: "U"})
 			var counted int
 			if err := pool.QueryRow(t.Context(), `select count(*) from step_starts`).Scan(&counted); err != nil {
 				t.Fatalf("count the step_starts rows: %v", err)
