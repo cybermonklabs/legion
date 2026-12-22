@@ -824,10 +824,7 @@ func (r *run) atCallFaults(w *walk) []finding {
 
 func (r rule) String(c *checker) string {
 	var text strings.Builder
-	text.WriteString(r.node.name)
-	if !strings.HasPrefix(r.node.name, "the function literal at ") {
-		text.WriteString(" (" + c.line(r.node) + ")")
-	}
+	text.WriteString(r.node.name + " (" + c.line(r.node) + ")")
 	codes := make([]string, 0, len(r.codes))
 	for _, each := range r.codes {
 		codes = append(codes, each.String())

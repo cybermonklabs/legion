@@ -111,10 +111,10 @@ func servedPass(pass *analysis.Pass, table Census) error {
 			switch {
 			case !report.InModule(packageOf(name)):
 				program.Report(pass, site, "%s: %s: it changes %s, a package-level variable of a package outside the module: the census reads that package's calls "+
-					"as carrying no error a writer maps only while the module keeps none of its state there", checkRule, fn.Name, short)
+					"as carrying no error a writer maps only while the module keeps none of its state there", checkRule, censusName(fn), short)
 			case sentinels[name]:
 				program.Report(pass, site, "%s: %s: it assigns %s, a package-level error of the module, after its declaration: the census follows a sentinel "+
-					"as the error it was declared with only while no function assigns it", checkRule, fn.Name, short)
+					"as the error it was declared with only while no function assigns it", checkRule, censusName(fn), short)
 			}
 		}
 	}
@@ -451,7 +451,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 						continue
 					}
 					program.Report(pass, c.Site(), "%s: %s: it calls %s, which writes %s, whose func values package api's pass follows at the calls of its own program alone: "+
-						"call it from a package of that program, or leave its calls unread", checkRule, fn.Name, callee.Name, strings.TrimPrefix(each.key, report.ModulePath+"/"))
+						"call it from a package of that program, or leave its calls unread", checkRule, censusName(fn), censusName(callee), strings.TrimPrefix(each.key, report.ModulePath+"/"))
 				}
 			}
 		}

@@ -55,7 +55,7 @@ func TestOriginsAreReadThroughTheirForms(t *testing.T) {
 	}}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "origins"), newAnalyzer(held(t, census, "origins")), linttest.Unmatched, apiTree),
 		reported("internal/dispatch/api/callbacks.go", 13, checkRule, "api.transacted",
-			"POST /api/v2/origins/transacted: the function literal at internal/dispatch/api/callbacks.go:13 in api.transacted 409 ISSUE_CLOSED"),
+			"POST /api/v2/origins/transacted: the function literal #1 in api.transacted (internal/dispatch/api/callbacks.go:13) 409 ISSUE_CLOSED"),
 		reported("internal/dispatch/api/callbacks.go", 1, checkUnread, "github.com/reearth/ygo/provider/websocket.Server.Apply",
 			"Census.Callbacks names keeper.unregistered as run by a call of the parameter it hands the callback, and the program holds no function of that name"),
 		handler(originsFile, 138, "POST /api/v2/origins/conflict", "api.conflictOf", "409 PARENT_STATUS_CONFLICT"),
@@ -68,7 +68,7 @@ func TestOriginsAreReadThroughTheirForms(t *testing.T) {
 		handler(originsFile, 293, "POST /api/v2/origins/held-field", "api.server.handleHeldField", "a code it cannot read"),
 		handler(originsFile, 360, "POST /api/v2/origins/hooked", "api.server.handleHooked", "a code it cannot read"),
 		handler(hooksFile, 13, "POST /api/v2/origins/transacted", "keeper.Transacted",
-			"404 NOT_FOUND; beneath it the function literal at "+hooksFile+":15 in keeper.Transacted ("+hooksFile+":15) 404 NOT_FOUND"),
+			"404 NOT_FOUND; beneath it the function literal #1 in keeper.Transacted ("+hooksFile+":15) 404 NOT_FOUND"),
 		handler(hooksFile, 39, "POST /api/v2/origins/gated", "keeper.Gated", "404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND"),
 		handler(hooksFile, 80, "POST /api/v2/origins/hooked", "keeper.Hooked",
 			"400 INVALID_POINTER, 404 NOT_FOUND; beneath it keeper.load ("+keeperFile+":39) 404 NOT_FOUND; keeper.refuseInject ("+hooksFile+":66) 400 INVALID_POINTER"),

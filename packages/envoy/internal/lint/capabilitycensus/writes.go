@@ -2044,7 +2044,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 		return
 	case copies:
 		if w.drops {
-			w.items[heldName(at.fn)+" writes copy"]++
+			w.items[at.fn.name+" writes copy"]++
 			return
 		}
 		if !at.onTx {
@@ -2060,7 +2060,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 			w.judgeText(statement, at, uncommented(text))
 		}
 	case w.drops:
-		w.items[heldName(at.fn)+" writes unread"]++
+		w.items[at.fn.name+" writes unread"]++
 	default:
 		w.unread(statement, at)
 	}
@@ -2073,10 +2073,10 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 		switch {
 		case !keyedwrite.Writes(text):
 		case runtimeTable(at.fn, text):
-			w.items[heldName(at.fn)+" writes unread"]++
+			w.items[at.fn.name+" writes unread"]++
 		default:
 			for _, table := range writtenTables(text) {
-				w.items[heldName(at.fn)+" writes "+table]++
+				w.items[at.fn.name+" writes "+table]++
 			}
 		}
 	case transactionControl.MatchString(text):

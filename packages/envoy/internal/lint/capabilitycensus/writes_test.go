@@ -283,9 +283,9 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 		{"api.judge", outsideCall{path: "runtime", name: "GOMAXPROCS", arg: "4"}, true},
 		{"api.judge", outsideCall{path: "runtime", name: "GOMAXPROCS"}, true},
 		{"api.spill", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, false},
-		{"the function literal at internal/dispatch/api/spill.go:9 in api.spill", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, false},
+		{"the function literal #1 in api.spill", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, false},
 		{"api.judge", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, true},
-		{"the function literal at internal/dispatch/api/judge.go:9 in api.judge", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, true},
+		{"the function literal #1 in api.judge", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, true},
 		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true, within: "hash.Hash"}, false},
 		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true}, true},
 	} {

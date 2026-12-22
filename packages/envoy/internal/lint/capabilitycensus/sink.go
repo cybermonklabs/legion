@@ -745,7 +745,7 @@ func (r *reader) stopReturns(n *node) map[string]int {
 	items := map[string]int{}
 	for _, leaf := range r.returnedLeaves(n) {
 		if !leaf.forwarding() && len(r.errorCodes(leaf)) > 0 {
-			items[heldName(leaf.in)+" returns "+unreadText(leaf)] = 1
+			items[leaf.in.name+" returns "+unreadText(leaf)] = 1
 		}
 	}
 	return items

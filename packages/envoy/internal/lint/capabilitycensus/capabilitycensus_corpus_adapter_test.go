@@ -44,9 +44,6 @@ func (table corpusTable) census(pins string) Census {
 			census.Sites[name][code] = SiteStop{Count: count.count, Reason: count.reason}
 		}
 	}
-	for _, literal := range table.literals {
-		census.Literals = append(census.Literals, LiteralStop{In: literal.in, Code: literal.code, Count: literal.count, Reason: literal.reason})
-	}
 	for name, statements := range table.oneRow {
 		census.OneRow[name] = map[string]OneRowStop{}
 		for hash, reason := range statements {

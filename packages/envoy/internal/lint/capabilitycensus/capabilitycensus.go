@@ -243,10 +243,9 @@ func (c *checker) apiNode(name string) *node {
 }
 
 // stops resolves census over the program: the error and fixed writers' walk stops, the table's
-// walk stops, and each literal stop as a site stop of the one literal that makes its code, with the
-// writers whose holdings Census.Held pins; and the faults of a form or a literal stop the program
-// no longer holds, and of a site stop that counts none, or other than the refusals of its code its
-// function or literal makes.
+// walk and site stops, with the writers whose holdings Census.Held pins; and the faults of a form
+// the program no longer holds, and of a site stop that counts none, or other than the refusals of
+// its code its function or literal makes.
 func (c *checker) stops(table Census) (stops, []finding) {
 	var faults []finding
 	for _, name := range append(append(slices.Sorted(maps.Keys(table.StatusAnswerers)), fixedWriters...), program.AccessPredicates...) {
@@ -279,28 +278,6 @@ func (c *checker) stops(table Census) (stops, []finding) {
 				faults = append(faults, c.miscounted(n, key, stop.Count)...)
 			}
 		}
-	}
-	for _, stop := range table.Literals {
-		var named []*node
-		for _, n := range c.all {
-			if n.api && n.lit != nil && n.declaring != nil && n.declaring.name == stop.In && n.madeOf(stop.Code) > 0 {
-				named = append(named, n)
-			}
-		}
-		if len(named) != 1 {
-			at := token.NoPos
-			if in := c.apiNode(stop.In); in != nil {
-				at = in.at
-			}
-			faults = append(faults, finding{at: at, check: checkStop, subject: stop.In, message: "the site stop of its function literal that makes " + stop.Code + " names " +
-				strconv.Itoa(len(named)) + " literals, want 1: point it at the literal that makes it"})
-			continue
-		}
-		if site[named[0].name] == nil {
-			site[named[0].name] = map[string]string{}
-		}
-		site[named[0].name][stop.Code] = stop.Reason
-		faults = append(faults, c.miscounted(named[0], stop.Code, stop.Count)...)
 	}
 	faults = append(faults, c.staleOneRow(table.OneRow)...)
 	faults = append(faults, c.staleBuilt(table.Built)...)
@@ -472,9 +449,19 @@ func (c *checker) importedNamed(pkg string) []*types.Package {
 
 // staleAt is a finding of check about a census entry that names name, a function by its package's
 // name and its name there, at the clause of the package of that name the program holds, or at
-// api's.
+// api's; a literal no longer at its place is found at the function that declares it, where that
+// function stands.
 func (c *checker) staleAt(name, check, message string) finding {
-	pkg, _, _ := strings.Cut(name, ".")
+	function := name
+	if where, ok := literalIn(name); ok {
+		if declaring := c.named[where]; len(declaring) > 0 {
+			found := c.findingAt(declaring[0], check, message)
+			found.subject = name
+			return found
+		}
+		function = where
+	}
+	pkg, _, _ := strings.Cut(function, ".")
 	if pkg != "" && pkg != c.pass.Pkg.Name() {
 		for _, held := range c.prog.Packages {
 			if held.Name == pkg {
@@ -502,10 +489,8 @@ func (n *node) function() string {
 	if n.declaring != nil {
 		return n.declaring.name
 	}
-	if rest, ok := strings.CutPrefix(n.name, "the function literal at "); ok {
-		if _, where, found := strings.Cut(rest, " in "); found {
-			return where
-		}
+	if where, ok := literalIn(n.name); ok {
+		return where
 	}
 	return n.name
 }

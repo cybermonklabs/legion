@@ -352,9 +352,8 @@ type corpusTable struct {
 	// walk are the walk stops, by function; routes the route stops, by route and function.
 	walk   map[string]corpusStop
 	routes map[string]map[string]corpusStop
-	// sites are the site stops, by function and code; literals the literal stops.
-	sites    map[string]map[string]corpusCount
-	literals []corpusLiteral
+	// sites are the site stops, by function, or literal (literalName), and code.
+	sites map[string]map[string]corpusCount
 	// oneRow are the one-row stops (r3-sink), by function and statement hash, each with its reason;
 	// built the built-statement stops, by function and the hash of the code that builds the statement.
 	oneRow map[string]map[string]string
@@ -475,12 +474,6 @@ type corpusStop struct {
 type corpusCount struct {
 	count  int
 	reason string
-}
-
-type corpusLiteral struct {
-	in, code string
-	count    int
-	reason   string
 }
 
 // corpusSite is a site keyed as the plan fixes it: the function, the form and the site's ordinal
@@ -842,7 +835,7 @@ var corpusRows = []corpusRow{
 	{task: "r3-layers", kind: "layers", form: "applies-literal", check: ckLayers},
 	{task: "r3-layers", kind: "layers", form: "next-reassigned", check: ckLayers},
 	{task: "r3-closed", kind: "unread", form: "next-other-param", check: ckUnread, tree: "layers"},
-	// site and literal: site stops and literal stops that count two refusals of their code.
+	// site and literal: site stops of functions and of literals that count two refusals of their code.
 	{task: "r3-corpus", kind: "site", form: "admitted", check: ckAdmitted},
 	{task: "r3-corpus", kind: "site", form: "nc8-third-refusal", check: ckStop},
 	{task: "r3-corpus", kind: "literal", form: "admitted", check: ckAdmitted},
@@ -1189,10 +1182,10 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
-		literals: []corpusLiteral{
-			{in: "api.server.retryWrite", code: "PARENT_CONTENDED", count: 2, reason: "a corpus row of the literal tree"},
-			{in: "api.server.retryThird", code: "PARENT_CONTENDED", count: 2, reason: "a corpus row of the literal tree"},
-			{in: "api.server.retryMoved", code: "PARENT_CONTENDED", count: 2, reason: "a corpus row of the literal tree"},
+		sites: map[string]map[string]corpusCount{
+			"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
+			"the function literal #1 in api.server.retryThird": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
+			"the function literal #1 in api.server.retryMoved": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
 		},
 	},
 	"route": {

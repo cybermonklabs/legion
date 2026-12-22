@@ -16,15 +16,14 @@ import (
 type Census struct {
 	// Walk are the functions of the server the walk does not enter, by name ("api.server.asOfGate").
 	Walk map[string]WalkStop
-	// Sites are the refusals the census does not count, by the function that makes them and their
-	// code; an access predicate's not-found is keyed by the predicate's name, and a function that
-	// resolves a path value by "" for each code it makes. A stop holds only as many refusals of its
-	// code as it counts, each one whose code the function's own body names: a refusal whose code a
-	// parameter brings is counted as any other.
+	// Sites are the refusals the census does not count, by the function that makes them, a
+	// literal by its place in the function that declares it ("the function literal #2 in
+	// api.server.commentActionAs", literalName), and their code; an access predicate's not-found
+	// is keyed by the predicate's name, and a function that resolves a path value by "" for each
+	// code it makes. A stop holds only as many refusals of its code as it counts, each one whose
+	// code the function's own body names: a refusal whose code a parameter brings is counted as
+	// any other.
 	Sites map[string]map[string]SiteStop
-	// Literals are the site stops at the refusals of a code that one function literal makes, named
-	// by the function that declares it and the code, since a literal's name holds its line.
-	Literals []LiteralStop
 	// OneRow are the reads of one row whose statement answers exactly one row though no shape the
 	// summary reads admits it (program's oneRowStatement): by the function whose body runs the
 	// statement's QueryRow, whether its own Scan reads the row or a function it hands the row to
@@ -403,14 +402,6 @@ type SiteStop struct {
 	Upsert       bool
 }
 
-// LiteralStop is a site stop at the Count refusals of Code that one function literal In declares
-// makes.
-type LiteralStop struct {
-	In, Code string
-	Count    int
-	Reason   string
-}
-
 // OneRowStop is a one-row stop: why its statement answers one row, and, for an INSERT, the table
 // the statement inserts into (Insert), whose triggers and rules the reason leans on
 // (OneRowInsertTables).
@@ -463,7 +454,6 @@ type Callback struct {
 var Stops = Census{
 	Walk:            walkStops,
 	Sites:           siteStops,
-	Literals:        literalStops,
 	OneRow:          oneRowStops,
 	Built:           builtStops,
 	SameRead:        sameReadStops,
@@ -717,7 +707,7 @@ var undeletedTables = map[string][]string{
 	"events":   {"route PATCH /api/v2/issues/{key} docs.Service.FollowClosedIssueVersions"},
 	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route POST /api/v2/issues/{key}/lenses api.lockIssueOwner",
 		"route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
-		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:232 in api.pooledOwnerRead",
+		"state POST /api/v2/issues/{key}/comments the function literal #1 in api.pooledOwnerRead",
 		"state api.createParentStatusConflict", "state api.readStatusChange", "state api.scanIssueRow"},
 	"messages": {"state api.scanMessage"},
 }
@@ -1019,8 +1009,8 @@ var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.Q
 var callbacks = map[string]Callback{
 	"github.com/reearth/ygo/provider/websocket.Server.Apply": {Arg: 2, Param: 1,
 		Runs: []string{
-			"the function literal at internal/dispatch/docs/websocket.go:945 in docs.Service.onLoadDocument",
-			"the function literal at internal/dispatch/docs/websocket.go:988 in docs.Service.onLoadDocument",
+			"the function literal #5 in docs.Service.onLoadDocument",
+			"the function literal #6 in docs.Service.onLoadDocument",
 			"docs.servicePersistenceAdapter.StoreUpdateStored", "docs.servicePersistenceAdapter.StoreUpdateContext",
 			"docs.servicePersistenceAdapter.StoreUpdate",
 		},
@@ -1500,10 +1490,11 @@ var walkStops = map[string]WalkStop{
 		"(judgeBodyDrain, through bodyBoundOf), and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
 }
 
-// siteStops are the refusals of the server the census does not count, by the function that makes
-// them and their code (an access predicate's not-found by the predicate's name), each with how
-// many of them the function makes: the reason holds for those alone, so a function that makes
-// another number of them is reported, a refusal of the same code added beside them included.
+// siteStops are the refusals of the server the census does not count, by the function or the
+// literal that makes them and their code (an access predicate's not-found by the predicate's
+// name), each with how many of them it makes: the reason holds for those alone, so a function
+// that makes another number of them is reported, a refusal of the same code added beside them
+// included.
 var siteStops = map[string]map[string]SiteStop{
 	"api.lockPatchOwnersAndParent": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
 	"api.server.planStatusChange":  {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
@@ -1639,6 +1630,34 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.requestArtifactApprovalV2": {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.createArtifactAskV2":       {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.createIssueAskV2":          {"": {Count: 1, Reason: unreadOriginsReason}},
+	// The refusals a function literal makes, by the literal's place in its function.
+	"the function literal #1 in api.queueDeletedPostSettlement": {"DELETE_CONTENDED": {Count: 1, Reason: "the settle's Query callback refuses a send another writer " +
+		"moved while the delete was written, which no read can judge"}},
+	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Reason: "the update's Exec callback answers a race over its " +
+		"affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
+	"the function literal #1 in api.queueRequestKeyRecovery": {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
+	"the function literal #1 in api.queueStatusChangeStep":   {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
+	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Reason: "the commit hook refuses a request whose Idempotency-Key " +
+		"another attempt took over while it ran (errRequestKeyTakenOver), which only that concurrent writer decides, and the hook runs only as a write's " +
+		"transaction commits, which the check's rolled-back transaction never does"}},
+	"the function literal #1 in api.server.refuseUploadToAClosedIssue": {
+		"ISSUE_NOT_FOUND": {Count: 1, Reason: "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE " +
+			"where closedOwnerRefusal finds the issue unreadable"},
+		"NOT_FOUND": {Count: 1, Reason: "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's answer, which judgeStep " +
+			"answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
+		"": {Count: 1, Reason: unreadOriginsReason},
+	},
+	"the function literal #1 in api.server.gateApproveOnlyAskAnswer": {
+		"NOT_FOUND": {Count: 1, Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing one, pgx.ErrNoRows " +
+			"(hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing or unreadable"},
+		"ASK_NOT_FOUND": {Count: 1, Reason: "an approve-only token's answer for an ask its person may not read is what an id no ask has (askNotFoundV2); " +
+			"the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such an ask unreadable, which " +
+			"judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
+	},
+	"the function literal #1 in api.server.gateDelegatedWrite": {"": {Count: 2, Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.readV2Body":         {"": {Count: 1, Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.readV2Upload":       {"": {Count: 1, Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.resolveIDPrefixes":  {"": {Count: 1, Reason: unreadOriginsReason}},
 }
 
 // unreadOriginsReason is why a site stop of a code the census cannot read counts none of its
@@ -2024,7 +2043,7 @@ var sameReadStops = map[string]map[string]SameReadStop{
 			"by the same key and the same condition, answering its not-found where missing, or, where a concurrent create linked that issue first and " +
 			"the link's insert met the unique index, the one resolveIssueRef then reads in issue_external_links, whose issue_key references " +
 			"issues(key); the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"}},
-	"the function literal at internal/dispatch/api/owner.go:220 in api.lockedOwnerRead": {
+	"the function literal #1 in api.lockedOwnerRead": {
 		"ddcc776f164b3dbc": {Earlier: map[string]string{"api.ownerStatus": "", "api.issueStatus": ""},
 			Reason: "it reads again, under the owner's lock and by its key, the owner's issue (issueStatusRead), which the judge's issueStatus " +
 				"(ownerStatus) read first through pooledOwnerRead by the same statement, answering its not-found where missing; the statement " +
@@ -2170,30 +2189,6 @@ func (census Census) insertTables(upserts bool) []string {
 	}
 	slices.Sort(tables)
 	return slices.DeleteFunc(slices.Compact(tables), func(table string) bool { return table == "" })
-}
-
-// literalStops are site stops at the refusals of one function literal, named by the function that
-// declares it and the code it makes, since a literal's name holds its line, each with how many of
-// them the literal makes, held to that count as a site stop is.
-var literalStops = []LiteralStop{
-	{"api.queueDeletedPostSettlement", "DELETE_CONTENDED", 1, "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"},
-	{"api.server.commentActionAs", "ALREADY_ACTIONED", 1, "the update's Exec callback answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"},
-	{"api.queueRequestKeyRecovery", "KEY_IN_FLIGHT", 1, keyedReason},
-	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
-	{"api.markRequestKeyCommitted", "KEY_IN_FLIGHT", 1, "the commit hook refuses a request whose Idempotency-Key another attempt took " +
-		"over while it ran (errRequestKeyTakenOver), which only that concurrent writer decides, and the hook runs only as a write's " +
-		"transaction commits, which the check's rolled-back transaction never does"},
-	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
-	{"api.server.refuseUploadToAClosedIssue", "NOT_FOUND", 1, "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
-	{"api.server.gateApproveOnlyAskAnswer", "NOT_FOUND", 1, "an approve-only credential's ask it may not read is answered on /api/v1 as a missing one, pgx.ErrNoRows (hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing or unreadable"},
-	{"api.server.gateApproveOnlyAskAnswer", "ASK_NOT_FOUND", 1, "an approve-only token's answer for an ask its person may not read is what an id " +
-		"no ask has (askNotFoundV2); the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such " +
-		"an ask unreadable, which judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
-	{"api.server.gateDelegatedWrite", "", 2, unreadOriginsReason},
-	{"api.server.readV2Body", "", 1, unreadOriginsReason},
-	{"api.server.readV2Upload", "", 1, unreadOriginsReason},
-	{"api.server.refuseUploadToAClosedIssue", "", 1, unreadOriginsReason},
-	{"api.server.resolveIDPrefixes", "", 1, unreadOriginsReason},
 }
 
 // routeStops are the (route, entry) and (route, rule) pairs the census does not count on that

@@ -2,6 +2,7 @@ package capabilitycensus
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -46,13 +47,13 @@ var planted = Census{
 		"api.server.notifyLater": {Kind: Holds, Reason: "work after the commit, which no step meets"},
 	},
 	Sites: map[string]map[string]SiteStop{
-		"api.server.handleA":           {"PARENT_CONTENDED": {Count: 1, Reason: "only another writer's concurrent change decides it"}},
-		"api.refuseHiddenMention":      {"api.viewerReads": {Count: 1, Reason: "the read of a target readStepTargets judges"}},
-		"api.server.requireDocument":   {"NOT_FOUND": {Count: 1, Reason: "the resolution of a path's target, which judgeStep answers through the same core"}},
-		"api.server.createProject":     {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
-		"api.server.createProjectWith": {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
+		"api.server.handleA":                               {"PARENT_CONTENDED": {Count: 1, Reason: "only another writer's concurrent change decides it"}},
+		"api.refuseHiddenMention":                          {"api.viewerReads": {Count: 1, Reason: "the read of a target readStepTargets judges"}},
+		"api.server.requireDocument":                       {"NOT_FOUND": {Count: 1, Reason: "the resolution of a path's target, which judgeStep answers through the same core"}},
+		"api.server.createProject":                         {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
+		"api.server.createProjectWith":                     {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
+		"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	},
-	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	Routes: map[string]map[string]RouteStop{
 		"PATCH /api/v2/plant/c": {
 			"plantstore.Store.Mark": {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
@@ -147,8 +148,8 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 	blind.AtCalls = nil
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "blind"), newAnalyzer(held(t, blind, "blind")), linttest.Unmatched, apiTree),
 		fallbacks[0],
-		reported(census, 179, "rule", "api.server.refuseForeignSession", "each covered route: the function literal at internal/dispatch/api/census.go:179 in "+
-			"api.server.refuseForeignSession 403 ACTOR_SESSION_MISMATCH, from routeLayers, is not reached from judgeStep"),
+		reported(census, 179, "rule", "api.server.refuseForeignSession", "each covered route: the function literal #1 in api.server.refuseForeignSession "+
+			"(internal/dispatch/api/census.go:179) 403 ACTOR_SESSION_MISMATCH, from routeLayers, is not reached from judgeStep"),
 		persisting[0],
 		handler(census, 300, routeA, "api.refuseWithoutProject", "403 PROJECT_SCOPE"),
 		handler(census, 307, routeA, "api.refuseSpecForm", "409 SPEC_FORM"),
@@ -339,7 +340,7 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	indexer, built, follows := "internal/dispatch/indexer/indexer.go", "internal/dispatch/api/built.go", "internal/dispatch/api/follows.go"
 	funcvalues, steps := "internal/dispatch/api/funcvalues.go", "internal/dispatch/indexer/steps.go"
 	narrowing, narrowed := "internal/dispatch/api/narrowing.go", "internal/dispatch/indexer/narrowing.go"
-	titleStep := "the function literal at " + steps + ":52 in indexer.TitleStep (" + steps + ":52) 404 NOT_FOUND"
+	titleStep := "the function literal #1 in indexer.TitleStep (" + steps + ":52) 404 NOT_FOUND"
 	laterAll := "404 NOT_FOUND; beneath it indexer.LaterOther (" + narrowed + ":66) 404 NOT_FOUND; indexer.LaterOwn (" + narrowed + ":61) 404 NOT_FOUND; " +
 		"indexer.LaterStartup (" + narrowed + ":71) 404 NOT_FOUND"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(held(t, forwarded, "forwards")), linttest.Unmatched, apiTree),
@@ -418,17 +419,16 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 		handler(steps, 122, "POST /api/v2/forwards/queued-step", "indexer.QueuedStep", "404 NOT_FOUND; beneath it "+titleStep),
 		reported(steps, 144, checkUnread, "indexer.OpenStep", "it calls o.step, a func value the census cannot follow"),
 		reported(steps, 149, checkUnread, "indexer.OpenedStep", "it calls newOpened(pool).step, a func value the census cannot follow"),
-		handler(steps, 167, "POST /api/v2/forwards/kind-step", "indexer.KindStep", "404 NOT_FOUND; beneath it the function literal at "+steps+
-			":160 in package indexer ("+steps+":160) 404 NOT_FOUND"),
+		handler(steps, 167, "POST /api/v2/forwards/kind-step", "indexer.KindStep", "404 NOT_FOUND; beneath it the function literal #2 in steps.go of package indexer ("+steps+
+			":160) 404 NOT_FOUND"),
 		handler(steps, 20, "POST /api/v2/forwards/titler", "indexer.poolTitler.Title", "404 NOT_FOUND; beneath it indexer.poolTitler.Title ("+steps+":20) 404 NOT_FOUND"),
 		handler(steps, 51, "POST /api/v2/forwards/captured-here", "indexer.TitleStep", "404 NOT_FOUND; beneath it "+titleStep),
-		reported(steps, 52, checkRule, "indexer.TitleStep", "POST /api/v2/forwards/captured-here: the function literal at "+steps+
-			":52 in indexer.TitleStep 404 NOT_FOUND; beneath it "+titleStep),
+		reported(steps, 52, checkRule, "indexer.TitleStep", "POST /api/v2/forwards/captured-here: "+titleStep+"; beneath it "+titleStep),
 		handler(steps, 59, "POST /api/v2/forwards/returned-step", "indexer.ReturnedStep", "404 NOT_FOUND; beneath it "+titleStep),
 		handler(steps, 71, "POST /api/v2/forwards/receiver-step", "indexer.ReceiverStep", "404 NOT_FOUND; beneath it "+titleStep),
 		handler(steps, 82, "POST /api/v2/forwards/captured-step", "indexer.UsesCaptured", "404 NOT_FOUND; beneath it "+titleStep),
-		handler(steps, 99, "POST /api/v2/forwards/stored-step", "indexer.StoredStep", "404 NOT_FOUND; beneath it the function literal at "+steps+
-			":92 in indexer.newStepper ("+steps+":92) 404 NOT_FOUND"),
+		handler(steps, 99, "POST /api/v2/forwards/stored-step", "indexer.StoredStep", "404 NOT_FOUND; beneath it the function literal #1 in indexer.newStepper ("+steps+
+			":92) 404 NOT_FOUND"),
 	)
 }
 
@@ -700,7 +700,7 @@ func TestAnAtCallNamesTheRulesOfItsEntry(t *testing.T) {
 // A stop that names a function or a route the program does not hold is reported, at the clause of
 // the package it names, so a rename cannot leave one behind: a walk stop, a site stop and a route
 // stop of a function of api, a walk stop of a function of another package, a route stop's route;
-// a literal stop is reported at its function where it names no literal that makes its code; a
+// a site stop of a literal at a place its function declares none is reported at the function; a
 // site stop, of a function or of a literal, that counts more refusals of its code than it makes,
 // or counts none, is reported at it; and so is a walk stop with no kind.
 func TestAStaleStopIsReported(t *testing.T) {
@@ -714,22 +714,20 @@ func TestAStaleStopIsReported(t *testing.T) {
 	stale.Sites["api.server.renamedAway"] = map[string]SiteStop{"ISSUE_CLOSED": {Count: 1, Reason: "gone"}}
 	stale.Sites["api.server.requireDocument"] = map[string]SiteStop{"NOT_FOUND": {Count: 2, Reason: "one of them gone"}}
 	stale.Sites["api.server.handleB"] = map[string]SiteStop{"ISSUE_CLOSED": {Reason: "a stop written with no count"}}
-	stale.Literals = []LiteralStop{
-		{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 2, Reason: "one of them gone"},
-		{In: "api.server.handleB", Code: "ISSUE_CLOSED", Count: 1, Reason: "gone"},
-	}
+	stale.Sites["the function literal #1 in api.server.retryWrite"] = map[string]SiteStop{"PARENT_CONTENDED": {Count: 2, Reason: "one of them gone"}}
+	stale.Sites["the function literal #1 in api.server.handleB"] = map[string]SiteStop{"ISSUE_CLOSED": {Count: 1, Reason: "gone"}}
 	stale.Routes = maps.Clone(planted.Routes)
 	stale.Routes["POST /api/v2/plant/gone"] = map[string]RouteStop{}
 	stale.Routes[routeA] = map[string]RouteStop{"api.renamedAway": {Kind: Holds, Reason: "gone"}}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, stale, "full")), linttest.Unmatched, apiTree),
 		fallbacks[0], persisting[0],
-		reported(census, 259, "stop", "api.server.handleB", "the site stop of its function literal that makes ISSUE_CLOSED names 0 literals, want 1"),
 		reported(census, 259, "stop", "api.server.handleB", "the site stop of its refusals of ISSUE_CLOSED counts 0, and it makes 0"),
+		reported(census, 259, "stop", "the function literal #1 in api.server.handleB", "the site stop names no function"),
 		persisting[1],
 		reported(census, 458, "stop", "api.server.notifyLater", "the walk stop of api.server.notifyLater has no kind"),
 		reported(census, 479, "stop", "api.server.requireDocument", "the site stop of its refusals of NOT_FOUND counts 2, and it makes 1"),
-		reported(census, 494, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in the function literal at internal/dispatch/api/census.go:494 "+
-			"in api.server.retryWrite counts 2, and it makes 1"),
+		reported(census, 494, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in the function literal #1 in api.server.retryWrite "+
+			"counts 2, and it makes 1"),
 		persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
 		reported(census, 6, "matrix", states, noMatrix),
 		reported(census, 6, "stop", "POST /api/v2/plant/gone", "a route stop names this route, which the census does not cover"),
@@ -744,6 +742,98 @@ func TestAStaleStopIsReported(t *testing.T) {
 		reported(judges, 87, "atcall", "api.server.judgeA", "names at-call api.refuseClosedIssue"),
 		reported(plantstore, 5, "stop", "plantstore.Store.Renamed", "the walk stop names no function"),
 	)
+}
+
+// A census entry names a function literal by its place among the literals of the function that
+// declares it (literalName), never by its line (testdata/corpus/literal, whose site stop names
+// retryWrite's one literal): a line added above the literal leaves the census's reports of
+// retryWrite as they are, none. A literal added before it in the function takes its place, so the
+// stop names the new literal, which makes none of the refusals it counts, and the stopped
+// literal's refusals are rules again; and a stop of a place no literal of the function holds is
+// reported at the function.
+func TestALiteralIsNamedByItsPlaceInItsFunction(t *testing.T) {
+	t.Parallel()
+	const (
+		rows    = "internal/dispatch/api/rows.go"
+		opening = "func (s *server) retryWrite(name string) error {\n"
+		route   = "POST /api/v2/literal/main"
+		stopped = "the function literal #1 in api.server.retryWrite"
+	)
+	tree := filepath.Join(analysistest.TestData(), "corpus", "literal")
+	pins, err := os.ReadFile(filepath.Join(tree, "stops_held.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := corpusTables["literal"].census(string(pins))
+	// retryWrite is what the census reports of retryWrite over the tree with its rows.go edited.
+	retryWrite := func(table Census, edit func(source string) string) []string {
+		dir := copiedTree(t, tree)
+		path := filepath.Join(dir, "src", filepath.FromSlash(apiTree), "rows.go")
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(edit(string(source))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for _, line := range linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, apiTree) {
+			if strings.Contains(line, "retryWrite") {
+				found = append(found, line)
+			}
+		}
+		return found
+	}
+	asItIs := func(source string) string { return source }
+	linttest.Expect(t, retryWrite(table, asItIs))
+	linttest.Expect(t, retryWrite(table, func(source string) string {
+		return strings.Replace(source, opening, opening+"\t// a line added above the literal\n", 1)
+	}))
+	linttest.Expect(t, retryWrite(table, func(source string) string {
+		return strings.Replace(source, opening, opening+"\t_ = func() error { return nil }\n", 1)
+	}),
+		reported(rows, 15, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in "+stopped+" counts 2, and it makes 0"),
+		reported(rows, 16, "matrix", "api.server.retryWrite", route+": the function literal #2 in api.server.retryWrite has no state in a capabilityMatrixStates literal"),
+		reported(rows, 16, "rule", "api.server.retryWrite", route+": the function literal #2 in api.server.retryWrite ("+rows+":16) 409 PARENT_CONTENDED, "+
+			"from its handler, is not reached from its judge"),
+	)
+	moved := table
+	moved.Sites = maps.Clone(table.Sites)
+	moved.Sites["the function literal #2 in api.server.retryWrite"] = moved.Sites[stopped]
+	delete(moved.Sites, stopped)
+	linttest.Expect(t, retryWrite(moved, asItIs),
+		reported(rows, 14, "stop", "the function literal #2 in api.server.retryWrite", "the site stop names no function"),
+		reported(rows, 15, "matrix", "api.server.retryWrite", route+": "+stopped+" has no state in a capabilityMatrixStates literal"),
+		reported(rows, 15, "rule", "api.server.retryWrite", route+": "+stopped+" ("+rows+":15) 409 PARENT_CONTENDED, from its handler, is not reached from its judge"),
+	)
+}
+
+// copiedTree is a copy of the tree at from, each file read through the link a Bazel runfiles tree
+// holds it by, in a directory of its own the test can edit.
+func copiedTree(t *testing.T, from string) string {
+	t.Helper()
+	to := t.TempDir()
+	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.MkdirAll(filepath.Join(to, relative), 0o755)
+		}
+		text, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(to, relative), text, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return to
 }
 
 // counted is the census of the module of stops (testdata/stops): a stop of each shape, each beside
@@ -768,10 +858,10 @@ var counted = Census{
 		"api.answerTrees":        {Kind: Drops, Reason: "an answer of trees through the writer"},
 	},
 	Sites: map[string]map[string]SiteStop{
-		"api.server.createProject": {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
-		"api.server.handleB":       {"": {Count: 1, Reason: "the errgroup's Wait answers the first error of readBoth's work, whose refusals the walk counts where that work makes them"}},
+		"api.server.createProject":                         {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
+		"api.server.handleB":                               {"": {Count: 1, Reason: "the errgroup's Wait answers the first error of readBoth's work, whose refusals the walk counts where that work makes them"}},
+		"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	},
-	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	Routes: map[string]map[string]RouteStop{
 		"POST /api/v2/stops/b": {
 			"plantstore.Store.Stamp":    {Kind: Holds, Reason: "no input of the step and no stored row can make it refuse"},
@@ -827,19 +917,19 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stops"), newAnalyzer(held(t, counted, "stops")), linttest.Unmatched, apiTree),
 		handler(census, 110, stopsA, "api.server.handleA", "403 (no code)")+"; the handler makes it inline",
-		reported(decode, 15, "rule", "api.server.readBody", "each covered route: the function literal at internal/dispatch/api/decode.go:15 in api.server.readBody "+
+		reported(decode, 15, "rule", "api.server.readBody", "each covered route: the function literal #1 in api.server.readBody (internal/dispatch/api/decode.go:15) "+
 			"403 ACTOR_SESSION_MISMATCH, from routeLayers, is not reached from judgeStep"),
 		reported(decode, 28, "held", "api.decodeBody", "the walk stop of api.decodeBody holds none of these; beneath it now caller api.previewBody (1)"+pinned),
 		handler(decode, 43, stopsB, "api.refuseForeignProject", "403 PROJECT_SCOPE"),
-		reported(group, 19, "rule", "api.server.readBoth", stopsB+": the function literal at internal/dispatch/api/group.go:19 in api.server.readBoth 403 PROJECT_SCOPE, "+
+		reported(group, 19, "rule", "api.server.readBoth", stopsB+": the function literal #1 in api.server.readBoth (internal/dispatch/api/group.go:19) 403 PROJECT_SCOPE, "+
 			"from its handler, is not reached from its judge"),
 		reported(group, 30, "matrix", "api.refuseLater", stopsB+": api.refuseLater has no state in a capabilityMatrixStates literal"),
 		handler(group, 30, stopsB, "api.refuseLater", "403 PROJECT_SCOPE"),
 		reported(keyed, 7, "held", "api.server.settleKey", "the walk stop of api.server.settleKey holds api.server.settleKey 409 ISSUE_CLOSED (1); "+
 			"beneath it now api.server.settleKey 409 PRECONDITION_FAILED (1)"+pinned),
 		handler(limits, 14, stopsB, "api.server.limitName", "403 PROJECT_SCOPE"),
-		reported(retry, 19, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in the function literal at internal/dispatch/api/retry.go:19 "+
-			"in api.server.retryWrite counts 1, and it makes 2"),
+		reported(retry, 19, "stop", "api.server.retryWrite", "the site stop of the refusals of PARENT_CONTENDED in the function literal #1 in api.server.retryWrite "+
+			"counts 1, and it makes 2"),
 		reported(retry, 8, "stop", "api.server.createProject", "the site stop of its refusals of PROJECT_EXISTS counts 1, and it makes 2"),
 		drops(38, "api.readBlocks", "its result 2 (error) can hold an error"),
 		drops(45, "api.treeCode", "its result code (apicode.Code) can hold an error"),

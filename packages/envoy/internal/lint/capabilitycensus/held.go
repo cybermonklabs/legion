@@ -280,7 +280,7 @@ func (r *run) originHoldings() holdings {
 					if leaf.in == nil || leaf.forwarding() || !slices.Contains(r.c.errorCodes(leaf), unreadable) {
 						continue
 					}
-					kinds[heldName(leaf.in)+" "+unreadText(leaf)] = originKind(leaf)
+					kinds[leaf.in.name+" "+unreadText(leaf)] = originKind(leaf)
 				}
 			}
 		}
@@ -403,17 +403,17 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 		for _, each := range w.refusalsOf(n, slices.Contains(stop.nodes, n), reaches) {
 			carried[each.code.key()] = true
 			if each.read && stop.reads || !each.read && !stop.notFound {
-				items[heldName(n)+" "+each.code.String()]++
+				items[n.name+" "+each.code.String()]++
 			}
 		}
 	}
 	for _, caller := range stop.callers {
-		items["caller "+heldName(caller)]++
+		items["caller "+caller.name]++
 	}
 	for tester := range stop.testers {
 		for _, test := range r.c.callerTests(tester) {
 			if carried[unreadable.key()] || slices.ContainsFunc(test.codes, func(each code) bool { return carried[each.key()] }) {
-				items[heldName(tester)+" tests "+test.what]++
+				items[tester.name+" tests "+test.what]++
 			}
 		}
 	}
@@ -587,15 +587,4 @@ func (w *walk) refusalsOf(n *node, stopped bool, reaches func(n *node, read made
 		}
 	}
 	return refusals
-}
-
-// heldName is n's name as Census.Held writes it: a literal's without its line, which an edit
-// above it would move, as "a function literal in <function>".
-func heldName(n *node) string {
-	if rest, ok := strings.CutPrefix(n.name, "the function literal at "); ok {
-		if _, where, found := strings.Cut(rest, " in "); found {
-			return "a function literal in " + where
-		}
-	}
-	return n.name
 }
