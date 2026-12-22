@@ -146,6 +146,17 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 	if n, lines := count(), strings.Count(log.String(), message); n != 3 || lines != 2 {
 		t.Fatalf("after the joined raw write: count %d, lines %d; want 3 and 2", n, lines)
 	}
+	if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		if err := insertProbeRow(5)(ctx, tx); err != nil {
+			return err
+		}
+		return wroteNothing(ctx, pool)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := rowsOf(t, dsn, 5); n != 1 {
+		t.Fatalf("outer write with a joined read committed %d rows, want 1", n)
+	}
 	if err := pool.Read(ctx, ReadCommitted, func(ctx context.Context, tx Tx) error {
 		_, err := tx.Exec(ctx, Read("select 1"))
 		return err

@@ -421,7 +421,10 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 		"internal/platform/pg (*Pool).TakeEpoch calls (*Pool).Acquire":         1,
 		"internal/platform/pg (*Pool).rawText calls (*Pool).Acquire":           1,
 		"internal/platform/pg (*Pool).Ping calls (*Pool).Acquire":              1,
-		mergeHistoryReader + " calls store.Open":                               1,
+		"internal/daemon run calls store.OpenGated":                            1,
+		"internal/store Open calls store.OpenGated":                            1,
+		"internal/store OpenGated calls pg.Open":                               1,
+		mergeHistoryReader + " calls store.OpenGated":                          1,
 		mergeHistoryReader + " calls store.TransactWith READ ONLY":             1,
 	})
 }
@@ -431,11 +434,14 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 // connection handed out outside any transaction (Acquire).
 var ungatedWrites = map[string]bool{"(*Session).Migrate": true, "(*Pool).TakeEpoch": true, "(*Conn).Exec": true, "(*Pool).Acquire": true}
 
-const mergeHistoryReader = "cmd/legion runMergeHistoryReport"
+const (
+	mergeHistoryReader = "cmd/legion runMergeHistoryReport"
+	mergeHistoryCensus = "cmd/legion readMergeCandidates"
+)
 
-// wantUngatedWriters inventories the unbatched writers and the constructors of ungated
-// store pools. The one production caller of those constructors may only open its read-only
-// snapshot. Read function objects from the type checker so aliasing a writer still counts.
+// wantUngatedWriters inventories the unbatched writers, direct pool constructors, and the
+// transaction openers in the report and census functions. Read function objects from the type
+// checker so aliasing a writer still counts.
 func wantUngatedWriters(t *testing.T, want map[string]int) {
 	t.Helper()
 	loaded, _, repository := daemonModule(t)
@@ -456,6 +462,7 @@ func wantUngatedWriters(t *testing.T, want map[string]int) {
 					continue
 				}
 				site := dir + " " + funcName(fn)
+				historyRead := site == mergeHistoryReader || site == mergeHistoryCensus
 				note := func(use string, pos token.Pos) {
 					key := site + " calls " + use
 					got[key]++
@@ -465,7 +472,7 @@ func wantUngatedWriters(t *testing.T, want map[string]int) {
 				}
 				var readOnlyOptions *ast.Ident
 				ast.Inspect(fn, func(node ast.Node) bool {
-					if site == mergeHistoryReader {
+					if historyRead {
 						if call, ok := node.(*ast.CallExpr); ok {
 							if sel := readOnlyStoreCall(call, pkg.TypesInfo); sel != nil {
 								readOnlyOptions = sel
@@ -486,15 +493,18 @@ func wantUngatedWriters(t *testing.T, want map[string]int) {
 						if ungatedWrites[use] {
 							note(use, ident.Pos())
 						}
-						if site == mergeHistoryReader && called.Name() == "TransactRaw" {
+						if called.Name() == "Open" {
+							note("pg.Open", ident.Pos())
+						}
+						if historyRead && called.Name() == "TransactRaw" {
 							note("pg.TransactRaw", ident.Pos())
 						}
 					case "github.com/sjawhar/legion/daemon/internal/store":
 						switch called.Name() {
-						case "Open", "NewPool":
+						case "Open", "NewPool", "OpenGated":
 							note("store."+called.Name(), ident.Pos())
 						case "Transact", "TransactScoped", "TransactWith", "BeginTx", "Exec", "Query", "QueryRow":
-							if site == mergeHistoryReader {
+							if historyRead {
 								use := "store." + called.Name()
 								if ident == readOnlyOptions {
 									use += " READ ONLY"
