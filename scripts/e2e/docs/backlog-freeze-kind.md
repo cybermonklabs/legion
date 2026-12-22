@@ -60,6 +60,8 @@ It also runs PostgreSQL, and the Sandbox runtime launching every role of the iss
    A tree with an unstarted ancestor above the issue needs Dispatch's fix #9762 in the base: before it, Dispatch's boot repair moves an unstarted ancestor out of backlog into `in_progress`, so such a run tests that repair and not the freeze.
 
 2. The implementer is seeded mid-launch with a task naming the run's marker and `-IN-TURN`, through the rig's own unfinished launch (`rig.admitLaunching`), so its claim names whatever a launch must name in the tree under test, such as the automatic origin the launch gate holds every launch to.
+   Its task is queued as the workflow's start of its step queues one: it names the run's plan task, role and entry, and the run keeps the start totals a start of this daemon keeps (the claim at generation 1, counting from it).
+   A run that keeps none reads as a run of a release before launch bounds, on the legacy roles, so the boot's relaunch on the rebuilt roles would end it and start the step again, and the task queued for the old run would be dropped unsent.
    The tester is started by a kept role message naming the marker and `-BACKGROUND`.
    Both are real Oh My Pi with the image's plugins, in the one issue pod.
 

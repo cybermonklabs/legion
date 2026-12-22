@@ -195,8 +195,9 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	configureFreezePodModel(t, r, client, model.url)
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFreezePod(t, r, issue, inTurnTask)
+	seedFreezePod(t, r, issue)
 	seedFirstMessagePlan(t, r, issue, implementer)
+	queueFreezeTask(t, r, issue, implementer, inTurnTask)
 	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
 	standin := serveFreezeGitHub(t, r, issue, firstMessagePodRepository)
 	var queue freezeQueue = standin
@@ -366,13 +367,13 @@ func freezeWriterCommand(file, writer, role string) string {
 	}, "\n")
 }
 
-// seedFreezePod seeds issue as seedFirstMessagePod does, with task as the implementer's pending
-// task: in implementing, admitted to a slot of its own, its lifecycle open, and its implementer's
-// claim mid-launch, which the boot launches. The claim is the rig's own unfinished launch
-// (rig.admitLaunching), so it carries whatever a launch the boot takes up must name in the tree
-// under test: a tree whose launch gate refuses a launch that names no origin gets the automatic
-// origin from it, and an older tree, whose claim has no such field, gets a claim without it.
-func seedFreezePod(t *testing.T, r *rig, issue, task string) {
+// seedFreezePod seeds issue as seedFirstMessagePod does: in implementing, admitted to a slot of its
+// own, its lifecycle open, and its implementer's claim mid-launch, which the boot launches. The
+// claim is the rig's own unfinished launch (rig.admitLaunching), so it carries whatever a launch
+// the boot takes up must name in the tree under test: a tree whose launch gate refuses a launch
+// that names no origin gets the automatic origin from it. The implementer's task is queued once
+// the plan stands (queueFreezeTask).
+func seedFreezePod(t *testing.T, r *rig, issue string) {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(issue, "in_progress")
@@ -389,9 +390,48 @@ func seedFreezePod(t *testing.T, r *rig, issue, task string) {
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	token := r.admitLaunching(issue, claim.RoleImplementer)
+	r.admitLaunching(issue, claim.RoleImplementer)
+}
+
+// queueFreezeTask queues task as token's pending task of the open run of its step, as the
+// workflow's start of that step queues one, once seedFirstMessagePlan has stored the plan and
+// opened the run.
+//
+// The run keeps the start totals a start by this daemon keeps (workflow's keepStartTotals,
+// record.AgentLaunches.StartTotals): the claim at generation 1, no process and no launch row, so
+// its launches count from generation 1. A run that keeps none is a run of a release before launch
+// bounds, whose launches the workflow reads as the legacy roles (splitAtProfile): the boot's
+// relaunch on the rebuilt roles would end it and start the step again under a new run, and the
+// task queued for the old one would be dropped unsent.
+//
+// The task names the run's plan task, role and entry, as a start's does: a task that names no plan
+// task is held to the one task its claim ran (workflow_task_fences.go's unnamedTaskOf), which a
+// restarted step leaves ambiguous.
+func queueFreezeTask(t *testing.T, r *rig, issue string, token claim.Token, task string) {
+	t.Helper()
+	ctx := context.Background()
+	var run record.Run
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := r.records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		at := slices.IndexFunc(runs, func(run record.Run) bool { return run.Claim == token && run.Ref.Generation() == 1 })
+		if at < 0 {
+			return fmt.Errorf("the store holds no open run of %s at generation 1 among %d open runs of %s", token, len(runs), issue)
+		}
+		run = runs[at]
+		if run.StartTotals != nil {
+			return nil
+		}
+		return r.records.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{Generation: 1, FromZero: 1})
+	}); err != nil {
+		t.Fatalf("keep the start of the implementer's run: %v", err)
+	}
+	r.note("the implementer's task is of run %s/%s/%d (role %s, entry %d), which counts its launches from generation 1",
+		run.Ref.Task(), run.Ref.Kind(), run.Ref.Position(), run.Role, run.Entry.Entry)
 	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "freeze-proof-" + randomSuffix(t), Task: task, Generation: 1,
-		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
+		Phase: phase.Implementing, PlanTask: run.Ref.Task().String(), Role: run.Role, Entry: run.Entry.Entry, QueuedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	writePrompt(t, r.cfg, token)
