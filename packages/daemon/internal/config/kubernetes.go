@@ -89,6 +89,8 @@ type Kubernetes struct {
 	// under `runtime: kubernetes` and `pvc` is refused (readSessionStore), so the settled store
 	// always keeps sessions in a database (InDatabase): no issue disk holds a session.
 	SessionStore ompsessions.Store
+	// CaptureSessionEvidence is an opt-in of the non-production Oh My Pi runtime.
+	CaptureSessionEvidence bool
 	// Plugins is `runtime.kubernetes.plugins`: the exact pi-legion/pi-envoy pair a stale-plugin
 	// relaunch installs into a kept pod, when the file names one. Nil when the file sets none and
 	// PluginsFromBinary is false: the daemon then knows no plugin source
@@ -903,6 +905,17 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	}
 	if block.AgentSecrets, err = readAgentSecrets(fields["agent_secrets"]); err != nil {
 		return nil, err
+	}
+	if enabled, err := readBool(fields["capture_session_evidence"], kubernetesKey+".capture_session_evidence"); err != nil {
+		return nil, err
+	} else if enabled != nil && *enabled {
+		if block.SessionStore.Kind != ompsessions.StorePostgres {
+			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.session_store: postgres")
+		}
+		if block.AgentSecrets == nil || block.AgentSecrets.ExchangeAudience == "" {
+			return nil, errors.New("runtime.kubernetes.capture_session_evidence requires runtime.kubernetes.agent_secrets.exchange_audience")
+		}
+		block.CaptureSessionEvidence = true
 	}
 	if block.Plugins, err = readPlugins(fields["plugins"]); err != nil {
 		return nil, err

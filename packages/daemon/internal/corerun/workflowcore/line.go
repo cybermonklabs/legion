@@ -190,6 +190,7 @@ func projectLineStep(project, issue string, at workflow.Phase, role claim.Role, 
 	if isStep {
 		read.Implements = step.Type == plan.TypeImplementation
 		read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
+		read.Key = step.AgentKey
 	}
 	return read, nil
 }

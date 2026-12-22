@@ -27,15 +27,16 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 
 // The additive snapshot migration leaves legacy text unknown and first-start provenance false,
 // rather than inferring either. Its way back discards only selection and provenance metadata, not
-// saved work or other rows. Its roll forward restores unknown/false defaults.
-// Apply the unrelated additive plan fields that the current reader selects in
-// both the before and after snapshots.
+// saved work or other rows. Its roll forward restores unknown/false defaults. Apply the later
+// agent wait, attests, fresh start and independent attester migrations before seeding the fixture
+// so the current issue, plan and run readers can read both snapshots.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, savedStartPullVersion-1)
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, planTaskAttestsVersion)
+	applyVersion(t, st, startFreshVersion)
 	applyVersion(t, st, independentAttesterVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,

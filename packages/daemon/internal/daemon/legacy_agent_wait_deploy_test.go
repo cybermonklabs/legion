@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The fixture's plan writer names the plan_tasks.attests column.
-const planTaskAttestsMigration = 20261221101726
+const (
+	planTaskAttestsMigration = 20261221101726
+	startFreshMigration      = 20261222023602
+)
 
 // storeBeforeTheLegacyWaitConversion applies the migrations stamped below legacyAgentWaitsMigration,
 // leaving legacy waits with agent_wait_effect = 0. It applies the later plan columns needed
@@ -44,7 +46,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != planTaskAttestsMigration &&
-			migration.Version != independentAttesterMigration {
+			migration.Version != startFreshMigration && migration.Version != independentAttesterMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

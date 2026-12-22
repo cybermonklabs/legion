@@ -525,6 +525,20 @@ func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T
 				t.Errorf("%s: CheckWorker(%+v) = %s, %v; want %s", tc.name, tc.check, got, err, tc.want)
 			}
 		}
+		check := ProductionCheck{Role: claim.RoleTester, Generation: 1, Task: "a"}
+		for _, tc := range []struct {
+			role claim.Role
+			want claim.Token
+		}{{claim.RoleTester, second}, {claim.RoleReviewer, own}} {
+			_, err := tx.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, 'legion', 'LEGION-1', 'LEGION-1', $2, 1, 'numbered-session', '/sessions/numbered-session.jsonl', 'ready', 0, 0, 0, 0)
+				on conflict (token) do update set role = excluded.role`, second, tc.role)
+			must(t, err)
+			if got, err := CheckWorker(t.Context(), records, tx, "LEGION-1", "LEGION", check); err != nil || got != tc.want {
+				t.Errorf("the historical claim's role is %s: CheckWorker = %s, %v; want %s", tc.role, got, err, tc.want)
+			}
+		}
 		if got, err := CheckWorker(t.Context(), records, tx, "LEGION", "LEGION", ProductionCheck{Role: claim.RoleTester, Generation: 1}); err != nil || got != "" {
 			t.Errorf("CheckWorker of a key that records no steps = %s, %v; want none", got, err)
 		}

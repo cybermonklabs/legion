@@ -7,6 +7,8 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,7 +51,9 @@ import (
 // Progress.OneSink states these cases). The engine writes the hold, and the write that
 // begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
 // one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
-// load of any other event logs nothing.
+// load of any other event logs nothing. A worker lost on a held issue is no event the engine sends
+// the core while the hold stands: the engine keeps the failure, and the version that ends the hold
+// gives it to the core (the engine's holdLostWorker and giveHeldLostWorkers).
 //
 // The one exception: the delivered of an owe (workflow.EventDelivered) of a held issue loads, plan
 // and all, since it closes the owe its effect id names and steps no work of the issue (the core's
@@ -170,6 +174,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Told, err = told(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
+	if s.LostWorkers, err = lostWorkers(ctx, tx, *issue); err != nil {
+		return workflow.State{}, err
+	}
 	if err := c.tree(ctx, tx, *issue, &s); err != nil {
 		return workflow.State{}, err
 	}
@@ -196,6 +203,22 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s.Tasks); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+		}
+	case workflow.EventBackward:
+		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
+		// open run of that run's task at the issue's generation, as the record holds it now. An ended
+		// acceptance leaves no run to read, so there the move's own task is read: an open run of another
+		// task is no run of the move. This fence is the only check of the run a move names: the
+		// engine's requestRefusal reads no run for a move back (intake.BackwardMove is no EnteredRequest).
+		if e.Backward.Role == workflow.Architect {
+			task := e.Backward.Run.Task
+			if e.Backward.Task != "" && e.Backward.Run == (workflow.StepEntry{}) {
+				task = e.Backward.Task
+			}
+			var open record.StepEntry
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, task); err == nil {
+				s.OpenStep = StepEntryOf(open)
+			}
 		}
 	}
 	if err != nil {
@@ -331,10 +354,29 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
 	}
-	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
+	held := t.State == workflow.TaskHeldForChildren
+	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
+		return workflow.Task{}, err
+	}
+	if t.RetroHeldMovedBack, err = c.retroHeldMovedBack(ctx, tx, issue, l, held); err != nil {
 		return workflow.Task{}, err
 	}
 	return t, nil
+}
+
+// retroHeldMovedBack says whether the hold before l's retro, which its task stands in (held), was
+// entered by a move back out of merging: the retro-held-moved-back mark of the retro's latest run,
+// as the engine's tellRetroHeld reads it (workflow/retro_hold.go:120-124). A task not held reads
+// false, so a later hold of it takes its own move (Task.RetroHeldMovedBack).
+func (c Core) retroHeldMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) (bool, error) {
+	if !held {
+		return false, nil
+	}
+	run, err := c.retroRun(ctx, tx, issue, l)
+	if err != nil || run == "" {
+		return false, err
+	}
+	return c.store.Processed(ctx, tx, "retro-held-moved-back", run)
 }
 
 // retroHeldCodes are the holds of a retro (the engine's acceptance holds), whose telling the
@@ -524,6 +566,47 @@ func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, 
 	}
 	slices.SortFunc(marks, func(x, y workflow.Told) int { return cmp.Or(cmp.Compare(x.Kind, y.Kind), cmp.Compare(x.Key, y.Key)) })
 	return marks, nil
+}
+
+// lostWorkerKind is the source of processed_events that keeps the core's points of lost workers
+// (workflow.State.LostWorkers), each under lostWorkerKey.
+const lostWorkerKind = "worker-lost"
+
+// lostWorkerKey is the mark of point p of issue's generation: the issue and its generation, then
+// the point's claim, place, entry, number and time, then its task last, so a task id is read whole.
+func lostWorkerKey(issue record.Issue, p workflow.LostWorker) string {
+	return fmt.Sprintf("%s:%d:%s:%d:%d:%d:%d:%s", issue.Key, issue.Generation, p.Claim, p.Place, p.Entry, p.N, p.At, p.Task)
+}
+
+// lostWorkers is each point of a lost worker the core kept on issue's generation (lostWorkerKey), in
+// the order of their claim, task, place, entry and number, the order the core kept them in for each
+// run.
+func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.LostWorker, error) {
+	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
+	keys, err := record.ProcessedUnder(ctx, tx, lostWorkerKind, prefix)
+	if err != nil {
+		return nil, err
+	}
+	points := make([]workflow.LostWorker, 0, len(keys))
+	for _, key := range keys {
+		parts := strings.SplitN(strings.TrimPrefix(key, prefix), ":", 6)
+		if len(parts) != 6 {
+			return nil, fmt.Errorf("read the lost worker mark %q of %s: want claim, place, entry, number, time and task", key, issue.Key)
+		}
+		var numbers [4]int64
+		for i, part := range parts[1:5] {
+			if numbers[i], err = strconv.ParseInt(part, 10, 64); err != nil {
+				return nil, fmt.Errorf("read the lost worker mark %q of %s: %w", key, issue.Key, err)
+			}
+		}
+		points = append(points, workflow.LostWorker{Claim: parts[0], Place: numbers[0], Entry: numbers[1], N: numbers[2],
+			At: core.Time(numbers[3]), Task: parts[5]})
+	}
+	slices.SortFunc(points, func(x, y workflow.LostWorker) int {
+		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Entry, y.Entry),
+			cmp.Compare(x.N, y.N))
+	})
+	return points, nil
 }
 
 // receipts is the newest receipt of the merger's completion r reports (record.ReadMergerCompletion),

@@ -66,7 +66,8 @@ type workflowRuntime struct {
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
-	controllerP0 bool
+	controllerP0    bool
+	blockerEvidence func(context.Context, string) (dispatch.BlockerEvidence, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -581,7 +582,12 @@ type workflowRuntime struct {
 //
 // coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
 // the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, gitPath string) (opened *workflowRuntime, _ error) {
+//
+// gitPath is the real host Git used to read commit trailers. If empty, resolve it past the
+// worker launcher.
+//
+// quota, when configured, serves metrics from the workflow's own GitHub counter.
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, gitPath string, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -603,6 +609,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		// api.github.com).
 		var counter *githubrate.Counter
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		if quota != nil {
+			quota.observe(counter)
+		}
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned
@@ -700,7 +709,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// record store is kept beside the scoped records for the switch that turns its state events on
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
-	w.recordStore = record.NewStore()
+	if cfg.BlockerMergeEndsWait {
+		w.blockerEvidence = client.BlockerEvidence
+		w.recordStore = record.NewStoreWithBlockerMerges(cfg.Project, 2*cfg.ControllerWakeInterval, clock)
+	} else {
+		w.recordStore = record.NewStore()
+	}
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
@@ -914,9 +928,9 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // (listingWatch): the issue reconcile's (reconcileIssues), which counts a repair only where that
 // transaction changed the record.
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
-	// The transaction performs no I/O: what admission reads of a listed issue's repository, the
-	// Dispatch chain above a todo issue's parent, and who set the label of a labelled triage root
-	// the workflow does not record, are read now, up one walk over the whole listing
+	// The listing's external reads happen outside the transaction: what admission reads of a
+	// listed issue's repository, the Dispatch chain above a todo issue's parent, and who set the
+	// label of an unrecorded triage root are read now, up one walk over the whole listing
 	// (listingAncestry); each listed issue's fact carries that chain, or that setter, to admission.
 	// The records are what say which arm a summary takes, and what keep judges a summary against,
 	// so they are read with that walk once for the whole listing, before any summary is judged.
@@ -1086,8 +1100,10 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
 	// runs under the project barrier held exclusive, as every fact does: a read of the live records
 	// for the repository caches (refreshLive) never publishes over an issue it is recording. It
-	// settles the runs its writes end as a fact does (intake.OpenSettlers), before it commits. The
-	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
+	// settles the runs its writes end before it commits. If admission or settlement needs a Git
+	// history or branch read, intake.TransactSettling rolls back the attempt, reads outside the
+	// transaction, and tries again under the exclusive barrier.
+	// The listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
 	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
 	if err := intake.TransactSettling(ctx, w.pool, "reconcile admission", w.handlers, func(ctx context.Context, tx pgx.Tx, settle func(context.Context, pgx.Tx) error) error {

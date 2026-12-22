@@ -399,7 +399,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: this child names no issue it waits on any longer, so it starts",
 			"issue", issue.Key, "tree", issue.Tree)
 	} else {
-		e.logOnCommit(ctx, "workflow: every issue this child waited on is done, so it starts",
+		e.logOnCommit(ctx, "workflow: this child's blocker waits ended, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
 	}
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))

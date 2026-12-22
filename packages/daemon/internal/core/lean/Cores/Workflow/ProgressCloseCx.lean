@@ -125,7 +125,7 @@ move. -/
 theorem cx_mergeAtClosedPull : CloseCx mergeAtRest 300 (fun x => ¬ NoMergeAtClosedPull x) := by
   obtain ⟨-, -, hI, hK, -, hX⟩ := mergeAtClosedPull_stalls
   refine closeCx_static mergeAtRest_close hI (by decide +kernel) (by decide +kernel) hK hX ?_
-  exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  exact not_progressing_of (t := Stalls.mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 

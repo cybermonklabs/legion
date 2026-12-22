@@ -44,11 +44,11 @@ type taskBranchRig struct {
 	nextRow int64
 }
 
-// plannedTask is a task of the stored plan: its id and the ids it needs. Each has one implementer
-// step.
+// plannedTask is a task of the stored plan with one step and its declared inputs.
 type plannedTask struct {
 	id       string
 	needs    []string
+	attests  []string
 	stepType stepplan.Type
 }
 
@@ -75,7 +75,7 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 			role = "reviewer"
 		}
 		rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: version, BlockText: "Task " + task.id + ".",
-			Needs: task.needs, State: record.TaskWaiting})
+			Needs: task.needs, Attests: task.attests, State: record.TaskWaiting})
 		steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: role, Type: kind})
 	}
 	return rows, steps

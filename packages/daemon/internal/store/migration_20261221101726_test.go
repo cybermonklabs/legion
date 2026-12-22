@@ -53,8 +53,8 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 		from plan_tasks order by generation, task`); !slices.Equal(got, want) {
 		t.Fatalf("legacy selections = %q, want %q", got, want)
 	}
-	// The current daemon's plan reader also selects the independent agent.
-	// Apply that migration only after checking the historical backfill.
+	// Apply the newer columns of the current plan reader only after checking the historical backfill.
+	applyVersion(t, st, startFreshVersion)
 	applyVersion(t, st, independentAttesterVersion)
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		planned, err := record.NewStore().Plan(ctx, tx, "LEGION-208", 1)

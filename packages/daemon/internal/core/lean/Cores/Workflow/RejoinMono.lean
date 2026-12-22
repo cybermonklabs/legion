@@ -209,10 +209,6 @@ theorem visitInputs_rej {a b : List Task} (h : RejoinLe a b) :
       funext acc need; exact ih need acc
     simp only [himp, hn, hfun]
 
-theorem RejoinLe.implements_at {a b : List Task} (h : RejoinLe a b) (id : String) :
-    implements (Workflow.taskOf b id).1 = implements (Workflow.taskOf a id).1 := by
-  rcases (h.taskOf id).2 with hr | hr | hr <;> rw [hr] <;> rfl
-
 theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) :
     implementationInputs b t = implementationInputs a t := by
   have hneeds : b.map (fun u => u.needs.length) = a.map (fun u => u.needs.length) :=
@@ -309,16 +305,13 @@ structure Rej (sa sb : State) : Prop where
 
 theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     attestedInputs sb t p = attestedInputs sa t p := by
-  unfold attestedInputs
-  rw [h.attests, integrationAttestationTargets_congr h.tasks.ids rfl rfl h.tasks.implements_at]
+  simp only [attestedInputs_eq]
+  rw [h.attests, implementationInputs_rej h.tasks t]
 
 theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rejoined u) = attesterCovered s u := rfl
 
 theorem implementationInputs_rejoined (tasks : List Task) (u : Task) :
     implementationInputs tasks (Rejoined u) = implementationInputs tasks u := rfl
-
-theorem attestationTargets_rejoined (tasks : List Task) (u : Task) :
-    attestationTargets tasks (Rejoined u) = attestationTargets tasks u := rfl
 
 theorem attesterCovered_waited (s : State) (u : Task) : attesterCovered s (Waited u) = attesterCovered s u := rfl
 
@@ -449,13 +442,23 @@ theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads 
   unfold reads
   rw [hneeds, visitReads_rej h]
 
+theorem attestationNamed_rej {a b : List Task} (h : RejoinLe a b) (e : Attestation) :
+    attestationNamed b e = attestationNamed a e := by
+  obtain ⟨hfound, hv⟩ := h.taskOf e.attester
+  have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
+      (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
+      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
+    rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl⟩
+  apply attestationNamed_congr e hfound hv'.1 hv'.2.2
+  rw [implementationInputs_rej h, implementationInputs_congr_needs hv'.2.1]
+
 theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
     containsAttestationHeads sb t = containsAttestationHeads sa t := by
   suffices hHeads : heldAttestationHeads sb t = heldAttestationHeads sa t by
     simp only [containsAttestationHeads, hHeads]
   unfold heldAttestationHeads
   rw [implementationInputs_rej h.tasks t, h.evidence]
-  simp only [reads_rej h.tasks]
+  simp only [reads_rej h.tasks, attestationNamed_rej h.tasks]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
@@ -471,7 +474,7 @@ theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
     neededAttestationHeads sb t = neededAttestationHeads sa t := by
   unfold neededAttestationHeads
   rw [implementationInputs_rej h.tasks t, h.evidence]
-  simp only [reads_rej h.tasks]
+  simp only [reads_rej h.tasks, attestationNamed_rej h.tasks]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
@@ -636,11 +639,12 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
       try dsimp only
       split
       · exact Or.inl ⟨_, rfl⟩
-      · split
-        · exact Or.inl ⟨_, rfl⟩
-        · split
-          · exact Or.inr ⟨_, rfl⟩
-          · exact Or.inl ⟨_, rfl⟩) sb.tasks _ r heq
+      · split <;> (try dsimp only) <;> split
+        all_goals first
+          | exact Or.inl ⟨_, rfl⟩
+          | (split
+             · exact Or.inr ⟨_, rfl⟩
+             · exact Or.inl ⟨_, rfl⟩)) sb.tasks _ r heq
     subst hr
     cases hp
   · rename_i heq
@@ -651,17 +655,15 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
       intro u v acc huv
       try dsimp only
       have hl : u.line = v.line := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hi : implements u = implements v := by rcases huv with rfl | rfl | rfl <;> rfl
+      have hid : u.id = v.id := by rcases huv with rfl | rfl | rfl <;> rfl
       have hcov : attesterCovered sb u = attesterCovered sb v := by rcases huv with rfl | rfl | rfl <;> rfl
-      have htargets : attestationTargets sb.tasks u = attestationTargets sa.tasks v := by
-        have hsame : attestationTargets sb.tasks u = attestationTargets sb.tasks v := by
-          rcases huv with rfl | rfl | rfl
-          · rfl
-          · exact attestationTargets_rejoined _ _
-          · rfl
-        rw [hsame]
-        unfold attestationTargets
-        rw [integrationAttestationTargets_congr h.tasks.ids rfl rfl h.tasks.implements_at]
-      simp only [hl, htargets, hcov]
+      have himpl : implementationInputs sb.tasks u = implementationInputs sa.tasks v := by
+        rcases huv with rfl | rfl | rfl
+        · exact implementationInputs_rej h.tasks u
+        · rw [implementationInputs_rejoined]; exact implementationInputs_rej h.tasks v
+        · rw [implementationInputs_waited]; exact implementationInputs_rej h.tasks v
+      simp only [hl, hi, hid, hcov, himpl]
       by_cases hc : attesterCovered sb v = true
       · simp only [hc, attesterCovered_rej h v hc]
         exact Or.inl trivial
@@ -671,21 +673,30 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
         · simp only [h1, ↓reduceIte]
           exact Or.inl trivial
         · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-          by_cases h2 : (!(attestationTargets sa.tasks v).any fun id => acc.fst.contains id) = true
+          by_cases h2 : (!implements v) = true
           · simp only [h2, ↓reduceIte]
-            exact Or.inl trivial
+            by_cases h3 : (!(implementationInputs sa.tasks v).any fun id => acc.fst.contains id) = true
+            · simp only [h3, ↓reduceIte]
+              exact Or.inl trivial
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte]
+              exact Or.inr ⟨_, _, rfl⟩
           · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-            exact Or.inr ⟨_, _, rfl⟩
+            by_cases h3 : (![v.id].any fun id => acc.fst.contains id) = true
+            · simp only [h3, ↓reduceIte]
+              exact Or.inl trivial
+            · simp only [h3, Bool.false_eq_true, ↓reduceIte]
+              exact Or.inr ⟨_, _, rfl⟩
     case hy =>
       intro v acc s' hy
       try dsimp only at hy
       split at hy
       · cases hy; rfl
-      · split at hy
-        · cases hy; rfl
-        · split at hy
-          · cases hy
-          · cases hy; rfl
+      · split at hy <;> (try dsimp only at hy) <;> split at hy
+        all_goals first
+          | (cases hy; rfl)
+          | (split at hy
+             · cases hy
+             · cases hy; rfl)
 
 theorem growAttested_rej {sa sb : State} (h : Rej sa sb) :
     ∀ (fuel : Nat) (r : List String), growAttested sb fuel r = true → growAttested sa fuel r = true

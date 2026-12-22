@@ -26,9 +26,11 @@ import (
 // gives each wait for an agent an earlier release wrote the workflow core's held start at the deploy.
 const legacyWaitConversionStamp = 20261218200127
 
-// The fixture's plan writer names the plan_tasks.attests column.
-const planTaskAttestsMigration = 20261221101726
-const independentAttesterMigration = 20261222040917
+const (
+	planTaskAttestsMigration     = 20261221101726
+	startFreshMigration          = 20261222023602
+	independentAttesterMigration = 20261222040917
+)
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -93,7 +95,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != planTaskAttestsMigration &&
-			migration.Version != independentAttesterMigration {
+			migration.Version != startFreshMigration && migration.Version != independentAttesterMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

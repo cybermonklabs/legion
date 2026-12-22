@@ -208,9 +208,10 @@ func TestAttestationHeadScopeAtTheGate(t *testing.T) {
 					JoinedHead:         "hv", JoinedInputs: []Input{{Key: "head:v", Head: "hv"}, {Key: "w", Head: "hw"}}},
 				{ID: "m", Line: []LineStep{test, {Phase: Merging, Role: Merger, Claim: "merger"}}, At: 1,
 					State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, PassedHead: "h", JoinedHead: "h",
-					JoinedInputs:      joined,
-					ReadCompared:      []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
-					ReadComparedKnown: true}},
+					AttestationTargets: []string{"w"},
+					JoinedInputs:       joined,
+					ReadCompared:       []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+					ReadComparedKnown:  true}},
 			Evidence: []Attestation{
 				{Task: "w", Attester: "m", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "h", Verdict: VerdictPass},
 				{Task: "w", Attester: "v", Position: 1, Entry: 2, SourceHead: "hw", ReadHead: "r", Verdict: VerdictPass}},

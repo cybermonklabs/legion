@@ -170,14 +170,14 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // A database main migrated recorded 20261208143936_step_commits, and every other migration of
 // main's, before 20261207052831_step_runs reached it, so the daemon that merges the two applies the
 // step runs, out of the order of their stamps, over rows that hold their commits, and then the
-// migrations above them that were never on main (notOnMainVersions), including the tree fence
-// that protects step_sign_offs. The step-run migration changes step_starts in place, so each
-// old row keeps its start and end commits, and record.Run reads them. A rollback to main
-// first removes the fence, then rolls back the other migrations in reverse order. When the
-// step-run way back folds step_starts to the latest run of each place, the commits still stand.
-// Both the second rollback and the roll forward preserve those commits. A rollback past the
-// step commits drops both columns; rolling forward again keeps the runs and claims but they
-// name no commit.
+// migrations above them that were never on main (notOnMainVersions). The step-run migration
+// changes step_starts in place, so each old row keeps its start and end commits, and record.Run
+// reads them. Each rollback removes the blocker merge tables before the tree fence and restores
+// the independent attester's SQL functions before the step-run rollback removes their columns.
+// The step-run rollback folds step_starts to the latest run of each place, keeping the commits.
+// The test reapplies the migrations after each rollback to main and checks the commits again.
+// Rolling back past the step commits drops both columns; rolling forward again keeps the runs
+// and claims but they name no commit.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
 // database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
@@ -258,37 +258,36 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
-	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
-	attesterWayBack := wayBackOf(t, independentAttesterVersion, "independent attesters")
-	execAll(t, store, attesterWayBack)
+	wayBackToMain := []string{
+		wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
+		wayBackOf(t, independentAttesterVersion, "independent attesters"),
+		wayBackOf(t, treeFenceVersion, "the tree write fence"),
+		wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
+		wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
+		wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
+		wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+		wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease),
+		wayBackOf(t, stepRunsVersion, stepRunsRelease),
+	}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, fenceWayBack, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
-			wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
-			wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
-			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
+		execAll(t, store, wayBackToMain...)
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
 			t.Fatalf("the rows after step-run way back run %d = %q, want %q: each row keeps its commits", run, got, foldedRows)
 		}
 		if got := timesRecorded(t, store, stepRunsVersion); got != 0 {
 			t.Fatalf("the version rows of the step runs after way back run %d = %d, want none", run, got)
 		}
+		if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions) {
+			t.Fatalf("roll forward %d applied %d migrations, %v; want each of %v", run, applied, err, notOnMainVersions)
+		}
+		if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
+			t.Fatalf("the runs after roll forward %d = %q, want %q", run, got, upgraded)
+		}
+		readsCommits("after the roll forward", testing3, testStart, testEnd)
+		readsCommits("after the roll forward", reviewing4, reviewStart, "")
 	}
-	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions) {
-		t.Fatalf("the roll forward applied %d migrations, %v; want each of %v", applied, err, notOnMainVersions)
-	}
-	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
-		t.Fatalf("the runs after the roll forward = %q, want %q", got, upgraded)
-	}
-	readsCommits("after the roll forward", testing3, testStart, testEnd)
-	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, attesterWayBack, fenceWayBack)
-	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
-	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
-	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
-	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
-	execAll(t, store, wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
-	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
+	execAll(t, store, wayBackToMain...)
 	execAll(t, store, wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 	for _, column := range []string{"start_commit", "end_commit"} {
 		if shape := columnShape(t, store, "step_starts", column); shape != "" {
