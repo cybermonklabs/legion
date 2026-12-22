@@ -3904,18 +3904,23 @@ theorem settleOK_released {t : Core.Time} (he : e.kind = EventSettle) :
       · right
         simpa using hv
 
-set_option maxHeartbeats 1000000 in
 /-- A `Settle` ends verifying waits where no task verifies, settles attestations, ends over runs, releases held tasks,
 asks carried joins, returns lacking inputs, releases blocking attesters and ends the runs made over by that release. -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
-  simp only [settle]
+  unfold settle
+  dsimp only
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr he)
-  have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
-  have h3 := Ok.releaseHeldRetro h2 he fun hd => by
+  have hids : C5Frames.DistinctTasks s →
+      (endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t })) none).s.tasks.map
+        (·.id) = s.tasks.map (·.id) := by
+    intro hd
     rw [endOverRuns_tasks]
     exact (SettleFrame.settled_settle _ (by rw [releaseVerifying_ids]; exact hd)).2.2.1.trans
       (releaseVerifying_ids _)
+  generalize settleAttestations (releaseVerifying { s, effects := [], «at» := t }) = sa at h1 hids ⊢
+  have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
+  have h3 := Ok.releaseHeldRetro h2 he hids
   have h4 := Ok.releaseBlockingAttesters (Ok.returnLacking (Ok.joinCarried h3) he) he
   exact (Ok.endOverRuns (starting := none) h4 (Or.inl he)).good
 
