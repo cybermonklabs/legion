@@ -65,30 +65,36 @@ export function AskThreadDisclosure({
     toggle,
   });
   const unsentReply = useUnsentReply(ask);
+  const canReply = takesReply(ask);
+  // The Retry and reply controls both occupy 56 px. Keep that space during recovery so
+  // WebKit cannot shorten the page and clamp the scroll offset while replacing them.
+  const replyPlace = canReply ? "flow-root min-h-14" : "contents";
   if (thread.isError) {
     const message =
       thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
-        <button
-          aria-expanded="false"
-          className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-          onClick={() => {
-            retried();
-            void thread.refetch();
-          }}
-          ref={retry}
-          title={message}
-          type="button"
-        >
-          Replies unavailable — retry
-        </button>
+        <div className={replyPlace}>
+          <button
+            aria-expanded="false"
+            className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
+            onClick={() => {
+              retried();
+              void thread.refetch();
+            }}
+            ref={retry}
+            title={message}
+            type="button"
+          >
+            Replies unavailable — retry
+          </button>
+        </div>
       </QuoteRecoveryPlace>
     );
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
-  if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
+  if (replyCount === 0 && !canReply && unsentReply === "") return null;
 
   // The composer follows the control that reveals it, so the next Tab from the control lands in
   // the field and a screen reader meets the expanded panel right after its button. The control is
@@ -118,7 +124,7 @@ export function AskThreadDisclosure({
   // An open ask takes no reply composer: a reply the reader typed while it was settled, before it
   // opened again, stands in the composer's place, read-only (`useUnsentReply`). One typed while it
   // was open, in the host that replies while it is open, is that host's and draws nothing here.
-  const composer = !takesReply(ask) ? (
+  const composer = !canReply ? (
     unsentReply === "" ? null : (
       <UnsentReply className="mt-3" text={unsentReply} />
     )
@@ -149,22 +155,24 @@ export function AskThreadDisclosure({
 
   return (
     <QuoteRecoveryPlace
-      pending={composerOpen && takesReply(ask) && quoteWaiting(quoteName)}
+      pending={composerOpen && canReply && quoteWaiting(quoteName)}
       quiet={quietQuote}
       ref={recoveryPlace}
       region={region}
     >
-      {composerFirst(order) ? (
-        <>
-          {composer}
-          {threadNode}
-        </>
-      ) : (
-        <>
-          {threadNode}
-          {composer}
-        </>
-      )}
+      <div className={replyPlace}>
+        {composerFirst(order) ? (
+          <>
+            {composer}
+            {threadNode}
+          </>
+        ) : (
+          <>
+            {threadNode}
+            {composer}
+          </>
+        )}
+      </div>
     </QuoteRecoveryPlace>
   );
 }
