@@ -1,0 +1,14 @@
+mode: FINAL
+builder: /legion/scratch/tmp/i8446/r9/rebuild-controls-46.py sha256 82d73a9f51f30cffaa84c25c15d8a6f6e96c00a1bdbbc9fe7006a6fc998bd52e
+invocation: /legion/scratch/tmp/i8446/r9/rebuild-controls-46.py --repo /legion/workspaces/cybermonklabs/legion/infra-8446 --head 8815c5153c6808b43f57eb4b13c4ee6f9cf02112 --merge-base 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f --params /legion/scratch/tmp/i8446/r4/cand-8815c5153c68/params.txt --out /legion/scratch/tmp/i8446/r4/cand-8815c5153c68/ctl-rebuilt
+head: 8815c5153c68
+round 3 tree: /legion/scratch/tmp/i8446/r4/ctlrebuild/old (manifest.tsv 0a6273e3a356, inputs.tsv 1dde17eee130, carried.tsv 643c46fed5ac, inputs-carried.tsv ccb6bcd55433, forced-run.sh 84e1ce398e76)
+params:
+  final_head 8815c5153c6808b43f57eb4b13c4ee6f9cf02112
+  merge_base 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+  join_old 74a34f89692e2a9581320efed9597b15ef2b4957
+  b1755_base 46c8276a67b86399d39098cd03179660708db6c3 1755-restart-mark-base-46ca9037265a
+  b1755_head_base 42b7262e676eb6c320a9cdb0af87227b9b65f2ab 1755-restart-mark-head-base-8815c5153c68
+  c217_late_base fa2f87d308a81ebc8ec02dddb6fbbed5cbb7be0b C-217-late-base-8815c5153c68
+added control 1541: dispatch://INFRA-8446/comment/5f64e720-2d06-4d8e-8656-aca2695dd686; base 46ca9037265a with the overlay's revert, head-base 5a5d1a492ef2 (1541-head-base-8815c5153c68), head 8815c5153c68; add-1541.py sha256 5a51ebcd7363bcbf5518cc8aa21e18921927841a40df286530b1df76521babbd
+added control c-window-deadline: dispatch://INFRA-8446/comment/2309c541-66ea-492e-befb-9108551e2c3c; base e1c46bbb610e (C-window-deadline-base-8815c5153c68), head 8815c5153c68; add-window-deadline.py sha256 88f063c67dd68988880be1ebbe02bdd2dcc2f92898a348eae305832d0b0f152f
