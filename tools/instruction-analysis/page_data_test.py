@@ -166,9 +166,13 @@ class PageDataTest(unittest.TestCase):
         item = episode(1)
         item['before'] = [
             {'kind': 'tool_call', 'role': 'read', 'raw_line': 10, 'text': 'x.txt', 'tool_call_id': 'dup'},
-            {'kind': 'tool_call', 'role': 'read', 'raw_line': 10, 'text': 'y.txt', 'tool_call_id': 'dup'},
-            {'kind': 'tool_result', 'raw_line': 11, 'text': 'x output', 'tool_call_id': 'dup'},
-            {'kind': 'tool_result', 'raw_line': 12, 'text': 'y output', 'tool_call_id': 'dup'},
+            {'kind': 'tool_call', 'role': 'bash', 'raw_line': 10, 'text': 'ls', 'tool_call_id': 'dup'},
+            {'kind': 'tool_result', 'raw_line': 11, 'raw': {'content': 'ls output', 'toolCallId': 'dup', 'toolName': 'bash'}},
+            {'kind': 'tool_result', 'raw_line': 12, 'raw': {'content': 'x output', 'toolCallId': 'dup', 'toolName': 'read'}},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 15, 'text': 'p.txt', 'tool_call_id': 'twin'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 15, 'text': 'q.txt', 'tool_call_id': 'twin'},
+            {'kind': 'tool_result', 'raw_line': 16, 'text': 'p output', 'tool_call_id': 'twin'},
+            {'kind': 'tool_result', 'raw_line': 17, 'text': 'q output', 'tool_call_id': 'twin'},
             {'kind': 'tool_call', 'role': 'bash', 'raw_line': 20, 'text': 'make check &', 'tool_call_id': 'bg'},
             {'kind': 'tool_result', 'raw_line': 21, 'text': 'started', 'tool_call_id': 'bg'},
             {'kind': 'async_result', 'raw_line': 21, 'raw': {'content': 'finished', 'toolCallId': 'bg'}},
@@ -179,7 +183,13 @@ class PageDataTest(unittest.TestCase):
             {'kind': 'tool_call', 'role': 'read', 'raw_line': 30, 'text': 'cut.txt', 'tool_call_id': 'st'},
             {'kind': 'assistant', 'role': 'assistant', 'raw_line': 31, 'text': 'Again.'},
             {'kind': 'tool_call', 'role': 'read', 'raw_line': 32, 'text': 'cut.txt', 'tool_call_id': 'st'},
-            {'kind': 'tool_result', 'raw_line': 33, 'text': 'second try', 'tool_call_id': 'st'}]
+            {'kind': 'tool_result', 'raw_line': 33, 'text': 'second try', 'tool_call_id': 'st'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 40, 'text': 'a', 'tool_call_id': 'same'},
+            {'kind': 'tool_result', 'raw_line': 41, 'text': 'a output', 'tool_call_id': 'same'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 42, 'text': 'b', 'tool_call_id': 'same'},
+            {'kind': 'tool_result', 'raw_line': 43, 'text': 'b output', 'tool_call_id': 'same'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 44, 'text': 'c', 'tool_call_id': 'same (2)'},
+            {'kind': 'tool_result', 'raw_line': 45, 'text': 'c output', 'tool_call_id': 'same (2)'}]
         [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
         messages = sample['messages']
         self.assertViewerShowsEveryResult(messages)
@@ -189,9 +199,13 @@ class PageDataTest(unittest.TestCase):
                 shown[call['id']] = call['arguments']['raw']
         results = {m['tool_call_id']: m['content'].split('\n', 1)[1] for m in messages if m['role'] == 'tool'}
         self.assertEqual({shown[i]: text for i, text in results.items()},
-                         {'x.txt': 'x output', 'y.txt': 'y output', 'make check &': 'started',
-                          'log.txt': 'now output', 'cut.txt': 'second try'})
+                         {'x.txt': 'x output', 'ls': 'ls output', 'make check &': 'started',
+                          'log.txt': 'now output', 'cut.txt': 'second try', 'a': 'a output', 'b': 'b output',
+                          'c': 'c output'})
         contents = [m['content'] for m in messages]
+        for line, text in ((16, 'p output'), (17, 'q output')):
+            self.assertIn(f'[Source line {line}]\n[Result of one of the tool calls twin above; the transcript gives them '
+                          f'one ID]\n{text}', contents)
         started = contents.index('[Source line 21]\nstarted')
         self.assertEqual(contents[started + 1], '[Source line 21]\n[Result of the earlier tool call bg]\nfinished')
         now = contents.index('[Source line 25]\nnow output')
