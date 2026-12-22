@@ -1552,6 +1552,13 @@ theorem Ok.tellPullRequestAtAnotherHead {s : State} {e : Event} {A : List Applie
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' ok_step
 
+theorem Ok.tellImplementationAtAnotherHead {st : Stepping} {task : Task} {phase : Phase} {row : Row}
+    {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellImplementationAtAnotherHead st task phase row pr) := by
+  unfold tellImplementationAtAnotherHead
+  split
+  · exact h.tellPullRequestAtAnotherHead
+  · exact ok_emit' h (by decide)
+
 theorem Ok.tellInputHead {s : State} {e : Event} {A : List Applied} {st : Stepping} {input source verdict head : String}
     (h : Ok s e A st) : Ok s e A (tellInputHead st input source verdict head) := by
   ok_unfold [Workflow.tellInputHead]
@@ -2431,7 +2438,7 @@ theorem Ok.acceptedMove {x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Ok 
 
 theorem Ok.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (takeMerge st t line claim n) := by
-  ok_unfold [Workflow.takeMerge]
+  ok_unfold [Workflow.takeMerge, Workflow.takeSelectedMerge]
   repeat' ok_step2
 
 theorem holdsStart_agentWaiters (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (reason : String) :
@@ -3442,11 +3449,13 @@ theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest
 /-- The end of a hold as work on main (`applyOnMain`, LEGION 2026-12-18 20:12Z): a move on, then the moved task's
 passed head written. -/
 theorem Ok.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    {head : String} (h : Ok s e A st) (hmv : MovesOn s e st ti) : Ok s e A (applyOnMain st at' ti c n w head) := by
+    {head : String} {merge : PullRequestKey} (h : Ok s e A st) (hmv : MovesOn s e st ti) :
+    Ok s e A (applyOnMain st at' ti c n w head merge) := by
   have h0 : Ok s e A { st with s.movedAt := at' } := ok_update h h.lines
   have hm : Ok s e A (Workflow.moveOn { st with s.movedAt := at' } ti c n w) := Ok.moveOn h0 hmv
   unfold Workflow.applyOnMain
-  exact ok_update hm
+  dsimp only
+  split <;> exact ok_update hm
     (C5Frames.lines_putTask hm.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hm.lines ti) rfl rfl))
 
 set_option maxHeartbeats 1000000 in
@@ -3469,8 +3478,8 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest)
     | (with_reducible show Good _ _ (endHold _ _ _ _).effects
        exact (Ok.endHold (ok_initPull t he hg (by simp_all))
         (endsHold_pull he (by simp_all) (by simp_all) (settled_states (by assumption)) _ rfl)).good)
-    | (with_reducible show Good _ _ (tellPullRequestAtAnotherHead _ _ _ _).effects
-       exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he hg (by simp_all))).good)
+    | (with_reducible show Good _ _ (tellImplementationAtAnotherHead _ _ _ _ _).effects
+       exact (Ok.tellImplementationAtAnotherHead (ok_initPull t he hg (by simp_all))).good)
     | exact good_nil
     | exact (ok_initPull t he hg (by simp_all)).good
 

@@ -6772,7 +6772,7 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		}},
 		{"place zero accepts a target before the run", placeZero, zeroReport, 0, "", "", nil},
 		{"place zero rejects a target at the run", placeZero, zeroSelf, 0, "RETURN_REFUSED", "", nil},
-		{"pre-fix custom implementation passes without an own pull request", noCustomPull, custom, 4, "", "", nil},
+		{"custom implementation waits without an own pull request", noCustomPull, custom, 3, "", "", nil},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest
@@ -6831,6 +6831,38 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 	}
 }
 
+func TestCustomImplementationPullGateAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, implements := range []bool{true, false} {
+		s := caseAt(2, false)
+		const role = "coder"
+		s.Tasks[0].Line[1] = workflow.LineStep{
+			Phase: workflow.StepPhase, Role: role, Claim: genClaim(role), Implements: implements,
+		}
+		s.Runs[1] = caseRun("a", 2, role, 1)
+		s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 2, Role: role, Claim: genClaim(role),
+			Commit: "h2", Verdict: workflow.VerdictPass, Record: "rec-coder", Completed: 150})
+		s.PullRequest = workflow.PullRequest{Repo: "o/r", Number: 7, Head: "h1", State: workflow.PullRequestOpen}
+		pr := s.PullRequest
+		pr.Head = "h2"
+		e := workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pr})
+		want := int64(2)
+		if implements {
+			want = 3
+		}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{e},
+			func(_ workflow.State, _ workflow.Event, next workflow.State, _ []workflow.Effect) {
+				if next.Tasks[0].At != want {
+					t.Errorf("implements=%t: event left task at %d, want %d", implements, next.Tasks[0].At, want)
+				}
+			})
+		if d != nil || err != nil {
+			t.Errorf("implements=%t: gate mismatch: %v, %v", implements, d, err)
+		}
+	}
+}
+
 func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
@@ -6860,12 +6892,19 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}})
 	atRetro := atMerge(5)
 	retro := caseReport("s5-retro", workflow.Implementer, 1, "", "review finished", "")
-	retro.Rating, retro.Reason, retro.MustRate = 4, "fit", true
+	retro.Rating, retro.Reason = 4, "fit"
 	held := atMerge(2)
 	held.Implementer = genClaim(workflow.Implementer)
 	held.Rows = append(held.Rows, workflow.Row{Task: "a", Place: 2, Role: workflow.Implementer,
 		Claim: held.Implementer, Commit: "h2", Record: "implementation", Version: 1, Completed: 150})
 	held.Tasks[0].MergeNoticePhase = workflow.Implementing
+	heldFinal := atMerge(6)
+	heldFinal.CloseHeld = true
+	back := workflow.NewBackward(400, workflow.Backward{Task: "a", Role: workflow.Merger,
+		To: workflow.Implementing, ReturnTo: 2, By: genClaim(workflow.Merger), Reason: "redo"})
+	testing := atMerge(3)
+	testing.Tasks[0].MergeNoticePhase = workflow.Testing
+	failure := caseReport("after-early-merge", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
 	done := atMerge(6)
 	done.Tasks[0].State, done.Tasks[0].MergeNoticePhase, done.OutOfWorkflow = workflow.TaskDone, workflow.Done, true
 	previous := atMerge(5)
@@ -6898,6 +6937,10 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 		}},
 		{"a_batch_tells_before_applying_the_gate", held, []workflow.Event{event(workflow.CauseMergeBatch, merged),
 			event(workflow.CauseMergeBatchRound, merged)}, workflow.EffectNotice, nil},
+		{"a_held_final_merge_keeps_its_witness", heldFinal, []workflow.Event{event(workflow.CauseMerge, merged),
+			back}, workflow.EffectTellCloseHolds, nil},
+		{"early_merge_prevents_testing_return", testing, []workflow.Event{event(workflow.CauseMerge, merged),
+			workflow.NewReport(400, failure)}, workflow.EffectNotice, nil},
 		{"a_first_merge_at_done_tells_without_moving", done, []workflow.Event{event(workflow.CauseMerge, merged)},
 			workflow.EffectNotice, func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 				next, effects := workflow.Step(s, e)

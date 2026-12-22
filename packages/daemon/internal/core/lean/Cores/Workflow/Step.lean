@@ -333,6 +333,12 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
   takeSelectedMerge st t step
     { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim } ended
 
+/-- Keep the first named merge that witnesses the task's work on main. -/
+def keepWitness (s : State) (ti : Nat) (key : PullRequestKey) : State :=
+  let t := s.tasks.getD ti default
+  if takenOwnMerge t || !key.named then s
+  else { s with tasks := putTask s.tasks ti { t with takenMerge := key } }
+
 /-- Go's `enterReady`. `fresh` is the Fresh of the held start a release owes (`agentAvailable`, `awaitAgent`): a start
 held fresh is owed fresh; every move's own entry passes false. -/
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
@@ -366,6 +372,8 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
   st := tellEnded st ended
   if step.phase == Merging && merge.mergedToMain then
     st := (emit st { (default : Effect) with kind := EffectTellCloseHolds, merge := merge.key }).2
+    let (ti, found) := taskIndex st.s.tasks t.id
+    if found then st := { st with s := keepWitness st.s ti merge.key }
   return st
 
 /-- A sign-off is of one visit (INFRA-6532 S4, the visit guard): the entry of `t` into its owner's acceptance clears
@@ -1105,7 +1113,8 @@ def standAtMerge (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
   let merge := selectedPull t
   if takesMergeAtMove st.s t then takeStanding st ti step
   else if st.s.closeHeld && merge.mergedToMain then
-    (emit st { (default : Effect) with kind := EffectTellCloseHolds, merge := merge.key }).2
+    let st := (emit st { (default : Effect) with kind := EffectTellCloseHolds, merge := merge.key }).2
+    { st with s := keepWitness st.s ti merge.key }
   else st
 
 def mergeObservationCause (p : PullRequestEvent) : Bool :=
@@ -1138,12 +1147,6 @@ def earlyMergeNotice (s : State) (t : Task) (pr : PullRequest) : Effect :=
   let notice : Notice := { (default : Notice) with
     to := s.owner, kind := NoticePullRequestMerged, task := t.id, role := Architect, why }
   { (default : Effect) with kind := EffectNotice, notice }
-
-/-- Record an early own merge unless the task already has on-main evidence from a named merge. -/
-def keepWitness (s : State) (ti : Nat) (key : PullRequestKey) : State :=
-  let t := s.tasks.getD ti default
-  if takenOwnMerge t || !key.named then s
-  else { s with tasks := putTask s.tasks ti { t with takenMerge := key } }
 
 def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
