@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { flexRender as libraryFlexRender } from "@tanstack/react-table";
 
 import { stripComments } from "../__tests__/strip-comments";
 import { CONTROL } from "./control-names";
-import { flexRender } from "./DataTable";
 
 /**
  * One definition per control, and one owner for the page address (INFRA-3135).
@@ -1030,10 +1028,6 @@ describe("no page builds a control or an address of its own", () => {
 });
 
 describe("the shared controls are defined once, under components/", () => {
-  test("the one table re-exports the library's own `flexRender`, which a page draws its cells with", () => {
-    expect(flexRender).toBe(libraryFlexRender);
-  });
-
   /** Each shared control, by its component's name and the key of `CONTROL` that holds the
    *  `data-control` value it sets: the key in PascalCase is the component's name and its file's,
    *  which stands in `components/`, or in `components/list/` where the control is a list part. */

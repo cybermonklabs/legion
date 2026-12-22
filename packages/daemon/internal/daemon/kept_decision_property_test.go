@@ -36,7 +36,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -220,6 +222,9 @@ type keptRace struct {
 // claim whose holder is gone. Its role read is fakeRoleListener's.
 type keptPublisher struct {
 	fakeRoleListener
+	// t is the run's test: a raced publish runs on its goroutine (raceRow's runOne), and waits
+	// for the operation it holds open within testwait's span.
+	t         *testing.T
 	mu        sync.Mutex
 	mode      keptPublishMode
 	delivered []outboxPublish
@@ -265,7 +270,7 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 			defer close(done)
 			raced.err = raced.run()
 		}()
-		<-done
+		testwait.Receive(p.t, "the operation raced with the publish ("+raced.what+") to end", done)
 		raced.ran = true
 	}
 	p.mu.Lock()
@@ -1066,7 +1071,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		trees:      trees,
 		claims:     keptClaimStore{Store: trees},
 		rt:         &keptRuntime{Runtime: fake.NewRuntime()},
-		publisher:  &keptPublisher{genAt: map[string]uint64{}},
+		publisher:  &keptPublisher{t: t, genAt: map[string]uint64{}},
 		stateDir:   t.TempDir(),
 		at:         time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC),
 		told:       map[string][]keptTelling{},
@@ -1729,7 +1734,7 @@ func (r *keptRun) takeSlot(key string) error {
 		if err := r.records.PutSlot(r.ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return openTreeTx(r.ctx, tx, "LEGION", key)
+		return openTreeTx(ctx, tx, "LEGION", key)
 	})
 }
 
@@ -1737,12 +1742,12 @@ func (r *keptRun) takeSlot(key string) error {
 // ended confirm it once every claim of the tree has retired (store.CleanupReservedTree). Those
 // rows are among the ones this run does not drive, so their one lasting mark is written here.
 func (r *keptRun) closeTreeLifecycle(key string) {
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		lifecycle, err := treelifecycle.ReserveCleanup(r.ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
+	if err := store.TransactScoped(r.ctx, r.pool, "close a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			return err
 		}
-		return treelifecycle.ConfirmCleanup(r.ctx, tx, "legion", key, lifecycle.Epoch)
+		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", key, lifecycle.Epoch)
 	}); err != nil {
 		r.fatalf("close the tree lifecycle of %s: %v", key, err)
 	}
@@ -2299,7 +2304,7 @@ func (r *keptRun) runTogether() {
 			errs[i] = r.runner.execute(r.worker(), rows[i])
 		}(i)
 	}
-	wg.Wait()
+	testwait.Returns(r.t, fmt.Sprintf("the %d rows run together to end, at seed %d, step %d", len(rows), r.seed, r.step), wg.Wait)
 	r.waitMachines()
 	what := make([]string, 0, len(rows)+len(refused))
 	note := func(row record.OutboxRow, outcome string) {
@@ -3530,7 +3535,7 @@ func (r *keptRun) passHeldHours() bool {
 		}
 		r.tracef("the hour of %s's failed launches passes: its held launch is raised at %s", tree.key, held.At.Format(time.RFC3339Nano))
 		clock.passTheHold(held.At)
-		machine.Wait()
+		testwait.Returns(r.t, fmt.Sprintf("%s's architect's machine's decisions in flight to end, at seed %d, step %d", tree.key, r.seed, r.step), machine.Wait)
 		passed = true
 	}
 	return passed
@@ -4254,7 +4259,7 @@ func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
 func (r *keptRun) waitMachines() {
 	for _, tree := range r.roots {
 		if machine, found := r.sup.Machine(tree.token); found {
-			machine.Wait()
+			testwait.Returns(r.t, fmt.Sprintf("%s's architect's machine's decisions in flight to end, at seed %d, step %d", tree.key, r.seed, r.step), machine.Wait)
 		}
 	}
 }

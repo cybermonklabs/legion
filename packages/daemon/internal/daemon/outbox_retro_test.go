@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,7 +229,7 @@ func readyUp(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 // readyUpAs is readyUp for a claim that kept session (claimOfSession).
 func readyUpAs(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token, session string) {
 	t.Helper()
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
@@ -240,7 +241,7 @@ func readyUpAs(ctx context.Context, t *testing.T, machine *supervise.Machine, to
 			t.Fatalf("handle %T for %s: %v", ev, token, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 }
 
 // promptsOf is every prompt the fake process of the claim token was sent.
@@ -345,7 +346,7 @@ func relaunchedInSession(t *testing.T, rt *fake.Runtime, token claim.Token, sess
 // with its session, and its ready, and waits for the task it holds to be sent.
 func bringUp(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
@@ -699,8 +700,8 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 		t.Fatalf("the retro's report after the restart = %d %s, want 200", status, body)
 	}
 	want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
-	if got := r.facts.facts(); len(got) != 1 || got[0] != want {
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
+	if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 		t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
 	}
 	if got := r.runRetro(closed, run); got == nil || !got.Open() || got.Agent != token {
@@ -709,13 +710,14 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 }
 
 // One claim owes both a look of the production check and the retro after the close: a child
-// whose pull request merged before its done, under `production_check: implementer`, where the
-// close opens both for the implementer (INFRA-5602's s12). Each start is delivered in turn: the
-// one queued behind the other's running turn waits until that turn ends, and the report a turn
-// makes is routed by what it names and what its claim serves: the look's report names its check
-// (checkOpenedAt, which main's #5463 made the one field that selects a check report) and gives the
-// look id its task gave (checkLookID), and goes to the check, the retro's names none and, from the
-// claim serving the retro, goes to the retro — whichever start came first.
+// whose pull request merged before its done, under a check whose role is the implementer (which
+// only a check opened before its role was recorded holds, since `production_check` takes only
+// `off` or `tester`), where the close opens both for the implementer. Each start is delivered in
+// turn: the one queued behind the other's running turn waits until that turn ends, and the report
+// a turn makes is routed by what it names and what its claim serves: the look's report names its
+// check (checkOpenedAt, the one field that selects a check report) and gives the look id its task
+// gave (checkLookID), and goes to the check, the retro's names none and, from the claim serving
+// the retro, goes to the retro — whichever start came first.
 func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -883,7 +885,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	// The retro's agent reports at once after it publishes its finding: the report ends the tree's
 	// last open retro, and the listener's report of the finding's message wakes the architect.
 	applyFact(t, r.pool, "api", fmt.Sprintf("retro-after-close:%s:%d", root.Key, run), intake.RetroReport{Issue: root.Key, Claim: token,
-		Generation: run, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
+		Generation: run, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
 	applyFact(t, r.pool, "listener", "finding-of-"+root.Key, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(architectToken),
 		At: time.Now(), Report: "finding-of-" + root.Key}, engine)
 	drain("the retro's end and the finding's wake")
@@ -980,7 +982,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	plannerMachine.Wait()
+	testwait.Returns(t, "the planner's machine's decisions in flight to end", plannerMachine.Wait)
 	if err := plannerMachine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
@@ -1013,7 +1015,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	if !started {
 		t.Fatal("the move into implementing started no implementer")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	generation = machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: implementer, Generation: generation},
@@ -1099,7 +1101,7 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			after: func(r *retroOutboxRig, machine *supervise.Machine, token claim.Token, conn *fake.Conn) {
 				conn.SetStreaming(false)
 				endTurn(r.ctx, r.t, machine, token)
-				machine.Wait()
+				testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1182,7 +1184,7 @@ func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T)
 
 	// Bring the resumed process up through hello, register and ready, then wait for any in-flight
 	// send goroutine to settle. A delivery held by asksRoot starts no send at all.
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	launch := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: launch},
@@ -1194,7 +1196,7 @@ func TestARetroWakeOfTheRootArchitectOfALingeringTreeIsSentNotHeld(t *testing.T)
 			t.Fatalf("handle %T for %s: %v", ev, token, err)
 		}
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	p := machine.Claim().Pending
 	if p == nil || p.ID != supervise.RetroWakeTaskID("outbox:79") || !p.RetroWake() || p.Phase != "" || p.Task != wakeTask {
@@ -1371,7 +1373,7 @@ func TestARootArchitectWithAQueuedRetroWakeIsNotSuspended(t *testing.T) {
 				drain("the wake")
 			}
 			applyFact(t, r.pool, "api", fmt.Sprintf("retro-after-close:%s:%d", root.Key, run), intake.RetroReport{Issue: root.Key, Claim: agent,
-				Generation: run, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
+				Generation: run, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
 			drain("the rows of the finding and the report")
 
 			if got := architect.Claim(); got.State == supervise.StateSuspended || got.Pending == nil {
@@ -1733,7 +1735,7 @@ func (w *retroWindow) deliver() {
 	if err != nil {
 		w.t.Fatalf("deliver the retro's task to %s: %v", w.token, err)
 	}
-	w.machine.Wait()
+	testwait.Returns(w.t, "the machine's decisions in flight to end", w.machine.Wait)
 }
 
 // s26: the child's retro of run g was running at the close of run g (INFRA-5602's P4): the start
@@ -1797,7 +1799,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 				Error: "overloaded_error", HTTPStatus: http.StatusServiceUnavailable}); err != nil {
 				w.t.Fatalf("report the turn's provider error: %v", err)
 			}
-			w.machine.Wait()
+			testwait.Returns(w.t, "the machine's decisions in flight to end", w.machine.Wait)
 			if fired := w.clock.fire(30 * time.Second); fired != 1 {
 				w.t.Fatalf("firing the ladder's first wait ran %d timers, want 1", fired)
 			}
@@ -1823,7 +1825,7 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			run := r.openRetroOnEntry(closed, token, retroPhaseEntry)
 			tc.after(w)
 
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if p := machine.Claim().Pending; p == nil || p.Phase != phase.Retro || p.Generation != run {
 				t.Fatalf("the implementer holds %+v once the window ends, want the retro's task of run %d held: its retro after the close is open", p, run)
 			}
@@ -1833,8 +1835,8 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 				t.Fatalf("the retro's report = %d %s, want 200", status, body)
 			}
 			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
-				PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
-			if got := r.facts.facts(); len(got) != 1 || got[0] != want {
+				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
+			if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
 			}
 		})

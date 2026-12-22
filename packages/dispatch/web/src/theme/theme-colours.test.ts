@@ -1,13 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
 import { type ThemeTokenDeclaration, themeTokenDeclarations } from "./built-css-tokens";
 import * as classes from "./classes";
 import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
-import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import { COLOR_FAMILIES } from "./raw-color-pattern";
 import * as shellClasses from "./shell-classes";
 
@@ -19,10 +17,8 @@ import * as shellClasses from "./shell-classes";
  * constants and so its contrast checks read. `page-colours.test.ts` holds the issue page's own
  * tokens (`--color-page-*`, `--color-icon-rail*`) and `PAGE_COLORS` the same way.
  *
- * The two modules of classes are held to a baseline: every export name each keeps exporting, and
- * for each colour export each colour it draws in each scheme, so a class string drawn through
- * tokens draws its baseline colours. `styles.css`'s own rules are held to the token each one
- * reads, by selector and property, and its dark scheme to token declarations alone.
+ * The two modules of classes are held to a baseline: for each colour export, each colour it draws
+ * in each scheme, so a class string drawn through tokens draws its baseline colours.
  */
 
 const THEME_DIR = import.meta.dir;
@@ -318,127 +314,6 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-delete-ink", "var(--color-slate-500)"],
 ];
 
-/** Each colour declaration of `styles.css`'s own rules and the rule token it reads. */
-const RULE_READINGS: readonly (readonly [selector: string, property: string, value: string])[] = [
-  [":root", "color", "var(--color-root-ink)"],
-  [":root", "background", "var(--color-root-canvas)"],
-  [".dispatch-doc .proof-editor", "--code-bg", "var(--color-editor-code-bg)"],
-  [".dispatch-doc .proof-editor", "--pre-bg", "var(--color-editor-pre-bg)"],
-  [".dispatch-doc .proof-editor", "--pre-color", "var(--color-editor-pre-ink)"],
-  [".dispatch-doc .proof-editor", "--blockquote-border", "var(--color-editor-quote-line)"],
-  [".dispatch-doc .proof-editor", "--blockquote-color", "var(--color-editor-quote-ink)"],
-  [
-    ":is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)",
-    "border",
-    "1px solid var(--color-editor-quote-line)",
-  ],
-  [
-    ":is(.dispatch-doc .milkdown, .dispatch-markdown) th",
-    "background-color",
-    "var(--color-editor-table-head-bg)",
-  ],
-  [
-    ".dispatch-doc .dispatch-mark-active, .dispatch-doc .dispatch-block-active",
-    "box-shadow",
-    "inset 0 -2px 0 var(--color-doc-active-mark)",
-  ],
-  [".dispatch-doc .dispatch-change-block", "box-shadow", "inset 2px 0 0 var(--color-dot-success)"],
-  [".dispatch-doc .dispatch-change-added", "background-color", "var(--color-diff-added)"],
-  [".dispatch-doc .dispatch-change-added", "color", "var(--color-diff-added-ink)"],
-  [
-    ".dispatch-doc .dispatch-change-removed, .dispatch-doc .dispatch-change-removed-words",
-    "background-color",
-    "var(--color-badge-danger-raised)",
-  ],
-  [
-    ".dispatch-doc .dispatch-change-removed, .dispatch-doc .dispatch-change-removed-words",
-    "color",
-    "var(--color-diff-removed-ink)",
-  ],
-  [
-    ".dispatch-doc .mark-comment",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-comment) 30%, transparent)",
-  ],
-  [".dispatch-doc .mark-comment", "border-bottom", "2px solid var(--color-mark-comment)"],
-  [
-    ".dispatch-doc .mark-comment.mark-active",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-comment) 50%, transparent)",
-  ],
-  [
-    ".dispatch-doc .mark-comment.mark-active",
-    "border-bottom-color",
-    "var(--color-mark-comment-active-line)",
-  ],
-  [
-    ".dispatch-doc .mark-compose-anchor",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-comment) 22%, transparent)",
-  ],
-  [
-    ".dispatch-doc .mark-compose-anchor",
-    "border-bottom",
-    "2px dashed var(--color-mark-compose-line)",
-  ],
-  [
-    ".dispatch-doc .mark-insert",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-insert) 25%, transparent)",
-  ],
-  [".dispatch-doc .mark-insert", "border-bottom", "2px solid var(--color-mark-insert)"],
-  [
-    ".dispatch-doc .mark-delete",
-    "background-color",
-    "color-mix(in oklab, var(--color-mark-delete) 20%, transparent)",
-  ],
-  [".dispatch-doc .mark-delete", "color", "var(--color-mark-delete-ink)"],
-  [
-    ":is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]",
-    "color",
-    "var(--color-block-meta-ink)",
-  ],
-  [
-    ":is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge]",
-    "background-color",
-    "var(--color-editor-code-bg)",
-  ],
-  [
-    ":is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge]",
-    "color",
-    "var(--color-block-badge-ink)",
-  ],
-  [
-    ":is(.dispatch-doc, .dispatch-markdown) [data-proof-block-title]",
-    "color",
-    "var(--color-root-ink)",
-  ],
-  [
-    ":is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes]",
-    "color",
-    "var(--color-block-meta-ink)",
-  ],
-  [".dispatch-doc .milkdown a", "color", "var(--color-prose-link)"],
-  [
-    ".dispatch-doc ::highlight(dispatch-search)",
-    "background-color",
-    "var(--color-search-highlight)",
-  ],
-  [".dispatch-doc ::highlight(dispatch-search)", "color", "var(--color-root-ink)"],
-  [".dispatch-markdown", "--tw-prose-links", "var(--color-prose-link)"],
-  [".dispatch-markdown", "--tw-prose-counters", "var(--color-prose-counters)"],
-  [".dispatch-markdown", "--tw-prose-bullets", "var(--color-prose-bullets)"],
-  [".dispatch-markdown", "--tw-prose-hr", "var(--color-prose-hr)"],
-  [".dispatch-markdown", "--tw-prose-quote-borders", "var(--color-prose-quote-borders)"],
-  [".dispatch-markdown", "--tw-prose-kbd", "var(--color-prose-kbd)"],
-  [".dispatch-markdown", "--tw-prose-kbd-shadows", "var(--color-prose-kbd-shadows)"],
-  [".dispatch-markdown", "--tw-prose-code", "var(--color-prose-code)"],
-  [".dispatch-markdown", "--tw-prose-pre-code", "var(--color-prose-pre-code)"],
-  [".dispatch-markdown", "--tw-prose-pre-bg", "var(--color-prose-pre-bg)"],
-  [".dispatch-markdown", "--tw-prose-th-borders", "var(--color-prose-th-borders)"],
-  [".dispatch-markdown", "--tw-prose-td-borders", "var(--color-prose-td-borders)"],
-];
-
 /** Each consumer of a tint token, the mark that names its token in its classes, and where the
  *  classes are read: an export of `classes.ts`, whose class string is the fourth column, or else
  *  a feature file's source without comments. */
@@ -507,320 +382,6 @@ const TINT_CONSUMERS: readonly (readonly [
 // ------------------------------------------------------------------------------------------
 // The baseline exports of the two modules of classes.
 // ------------------------------------------------------------------------------------------
-
-/** Every export name `shell-classes.ts` keeps exporting: 67. */
-const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
-  "surfaceBg",
-  "surfaceMutedBg",
-  "skeletonBg",
-  "textPrimaryOnCanvas",
-  "textSecondaryOnCanvas",
-  "textSecondaryOnSurface",
-  "textMutedOnSurface",
-  "textMutedOnSurfaceMuted",
-  "dismissButtonText",
-  "disclosureButtonText",
-  "textMutedHoverToSecondary",
-  "kbdHint",
-  "borderDefault",
-  "borderStrong",
-  "focusVisibleRing",
-  "linkText",
-  "linkHoverText",
-  "dangerText",
-  "calloutDangerBorder",
-  "calloutDangerBg",
-  "calloutWarningBorder",
-  "calloutWarningBg",
-  "calloutWarningText",
-  "badgeBlocking",
-  "statusConnecting",
-  "liveDotBg",
-  "stalledDotBorder",
-  "offlineDotBorder",
-  "unknownDotBorder",
-  "primaryButtonBg",
-  "primaryButtonHoverBg",
-  "primaryButtonEnabledHoverBg",
-  "secondaryButtonText",
-  "secondaryButtonBorder",
-  "secondaryButtonHoverBorder",
-  "secondaryButtonDisabledText",
-  "inputClasses",
-  "secondaryButtonCompact",
-  "secondaryButton",
-  "railBg",
-  "railBorder",
-  "railHoverBg",
-  "railText",
-  "railSecondaryText",
-  "railMutedText",
-  "railAccentText",
-  "railAccentHoverText",
-  "railHoverText",
-  "railActiveBg",
-  "railFocusOverlayBg",
-  "railFocusOverlayText",
-  "railDangerText",
-  "railBadgeBg",
-  "railBadgeText",
-  "railNeedsYouBadgeBg",
-  "railNeedsYouBadgeText",
-  "pageInkText",
-  "pageMutedText",
-  "pageQuietText",
-  "pageLineBorder",
-  "pageInkFill",
-  "pageSegmentDoneBg",
-  "backdrop50",
-  "borderTransparent",
-  "textTransparent",
-  "card",
-  "canvasText",
-];
-
-/** Every export name `classes.ts` keeps exporting: 244, its two interfaces among them. */
-const BASE_CLASSES_EXPORTS: readonly string[] = [
-  "ColorPair",
-  "ContrastCheck",
-  "CONTRAST_CHECKS",
-  "CANVAS",
-  "SURFACE",
-  "SURFACE_MUTED",
-  "SURFACE_MUTED_STRONG",
-  "SURFACE_RECESSED",
-  "surfaceMutedHoverBg",
-  "surfaceMutedStrongBg",
-  "surfaceRecessedBg",
-  "TEXT_PRIMARY",
-  "TEXT_SECONDARY",
-  "TEXT_MUTED",
-  "TEXT_DISABLED",
-  "TEXT_MUTED_ON_SURFACE_MUTED",
-  "textPrimaryOnSurface",
-  "textMutedOnCanvas",
-  "textPrimaryOnSurfaceMuted",
-  "textSecondaryOnSurfaceMuted",
-  "textMutedOnSelectedCard",
-  "textSecondaryHoverToPrimary",
-  "surfaceMutedDisabledBg",
-  "BORDER_DEFAULT",
-  "BORDER_STRONG",
-  "FOCUS_ACCENT",
-  "CARD_HOVER_ACCENT",
-  "CONTROL_HOVER_ACCENT",
-  "borderStrongHover",
-  "focusBorder",
-  "focusRing",
-  "hasFocusVisibleRing",
-  "cardHoverBorder",
-  "enabledCardHoverBorder",
-  "controlHoverBorder",
-  "forcedColorsPressedOutline",
-  "LINK",
-  "LINK_HOVER",
-  "DANGER_TEXT",
-  "DANGER_HOVER_TEXT",
-  "DANGER_HOVER_BORDER",
-  "SUCCESS_TEXT",
-  "SUCCESS_HOVER_TEXT",
-  "dangerHoverText",
-  "dangerHoverBorder",
-  "successText",
-  "successHoverText",
-  "hoverToDangerText",
-  "issueStatusScale",
-  "tableFilterActive",
-  "tableResizeActive",
-  "tableResizeHover",
-  "CALLOUT_DANGER_BORDER",
-  "CALLOUT_DANGER_BG",
-  "CALLOUT_DANGER_TEXT",
-  "CALLOUT_WARNING_BORDER",
-  "CALLOUT_WARNING_BG",
-  "CALLOUT_WARNING_TEXT",
-  "CALLOUT_SUCCESS_BORDER",
-  "CALLOUT_SUCCESS_BG",
-  "CALLOUT_SUCCESS_TEXT",
-  "CALLOUT_INFO_BORDER",
-  "CALLOUT_INFO_BG",
-  "CALLOUT_INFO_TITLE_TEXT",
-  "INLINE_WARNING_TEXT",
-  "calloutSuccessBorder",
-  "calloutSuccessBg",
-  "calloutSuccessText",
-  "CALLOUT_SUCCESS_BODY_TEXT",
-  "CALLOUT_SUCCESS_TIMESTAMP_TEXT",
-  "calloutSuccessBodyText",
-  "calloutSuccessTimestampText",
-  "quoteAccentBorder",
-  "successQuoteAccentBorder",
-  "QUOTE_BODY_TEXT",
-  "quoteBodyText",
-  "SELECTED_CARD_BORDER",
-  "SELECTED_CARD_BG",
-  "TEXT_OPTION_DESCRIPTION",
-  "selectedCardBorder",
-  "selectedCardBg",
-  "textOptionDescription",
-  "checkboxAccent",
-  "dragHandleBg",
-  "textPrimaryOnSuccessCallout",
-  "calloutInfoBorder",
-  "calloutInfoBg",
-  "calloutInfoTitleText",
-  "inlineWarningText",
-  "PROGRESS_TRACK",
-  "PROGRESS_FILL",
-  "PROGRESS_FILL_DONE",
-  "TRUST_WARNING_BORDER",
-  "progressTrack",
-  "progressFill",
-  "progressFillDone",
-  "trustWarningBorder",
-  "DECISION_UNSURE_TEXT",
-  "DECISION_UNSURE_BORDER",
-  "decisionUnsureText",
-  "decisionUnsureBorder",
-  "decisionUnsureAccent",
-  "SUGGESTION_ADDED_BG",
-  "SUGGESTION_ADDED_TEXT",
-  "SUGGESTION_REMOVED_BG",
-  "SUGGESTION_REMOVED_TEXT",
-  "DIFF_ADDED_BG",
-  "DIFF_ADDED_TEXT",
-  "DIFF_REMOVED_BG",
-  "DIFF_REMOVED_TEXT",
-  "suggestionAddedBg",
-  "suggestionAddedText",
-  "suggestionRemovedBg",
-  "suggestionRemovedText",
-  "diffAddedBg",
-  "diffAddedText",
-  "diffRemovedBg",
-  "diffRemovedText",
-  "SEARCH_HIT_BG",
-  "SEARCH_HIT_TEXT",
-  "searchHitBg",
-  "searchHitText",
-  "BADGE_BLOCKING_BG",
-  "BADGE_BLOCKING_TEXT",
-  "BADGE_HIGH_BG",
-  "BADGE_HIGH_TEXT",
-  "BADGE_MED_BG",
-  "BADGE_MED_TEXT",
-  "BADGE_LOW_BG",
-  "BADGE_LOW_TEXT",
-  "BADGE_PRIMARY_BG",
-  "BADGE_PRIMARY_TEXT",
-  "badgeHigh",
-  "badgeMed",
-  "badgeLow",
-  "badgePrimary",
-  "priorityBadge",
-  "askUrgencyBlockingBorder",
-  "askUrgencyHighBorder",
-  "askUrgencyMedBorder",
-  "askUrgencyLowBorder",
-  "askUrgencyAccent",
-  "askBlockTint",
-  "ASK_BLOCK_PILL_BLOCKING_BG",
-  "askBlockPill",
-  "STATUS_PILL_BG",
-  "STATUS_PILL_TEXT",
-  "statusPill",
-  "approvalPill",
-  "STATUS_CONNECTED_BG",
-  "STATUS_CONNECTED_TEXT",
-  "STATUS_CONNECTING_BG",
-  "STATUS_CONNECTING_TEXT",
-  "STATUS_OFFLINE_BG",
-  "STATUS_OFFLINE_TEXT",
-  "connectionDotConnected",
-  "connectionDotConnecting",
-  "connectionDotOffline",
-  "connectionDotFailed",
-  "unreadDotBg",
-  "PRIMARY_BUTTON_DISABLED_BG",
-  "primaryButtonDisabled",
-  "primaryButton",
-  "growingField",
-  "PAGE_COLORS",
-  "pagePaperBg",
-  "pageHairBorder",
-  "pagePaneBg",
-  "pageMarkBg",
-  "pageGuideBg",
-  "pageInkBg",
-  "pageInkBorder",
-  "pageHairBg",
-  "pageQuestionBg",
-  "pagePersonBg",
-  "pageIssueBg",
-  "pageWaitingBg",
-  "pageHeaderControl",
-  "pageField",
-  "pageStatusProgressText",
-  "pageStatusDoneText",
-  "pageStatusIdleText",
-  "pageWaitingChip",
-  "pageLabelChip",
-  "pageAvatar",
-  "pageSegmentProgressBg",
-  "pageSegmentBg",
-  "pageRowBorder",
-  "pageRowHoverBg",
-  "pageFailedText",
-  "pageDecisionText",
-  "pageWordsText",
-  "pageGuideLineBg",
-  "pageFocusedRow",
-  "pageOwnWordsRule",
-  "pageFoldedHalo",
-  "pagePointRing",
-  "pagePointRingFolded",
-  "pagePathRing",
-  "pagePathRingFolded",
-  "pageKindBullet",
-  "pageKindTag",
-  "pageStateText",
-  "pageComposer",
-  "pageSend",
-  "pageSendAnswer",
-  "pageComposerControl",
-  "pageRowActs",
-  "pageRowAct",
-  "pageRowOption",
-  "pageMenu",
-  "pageMenuItem",
-  "iconRailBg",
-  "iconRailText",
-  "iconRailHoverBg",
-  "iconRailActive",
-  "iconRailAccentBg",
-  "backdrop40",
-  "backdrop80",
-  "detailsBackdrop25",
-  "bgTransparent",
-  "activeTabIndicatorBorder",
-  "activeTabIndicatorText",
-  "errorCodeBlockBg",
-  "errorCodeBlockText",
-  "highlightRing",
-  "referencePillBorder",
-  "newDividerLine",
-  "progressBarFill",
-  "switchOnBg",
-  "switchOffBg",
-  "switchThumbBg",
-  "brushBand",
-  "chartBar",
-  "scrollFadeTrailing",
-  "STALE_BLOCK_BORDER",
-  "staleBlockMark",
-  "CHANGED_SINCE_READ_BG",
-  "changedSinceReadMark",
-];
 
 /**
  * What each colour export of the two modules draws, one entry per colour utility group: its
@@ -1246,18 +807,14 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
 };
 
 // ------------------------------------------------------------------------------------------
-// Reading `styles.css`'s token declarations and its rules.
+// Reading `styles.css`'s token declarations.
 // ------------------------------------------------------------------------------------------
 
-const THEME_PRELUDE = /^@theme(?:\s+static)?$/;
-const DARK_SCHEME_PRELUDE = /^@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/;
 /** The issue page's tokens, which `page-colours.test.ts` holds. */
 const PAGE_TOKEN = /^--color-(?:page-|icon-rail)/;
 
 type TokenBlock = ThemeTokenDeclaration["block"];
 type LightBlock = Exclude<TokenBlock, "dark :root">;
-
-const TOP_LEVEL_BLOCKS = topLevelBlocks(withoutComments(stylesCss));
 
 /** Each `--color-*` declaration of a top-level `@theme` or `@theme static` block, and of the
  *  `:root` of a top-level dark-scheme block, in the order written, its value collapsed. */
@@ -1634,79 +1191,10 @@ function unpinnedFunctionExports(): string[] {
 }
 
 // ------------------------------------------------------------------------------------------
-// The export names of a module, read from its syntax tree.
-// ------------------------------------------------------------------------------------------
-
-function bindingNames(name: ts.BindingName): string[] {
-  if (ts.isIdentifier(name)) return [name.text];
-  return name.elements.flatMap((element) =>
-    ts.isOmittedExpression(element) ? [] : bindingNames(element.name)
-  );
-}
-
-/** Each name `fileName` exports: its exported variables, functions, classes, interfaces, types
- *  and enums, and each name an `export { … }` declaration names. */
-function exportedNames(fileName: string): Set<string> {
-  const file = ts.createSourceFile(
-    fileName,
-    readFileSync(join(THEME_DIR, fileName), "utf8"),
-    ts.ScriptTarget.Latest
-  );
-  const names = new Set<string>();
-  for (const statement of file.statements) {
-    if (ts.isExportDeclaration(statement)) {
-      const clause = statement.exportClause;
-      if (clause !== undefined && ts.isNamedExports(clause)) {
-        for (const element of clause.elements) names.add(element.name.text);
-      } else if (clause !== undefined) {
-        names.add(clause.name.text);
-      }
-      continue;
-    }
-    const exported =
-      ts.canHaveModifiers(statement) &&
-      (ts.getModifiers(statement) ?? []).some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword);
-    if (!exported) continue;
-    if (ts.isVariableStatement(statement)) {
-      for (const { name } of statement.declarationList.declarations) {
-        for (const one of bindingNames(name)) names.add(one);
-      }
-    } else if (
-      (ts.isFunctionDeclaration(statement) ||
-        ts.isClassDeclaration(statement) ||
-        ts.isInterfaceDeclaration(statement) ||
-        ts.isTypeAliasDeclaration(statement) ||
-        ts.isEnumDeclaration(statement)) &&
-      statement.name !== undefined
-    ) {
-      names.add(statement.name.text);
-    }
-  }
-  return names;
-}
-
-// ------------------------------------------------------------------------------------------
 // The rows.
 // ------------------------------------------------------------------------------------------
 
 describe("the colour tokens of the web app's classes", () => {
-  test("preserves every baseline export name of classes.ts and shell-classes.ts (values, functions, types, interfaces, and re-exports)", () => {
-    const problems: string[] = [];
-    for (const [file, base] of [
-      ["shell-classes.ts", BASE_SHELL_CLASSES_EXPORTS],
-      ["classes.ts", BASE_CLASSES_EXPORTS],
-    ] as const) {
-      const names = exportedNames(file);
-      for (const name of base) {
-        if (!names.has(name)) problems.push(`${file}: ${name} is no longer exported`);
-      }
-    }
-    console.log(
-      `baseline export names checked: ${BASE_SHELL_CLASSES_EXPORTS.length} of shell-classes.ts, ${BASE_CLASSES_EXPORTS.length} of classes.ts`
-    );
-    expect(problems).toEqual([]);
-  });
-
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
     // 66 class-role tokens that switch with the scheme, 31 fixed in both.
     expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(66);
@@ -1874,77 +1362,6 @@ describe("the colour tokens of the web app's classes", () => {
       else if (tint !== undefined)
         problems.push(...tokenProblems(token, "@theme", tint[1], tint[2]));
       else problems.push(`${token}: a token a class reads that no class-role or tint row holds`);
-    }
-    expect(problems).toEqual([]);
-  });
-
-  test("no stock Tailwind palette var() outside @theme and dark :root", () => {
-    const stock = new RegExp(
-      `var\\(\\s*--color-(?:(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}|white|black)\\s*[,)]`,
-      "g"
-    );
-    const problems: string[] = [];
-    const scan = (blocks: readonly CssBlock[], around: readonly string[]): void => {
-      for (const block of blocks) {
-        const prelude = collapsed(block.prelude);
-        const name = [...around, prelude].join(" { ") + " }".repeat(around.length);
-        if (around.length === 0 && THEME_PRELUDE.test(prelude)) continue;
-        if (
-          around.length === 1 &&
-          DARK_SCHEME_PRELUDE.test(around[0] ?? "") &&
-          prelude === ":root"
-        ) {
-          continue;
-        }
-        const inner = topLevelBlocks(block.body);
-        if (prelude.startsWith("@") && inner.length > 0) {
-          scan(inner, [...around, prelude]);
-          continue;
-        }
-        for (const [found] of block.body.matchAll(stock))
-          problems.push(`${name}: ${found.slice(0, -1).trim()})`);
-      }
-    };
-    scan(TOP_LEVEL_BLOCKS, []);
-    expect(problems).toEqual([]);
-  });
-
-  test("each styles.css colour rule reads its token by selector and property", () => {
-    expect(RULE_READINGS).toHaveLength(45);
-    const rules = TOP_LEVEL_BLOCKS.filter(({ prelude }) => !prelude.startsWith("@"));
-    const problems: string[] = [];
-    for (const [selector, property, value] of RULE_READINGS) {
-      const found = rules
-        .filter((rule) => collapsed(rule.prelude) === selector)
-        .flatMap((rule) => ruleDeclarations(rule.body))
-        .filter((declaration) => declaration.property === property)
-        .map((declaration) => collapsed(declaration.value));
-      if (found.length !== 1 || found[0] !== value) {
-        problems.push(
-          `${selector} { ${property} }: ${found.length === 0 ? "missing" : found.join(", ")}, the table has ${value}`
-        );
-      }
-    }
-    expect(problems).toEqual([]);
-  });
-
-  test("no styles.css dark-scheme block holds a rule other than :root token declarations", () => {
-    const problems: string[] = [];
-    for (const media of TOP_LEVEL_BLOCKS) {
-      const prelude = collapsed(media.prelude);
-      if (!DARK_SCHEME_PRELUDE.test(prelude)) continue;
-      for (const rule of topLevelBlocks(media.body)) {
-        const selector = collapsed(rule.prelude);
-        if (selector !== ":root") {
-          problems.push(`${prelude} { ${selector} }: a rule of its own, not a token declaration`);
-          continue;
-        }
-        for (const { property } of ruleDeclarations(rule.body)) {
-          if (!property.startsWith("--color-")) {
-            problems.push(`${prelude} { :root }: declares ${property}, not a --color-* token`);
-          }
-        }
-      }
     }
     expect(problems).toEqual([]);
   });

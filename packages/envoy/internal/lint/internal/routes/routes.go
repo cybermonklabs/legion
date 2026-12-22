@@ -84,6 +84,7 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveOnly":           "that an approve-only token may call it",
 		"ApproveState":          "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks":   "that an approve-only token may answer an approval request",
+		"Sight":                 "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"ResolvesQueryIDPrefix": "that its handler answers a short id its query names, which two items or more carry, 409 ID_AMBIGUOUS",
 		"Delegation":            "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":       "the one state of a successor with several that a delegated token may send",
@@ -123,6 +124,7 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }
