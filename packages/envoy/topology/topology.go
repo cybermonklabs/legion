@@ -57,7 +57,8 @@ const (
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
 	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
-	PresenceBucket = "envoy_presence"
+	PresenceBucket     = "envoy_presence"
+	AuditControlBucket = "envoy_audit_control"
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
@@ -410,6 +411,16 @@ func Declared() []Store {
 			Stream: presenceStream(),
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   AuditControlBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9444",
+			Source: "scratch control",
 		},
 	}
 }

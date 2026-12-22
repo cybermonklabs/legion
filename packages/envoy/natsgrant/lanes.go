@@ -67,7 +67,9 @@ const (
 // listener may. The set still denies Dispatch's lane. The auth service answers a service of the
 // kind webhook-listener with it (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
-	return webhookListener(Listener(machineID), topology.Declared())
+	grant := webhookListener(Listener(machineID), topology.Declared())
+	grant.Publish = append(grant.Publish, KVWrite(topology.AuditControlBucket)...)
+	return grant
 }
 
 // WebhookListenerHost is the grant of the user of the listener that receives GitHub's webhook, as
