@@ -57,13 +57,14 @@ theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {openStep : StepEntry} {effects : List Effect} {at' : Core.Time} (h : Lw W x) :
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
+    {ownState : String} {openStep : StepEntry} {effects : List Effect} {at' : Core.Time}
+    {group : Option GroupTake} {carry : List GroupReport} (h : Lw W x) :
     Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, x.s.lostWorkers⟩,
-      effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
+      openStep, x.s.lostWorkers⟩, effects, at', group, carry⟩ :=
   h
 
 theorem lw_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Lw W m) (hk : ∀ y, Lw W y → Lw W (k y)) :
@@ -301,6 +302,10 @@ theorem Lw.forgetRunningAgent {st : Stepping} {task : String} (h : Lw W st) : Lw
   rw [forgetRunningAgent_spec]
   exact h
 
+theorem Lw.clearSignOff {st : Stepping} {t : Task} (h : Lw W st) : Lw W (clearSignOff st t) := by
+  rw [clearSignOff_s]
+  exact h
+
 theorem Lw.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} (h : Lw W st) :
     Lw W (rememberRunningAgent st t step claim) := by
   rw [rememberRunningAgent_spec]
@@ -488,6 +493,12 @@ theorem Lw.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' lw_step
 
+theorem Lw.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Lw W st) :
+    Lw W (acceptedMove p t n st) := by
+  unfold Lw
+  rw [acceptedMove_s]
+  exact h
+
 theorem Lw.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Lw W st) : Lw W (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
@@ -535,9 +546,14 @@ theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' lw_step
 
-/-- The settle of the attestations, its pass repeated until a pass changes nothing, writes no point, as each pass. -/
+/-- The owner's sign-offs move tasks on through `moveOn` and write no point (INFRA-6532 S4). -/
+theorem Lw.settleSignOffs {st : Stepping} (h : Lw W st) : Lw W (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_of (Lw W) (fun _ _ _ _ _ _ _ _ hK => Lw.acceptedMove (Lw.moveOn hK)) st h
+
+/-- The settle of the attestations, its round (the sign-off pass, then the attestation pass) repeated until a round
+changes nothing, writes no point, as each pass. -/
 theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
-  SettleRepeat.settle_inv (Lw W) (fun _ hx => Lw.settlePass hx) st h
+  SettleRepeat.settle_inv_of (Lw W) (fun _ hx => Lw.settlePass hx) (fun _ hx => Lw.settleSignOffs hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : Lw W (endOverRuns st p) := by
@@ -718,6 +734,15 @@ theorem settle_lwKept (s : State) (t : Core.Time) : LwKept s (settle s t) :=
 theorem settleStart_lwKept (s : State) (t : Core.Time) (p : StartPlace) : LwKept s (settleStart s t p) :=
   lwKept_of (Lw.endOverRuns (lw_init s t))
 
+/-- The owner's sign-off writes no point: a refusal writes nothing, and otherwise the acceptance's row is written and
+the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
+theorem signOff_lwKept (s : State) (t : Core.Time) (task : String) : LwKept s (signOff s t task) := by
+  unfold signOff
+  dsimp only
+  split
+  · exact lwKept_refuse (lw_init s t)
+  · exact lwKept_of (Lw.settleAttestations rfl)
+
 theorem backward_lwKept (s : State) (t : Core.Time) (b : Backward) : LwKept s (backward s t b) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
   unfold backward
@@ -780,17 +805,20 @@ theorem step_lostWorkers (s : State) (e : Event) (hk : e.kind ≠ EventWorkerLos
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_lwKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
-  by_cases h9 : (e.kind == EventBackward) = true
-  · rw [if_pos h9]; exact backward_lwKept s e.«at» e.backward
+  by_cases h9 : (e.kind == EventSignOff) = true
+  · rw [if_pos h9]; exact signOff_lwKept s e.«at» e.signOffTask
   rw [if_neg h9]
-  by_cases h10 : (e.kind == EventRetry) = true
-  · rw [if_pos h10]
+  by_cases h10 : (e.kind == EventBackward) = true
+  · rw [if_pos h10]; exact backward_lwKept s e.«at» e.backward
+  rw [if_neg h10]
+  by_cases h11 : (e.kind == EventRetry) = true
+  · rw [if_pos h11]
     exact restartOut_lwKept s e.«at» _ (retryJudge_no_point s e.«at» e.retry).1
       (retryJudge_no_point s e.«at» e.retry).2
-  rw [if_neg h10]
-  by_cases h11 : (e.kind == EventWorkerLost) = true
-  · exact absurd (by simpa using h11) hk
   rw [if_neg h11]
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · exact absurd (by simpa using h12) hk
+  rw [if_neg h12]
   exact lwKept_same s
 
 end Workflow

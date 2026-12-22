@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneKept
+import Cores.Workflow.SignOffRest
 
 /-!
 # The walk for 7a(3): a task is made done only past its last step, or by the settle of a plan that attests
@@ -203,6 +204,10 @@ theorem KeepsPast.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   rw [hra]
   exact KeepsPast.mk h rfl rfl
 
+theorem KeepsPast.clearSignOff {a x : Stepping} {t : Task} (h : KeepsPast a x) : KeepsPast a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsPast.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsPast a x) : KeepsPast a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -239,6 +244,14 @@ theorem KeepsPast.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {pl
 theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
     (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id place why } :=
   KeepsPast.mk h rfl rfl
+
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsPast.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsPast a x) :
+    KeepsPast a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsPast.mk h rfl rfl
+  · exact h
 
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators (`DoneOnlyWalk.lean`), for `KeepsPast` -/
 
@@ -684,9 +697,9 @@ theorem KeepsPast.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool
     · repeat' kp_step
     · exact KeepsPast.enterReady_step h hm
 
-theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {fresh : Bool} :
     ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsPast a x →
-      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsPast a (enterMembers x t mb c reason ps told)
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsPast a (enterMembers x t mb c reason ps told fresh)
   | [], _, _, h, _ => h
   | p :: _, _, _, h, hm => by
     simp only [Workflow.enterMembers]
@@ -696,8 +709,8 @@ theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handof
 /-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
 (`mem_groupOf_isStepPlace`). -/
 theorem KeepsPast.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : KeepsPast a x) (ht : EnterPast a t) (hs : isStepPlace t t.«at» = true) :
-    KeepsPast a (enterGroup x t mb c reason n) := by
+    {fresh : Bool} (h : KeepsPast a x) (ht : EnterPast a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsPast a (enterGroup x t mb c reason n fresh) := by
   let B := endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
   have hB : KeepsPast a B := KeepsPast.mk h (Rows.endGroupEntryRuns_tasks ..) (Rows.endGroupEntryRuns_attests ..)
   have hti : TaskPast a.s (taskIndex B.s.tasks t.id).1 t := by rw [hB.index]; exact ht
@@ -715,7 +728,7 @@ theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   repeat' kp_step
   all_goals first
     | (guard_target =ₛ EnterPast a t; exact ht)
-    | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.forgetRunningAgent h) ht) t.id
+    | exact KeepsPast.fresh_id (KeepsPast.holdsStart (KeepsPast.clearSignOff (KeepsPast.forgetRunningAgent h)) ht) t.id
     | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
     | exact (by assumption : _ ∧ _).2
 
@@ -921,10 +934,18 @@ theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a 
   repeat' kp_step
   all_goals exact attests_of_guard (by assumption)
 
-/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+/-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
+task's done reads. -/
+theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_of (KeepsPast a)
+    (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
+
+/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
+quiet. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
     KeepsPast a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx) x h
+  SettleRepeat.settle_inv_of (KeepsPast a) (fun _ hx => KeepsPast.settlePass hx)
+    (fun _ hx => KeepsPast.settleSignOffs hx) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by

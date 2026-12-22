@@ -70,12 +70,13 @@ theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) :
 
 /-- The event is not task `a`'s own, and the plan does not attest, so it enters no task at any place. -/
 theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent s0 e0 task place := by
-  rintro (⟨hk, -⟩ | ⟨-, hpc | ⟨ha, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨-, hpc | ⟨ha, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · unfold C5Frames.PullRequestPlaceCandidate at hpc
     exact absurd hpc.1 (by decide)
   · exact absurd ha (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
@@ -87,17 +88,19 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
-  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
-      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
-    · exact hno g hg (Or.inl hk)
-    · exact absurd hk (by decide)
-    · exact absurd hk (by decide)
-    · exact hno g hg (Or.inr hk)
-    · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
-    · exact not_entered _ _ (C5Frames.entered_of_no_joins (by decide +kernel)
-        (hen (by unfold C5Frames.DistinctTasks; decide +kernel)))
-    · exact absurd h1 (by decide)
-    · exact absurd h1 (by decide)
+  · rcases hc with ⟨-, he⟩ | ⟨he, -⟩ | ⟨he, -⟩
+    · rcases he with ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | hk, -⟩⟩⟩ |
+        ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩
+      · exact hno g hg (Or.inl hk)
+      · exact absurd hk (by decide)
+      · exact absurd hk (by decide)
+      · exact absurd hk (by decide)
+      · exact hno g hg (Or.inr hk)
+      · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
+      · exact not_entered _ _ (C5Frames.entered_of_no_joins (by decide +kernel)
+          (hen (by unfold C5Frames.DistinctTasks; decide +kernel)))
+    · exact absurd he (by decide)
+    · exact absurd he (by decide)
   · exact absurd hk (by decide)
 
 /-- `broken` does not meet `MootOnlyAtWithdrawal`: its moot at `e0` is no `MootOK`. -/

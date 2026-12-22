@@ -441,7 +441,7 @@ theorem passRecorded_at (st : Stepping) (j : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- `passAttested` keeps the place of the task it passes. -/
@@ -461,6 +461,47 @@ theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
   generalize (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j) = M at hW hl ⊢
   have hMj : SettleFrame.DoneOrSame t (M.2.s.tasks.getD j default) := by rw [← hA]; exact hW.2 j
   have hMat : (M.2.s.tasks.getD j default).«at» = t.«at» := by
+    rcases hMj with h | ⟨_, h⟩ <;> rw [h]
+  split
+  · split
+    · unfold waitAttestation
+      dsimp only
+      split
+      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.mootOwed_tasks,
+          SettleFrame.getD_set_self hl, hMat, hr]
+      · rw [hMat, hr]
+    · split
+      · simp only [putTask, SettleFrame.getD_set_self hl, hMat, hr]
+      · rw [hMat, hr]
+  · split
+    · simp only [putTask, SettleFrame.getD_set_self hj, hr]
+    · rfl
+
+theorem passRecorded_line (st : Stepping) (j : Nat) :
+    (SettleFrame.passRecorded st j).1.line = (st.s.tasks.getD j default).line := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  split
+  · split <;> rfl
+  · rfl
+
+/-- `passAttested` keeps the line of the task it passes. -/
+theorem passAttested_line (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
+    ((passAttested st j).2.s.tasks.getD j default).line = (st.s.tasks.getD j default).line := by
+  have hr := passRecorded_line st j
+  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
+  generalize SettleFrame.passRecorded st j = p at hr ⊢
+  obtain ⟨t, ch⟩ := p
+  dsimp only at hr ⊢
+  rw [SettleFrame.passGate_eq]
+  have hA : ({ st with s.tasks := putTask st.s.tasks j t } : Stepping).s.tasks.getD j default = t :=
+    SettleFrame.getD_set_self hj
+  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks j t } j
+  have hl : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
+    rw [hW.1.length]; simpa [putTask] using hj
+  generalize (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j) = M at hW hl ⊢
+  have hMj : SettleFrame.DoneOrSame t (M.2.s.tasks.getD j default) := by rw [← hA]; exact hW.2 j
+  have hMat : (M.2.s.tasks.getD j default).line = t.line := by
     rcases hMj with h | ⟨_, h⟩ <;> rw [h]
   split
   · split
@@ -636,8 +677,8 @@ theorem Waits.set' {l : List Task} {i : Nat} {u : Task} (h : Waits s src l) (hu 
 
 set_option backward.split false in
 theorem waits_enterMember {x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Waits s src x.s.tasks) :
-    Waits s src (enterMember x t p mb c reason told fa fd).s.tasks := by
+    {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool} (h : Waits s src x.s.tasks) :
+    Waits s src (enterMember x t p mb c reason told fa fd fresh).s.tasks := by
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   split
@@ -646,9 +687,9 @@ theorem waits_enterMember {x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c :
     · split <;> simpa only [tellEnded_tasks, waitMember_tasks, mootOwed_tasks] using h
     · exact waits_enterReady h
 
-theorem waits_enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+theorem waits_enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} {fresh : Bool} :
     ∀ (ps : List Int64) (x : Stepping) (told : Notice), Waits s src x.s.tasks →
-      Waits s src (enterMembers x t mb c reason ps told).s.tasks
+      Waits s src (enterMembers x t mb c reason ps told fresh).s.tasks
   | [], _, _, h => h
   | _ :: ps, _, _, h => by
     simp only [enterMembers]
@@ -656,7 +697,8 @@ theorem waits_enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String
 
 /-- A group's entry writes its task's group record only, and starts its members. -/
 theorem waits_enterGroup {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (enterGroup x t mb c reason n).s.tasks := by
+    {fresh : Bool} (h : Waits s src x.s.tasks) (ht : WaitOK s src t) :
+    Waits s src (enterGroup x t mb c reason n fresh).s.tasks := by
   unfold enterGroup
   dsimp only
   refine waits_enterMembers _ _ _ ?_
@@ -671,11 +713,11 @@ theorem Waits.getD' {l : List Task} (h : Waits s src l) (i : Nat) : WaitOK s src
 
 theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
     (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (enter x t mb c reason n fresh).s.tasks := by
-  have h1 : Waits s src (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
-    waits_holdsStart (by rw [forget_tasks]; exact h) ht
+  have h1 : Waits s src (holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n).2.s.tasks :=
+    waits_holdsStart (by rw [clearSignOff_tasks, forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c reason n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]

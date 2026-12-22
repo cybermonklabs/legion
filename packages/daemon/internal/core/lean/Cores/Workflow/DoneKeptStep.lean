@@ -307,6 +307,17 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
   · exact pastOut_keeps (KeepsPast.handGroup (KeepsPast.refl _ hN) (isStepPlace_of_grouped hg))
 
+/-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the acceptance's row is written and
+the settle of the attestations runs, each of whose rounds runs the sign-off pass. -/
+theorem pastOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (signOff s t task) := by
+  have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
+  unfold signOff
+  dsimp only
+  split
+  · exact pastOut_refuse hk
+  · exact pastOut_keeps (KeepsPast.settleAttestations (KeepsPast.mk hk rfl rfl))
+
 /-- A move back of the task at `ti`, which stands in the list and is not done: written at an earlier place, its wait
 cleared and its count raised, in its state, then entered there. -/
 theorem KeepsPast.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
@@ -405,19 +416,22 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_agentAvailable _ _ _ _ hN
-  by_cases h10 : (e.kind == EventBackward) = true
+  by_cases h10 : (e.kind == EventSignOff) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact pastOut_backward _ _ _ hN
-  by_cases h11 : (e.kind == EventRetry) = true
+    exact pastOut_signOff _ _ _ hN
+  by_cases h11 : (e.kind == EventBackward) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_backward _ _ _ hN
+  by_cases h12 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_restartOut _ _ _ hN (fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index)
       (fun _ _ _ hj => (S6Judge.retryJudge_enter hj).index)
-  by_cases h12 : (e.kind == EventWorkerLost) = true
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+  by_cases h13 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_restartOut _ _ _ hN
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_same hN []
 
 end DoneKept

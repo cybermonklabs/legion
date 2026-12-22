@@ -1,4 +1,6 @@
 import Cores.Workflow.StartAgentMove
+import Cores.Workflow.AcceptedMark
+import Cores.Workflow.SignOffRest
 
 /-!
 # The per-agent invariant through a settle
@@ -10,14 +12,13 @@ of a `Settle` and of a `SettleStart`, where it held before:
 - `releaseHeldRetro` holds a retro again (the task stays held for its children, no live start) or releases it and
   enters its place (`move_entry_keeps`, from the state before the release, where the held task is no live start).
 - `joinCarried` marks a join queued: the task keeps every field a live start is read from.
-- `settleAttestations` makes passed tasks done (no done task runs), asks an attester to rejoin (it waits for its join
-  and owes nothing), or moves a task on (`moveOn`).
+- `settleAttestations` runs the sign-off pass first in each round, then finishes passed tasks, rejoins attesters or
+  moves tasks on from their attestation wait.
 - `returnLacking` returns a task to its last implementation step (`returnInput_keeps`, a move's entry) or rejoins an
   attester (it waits for its join and owes nothing).
 
-No pass changes the agent queue or the generation, so every held start stays held where its task keeps the fields
-`invalidAgentWait` reads. Each entry takes the copy's id contract (`StartAgentMove.entry_inv`): each pass only adds
-effects (`grows_*`), so the ids the settle mints above 0 keep the counter at or above 0 before each entry.
+Where a pass keeps the agent queue and the fields `invalidAgentWait` reads, it keeps those held starts.
+Each pass keeps the effect ids it finds, so the output's positive ids bound the counter before each entry.
 -/
 
 namespace Workflow
@@ -94,8 +95,8 @@ theorem Withdrawn.mootOwed {a b : Stepping} (h : Withdrawn a b) (m : Owed → Bo
 theorem Withdrawn.calm {a b : Stepping} (h : Withdrawn a b) : Calm a.s b.s :=
   calm_of_tasks h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2.1 (waits_of_eq h.2.2.2.2.2.1 h.2.2.2.2.2.2.1 h.1 h.2.2.1)
 
-theorem endOverRuns_withdrawn (st : Stepping) (starting : Option StartPlace) :
-    Withdrawn st (endOverRuns st starting) := by
+theorem endOverRuns_withdrawn_scoped (st : Stepping) (starting : Option StartPlace) (scope : OpenRun → Bool) :
+    Withdrawn st (endOverRuns st starting scope) := by
   have hloop : ∀ (l : List OpenRun) (b0 : Stepping × List OpenRun) f, Withdrawn st b0.1 →
       (∀ r ∈ l, ∀ b : Stepping × List OpenRun, Withdrawn st b.1 → Withdrawn st (Id.run (f r b)).value.1) →
       Withdrawn st (Id.run (forIn l b0 f)).1 :=
@@ -121,6 +122,10 @@ theorem endOverRuns_withdrawn (st : Stepping) (starting : Option StartPlace) :
     split
     · exact (hb.mootOwed _ _).emit _
     · exact hb.emit _
+
+theorem endOverRuns_withdrawn (st : Stepping) (starting : Option StartPlace) :
+    Withdrawn st (endOverRuns st starting) :=
+  endOverRuns_withdrawn_scoped st starting _
 
 theorem endOverRuns_keeps (st : Stepping) (starting : Option StartPlace) (h : AgentInv st.s) :
     AgentInv (endOverRuns st starting).s :=
@@ -439,6 +444,11 @@ private theorem rejoin_keeps (x : Stepping) (ti : Nat) (c : Bool) (h : AgentInv 
   rw [ht, SettleFrame.map_id_set (show (x.s.tasks.getD ti default).id = next.id from rfl)]
   exact h.2.2
 
+private theorem grows_acceptedMove (p : Phase) (t : Task) (n : Nat) (x : Stepping) :
+    ProgressEntry.Grows x (acceptedMove p t n x) :=
+  ⟨[], (acceptedMove_map (·.id) (fun _ => rfl) p t n x).trans (List.append_nil _).symm,
+    Or.inl (congrArg (·.lastEffect) (acceptedMove_s p t n x))⟩
+
 /-- One pass of the settle only adds effects. -/
 theorem grows_settlePass (st : Stepping) : ProgressEntry.Grows st (settlePass st) := by
   unfold settlePass
@@ -453,7 +463,7 @@ theorem grows_settlePass (st : Stepping) : ProgressEntry.Grows st (settlePass st
     all_goals first
       | exact hx
       | exact hx.trans (ProgressEntry.grows_rejoinAttester _ _ _)
-      | exact hx.trans (ProgressEntry.grows_moveOn _ _ _ _ _)
+      | exact (hx.trans (ProgressEntry.grows_moveOn _ _ _ _ _)).trans (grows_acceptedMove _ _ _ _)
 
 /-- One pass of the settle keeps the invariant, where every move on keeps it. -/
 theorem settlePass_keeps_of
@@ -473,7 +483,9 @@ theorem settlePass_keeps_of
     have hF := finishAttested_keeps st h
     refine (StartAgentMove.loop_keeps_with _ (fun t => t ∈ (finishAttested st).s.tasks)
       (fun x : Stepping => x.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ?hg ?hk _ _
-      (fun _ ht => ht) rfl hF ?h0 hids).2
+      (fun _ ht => ht) rfl hF
+      (StartAgentMove.counter hgF h0 (StartAgentMove.idsPositive_of_grows
+        (StartAgentMove.loop_grows _ ?hg _ _) hids)) hids).2
     case hg =>
       intro t x
       try dsimp only
@@ -481,10 +493,7 @@ theorem settlePass_keeps_of
       all_goals first
         | exact ProgressEntry.Grows.refl _
         | exact ProgressEntry.grows_rejoinAttester _ _ _
-        | exact ProgressEntry.grows_moveOn _ _ _ _ _
-    case h0 =>
-      exact StartAgentMove.counter hgF h0 (StartAgentMove.idsPositive_of_grows
-        (StartAgentMove.loop_grows _ ?hg _ _) hids)
+        | exact (ProgressEntry.grows_moveOn _ _ _ _ _).trans (grows_acceptedMove _ _ _ _)
     case hk =>
       intro t x ht hxi hx hx0 hxids
       have hmem : t.id ∈ x.s.tasks.map (·.id) := by rw [hxi]; exact List.mem_map_of_mem ht
@@ -506,7 +515,66 @@ theorem settlePass_keeps_of
       all_goals first
         | exact ⟨hxi, hx⟩
         | exact ⟨(hrej _).2, (hrej _).1⟩
-        | exact hmv _ _ _ hm
+        | (rw [acceptedMove_s]; exact hmv _ _ _
+            (StartAgentMove.idsPositive_of_grows (grows_acceptedMove _ _ _ _) hm))
+
+/-! ## The sign-off pass -/
+
+/-- A task the sign-off pass reads signed off stands at an index of the list: past the list, the default task stands at
+no step. -/
+theorem index_lt_of_signedOff {s : State} {l : List Task} {i : Nat} (h : signedOff s (l.getD i default) = true) :
+    i < l.length := by
+  refine Classical.byContradiction fun hge => ?_
+  have hd : l.getD i default = default := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
+  rw [hd] at h
+  unfold signedOff at h
+  rw [show (stepAt (default : Task) (default : Task).«at») = ((stepAt (default : Task) (default : Task).«at»).1, false)
+    from Prod.ext rfl (stepAt_nil rfl)] at h
+  simp at h
+
+private theorem grows_settleSignOffs (st : Stepping) : ProgressEntry.Grows st (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_of (ProgressEntry.Grows st)
+    (fun x ti c n w p t k hx =>
+      (hx.trans (ProgressEntry.grows_moveOn x ti c n w)).trans (grows_acceptedMove p t k _))
+    st (ProgressEntry.Grows.refl st)
+
+/-- The sign-off pass keeps the invariant, where each signed-off task's move keeps it under the id contract. -/
+theorem settleSignOffs_keeps_of
+    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
+        AgentInv (moveOn x ti c n w).s)
+    (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
+    (hids : IdsPositive (settleSignOffs st).effects) : AgentInv (settleSignOffs st).s := by
+  revert hids
+  unfold settleSignOffs
+  dsimp only [Id.run, pure, bind]
+  split
+  · intro _
+    exact h
+  · rw [Std.Legacy.Range.forIn_eq_forIn_range']
+    intro hids
+    refine StartAgentMove.loop_keeps _ ?_ ?_ _ st h h0 hids
+    · intro ti x
+      try dsimp only
+      split
+      · exact ProgressEntry.Grows.refl _
+      · exact (ProgressEntry.grows_moveOn _ _ _ _ _).trans (grows_acceptedMove _ _ _ _)
+    · intro ti x hx hx0 hxids
+      revert hxids
+      try dsimp only
+      split
+      · intro _
+        exact hx
+      · rename_i hs
+        intro hp
+        have hSigned : signedOff x.s (x.s.tasks.getD ti default) = true := by simpa using hs
+        rw [acceptedMove_s]
+        exact hmove _ _ _ _ _ (index_lt_of_signedOff hSigned) hx hx0
+          (StartAgentMove.idsPositive_of_grows (grows_acceptedMove _ _ _ _) hp)
+
+private theorem grows_attestRound (st : Stepping) : ProgressEntry.Grows st (attestRound st) :=
+  (grows_settleSignOffs st).trans (grows_settlePass _)
 
 theorem grows_settleRounds (n : Nat) (st : Stepping) : ProgressEntry.Grows st (settleRounds n st) := by
   induction n generalizing st with
@@ -515,20 +583,26 @@ theorem grows_settleRounds (n : Nat) (st : Stepping) : ProgressEntry.Grows st (s
     unfold settleRounds
     dsimp only
     split
-    · exact grows_settlePass st
-    · exact (grows_settlePass st).trans (ih (settlePass st))
+    · exact grows_attestRound st
+    · exact (grows_attestRound st).trans (ih (attestRound st))
 
 /-- The settle of the attestations only adds effects. -/
 theorem grows_settleAttestations (st : Stepping) : ProgressEntry.Grows st (settleAttestations st) :=
   grows_settleRounds _ st
 
-/-- Repeating the pass keeps the invariant and passes each move the allocator's bounds. -/
+/-- Each round keeps the invariant and passes the allocator's bounds from the sign-off pass to the attestation pass. -/
 theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
         AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
     (hids : IdsPositive (settleAttestations st).effects) : AgentInv (settleAttestations st).s := by
+  have keepRound (x : Stepping) (hx : AgentInv x.s) (hx0 : 0 ≤ x.s.lastEffect.toInt)
+      (hi : IdsPositive (attestRound x).effects) : AgentInv (attestRound x).s := by
+    rw [SettleRepeat.attestRound_eq] at hi ⊢
+    have hp := StartAgentMove.idsPositive_of_grows (grows_settlePass (settleSignOffs x)) hi
+    exact settlePass_keeps_of hmove _ (settleSignOffs_keeps_of hmove x hx hx0 hp)
+      (StartAgentMove.counter (grows_settleSignOffs x) hx0 hp) hi
   have walk (n : Nat) (x : Stepping) (hx : AgentInv x.s) (hx0 : 0 ≤ x.s.lastEffect.toInt)
       (hi : IdsPositive (settleRounds n x).effects) : AgentInv (settleRounds n x).s := by
     induction n generalizing x with
@@ -536,14 +610,14 @@ theorem settleAttestations_keeps_of
     | succ n ih =>
       unfold settleRounds at hi ⊢
       dsimp only at hi ⊢
-      by_cases hq : ((settlePass x).effects.length == x.effects.length &&
-          doneTasks (settlePass x).s.tasks == doneTasks x.s.tasks) = true
-      · rw [if_pos hq] at hi ⊢
-        exact settlePass_keeps_of hmove x hx hx0 hi
-      · rw [if_neg hq] at hi ⊢
-        have hp := StartAgentMove.idsPositive_of_grows (grows_settleRounds n (settlePass x)) hi
-        exact ih _ (settlePass_keeps_of hmove x hx hx0 hp)
-          (StartAgentMove.counter (grows_settlePass x) hx0 hp) hi
+      split
+      · rename_i hq
+        rw [if_pos hq] at hi
+        exact keepRound x hx hx0 hi
+      · rename_i hq
+        rw [if_neg hq] at hi
+        have hp := StartAgentMove.idsPositive_of_grows (grows_settleRounds n (attestRound x)) hi
+        exact ih _ (keepRound x hx hx0 hp) (StartAgentMove.counter (grows_attestRound x) hx0 hp) hi
   exact walk _ st h h0 hids
 
 /-! ## The return pass -/
@@ -620,9 +694,8 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
         · intro _
           exact hq
 
-/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. Each pass only adds
-effects, so the ids the settle mints above 0 hand each pass its id contract. -/
+/-- A whole `Settle` runs the sign-off and attestation rounds before ending runs, releasing retros, queuing carried
+joins and returning inputs. The effects each pass adds supply the id bounds for the next pass. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
@@ -675,11 +748,28 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
   show AgentInv (endOverRuns { s, effects := [], «at» := at_ } (some p)).s
   exact endOverRuns_keeps _ _ h
 
+/-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
+acceptance's row is written, which no reserve reads, and the settle of the attestations runs, each of whose rounds runs
+the sign-off pass (`settleAttestations_keeps_of`, `moveOn_keeps`). -/
+theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s)
+    (h0 : 0 ≤ s.lastEffect.toInt) (hids : IdsPositive (signOff s at_ task).2) :
+    AgentInv (signOff s at_ task).1 := by
+  revert hids
+  unfold signOff
+  dsimp only
+  split
+  · intro _
+    exact StartAgentMove.keeps_refuse _ _ _ _ h
+  · intro hids
+    exact settleAttestations_keeps _ ((show Fixed s _ from ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩).keeps h) h0 hids
+
 /-- info: 'Workflow.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleAttestations_keeps
 /-- info: 'Workflow.settle_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_keeps
 /-- info: 'Workflow.settleStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleStart_keeps
+/-- info: 'Workflow.signOff_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms signOff_keeps
 
 end Workflow

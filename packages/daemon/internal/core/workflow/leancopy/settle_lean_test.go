@@ -653,7 +653,7 @@ func TestLean_settleRound_keeps(t *testing.T) {
 }
 
 var saStartAgentSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentSettle",
-	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps")
+	"Workflow.settleAttestations_keeps", "Workflow.settle_keeps", "Workflow.settleStart_keeps", "Workflow.signOff_keeps")
 
 func TestLean_settleAttestations_keeps(t *testing.T) {
 	saStartAgentSettle.Check(t, "Workflow.settleAttestations_keeps")
@@ -665,6 +665,10 @@ func TestLean_settle_keeps(t *testing.T) {
 
 func TestLean_settleStart_keeps(t *testing.T) {
 	saStartAgentSettle.Check(t, "Workflow.settleStart_keeps")
+}
+
+func TestLean_signOff_keeps(t *testing.T) {
+	saStartAgentSettle.Check(t, "Workflow.signOff_keeps")
 }
 
 var saStartAgentRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentRelease",

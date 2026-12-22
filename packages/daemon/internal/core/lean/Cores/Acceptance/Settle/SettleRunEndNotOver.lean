@@ -172,15 +172,15 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
   simp only [List.nil_append] at h3
   omega
 
-/-- `settle_passes` over a step function rejects `broken`: on `s0`, which does not attest and holds no task at its
-retro, the rule's `Settle` writes one effect, `broken` three. -/
+/-- `settle_passes` over a step function rejects `broken`: on `s0`, which does not attest, holds no task signed off and
+holds no task at its retro, the rule's `Settle` writes one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
   obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
   rw [show R = releaseVerifying { s := s0, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
-  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
+  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
   subst hA0
   have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin

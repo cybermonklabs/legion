@@ -1157,4 +1157,10 @@ theorem grouped_member {t : Task} (hs : isStepPlace t t.«at» = true) (hg : gro
 
 end HandGroup
 
+/-- The notice and the run's end a move from the step `stands` names: `endingOf`'s, with no phase-finished notice from
+the owner's acceptance, a sign-off: the move passes none (`default`), as the sign-off pass does (the engine's
+`noticeFor` tells none of a sign-off, `workflow/engine.go:4802-4803`; LEGION, 2026-12-16 10:26Z). -/
+def moveEnding (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) : Notice × StepRecord :=
+  (if stands == Accepting then default else (endingOf s t stands row entry).1, (endingOf s t stands row entry).2)
+
 end Workflow

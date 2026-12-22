@@ -18,22 +18,55 @@ namespace Workflow
 
 open AwaitAgentRepeat StartAgent StartAgentStep
 
-/-- A hand-off keeps the tasks' ids: it changes nothing, owes the start, takes a merge already made (its task to
-verifying), sets the task's wait, or hands a group's start to its members, which writes no task. -/
+private theorem clearOwedHandOffWait_ids (st : Stepping) (ti from_ : Nat) :
+    (clearOwedHandOffWait st ti from_).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  unfold clearOwedHandOffWait
+  dsimp only
+  split
+  · exact C5Frames.map_id_set rfl
+  · rfl
+
+private theorem handGroup_ids (st : Stepping) (ti : Nat) (start : Owe)
+    (hg : grouped (st.s.tasks.getD ti default) = true) :
+    (handGroup st ti start).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  let t := st.s.tasks.getD ti default
+  let places := groupOf t
+  let pre := handGroupPreflight st t places
+  have hpre : pre.s.tasks = st.s.tasks := by
+    unfold pre handGroupPreflight
+    dsimp only
+    have h := (StartAgentSettle.endOverRuns_withdrawn_scoped st none
+      (fun r => r.task == t.id && places.contains r.place)).1
+    split
+    · rw [mootOwed_eq]
+      exact h
+    · exact h
+  have hmembers (carried : Owe) :
+      (handMembers ti carried places { pre with carry := carried.groupReports }).s.tasks = st.s.tasks := by
+    refine (Rows.handMembers_tasks ti carried places _ ?_).trans hpre
+    intro p hp
+    change isStepPlace (pre.s.tasks.getD ti default) p = true
+    rw [hpre]
+    exact mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp
+  unfold handGroup
+  dsimp only
+  rw [clearOwedHandOffWait_ids, hmembers]
+
+/-- A hand-off can set or clear a task's wait but keeps every task's id. -/
 theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hk : s.runningAgentsKnown = true) :
     (awaitAgent s at_ start).1.tasks.map (·.id) = s.tasks.map (·.id) := by
   rcases awaitAgent_cases s at_ start with h | ⟨ti, stp, hT, -, -, -, h⟩ | ⟨ti, stp, since, hT, -, -, h⟩ |
       ⟨ti, stp, -, hg, h⟩ <;> rw [h]
-  · by_cases hstp : stp.phase = Merging
-    · rcases (owes_merge_fields s at_ start ti stp hstp).2.2.2.1 with h' | h'
-      · rw [h']
-      · have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by
-          have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
-          rw [hT.1] at hf
-          rw [hf.2.2, hT.1]
-        rw [h', hidx]
-        exact C5Frames.map_id_set rfl
-    · rw [(owes_fields s at_ start ti stp hstp).1]
+  · let t := s.tasks.getD ti default
+    have hfind : (taskIndex s.tasks start.task).2 = true := by rw [hT.1]
+    have hid : t.id = start.task := by
+      have hf := C5Frames.taskIndex_found hfind
+      rw [hT.1] at hf
+      exact hf.2.2
+    have hidx : taskIndex s.tasks t.id = (ti, true) := by rw [hid, hT.1]
+    have hf := SettleFrame.frame_enterReady { s, effects := [], «at» := at_, carry := start.groupReports }
+      t stp start.claim start.movedBack start.report start.reason default true start.failed ti hidx (fresh := start.fresh)
+    simpa only [AwaitAgentRepeat.owes, clearOwedHandOffWait_ids] using hf.1.2.2.1
   · rw [(held_fields s at_ start ti stp since hT hk).1, List.map_set]
     have hti : ti < s.tasks.length := by
       have h := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
@@ -45,7 +78,7 @@ theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hk : s.runni
     · subst hj
       simp [List.getElem?_eq_getElem hti]
     · rw [List.getElem_set_ne (Ne.symm hj)]
-  · exact congrArg (List.map (·.id)) (handGroup_tasks s at_ ti start hg)
+  · exact handGroup_ids _ ti start hg
 
 /-- A hand-off keeps the per-agent invariant, under the copy's id contract (`handoff_keeps_one_live_start`). -/
 theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentInv s)
@@ -60,6 +93,30 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentI
   unfold C5Frames.DistinctTasks
   rw [awaitAgent_ids s at_ start h.1.1]
   exact h.2.2
+
+private theorem moveBack_cases (x : Stepping) (ti : Nat) (target : Int64) (reason : String) (ended : Notice)
+    (worked : StepRecord) :
+    let old := x.s.tasks.getD ti default
+    let t := { old with wait := "", «at» := target, pass := old.pass + 1 }
+    let step := { worked with result := ResultFailed, returnedTo := target }
+    let put (q : Stepping) := { q with s.tasks := putTask q.s.tasks ti t }
+    moveBack x ti target reason ended worked =
+      (emit (enter (put x) t true default reason ended) { (default : Effect) with kind := EffectEndStep, step }).2 ∨
+    ∃ generation : Int64, moveBack x ti target reason ended worked =
+      enter (put (emit x { (default : Effect) with kind := EffectEndStep,
+        step := { step with generation } }).2) t true default reason ended := by
+  let old := x.s.tasks.getD ti default
+  let t := { old with wait := "", «at» := target, pass := old.pass + 1 }
+  let step := { worked with result := ResultFailed, returnedTo := target }
+  unfold moveBack
+  dsimp only [Id.run, pure, bind]
+  generalize (if (isStepPlace old old.«at» && isStepPlace old target && groupStart old == groupStart (memberView old target)) &&
+      grouped t && x.s.generation != 0 then
+        x.s.openRuns.find? (fun r => r.generation == x.s.generation && r.claim == step.claim && namesRun step r)
+      else none) = named
+  cases named with
+  | none => exact Or.inl rfl
+  | some r => exact Or.inr ⟨r.generation, rfl⟩
 
 /-- A move back keeps the per-agent invariant: its refusal writes no task and no occupant, and its move is a move's
 entry of its task at an earlier place, as a fail's return enters it. -/
@@ -76,19 +133,26 @@ theorem backward_keeps (s : State) (at_ : Core.Time) (b : Backward) (h : AgentIn
     have grows : ∀ (X : Stepping) (n : Notice) (w : StepRecord),
         ProgressEntry.Grows X (moveBack X ti target b.reason n w) := by
       intro X n w
-      unfold moveBack
-      dsimp only [Id.run, pure, bind]
-      exact ((ProgressEntry.grows_putTask _ _ _).trans (ProgressEntry.grows_enter _ _ _ _ _ _)).trans
-        (ProgressEntry.grows_emit _ _)
+      rcases moveBack_cases X ti target b.reason n w with he | ⟨_, he⟩
+      · rw [he]
+        exact ((ProgressEntry.grows_putTask _ _ _).trans (ProgressEntry.grows_enter _ _ _ _ _ _)).trans
+          (ProgressEntry.grows_emit _ _)
+      · rw [he]
+        exact ((ProgressEntry.grows_emit _ _).trans (ProgressEntry.grows_putTask _ _ _)).trans
+          (ProgressEntry.grows_enter _ _ _ _ _ _)
     have hmove : ∀ (X : Stepping) (n : Notice) (w : StepRecord), AgentInv X.s → ti < X.s.tasks.length →
         0 ≤ X.s.lastEffect.toInt → IdsPositive (moveBack X ti target b.reason n w).effects →
         AgentInv (moveBack X ti target b.reason n w).s := by
       intro X n w hX hXt hX0 hp
-      unfold moveBack at hp ⊢
-      dsimp only [Id.run, pure, bind] at hp ⊢
-      exact StartAgentMove.keeps_emit _
-        (StartAgentMove.move_entry_inv _ ti _ hXt rfl (hX.but _) true default b.reason n hX0
-          (StartAgentMove.idsPositive_of_grows (ProgressEntry.grows_emit _ _) hp))
+      rcases moveBack_cases X ti target b.reason n w with he | ⟨_, he⟩
+      · rw [he] at hp ⊢
+        exact StartAgentMove.keeps_emit _
+          (StartAgentMove.entry_inv X X _ ti _ hXt rfl (hX.but _) true default b.reason n hX0
+            (ProgressEntry.Grows.refl _) (ProgressEntry.grows_emit _ _) hp)
+      · rw [he] at hp ⊢
+        exact StartAgentMove.entry_inv X (emit X _).2 _ ti _ hXt rfl
+          ((StartAgentMove.keeps_emit _ hX).but _) true default b.reason n hX0
+          (ProgressEntry.grows_emit _ _) (ProgressEntry.Grows.refl _) hp
     have hpost : ∀ (M : Stepping) (c : Bool) (e : Effect),
         (IdsPositive M.effects → AgentInv M.s) →
         IdsPositive (if c = true then M else (emit M e).2).effects →
@@ -161,8 +225,11 @@ theorem restartOut_keeps (s : State) (at_ : Core.Time) (j : Restart) (h : AgentI
   | reowe o lost =>
     have hl := fixed_keepLost { s, effects := [], «at» := at_ } lost
     rw [S6Judge.restartOut_reowe_eq]
-    exact StartAgentMove.keeps_owe_free (hl.keeps h)
-      (by rw [hl.1]; exact how o lost rfl)
+    refine StartAgentMove.keeps_owe_free (hl.keeps h) ?_
+    intro u hu hid hat
+    obtain ⟨hw, hfree⟩ := how o lost rfl u (hl.1 ▸ hu) hid hat
+    exact ⟨hw, fun hwait => hfree (waits_of_eq hl.2.2.2.2.2.1.symm hl.2.2.2.2.2.2.symm hl.1.symm
+      hl.2.2.1.symm u hu hwait)⟩
   | resend o =>
     exact StartAgentMove.keeps_emit (st := { s, effects := [], «at» := at_ })
       { (default : Effect) with kind := EffectOweEntry, owe := { o with resent := true } } h
@@ -240,15 +307,18 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPosit
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8] at hpos ⊢
-  by_cases h9 : (e.kind == EventBackward) = true
-  · rw [if_pos h9] at hpos ⊢; exact backward_keeps s e.«at» e.backward h hpos h0
+  by_cases h9 : (e.kind == EventSignOff) = true
+  · rw [if_pos h9] at hpos ⊢; exact signOff_keeps s e.«at» e.signOffTask h h0 hpos
   rw [if_neg h9] at hpos ⊢
-  by_cases h10 : (e.kind == EventRetry) = true
-  · rw [if_pos h10] at hpos ⊢; exact retry_keeps s e.«at» e.retry h hpos h0
-  rw [if_neg h10]
-  by_cases h11 : (e.kind == EventWorkerLost) = true
-  · rw [if_pos h11]; exact workerLost_keeps s e.«at» e.workerLost h
+  by_cases h10 : (e.kind == EventBackward) = true
+  · rw [if_pos h10] at hpos ⊢; exact backward_keeps s e.«at» e.backward h hpos h0
+  rw [if_neg h10] at hpos ⊢
+  by_cases h11 : (e.kind == EventRetry) = true
+  · rw [if_pos h11] at hpos ⊢; exact retry_keeps s e.«at» e.retry h hpos h0
   rw [if_neg h11]
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · rw [if_pos h12]; exact workerLost_keeps s e.«at» e.workerLost h
+  rw [if_neg h12]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

@@ -94,31 +94,28 @@ theorem grows_waitMember (st : Stepping) (t : Task) (place : Int64) (step : Line
 
 /-- A member's entry, as `enterMembers` calls it, only adds effects. -/
 theorem grows_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) : Grows st (enterMember st t p mb c reason told false default) := by
-  rw [Rows.EnterExact.enterMember_cases]
+    (told : Notice) (fresh : Bool := false) : Grows st (enterMember st t p mb c reason told false default fresh) := by
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   split
-  · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    exact ((grows_putRun _ _).trans (grows_tellEnded _ _)).trans (grows_emit _ _)
+  · refine Grows.trans ?_ (grows_emit _ _)
+    refine Grows.trans ?_ (grows_tellEnded _ _)
+    refine Grows.trans ?_ (grows_putRun _ _)
+    exact (grows_mootAgentWaits st (fun w => w.task == t.id && w.place == p) Core.EntrySuperseded).trans
+      (grows_mootOwed _ _ _)
   · split
-    · unfold Rows.EnterExact.memberBusyBlock
-      let R := Rows.EnterExact.rowsIf st (memberView t p) (stepAt t p).1
-      obtain ⟨rows, hR⟩ := Rows.EnterExact.rowsIf_eq st (memberView t p) (stepAt t p).1
-      have hrows : Grows st R := by
-        change Grows st (Rows.EnterExact.rowsIf st (memberView t p) (stepAt t p).1)
-        rw [hR]
-        exact grows_of_eq rfl rfl
-      let X := mootOwed R (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role)
-        Core.EntrySuperseded
-      have hX : Grows st X := hrows.trans (grows_mootOwed _ _ _)
-      exact ((hX.trans (grows_waitMember X t p _ _ X.«at»)).trans (grows_tellEnded _ told))
-    · exact grows_enterReady _ _ _ _ _ _ _ _
+    · refine Grows.trans ?_ (grows_tellEnded _ _)
+      refine Grows.trans ?_ (grows_waitMember _ _ _ _ _ _)
+      refine Grows.trans ?_ (grows_mootOwed _ _ _)
+      split <;> exact grows_of_eq rfl rfl
+    · exact grows_enterReady _ _ _ _ _ _ _ _ fresh
 
-theorem grows_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
-    ∀ (ps : List Int64) (st : Stepping) (told : Notice), Grows st (enterMembers st t mb c reason ps told)
+theorem grows_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) {fresh : Bool} :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), Grows st (enterMembers st t mb c reason ps told fresh)
   | [], st, _ => Grows.refl st
   | p :: ps, st, told => by
     simp only [enterMembers]
-    exact (grows_enterMember st t p mb c reason told).trans (grows_enterMembers t mb c reason ps _ default)
+    exact (grows_enterMember st t p mb c reason told fresh).trans (grows_enterMembers t mb c reason ps _ default)
 
 private theorem grows_endGroupEntryRuns (st : Stepping) (t : Task) (last : Int64) :
     Grows st (endGroupEntryRuns st t last) := by
@@ -133,8 +130,8 @@ private theorem grows_endGroupEntryRuns (st : Stepping) (t : Task) (last : Int64
     rw [h, hL, List.length_cons]
 
 /-- A group's entry only adds effects: the put of its task, its withdrawals, and its members' entries. -/
-theorem grows_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Grows st (enterGroup st t mb c reason n) := by
+theorem grows_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : Grows st (enterGroup st t mb c reason n fresh) := by
   unfold enterGroup
   let B := endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)
   exact (((grows_endGroupEntryRuns st t _).trans (grows_putTask B _ _)).trans
@@ -157,14 +154,15 @@ theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (re
     · rw [enterRest_accepting st t mb c reason n ha hg]
       exact (grows_putRun _ _).trans (grows_tellEnded _ _)
   · rw [enterRest_group st t mb c reason n hg]
-    exact grows_enterGroup _ _ _ _ _ _
+    exact grows_enterGroup _ _ _ _ _ _ fresh
 
 /-- `enter` only adds effects, on every branch, holds included. -/
 theorem grows_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : Grows st (enter st t mb c reason n fresh) := by
   rw [enter_eq st t mb c reason n fresh]
   dsimp only
-  have h1 := (grows_forgetRunningAgent st t.id).trans (grows_holdsStart (forgetRunningAgent st t.id) t mb c reason n)
+  have h1 := ((grows_forgetRunningAgent st t.id).trans (grows_clearSignOff _ t)).trans
+    (grows_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n)
   split
   · exact h1.trans (grows_rememberHeldRetroAgent _ _)
   · exact h1.trans (grows_enterRest _ _ _ _ _ _ _)
@@ -191,7 +189,7 @@ private theorem enterRest_keeps_with {P Q : List (String × Int64)} {st : Steppi
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
     (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) (fresh : Bool)
-    (hgroup : (grouped t && isStepPlace t t.«at») = true → Keeps Q (enterGroup st t mb c reason n)) :
+    (hgroup : (grouped t && isStepPlace t t.«at») = true → Keeps Q (enterGroup st t mb c reason n fresh)) :
     Keeps Q (enterRest st t mb c reason n fresh) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_enterRest st t mb c reason n fresh))
@@ -237,22 +235,22 @@ theorem enterRest_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   sorry
 
 /-- The entry proof's separate obligation for a line with joined steps. -/
-def GroupEntryKeeps : Prop :=
+def GroupEntryKeeps (fresh : Bool := false) : Prop :=
   ∀ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
     (hocc : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice),
-    (grouped t && isStepPlace t t.«at») = true → Keeps Q (enterGroup st t mb c reason n)
+    (grouped t && isStepPlace t t.«at») = true → Keeps Q (enterGroup st t mb c reason n fresh)
 
-theorem groupEntry_keeps : GroupEntryKeeps := by
+theorem groupEntry_keeps {fresh : Bool} : GroupEntryKeeps fresh := by
   intro P Q st h i hi t ht hrun hw hstep hP hocc hPQ mb c reason n hg
-  rw [← enterRest_group st t mb c reason n hg (fresh := false)]
-  exact enterRest_keeps h hi ht hrun hw hstep hP hocc hPQ mb c reason n
+  rw [← enterRest_group st t mb c reason n hg (fresh := fresh)]
+  exact enterRest_keeps h hi ht hrun hw hstep hP hocc hPQ mb c reason n fresh
 
 /-- Either the line has no joins, or the caller supplies the group entry proof. -/
-def EntryLine (line : List LineStep) : Prop :=
-  (∀ lineStep ∈ line, lineStep.together = false) ∨ GroupEntryKeeps
+def EntryLine (line : List LineStep) (fresh : Bool := false) : Prop :=
+  (∀ lineStep ∈ line, lineStep.together = false) ∨ GroupEntryKeeps fresh
 
 /-- `enter` keeps the invariant: under `NoHolds` no hold is taken, the task is re-read with its view, and
 `enterRest` enters it; its exemption leaves the list. -/
@@ -260,26 +258,29 @@ theorem enter_keeps_with {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (hline : EntryLine t.line) (fresh : Bool := false) : Keeps Q (enter st t mb c reason n fresh) := by
+    {fresh : Bool} (hline : EntryLine t.line fresh) : Keeps Q (enter st t mb c reason n fresh) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_enter st t mb c reason n fresh))
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
   obtain ⟨-, hbn, hrs, hoc, -, -⟩ := hc.noHolds
-  have hF : Keeps P (forgetRunningAgent st t.id) := forgetRunningAgent_keeps (Or.inr hI) t.id
-  have hFt : (forgetRunningAgent st t.id).s.tasks = st.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
-  obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st t.id
+  have hF : Keeps P (clearSignOff (forgetRunningAgent st t.id) t) :=
+    (forgetRunningAgent_keeps (Or.inr hI) t.id).fr (fr_clearSignOff _ t)
+  have hFt : (clearSignOff (forgetRunningAgent st t.id) t).s.tasks = st.s.tasks := by
+    rw [clearSignOff_tasks]; exact SettleFrame.forgetRunningAgent_tasks _ _
+  obtain ⟨ra, rows, hra⟩ := clearSignOff_forget_eq st t
   have hgone := forgetRunningAgent_gone st t.id hc.contract.parts.2.1
-  have hH := fr_holdsStart (forgetRunningAgent st t.id) t mb c reason n (by rw [hra]; exact hbn) (by rw [hra]; exact hrs)
-    (by rw [hra]; exact hoc) (by rw [hFt, hti]; dsimp only; rw [ht])
+  have hH := fr_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n
+    (by rw [hra]; exact hbn) (by rw [hra]; exact hrs) (by rw [hra]; exact hoc)
+    (by rw [hFt, hti]; dsimp only; rw [ht])
   rw [enter_eq st t mb c reason n fresh]
   dsimp only
   rw [hH.1]
   simp only [Bool.false_eq_true, ↓reduceIte]
-  have hKH : Keeps P (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 := hF.fr hH.2
+  have hKH : Keeps P (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n).2 := hF.fr hH.2
   have hSH := hH.2.1
-  generalize (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 = H at hKH hSH ⊢
+  generalize (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n).2 = H at hKH hSH ⊢
   have hvH : H.s.tasks.map view = st.s.tasks.map view := by rw [hSH.tasks, hFt]
   have htiH : taskIndex H.s.tasks t.id = (i, true) := by
     rw [C5Frames.taskIndex_ids (ids_of_view hvH) t.id]; exact hti
@@ -288,7 +289,8 @@ theorem enter_keeps_with {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   have hv : view (H.s.tasks.getD i default) = view t := by rw [view_getD hvH i, ht]
   obtain ⟨hid, hl, -, hat, hst, hwt, -⟩ := view_eq hv
   have hiH : i < H.s.tasks.length := by rw [length_of_view hvH]; exact hi
-  have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents := hSH.running
+  have hrH : H.s.runningAgents = (forgetRunningAgent st t.id).s.runningAgents :=
+    hSH.running.trans (clearSignOff_runningAgents _ _)
   have hok : (stepAt (H.s.tasks.getD i default) (H.s.tasks.getD i default).«at»).2 = true := by
     rw [Rows.stepAt_congr hl, hat]; exact hstep
   have hpend : ((H.s.tasks.getD i default).id, (H.s.tasks.getD i default).«at») ∈ P := by rw [hid, hat]; exact hP
@@ -313,7 +315,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) (hP : (t.id, t.«at») ∈ P)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : Keeps Q (enter st t mb c reason n fresh) :=
-  enter_keeps_with h hi ht hrun hw hstep hP hPQ mb c reason n (Or.inr groupEntry_keeps) fresh
+  enter_keeps_with h hi ht hrun hw hstep hP hPQ mb c reason n (fresh := fresh) (Or.inr groupEntry_keeps)
 
 /-! ## Int64 facts of a place -/
 

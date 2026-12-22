@@ -134,16 +134,18 @@ theorem attestCode_plain {s : State} {r : Report} (hI : Case.stands s r = Implem
 
 /-- On a plan that does not attest, an implementer's completion while its task's pull request is not settled against
 it is refused by no rule that reads a pull request: given rules 1 to 14a, 15 and 16, and no failed task named, it is
-valid. -/
+valid. Its row is its task's at implementing, so the acceptance report guard passes it (`not_writesAcceptance`). -/
 theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r) (hl : s.lingers = false)
     (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hB : ¬ BodyMismatch s r) (hRt : ¬ RatingMismatch s r)
     (ha : s.attests = false) (hf : r.failedTasks = []) (hI : Case.stands s r = Implementing)
     (hp : ¬ AttestRules.Settled s.pullRequest r) : Valid s r := by
+  have hst := stands_step hI (by decide) (by decide) (by decide) (by decide) (by decide)
   unfold Valid Taken
   refine ⟨⟨hJ, fun h => ?_⟩, hC⟩
   unfold RefusedLater at h
-  rcases h with ⟨hnc, -⟩ | h | h | h | h | h | h
+  rcases h with ⟨hnc, -⟩ | h | h | h | h | h | h | h
   · exact hnc hC
+  · exact not_writesAcceptance hJ hC hst.1 (by rw [hst.2]; decide) h
   · rw [hl] at h; exact absurd h (by decide)
   · exact hR h
   · exact hF h
@@ -355,9 +357,10 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
   have hti' : (taskIndex (forgetRunningAgent X T'.id).s.tasks T'.id).1 = i := by rw [hF]; exact hti
   rw [enter_eq] at hp ⊢
   dsimp only at hp ⊢
-  rw [holdsStart_none hti' hr hc] at hp ⊢
+  rw [clearSignOff_of_ne _ T' hacc, holdsStart_none hti' hr hc] at hp ⊢
   simp only [hhb, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hp ⊢
   rw [hti', hF, hget] at hp ⊢
+
   have ha : ((stepAt T' T'.«at»).1.phase == Accepting) = false := by simpa using hacc
   cases hg : (grouped T' && isStepPlace T' T'.«at»)
   · unfold HasNextMove StartOf
@@ -579,9 +582,11 @@ theorem settled_refused_rule : SettledRefusedRule step := by
   have hcode : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "HANDOFF_NO_PULL_REQUEST" :=
     (attestCode_settled_iff _ _ _ _ _ _ _).mpr ⟨hC, hI, hp⟩
+  have hst := stands_step hI (by decide) (by decide) (by decide) (by decide) (by decide)
+  have hnw := not_writesAcceptance hJ hC hst.1 (by rw [hst.2]; decide)
   have hA : AttestRefused s r := by
     unfold AttestRefused
-    exact ⟨hJ, Or.inl hC, hl, hR, hF, by unfold AttestationRefused; rw [hcode]; decide⟩
+    exact ⟨hJ, Or.inl hC, hnw, hl, hR, hF, by unfold AttestationRefused; rw [hcode]; decide⟩
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := valid_report_advances.at s t r hg
   have h := h12 hA
   rwa [hcode] at h

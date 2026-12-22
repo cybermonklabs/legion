@@ -39,17 +39,17 @@ open Workflow Progress ProgressEntry
 theorem step_backward {s : State} {e : Event} (hk : e.kind = EventBackward) :
     step s e = backward s e.«at» e.backward := by
   simp [step, hk, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle,
-    EventSettleStart, EventWorkPoint, EventBackward]
+    EventSettleStart, EventWorkPoint, EventSignOff, EventBackward]
 
 theorem step_retry {s : State} {e : Event} (hk : e.kind = EventRetry) :
     step s e = restartOut s e.«at» (retryJudge s e.«at» e.retry) := by
   simp [step, hk, retry, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-    EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry]
+    EventSettle, EventSettleStart, EventWorkPoint, EventSignOff, EventBackward, EventRetry]
 
 theorem step_workerLost {s : State} {e : Event} (hk : e.kind = EventWorkerLost) :
     step s e = restartOut s e.«at» (workerLostJudge s e.«at» e.workerLost) := by
   simp [step, hk, workerLost, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-    EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry, EventWorkerLost]
+    EventSettle, EventSettleStart, EventWorkPoint, EventSignOff, EventBackward, EventRetry, EventWorkerLost]
 
 /-- None of the three events owes the fact a start or gives one. -/
 theorem pendAfter_request {P : List (String × Int64)} {e : Event}

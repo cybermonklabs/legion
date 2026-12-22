@@ -743,11 +743,62 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	}
 }
 
+// stepHead is the head the pass of t's step names, its row's commit or, at a review, the approved
+// head; where neither names one, the head of the task's own pull request (the copy's stepHead).
+func stepHead(t Task, step LineStep, row Row) string {
+	head := row.Commit
+	if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
+		head = row.Decision.Head
+	}
+	if head == "" && t.PullState != "" {
+		head = t.PullHead
+	}
+	return head
+}
+
+// acceptedHead is the head the owner's sign-off of t names: from the row of the step the acceptance
+// accepts (the step before it, the engine's acceptedRoleOn), else the head of t's own pull request,
+// as main's engine head rule read it before this core took the sign-off (c2d56297
+// engine_transition.go:136-162); at an acceptance that is t's first step, the pull request's head
+// alone (signoff-joined-head, cybermonklabs/legion#11136 at 220fdcc8). The acceptance's own row, the
+// sign-off, names no head (the loader's signOffRows). The copy's acceptedHead.
+func acceptedHead(rows []Row, t Task) string {
+	if t.At > 1 {
+		accepted := t.Line[t.At-2]
+		return stepHead(t, accepted, rowAt(rows, t.ID, t.At-1, accepted.Role))
+	}
+	if t.PullState != "" {
+		return t.PullHead
+	}
+	return ""
+}
+
+// namedHead is the head a pass of t's step names: acceptedHead at an acceptance, else stepHead of
+// the step's own row (the copy's namedHead).
+func namedHead(rows []Row, t Task, step LineStep, row Row) string {
+	if step.Phase == Accepting {
+		return acceptedHead(rows, t)
+	}
+	return stepHead(t, step, row)
+}
+
+// passHead is the head passAttested records of a pass: namedHead, and, last, at the owner's
+// acceptance of a task that implements nothing where it names none, the head the task joined
+// (signoff-joined-head's fallback, cybermonklabs/legion#11136 at 220fdcc8 engine_transition.go:137-163;
+// the copy's passHead).
+func passHead(rows []Row, t Task, step LineStep, row Row) string {
+	head := namedHead(rows, t, step, row)
+	if head == "" && step.Phase == Accepting && !implements(t) {
+		head = t.JoinedHead
+	}
+	return head
+}
+
 // passAttested records, on an attesting plan, the head of the pass of the task at index ti at its
-// last implementation step or its last step, and holds a task of a line that merges at its last
-// step, waiting for attestation, until mergeAttested lets it on; true where it holds the task. A
-// task that moves leaves its step's wait behind. The on-main fact is of the passed head the loader
-// read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859).
+// last implementation step or its last step (passHead), and holds a task of a line that merges at
+// its last step, waiting for attestation, until mergeAttested lets it on; true where it holds the
+// task. A task that moves leaves its step's wait behind. The on-main fact is of the passed head the
+// loader read it at, so a pass at another head drops it (the copy's passAttested).
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -755,14 +806,7 @@ func (st *stepping) passAttested(ti int) bool {
 	changed := t.Wait != ""
 	if st.s.Attests && isStepPlace(t, t.At) && t.Wait != WaitAttestation && (implemented || lastStep) {
 		step := t.Line[t.At-1]
-		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		head := row.Commit
-		if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
-			head = row.Decision.Head
-		}
-		if head == "" && t.PullState != "" {
-			head = t.PullHead
-		}
+		head := passHead(st.s.Rows, t, step, rowAt(st.s.Rows, t.ID, t.At, step.Role))
 		if implemented || !implements(t) {
 			t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 			t.PassedHead = head
@@ -1035,22 +1079,31 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 	return waiting
 }
 
-// settleAttestations settles an attesting plan once a report, or a fact of the engine (the settle,
-// EventSettle), wrote the issue's record. It repeats its whole pass (settlePass), and reaches a
-// fixpoint in at most one pass more than the plan has tasks; it returns early when a pass emits no
-// effect, makes no task done and sets no task waiting for a verifying (verifyingWaits), every other
-// write of a pass coming with an effect. So no settle ends where one more settle with nothing between
-// would move a task: a task the pass's own moves made finishable, rejoinable or releasable is settled
-// in the same settle, since on a quiet issue no next fact would settle it. One pass more than the
-// tasks suffices: a pass that moves a task on lowers the count of tasks that run and wait for their
-// attestation, which no pass raises, and the pass after a pass that moves no task changes nothing
-// (the copy's SettleFixpoint.settle_bound). Reaching the bound right after a pass that changed
-// something leaves a fixpoint too.
+// settleAttestations settles the issue once a report, the owner's sign-off, or a fact of the engine
+// (the settle, EventSettle) wrote the issue's record. It runs rounds: each round is the owner's
+// sign-off pass (settleSignOffs), then one whole pass of the attestation settle (settlePass). It
+// reaches a fixpoint in at most one round more than the plan has tasks, and returns early when a
+// round emits no effect, makes no task done and sets no task waiting for a verifying
+// (verifyingWaits), every other write of a round coming with an effect. So no settle ends where one
+// more settle with nothing between would move a task: a task one round's moves made finishable,
+// rejoinable or releasable is settled in the same settle, and a sign-off's move, which records the
+// accepted step's head as the task's passed and joined head and can leave a task that needs it with
+// a join no longer current, is followed in the same round by the pass that joins that task again,
+// since on a quiet issue no next fact would settle it. One round more than the tasks suffices: a
+// task stands signed off only where its acceptance row completed in this visit (SignedOff), so only
+// the first round's sign-off pass moves a task, and the rounds are then the attestation settle's
+// passes alone, from the stepping that sign-off pass left; a pass that moves a task on lowers the
+// count of tasks that run and wait for their attestation, which no pass raises, and the pass after a
+// pass that moves no task changes nothing (the copy's SettleFixpoint.settle_bound). Reaching the
+// bound right after a round that changed something leaves a fixpoint too.
 func (st *stepping) settleAttestations() {
 	for range len(st.s.Tasks) + 1 {
-		effects, done, verifying := len(st.effects), doneTasks(st.s.Tasks), verifyingWaits(st.s.Tasks)
+		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
+		// done and verifying counts are read only for a round that added no effect.
+		before, effects := st.s.Tasks, len(st.effects)
+		st.settleSignOffs()
 		st.settlePass()
-		if len(st.effects) == effects && doneTasks(st.s.Tasks) == done && verifyingWaits(st.s.Tasks) == verifying {
+		if len(st.effects) == effects && doneTasks(st.s.Tasks) == doneTasks(before) && verifyingWaits(st.s.Tasks) == verifyingWaits(before) {
 			return
 		}
 	}
@@ -1133,8 +1186,32 @@ func (st *stepping) settlePass() {
 		}
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
+		if step.Phase == Accepting {
+			// A move out of the owner's acceptance is the owner's sign-off, which tells no
+			// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
+			ended = Notice{}
+		}
+		owed := len(st.effects)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+// acceptedMove marks the move of task t out of its step of phase p, whose effects began at owed: a
+// move out of the owner's acceptance is a sign-off, whose start of the step it enters (its owe_task,
+// or the await_agent that holds it where the agent is busy) names the place of the step it accepted,
+// the place before the acceptance (Owe.Accepted; INFRA-6532 S4, LEGION 2026-12-18 00:59Z and 01:16Z;
+// the copy's acceptedMove and markAccepted). Any other move is left, and the held start the state
+// keeps for a busy agent keeps 0.
+func (st *stepping) acceptedMove(p Phase, t Task, owed int) {
+	if p != Accepting {
+		return
+	}
+	for i := owed; i < len(st.effects); i++ {
+		if e := &st.effects[i]; (e.Kind == EffectOweTask || e.Kind == EffectAwaitAgent) && e.Owe.Task == t.ID {
+			e.Owe.Accepted = t.At - 1
+		}
 	}
 }
 
@@ -1224,13 +1301,14 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
-// reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
-// join, and a person's approval waits for a report given on it. A carried join (Join.Carried) keeps
-// the start the task's row holds and names no From or Reason: the caller passes it for a step that
-// never started, whose first join's start stands for the join that replaces it. While a task
-// verifies (aTaskVerifies) it rejoins nothing, carried or not: the task stays where it stands, and a
-// passed task or one that waits for its attestation records that the verifying holds it
-// (waitVerifying).
+// reads (rejoinedRow); the owner's acceptance keeps no completion, since its completion is the
+// sign-off of the visit before the rejoin. So a decision recorded before the rejoin neither passes
+// nor rejects the new join, and a person's approval waits for a report given on it. A carried join
+// (Join.Carried) keeps the start the task's row holds and names no From or Reason: the caller passes
+// it for a step that never started, whose first join's start stands for the join that replaces it.
+// While a task verifies (aTaskVerifies) it rejoins nothing, carried or not: the task stays where it
+// stands, and a passed task or one that waits for its attestation records that the verifying holds
+// it (waitVerifying).
 func (st *stepping) rejoinAttester(ti int, carried bool) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)

@@ -505,6 +505,10 @@ theorem KeepsMain.forgetRunningAgent {a x : Stepping} {task : String} (h : Keeps
   rw [hra]
   exact KeepsMain.mk h rfl
 
+theorem KeepsMain.clearSignOff {a x : Stepping} {t : Task} (h : KeepsMain a x) : KeepsMain a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
+
 theorem KeepsMain.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : KeepsMain a x) : KeepsMain a (rememberRunningAgent x t step claim) := by
   obtain ⟨ra, hra⟩ := rememberRunningAgent_eq x t step claim
@@ -541,6 +545,14 @@ theorem KeepsMain.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {pl
 theorem KeepsMain.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
     (h : KeepsMain a x) : KeepsMain a { x with effects := oweFailedFrom x.effects «from» id place why } :=
   KeepsMain.mk h rfl
+
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsMain.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsMain a x) :
+    KeepsMain a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsMain.mk h rfl
+  · exact h
 
 /-! ### Through the copy's `do` blocks: `kp_step`'s combinators (`DoneKeptWalk.lean`), for `KeepsMain` -/
 
@@ -916,8 +928,8 @@ theorem KeepsMain.releaseVerifying {a x : Stepping} (h : KeepsMain a x) : KeepsM
       rw [e1]
       exact ht
 
-theorem KeepsMain.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsMain a x) :
-    KeepsMain a (endOverRuns x starting) := by
+theorem KeepsMain.endOverRuns {a x : Stepping} {starting : Option StartPlace} {inScope : OpenRun → Bool}
+    (h : KeepsMain a x) : KeepsMain a (endOverRuns x starting inScope) := by
   ok_unfold [Workflow.endOverRuns]
   repeat' kmn_step
 
@@ -1049,9 +1061,9 @@ theorem KeepsMain.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool
     · repeat' kmn_step
     · exact KeepsMain.enterReady_step h hm
 
-theorem KeepsMain.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+theorem KeepsMain.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {fresh : Bool} :
     ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsMain a x →
-      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsMain a (enterMembers x t mb c reason ps told)
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsMain a (enterMembers x t mb c reason ps told fresh)
   | [], _, _, h, _ => h
   | p :: _, _, _, h, hm => by
     simp only [Workflow.enterMembers]
@@ -1061,8 +1073,8 @@ theorem KeepsMain.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handof
 /-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
 (`mem_groupOf_isStepPlace`). -/
 theorem KeepsMain.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : KeepsMain a x) (ht : EnterMain a t) (hs : isStepPlace t t.«at» = true) :
-    KeepsMain a (enterGroup x t mb c reason n) := by
+    {fresh : Bool} (h : KeepsMain a x) (ht : EnterMain a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsMain a (enterGroup x t mb c reason n fresh) := by
   let B := endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
   have hB : KeepsMain a B := h.same (Rows.endGroupEntryRuns_tasks ..)
   have hti : TaskMain a.s (taskIndex B.s.tasks t.id).1 t := EnterMain.at_index hB ht
@@ -1080,7 +1092,7 @@ theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   repeat' kmn_step
   all_goals first
     | (guard_target =ₛ EnterMain a t; exact ht)
-    | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.forgetRunningAgent h) ht) t.id
+    | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.clearSignOff (KeepsMain.forgetRunningAgent h)) ht) t.id
     | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
     | exact (by assumption : _ ∧ _).2
 
@@ -1230,7 +1242,7 @@ theorem passRecorded_kept (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;>
+  · split <;>
       refine ⟨rfl, fun h => ?_, rfl, rfl⟩ <;>
       first
         | exact ⟨h, rfl⟩

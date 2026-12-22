@@ -119,14 +119,14 @@ theorem starts_enter_le (i : String) (st : Stepping) (t : Task) (mb : Bool) (c :
     (ended : Notice) (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default))
     (hG : grouped t = false) (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts i (enter st t mb c reason ended) ≤ starts i st + one t.id i := by
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at hf
-  have hs := holdsStart_le i (forgetRunningAgent st t.id) t mb c reason ended hr hm
-  rw [show starts i (forgetRunningAgent st t.id) = starts i st from count_forget _ _ _] at hs
+  have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended
+    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
+  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at hf
+  have hs := holdsStart_le i (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended hr hm
+  rw [show starts i (clearSignOff (forgetRunningAgent st t.id) t) = starts i st from count_enterFirst _ _ _] at hs
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hs ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at hf hs ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hs ⊢
   have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := hf.taskIndex t.id
@@ -494,16 +494,16 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
   have e6 : (specOf st.s t c reason).report = c := rfl
   have e7 : (specOf st.s t c reason).reason = reason := rfl
   generalize specOf st.s t c reason = sp at e1 e2 e3 e4 e5 e6 e7 ⊢
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t true c reason ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at hf
-  have hs := wrong_holdsStart sp (forgetRunningAgent st t.id) t c reason ended hr hm e1 e2 e3 e4 e6
-  rw [count_forget] at hs
-  have hrun := holdsStart_runs (forgetRunningAgent st t.id) t true c reason ended
-  rw [(forget_runs st t.id).1, (forget_runs st t.id).2] at hrun
+  have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t true c reason ended
+    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
+  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at hf
+  have hs := wrong_holdsStart sp (clearSignOff (forgetRunningAgent st t.id) t) t c reason ended hr hm e1 e2 e3 e4 e6
+  rw [count_enterFirst] at hs
+  have hrun := holdsStart_runs (clearSignOff (forgetRunningAgent st t.id) t) t true c reason ended
+  rw [clearSignOff_runs, clearSignOff_entries, (forget_runs st t.id).1, (forget_runs st t.id).2] at hrun
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t true c reason ended = p at hf hs hrun ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t true c reason ended = p at hf hs hrun ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hs hrun ⊢
   cases holds
@@ -726,6 +726,11 @@ theorem opensAfter_forget (st : Stepping) (task : String) (h : OpensAfter st.eff
   · dsimp only
     split <;> exact h
 
+theorem opensAfter_clearSignOff (st : Stepping) (t : Task) (h : OpensAfter st.effects) :
+    OpensAfter (clearSignOff st t).effects := by
+  rw [clearSignOff_effects]
+  exact h
+
 theorem opensAfter_remember (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (h : OpensAfter st.effects) : OpensAfter (rememberRunningAgent st t step claim).effects := by
   unfold rememberRunningAgent
@@ -857,10 +862,11 @@ theorem opensAfter_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handof
 obligation. -/
 theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (h : OpensAfter st.effects) : OpensAfter (enter st t mb c reason ended).effects := by
-  have h1 := opensAfter_holdsStart (forgetRunningAgent st t.id) t mb c reason ended (opensAfter_forget _ _ h)
+  have h1 := opensAfter_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended
+    (opensAfter_clearSignOff _ _ (opensAfter_forget _ _ h))
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens

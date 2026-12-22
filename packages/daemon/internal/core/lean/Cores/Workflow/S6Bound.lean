@@ -56,7 +56,7 @@ def Bounded (σ : State → Event → State × List Effect) : Prop :=
 theorem step_workerLost {s : State} {e : Event} (hk : e.kind = EventWorkerLost) :
     step s e = restartOut s e.«at» (workerLostJudge s e.«at» e.workerLost) := by
   simp [step, hk, workerLost, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-    EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry, EventWorkerLost]
+    EventSettle, EventSettleStart, EventWorkPoint, EventSignOff, EventBackward, EventRetry, EventWorkerLost]
 
 /-- What a lost worker's judge decides: nothing; the entry owed again, `p` the point of its end at `at_`, under the
 limit; or the stop, `p` that point. -/

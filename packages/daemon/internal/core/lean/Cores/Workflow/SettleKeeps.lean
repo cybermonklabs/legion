@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleRules
+import Cores.Workflow.SignOffRest
 
 /-!
 # What the passes of a `Settle` keep, and the join of the carried joins
@@ -102,8 +103,8 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
-      lostWorkers⟩, x.effects, x.«at», g, cy⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand,
+      x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers⟩, x.effects, x.«at», g, cy⟩ :=
   h
 
 theorem kept_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Kept a m) (hk : ∀ y, Kept a y → Kept a (k y)) :
@@ -342,6 +343,10 @@ theorem Kept.forgetRunningAgent {st : Stepping} {task : String} (h : Kept a st) 
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task
   rw [hr]; exact h
 
+theorem Kept.clearSignOff {st : Stepping} {t : Task} (h : Kept a st) : Kept a (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]; exact h
+
 theorem Kept.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {claim : String} (h : Kept a st) :
     Kept a (rememberRunningAgent st t step claim) := by
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim
@@ -464,13 +469,14 @@ theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reas
   repeat' kept_step
 
 theorem Kept.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Kept a st) :
-    Kept a (enterMember st t p mb c reason told fa fd) := by
+    {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool} (h : Kept a st) :
+    Kept a (enterMember st t p mb c reason told fa fd fresh) := by
   kept_unfold [Workflow.enterMember]
   repeat' kept_step
 
-theorem Kept.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
-    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Kept a st → Kept a (enterMembers st t mb c reason ps told)
+theorem Kept.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} {fresh : Bool} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice},
+      Kept a st → Kept a (enterMembers st t mb c reason ps told fresh)
   | [], _, _, h => h
   | _ :: _, _, _, h => by
     simp only [Workflow.enterMembers]
@@ -546,7 +552,7 @@ private theorem Kept.retireEntryRuns {st : Stepping} {t : Task} {last : Int64} (
   exact h.trans hlocal (fun e he hk => ⟨e, by rw [hs]; exact List.mem_append_left suffix he, hk, rfl⟩)
 
 theorem Kept.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Kept a st) : Kept a (enterGroup st t mb c reason n) := by
+    {fresh : Bool} (h : Kept a st) : Kept a (enterGroup st t mb c reason n fresh) := by
   unfold Workflow.enterGroup
   exact Kept.enterMembers (Kept.mootAgentTask (kept_update (Kept.retireEntryRuns h)))
 
@@ -560,12 +566,30 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
+/-- The sign-off's move writes only effects (`acceptedMove`, `markAccepted`). -/
+theorem Kept.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Kept a st) :
+    Kept a (acceptedMove p t n st) := by
+  refine ⟨by rw [acceptedMove_at]; exact h.1, ⟨by rw [acceptedMove_s]; exact h.2.1.1, ?_⟩, ?_⟩
+  · intro r hr hg
+    rw [acceptedMove_s] at hg
+    obtain ⟨e, he, hm⟩ := h.2.1.2 r hr hg
+    have hmem : (e.kind, e.step) ∈ (acceptedMove p t n st).effects.map (fun f => (f.kind, f.step)) := by
+      rw [acceptedMove_map _ (fun _ => rfl)]
+      exact List.mem_map_of_mem he
+    obtain ⟨f, hf, hk⟩ := List.mem_map.mp hmem
+    exact ⟨f, hf, by simpa only [matchesOpenRunEnd, congrArg Prod.fst hk, congrArg Prod.snd hk] using hm⟩
+  · rw [acceptedMove_s]
+    exact h.2.2
+
 theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
   kept_unfold [Workflow.settlePass]
   repeat' kept_step
 
+theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
+
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
-  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
+  SettleRepeat.settle_inv_of (Kept a) (fun _ hx => Kept.settlePass hx) (fun _ hx => Kept.settleSignOffs hx) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]
@@ -715,6 +739,8 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
 #guard_msgs in #print axioms joinedAgain_joinCarried
 /-- info: 'Workflow.SettleKeeps.Kept.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.settleAttestations
+/-- info: 'Workflow.SettleKeeps.Kept.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kept.settleSignOffs
 /-- info: 'Workflow.SettleKeeps.Kept.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.releaseHeldRetro
 

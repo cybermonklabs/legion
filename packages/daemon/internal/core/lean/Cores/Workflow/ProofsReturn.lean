@@ -432,9 +432,10 @@ theorem WriteShape.waitAgent {st q : Stepping} {t : Task}
 
 /-- A member's entry at a step place writes no task: what `q` kept, it keeps. -/
 theorem WriteShape.enterMember {st q : Stepping} {k : Nat} {t : Task} (u : Task) (p : Int64) (mb : Bool)
-    (c : Handoff) (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (h : WriteShape st q k t)
+    (c : Handoff) (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) {fresh : Bool}
+    (h : WriteShape st q k t)
     (hp : isStepPlace u p = true) :
-    WriteShape st (Workflow.enterMember q u p mb c reason told fa fd) k t := by
+    WriteShape st (Workflow.enterMember q u p mb c reason told fa fd fresh) k t := by
   have hm' : ((stepAt u p).1.phase == Merging) = false := by simpa using (isStepPlace_eq_true hp).2.2
   unfold Workflow.enterMember
   dsimp only [Id.run, pure, bind]
@@ -451,9 +452,9 @@ theorem WriteShape.enterMember {st q : Stepping} {k : Nat} {t : Task} (u : Task)
       all_goals write_shape h
 
 theorem WriteShape.enterMembers {st : Stepping} {k : Nat} {t : Task} (u : Task) (mb : Bool) (c : Handoff)
-    (reason : String) :
+    (reason : String) {fresh : Bool} :
     ∀ (ps : List Int64) (q : Stepping) (told : Notice), WriteShape st q k t → (∀ p ∈ ps, isStepPlace u p = true) →
-      WriteShape st (Workflow.enterMembers q u mb c reason ps told) k t
+      WriteShape st (Workflow.enterMembers q u mb c reason ps told fresh) k t
   | [], _, _, h, _ => h
   | p :: ps, q, told, h, hp => by
     simp only [Workflow.enterMembers]
@@ -463,8 +464,8 @@ theorem WriteShape.enterMembers {st : Stepping} {k : Nat} {t : Task} (u : Task) 
 
 /-- A group's entry writes the task at its id's index, keeping its id, place and line. -/
 theorem WriteShape.enterGroup (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice) (hu : isStepPlace u u.«at» = true) :
-    WriteShape q (Workflow.enterGroup q u mb c reason ended) (taskIndex q.s.tasks u.id).1 u := by
+    (ended : Notice) (hu : isStepPlace u u.«at» = true) {fresh : Bool} :
+    WriteShape q (Workflow.enterGroup q u mb c reason ended fresh) (taskIndex q.s.tasks u.id).1 u := by
   let k := (taskIndex q.s.tasks u.id).1
   let B := endGroupEntryRuns q u ((groupOf u).getLastD u.«at»)
   let W := { u with groupTaken := [], groupReturnTo := 0 }
@@ -521,14 +522,14 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
-  obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c reason ended).2
+  obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
+  have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended).2
       (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
     exact holdsStart_shape _ t mb c reason ended
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -670,24 +671,24 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
 
 set_option backward.split false in
 theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) :
-    (enterMember q u p mb c reason told fa fd).s.attests = q.s.attests := by
+    (told : Notice) (fa : Bool) (fd : FailedInput) {fresh : Bool} :
+    (enterMember q u p mb c reason told fa fd fresh).s.attests = q.s.attests := by
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, mootOwed_attests, waitMember_attests,
     mootAgentMember_attests, enterReady_attests]
 
-theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) :
+theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) {fresh : Bool} :
     ∀ (ps : List Int64) (q : Stepping) (told : Notice),
-      (enterMembers q u mb c reason ps told).s.attests = q.s.attests
+      (enterMembers q u mb c reason ps told fresh).s.attests = q.s.attests
   | [], _, _ => rfl
   | p :: ps, q, told => by
     simp only [enterMembers]
     rw [enterMembers_attests u mb c reason ps _ default, enterMember_attests]
 
-theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    (enterGroup q u mb c reason n).s.attests = q.s.attests := by
+theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    {fresh : Bool} : (enterGroup q u mb c reason n fresh).s.attests = q.s.attests := by
   unfold enterGroup
   dsimp only
   rw [enterMembers_attests, mootAgentTask_attests]
@@ -696,11 +697,11 @@ theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : (enter st t mb c reason n fresh).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c reason n
-  rw [forgetRunningAgent_attests] at h
+  have h := holdsStart_attests (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n
+  rw [clearSignOff_attests, forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]

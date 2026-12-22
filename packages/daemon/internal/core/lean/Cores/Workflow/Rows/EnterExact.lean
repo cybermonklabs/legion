@@ -1823,21 +1823,28 @@ theorem holdsStart_working (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) 
     Bool.false_and]
 
 /-- Entering `t`, moved back, where it stands in a group of joined steps at a step place and no children hold its
-start: `enter`'s group branch (Go's `enter`, `group.go:180-192` through `enterGroup`) on the stepping that forgot the
-task's running agent. -/
+start: the group branch on the stepping that left the task's occupants and cleared an earlier sign-off. -/
 theorem enter_group_eq (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hget : st.s.tasks.getD k default = t)
     (hg : (grouped t && isStepPlace t t.«at») = true)
     (hr : (stepAt t t.«at»).1.phase ≠ Retro) (hm : (stepAt t t.«at»).1.phase ≠ Merging)
     (hc : childrenHold (forgetRunningAgent st t.id) t ended.phase = false) :
-    enter st t true c reason ended = enterGroup (forgetRunningAgent st t.id) t true c reason ended := by
-  have hidx : (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1 = k := by rw [forgetRunningAgent_tasks, hkk]
-  have hre : (forgetRunningAgent st t.id).s.tasks.getD (taskIndex (forgetRunningAgent st t.id).s.tasks t.id).1
-      default = t := by rw [hidx, forgetRunningAgent_tasks, hget]
+    enter st t true c reason ended =
+      enterGroup (clearSignOff (forgetRunningAgent st t.id) t) t true c reason ended := by
+  let pre := clearSignOff (forgetRunningAgent st t.id) t
+  have ht : pre.s.tasks = st.s.tasks := by dsimp only [pre]; rw [clearSignOff_tasks, forgetRunningAgent_tasks]
+  have hidx : (taskIndex pre.s.tasks t.id).1 = k := by rw [ht, hkk]
+  have hre : pre.s.tasks.getD (taskIndex pre.s.tasks t.id).1 default = t := by rw [hidx, ht, hget]
+  have hc' : childrenHold pre t ended.phase = false := by
+    obtain ⟨rows, hr⟩ := clearSignOff_eq (forgetRunningAgent st t.id) t
+    change childrenHold (clearSignOff (forgetRunningAgent st t.id) t) t ended.phase = false
+    rw [hr]
+    exact hc
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  rw [holdsStart_working _ t true c reason ended hr hm, hidx]
-  simp only [hc, Bool.false_eq_true, ↓reduceIte, hre, hg]
+  rw [show holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t true c reason ended = _ from
+    holdsStart_working pre t true c reason ended hr hm, hidx]
+  simp only [hc', Bool.false_eq_true, ↓reduceIte, hre, hg]
 
 theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hget : st.s.tasks.getD k default = t) (hG : grouped t = false)
@@ -1857,7 +1864,7 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
   have hcl := fun s => claimOf_working s t t.«at» hr
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  rw [holdsStart_working _ t true c reason ended hr hm, hidx]
+  rw [clearSignOff_of_ne _ t ha, holdsStart_working _ t true c reason ended hr hm, hidx]
   split
   · rfl
   · simp only [Bool.false_eq_true, ↓reduceIte, hre, hcl, ha', hG, Bool.false_and]
@@ -3662,7 +3669,7 @@ theorem inputTail_group (st : Stepping) (id : String) (Y : Task) (why : FailedIn
     · exact absurd ((childrenHold_iff st1 Y _ hlen1).2 h) (not_childrenHold_default st1.s Y)
   have hE := enter_group_eq st1 Y carried "" default k hidx hget hg hr hm hc
   obtain ⟨ra, hra, -, -⟩ := forget_eq st1 Y.id
-  rw [hra] at hE
+  rw [clearSignOff_of_ne _ Y ha, hra] at hE
   let F : Stepping := { st1 with s.runningAgents := ra }
   let Y' : Task := { Y with groupTaken := [], groupReturnTo := 0 }
   let B := endGroupEntryRuns F Y ((groupOf Y).getLastD Y.«at»)
@@ -3832,7 +3839,7 @@ theorem inputTail_group_keeps (st : Stepping) (id : String) (Y : Task) (why : Fa
     · exact absurd ((childrenHold_iff st1 Y _ hlen1).2 h) (not_childrenHold_default st1.s Y)
   have hE := enter_group_eq st1 Y carried "" default k hidx hget hg hr hm hc
   obtain ⟨ra, hra, -, -⟩ := forget_eq st1 Y.id
-  rw [hra] at hE
+  rw [clearSignOff_of_ne _ Y ha, hra] at hE
   obtain ⟨gm, gc⟩ := enterGroup_waiters { st1 with s.runningAgents := ra } Y true carried "" default hs
   let st2 := enter st1 Y true carried "" default
   have h2w : (∀ y ∈ st.s.agentWaiters, y.task ≠ id → y ∈ st2.s.agentWaiters) ∧
@@ -4190,9 +4197,10 @@ theorem inputTail_group_counts (st : Stepping) (id : String) (Y : Task) (why : F
     · rfl
     · exact absurd ((childrenHold_iff st1 Y _ hlen1).2 h) (not_childrenHold_default st1.s Y)
   have hE := enter_group_eq st1 Y carried "" default k hidx hget hg hr hm hc
-  obtain ⟨ra, hra, -, -⟩ := forget_eq st1 Y.id
-  rw [hra] at hE
-  obtain ⟨g2, l2, o2, w2⟩ := enterGroup_counts { st1 with s.runningAgents := ra } Y true carried "" default hs
+  obtain ⟨ra, rows, hpre⟩ := clearSignOff_forget_eq st1 Y
+  rw [hpre] at hE
+  obtain ⟨g2, l2, o2, w2⟩ := enterGroup_counts { st1 with s.runningAgents := ra, s.rows := rows }
+    Y true carried "" default hs
   let st2 := enter st1 Y true carried "" default
   have g2' : Grows st st2 := by
     show Grows st (enter st1 Y true carried "" default)
@@ -5380,7 +5388,7 @@ private theorem enter_runLedger (st : Stepping) (t : Task) (k : Nat) (c : Handof
     split
     · exact frame _ ((busyBlock_runLedger q t _ c "" default).trans hforget)
     · exact frame _ ((enterReady_runLedger q t _ _ true c "" default hm).trans hforget)
-  · rw [enter_group_eq st t c "" default k hidx hget (by simp [hg, hs]) hr hm hchildren]
+  · rw [enter_group_eq st t c "" default k hidx hget (by simp [hg, hs]) hr hm hchildren, clearSignOff_of_ne _ t ha]
     have he := enterGroup_runLedger q t true c "" default hs
     refine ⟨(congrArg Prod.fst he).trans (congrArg Prod.fst hforget), ?_⟩
     change (enterGroup q t true c "" default).s.openRuns.Sublist st.s.openRuns

@@ -33,7 +33,7 @@ theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated step
   intro h
   obtain ⟨-, -, hmade, -, -⟩ := h defaultLimits opening passed
   have hw : (stepStartBound defaultLimits opening passed).1.table.entries.map (fun x => (x.id.kind, x.workPoint)) =
-      [("step", 900200)] := by decide
+      [("step", 900200)] := by decide +kernel
   cases hent : (stepStartBound defaultLimits opening passed).1.table.entries with
   | nil => rw [hent] at hw; simp at hw
   | cons x rest =>
