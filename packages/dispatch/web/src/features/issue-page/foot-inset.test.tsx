@@ -79,7 +79,8 @@ const HELD: CSSProperties = { bottom: 0, position: "sticky", top: "auto" };
 // the outline scrolls under it. Standing at the screen's bottom edge it is an obstacle the floats
 // keep clear of, so the float rides 1rem above its top edge; a box's edge landing on a fraction
 // of a pixel moves that by as much. Once the page has moved it up from that edge with room under
-// it for the float, the float sits on its floor with no inline `--foot-layer-inset`.
+// it for the float, the float has no inline `--foot-layer-inset` and stands 1rem above the
+// screen's edge.
 test("a box held at the screen's foot lifts the float above it, and one scrolled away with room under it lifts nothing", () => {
   const held = render(
     <>

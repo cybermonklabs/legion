@@ -20,15 +20,14 @@ import { putTheBoxAt } from "../features/doc/readers-place";
  *
  * The elements of the layers above `page` are fixed floats. Each sits 1rem above its own
  * `--foot-layer-inset` and never lower than `--foot-floor`, which its classes set per breakpoint.
- * With no floor set, the floor is 0.
  * The hook places a float from its inset, floor and height without measuring how high it stands.
  * Its left and right edges do not depend on the inset. A float with no box counts nothing.
  *
  * Each layer's floats take the lowest inset at which they all keep 1rem away from every page
  * element and every lower float (`publishFloats`): on its floor below the obstacles it clears,
  * or 1rem above an obstacle. If no band is free, the hook uses the highest inset that keeps the
- * floats on screen, or leaves the inset unset at 0. The hook writes it on each float so moving
- * an obstacle does not invalidate the style of unrelated content.
+ * floats on screen, or 0. The hook writes it on each float so moving an obstacle does not
+ * invalidate the style of unrelated content.
  * No page element's band is capped here. The live view's message box stops at 40dvh
  * (`AgentThread`), the Agents section at 50vh (`BroadcastComposer`), and a composer fixed in
  * its frame at the screen's height less 6rem (`FOOT_COMPOSER_FRAME_BOUND`). Those bounds leave
