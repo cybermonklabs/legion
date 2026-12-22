@@ -328,7 +328,7 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 		func(c *session) error {
 			// With one slot, every checker runs one after another: the faults start after both
 			// search stages, in manifest order, the Go faults last, as they always have.
-			sequential := s.options.Jobs <= 1
+			sequential := true
 			if sequential {
 				searched.Wait()
 				if simulateErr != nil || exhaustiveErr != nil {

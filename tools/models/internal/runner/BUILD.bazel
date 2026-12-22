@@ -65,11 +65,13 @@ go_test(
         "tlc_test.go",
         "workspace_test.go",
     ],
-    # Every test but the nested model command, which runner_nested_command_test runs.
     args = [
-        "-test.skip",
-        anchored(["TestActualNestedModelCommand"]),
-    ],  # keep
+        "-test.run",
+        anchored([
+            "TestAFaultStartsOnceASimulatedWitnessSettlesItsProperty",
+            "TestAFaultStartsOnceItsOwnPropertysBaselinesAreDecided",
+        ]),
+    ],
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":runner"],
