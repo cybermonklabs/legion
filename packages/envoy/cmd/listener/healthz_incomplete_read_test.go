@@ -25,70 +25,90 @@ import (
 // /healthz: 200, naming that cache's KV read and the error. Within the bound the listener is still
 // healthy, since its copy is still served (kvwatch.Watcher.Servable) and a blip of the bucket
 // repairs itself. Degraded and not unhealthy: a read that completes repairs the copy, so a 503
-// would take a serving listener out of service for a state that repairs itself.
+// would take a serving listener out of service for a state that repairs itself. The role claim
+// cache is left out (listenerCache.readsReportedApart), since the role claim view's own rows
+// report its reads: past the bound, while that view answers and its repair is not late, /healthz
+// stays healthy.
 func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T) {
 	t.Parallel()
-	const consumer = "listener-healthz-incomplete-read"
-	client := setupTestNATS(t)
-	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open interest registry: %v", err)
-	}
-	t.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(sessions.StopWatch)
-	readyCtx := testwait.Context(t)
-	if err := registry.WaitForCacheReady(readyCtx); err != nil {
-		t.Fatalf("wait for the registry's caches: %v", err)
-	}
-	if err := sessions.WaitForCacheReady(readyCtx); err != nil {
-		t.Fatalf("wait for the session cache: %v", err)
-	}
+	for _, row := range []struct {
+		cache    string
+		degraded bool
+	}{
+		{cache: "session", degraded: true},
+		{cache: "role claim"},
+	} {
+		t.Run(row.cache, func(t *testing.T) {
+			t.Parallel()
+			const consumer = "listener-healthz-incomplete-read"
+			client := setupTestNATS(t)
+			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+			if err != nil {
+				t.Fatalf("open interest registry: %v", err)
+			}
+			t.Cleanup(registry.StopWatch)
+			sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+			if err != nil {
+				t.Fatalf("open session registry: %v", err)
+			}
+			t.Cleanup(sessions.StopWatch)
+			readyCtx := testwait.Context(t)
+			if err := registry.WaitForCacheReady(readyCtx); err != nil {
+				t.Fatalf("wait for the registry's caches: %v", err)
+			}
+			if err := sessions.WaitForCacheReady(readyCtx); err != nil {
+				t.Fatalf("wait for the session cache: %v", err)
+			}
 
-	// The session cache's reads cannot complete: a watcher whose reads of the newest record of
-	// their keys from the stream's leader fail, on a clock the test moves.
-	clock := &listenerClock{now: time.Now()}
-	waits := &kvwatchtest.HeldWaits{}
-	incomplete := incompleteReadWatcher(t, client, clock.Now, waits)
-	caches := listenerCaches(registry, sessions, nil, nil)
-	for i := range caches {
-		if caches[i].name == "session" {
-			caches[i].cache = incompleteReads{kvCache: caches[i].cache, watcher: incomplete}
-		}
-	}
-	var state atomic.Pointer[listenerDeps]
-	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: caches, consumer: consumer})
-	get := func(when string) (int, map[string]any) {
-		t.Helper()
-		recorder := httptest.NewRecorder()
-		healthzHandler(&state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-		t.Logf("%s: /healthz answered %d %s", when, recorder.Code, strings.TrimSpace(recorder.Body.String()))
-		var body map[string]any
-		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
-		return recorder.Code, body
-	}
+			// The row's cache's reads cannot complete: a watcher whose reads of the newest record of
+			// their keys from the stream's leader fail, on a clock the test moves.
+			clock := &listenerClock{now: time.Now()}
+			waits := &kvwatchtest.HeldWaits{}
+			incomplete := incompleteReadWatcher(t, client, clock.Now, waits)
+			caches := listenerCaches(registry, sessions, nil, nil)
+			for i := range caches {
+				if caches[i].name == row.cache {
+					caches[i].cache = incompleteReads{kvCache: caches[i].cache, watcher: incomplete}
+				}
+			}
+			var state atomic.Pointer[listenerDeps]
+			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: caches, consumer: consumer})
+			get := func(when string) (int, map[string]any) {
+				t.Helper()
+				recorder := httptest.NewRecorder()
+				healthzHandler(&state, nil, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				t.Logf("%s: /healthz answered %d %s", when, recorder.Code, strings.TrimSpace(recorder.Body.String()))
+				var body map[string]any
+				_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+				return recorder.Code, body
+			}
 
-	incomplete.Start()
-	waitFor(t, "the first read that could not complete", func() bool { return waits.Rereads() > 0 })
-	if code, body := get("after the first failed read"); code != http.StatusOK || body["status"] != "healthy" {
-		t.Fatalf("/healthz within the stale bound = %d %v, want 200 healthy", code, body)
-	}
-	clock.Advance(2*time.Minute - time.Second)
-	if code, body := get("a second before the 2m stale bound"); code != http.StatusOK || body["status"] != "healthy" {
-		t.Fatalf("/healthz a second before the stale bound = %d %v, want 200 healthy", code, body)
-	}
-	clock.Advance(2 * time.Second)
-	code, body := get("past the stale bound")
-	reported, _ := body["error"].(string)
-	if code != http.StatusOK || body["status"] != "degraded" ||
-		!strings.HasPrefix(reported, "session KV read unavailable: session registry (KV bucket healthz-incomplete-read): "+kvwatch.ErrReadIncomplete.Error()) ||
-		!strings.Contains(reported, natsgo.ErrConnectionClosed.Error()) {
-		t.Fatalf("/healthz past the stale bound = %d %v, want 200 degraded naming the session KV read and its watcher's bucket, %q and the reads' own %q",
-			code, body, kvwatch.ErrReadIncomplete, natsgo.ErrConnectionClosed)
+			incomplete.Start()
+			waitFor(t, "the first read that could not complete", func() bool { return waits.Rereads() > 0 })
+			if code, body := get("after the first failed read"); code != http.StatusOK || body["status"] != "healthy" {
+				t.Fatalf("/healthz within the stale bound = %d %v, want 200 healthy", code, body)
+			}
+			clock.Advance(2*time.Minute - time.Second)
+			if code, body := get("a second before the 2m stale bound"); code != http.StatusOK || body["status"] != "healthy" {
+				t.Fatalf("/healthz a second before the stale bound = %d %v, want 200 healthy", code, body)
+			}
+			clock.Advance(2 * time.Second)
+			code, body := get("past the stale bound")
+			if !row.degraded {
+				if code != http.StatusOK || body["status"] != "healthy" {
+					t.Fatalf("/healthz past the stale bound = %d %v, want 200 healthy: the %s cache's reads are reported by its view's rows", code, body, row.cache)
+				}
+				return
+			}
+			reported, _ := body["error"].(string)
+			if code != http.StatusOK || body["status"] != "degraded" ||
+				!strings.HasPrefix(reported, "session KV read unavailable: session registry (KV bucket healthz-incomplete-read): "+kvwatch.ErrReadIncomplete.Error()) ||
+				!strings.Contains(reported, natsgo.ErrConnectionClosed.Error()) {
+				t.Fatalf("/healthz past the stale bound = %d %v, want 200 degraded naming the session KV read and its watcher's bucket, %q and the reads' own %q",
+					code, body, kvwatch.ErrReadIncomplete, natsgo.ErrConnectionClosed)
+			}
+		})
 	}
 }
 
