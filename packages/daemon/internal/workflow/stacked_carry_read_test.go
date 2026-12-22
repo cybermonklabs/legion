@@ -1,11 +1,13 @@
 package workflow
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -536,6 +538,98 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 			reads := answerCarryReads(t, pool, apply, child, map[string][]string{"head-45": {"merge-43"}}, "")
 			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
 				t.Errorf("stacked carry reads of %s = %+v, want %+v", child, reads, want)
+			}
+			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 45 {
+				t.Errorf("production check of %s = %+v, want open on #45, whose head holds merge-43", child, check)
+			}
+		})
+	}
+}
+
+// Each return of a waiting issue to done asks its stacked carry read again (carryIfAlreadyMerged,
+// askStandingCarryReads). ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on
+// legion/ACME-0.b. ACME-1, a child of ACME-0, merges #43 into legion/ACME-0.b at merge-43 and
+// closes; z's #45, at head-45, which holds merge-43, merges legion/ACME-0 into main two minutes
+// later, which queues ACME-1's read. Each case ends with ACME-1 closed and its check open on #45:
+//   - backlog_then_done: a person moves ACME-1 to the backlog, whose leave spends the wait and
+//     drops the read, and then to done, whose close records the wait again.
+//   - todo_then_triage: ACME-1 then holds what a person's todo on it leaves, the status todo and a
+//     merge read its request waits for (RouteRequest), so the carry read runs and decides
+//     nothing; a person's triage keeps ACME-1 closed (closedHistoryMove), with its wait standing.
+//
+// The fault it catches is a return to done that asks no read of a wait whose carrying merge came
+// before it, which leaves the check unopened for good and tells nobody.
+func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
+	t.Parallel()
+	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	rootAt := childAt.Add(2 * time.Minute)
+	held := map[string][]string{"head-45": {"merge-43"}}
+	for _, name := range []string{"backlog_then_done", "todo_then_triage"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := stackedJoinTree(t,
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-b"}, state: record.TaskDone},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: []string{"b"},
+					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+			for id, branch := range map[string]string{"b": task, "z": claim.IssueBranch(root)} {
+				seedTaskBranch(t, pool, root, id, branch)
+			}
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: claim.IssueBranch(root), Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: task, HeadSHA: "head", State: record.PullRequestOpen})
+			apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: task, MergedAt: childAt})
+			seq := int64(2)
+			// move applies a person's move of ACME-1 to status. Where the move leaves the workflow, it
+			// then records the Dispatch observation, as admission does after the engine; the admission
+			// stub records none. A kept triage the engine records itself.
+			move := func(status string, leaves bool) {
+				t.Helper()
+				seq++
+				apply(fmt.Sprintf("person-%s-%d", status, seq), intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: seq, Type: "issue.updated",
+					Status: status, Title: "child", Parent: root, Rank: "B", PersonActor: "person-1"})
+				if leaves {
+					moved := storedIssue(t, pool, child)
+					moved.Status, moved.DispatchStatus, moved.LastDispatchSeq = status, status, seq
+					seedIssue(t, pool, moved)
+				}
+			}
+			apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: seq, Type: "issue.closed",
+				Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
+			closed := storedIssue(t, pool, child)
+			closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, seq
+			seedIssue(t, pool, closed)
+			apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 45, HeadSHA: "head-45", MergeSHA: "merge-45", Base: "main", MergedAt: rootAt})
+			switch name {
+			case "backlog_then_done":
+				move("backlog", true)
+				if rows := issueOutboxOf(t, pool, child, string(record.OutboxKindStackedCarryRead)); len(rows) != 0 {
+					t.Fatalf("stacked carry reads of %s after its backlog = %d, want none: the leave spent its wait", child, len(rows))
+				}
+				move(record.DoneStatus, true)
+			case "todo_then_triage":
+				todo := storedIssue(t, pool, child)
+				seq++
+				todo.Status, todo.DispatchStatus, todo.LastDispatchSeq = "todo", "todo", seq
+				seedIssue(t, pool, todo)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := record.NewStore().QueueMergeRead(t.Context(), tx, record.MergeRead{Issue: child, Generation: todo.Generation,
+						Requester: record.RequesterPerson, Request: "Do more.", Person: "person-1"}, rootAt)
+					return err
+				})
+				if reads := answerCarryReads(t, pool, apply, child, held, ""); len(reads) != 1 {
+					t.Fatalf("stacked carry reads of %s under its todo = %+v, want the one #45's merge queued", child, reads)
+				}
+				if check := productionCheck(t, pool, child); check != nil {
+					t.Fatalf("production check of %s under its todo = %+v, want none: the read decides nothing there", child, check)
+				}
+				move("triage", false)
+				if kept := storedIssue(t, pool, child); kept.Phase != phase.Done || kept.Status != record.DoneStatus {
+					t.Fatalf("%s after the person's triage stands at %s, %q, want kept closed at done", child, kept.Phase, kept.Status)
+				}
+			}
+			reads := answerCarryReads(t, pool, apply, child, held, "")
+			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
+				t.Errorf("stacked carry reads of %s after its return to done = %+v, want %+v", child, reads, want)
 			}
 			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 45 {
 				t.Errorf("production check of %s = %+v, want open on #45, whose head holds merge-43", child, check)

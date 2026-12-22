@@ -488,8 +488,9 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 // merged. LEGION-208's plan holds task a, on legion/LEGION-208, whose pull request #7 is open, and
 // task b, on legion/LEGION-208.b (AssignTaskBranch), whose pull request #8 merged into
 // legion/LEGION-200. The wait for legion/LEGION-200 written on b's branch is b's alone: the waits
-// on that base name b's row (StackedCheckWaits), and a's open row holds none. Clearing the issue's
-// waits (ClearStackedCheckWaits) leaves no row waiting. Control: the update on the issue alone,
+// on that base name b's row (StackedCheckWaits), the waits of the issue name b's row and its base
+// (StackedCheckWaitsOf), and a's open row holds none. Clearing the issue's waits
+// (ClearStackedCheckWaits) leaves no row waiting. Control: the update on the issue alone,
 // which writes the wait on a's open row too and is refused by the shape check (23514).
 func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.T) {
 	ctx := context.Background()
@@ -543,6 +544,11 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 		if len(waits) != 1 || waits[0].Issue != planIssue || waits[0].Branch != b.Branch || !waits[0].After.Equal(after) {
 			t.Fatalf("the waits on %s = %+v, want %s's on %s after %s alone", base, waits, planIssue, b.Branch, after)
 		}
+		of, err := records.StackedCheckWaitsOf(ctx, tx, planIssue)
+		must(t, err)
+		if len(of) != 1 || of[0].Branch != b.Branch || of[0].Base != base || !of[0].After.Equal(after) {
+			t.Fatalf("the waits of %s = %+v, want the one on %s for %s after %s", planIssue, of, b.Branch, base, after)
+		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.ClearStackedCheckWaits(ctx, tx, planIssue))
@@ -550,6 +556,13 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 	if got, want := waiting(), []string{"legion/LEGION-208 ", "legion/LEGION-208.b "}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the waits of %s's rows after the clear = %q, want %q: no row waiting", planIssue, got, want)
 	}
+	inTx(t, st, func(tx pgx.Tx) {
+		of, err := records.StackedCheckWaitsOf(ctx, tx, planIssue)
+		must(t, err)
+		if len(of) != 0 {
+			t.Fatalf("the waits of %s after the clear = %+v, want none", planIssue, of)
+		}
+	})
 }
 
 // A later pull request opened on a task's branch stands beside the row there and replaces none

@@ -128,11 +128,12 @@ import (
 // issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
 // neither a judge nor an open production check's look reads it (ChecksReadUsed), the read of an
 // ancestor's approval request where no step of it waits on that request any more, which a root's
-// own leave ends (leaveBases), and the stacked carry read where the leave's status is not done,
-// since such a leave spends each stacked wait of the issue (leaveSteps). Left queued, such a
-// read would run, and fail and retry while its route fails, with nobody to use what it read. A
-// row a lane runs now is left to its executor, which asks the same question before and after its
-// call.
+// own leave ends (leaveBases), and the stacked carry read where the leave spends the issue's
+// stacked waits (leaveSpendsStackedWaits). Left queued, such a read would run, and fail and retry
+// while its route fails, with nobody to use what it read. A row a lane runs now is left to its
+// executor, which asks the same question before its call. A later return of the issue to done asks
+// the stacked carry read again for each wait it records or keeps (carryIfAlreadyMerged,
+// askStandingCarryReads).
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
 		return err
@@ -149,7 +150,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 	}
-	if status != record.DoneStatus {
+	if leaveSpendsStackedWaits(status) {
 		if err := e.store.ClearStackedCheckWaits(ctx, tx, issue.Key); err != nil {
 			return err
 		}
@@ -429,16 +430,21 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
 }
 
+// leaveSpendsStackedWaits says whether a leave at status ends the issue's stacked check waits: a
+// close at done keeps them, since its production check still waits for the merge that carries its
+// change.
+func leaveSpendsStackedWaits(status string) bool { return status != record.DoneStatus }
+
 // dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
 // the issue as the leave at status left it: each read of its checks where nothing reads them
-// (ChecksReadUsed), each stacked carry read where status is not done, and each read of an
-// ancestor's approval request no step waits on (dropUnwaitedBasisSeeds). The stacked carry read
-// goes by the leave's status, not the record's: admission records the status Dispatch shows only
-// after the engine, so a close at done still holds its earlier status here, and the read that
-// close queued (openChecksIfMerged) is the one its check waits for. Only a row no live lease holds
-// is deleted (record.Store.OutboxWaiting), since a deleted row's call already on the wire would go
-// on, and its lane would log the row as one another lane finished: such a row ends at its own run,
-// whose executor asks the same question.
+// (ChecksReadUsed), each stacked carry read where the leave spent the waits it reads
+// (leaveSpendsStackedWaits), and each read of an ancestor's approval request no step waits on
+// (dropUnwaitedBasisSeeds). The stacked carry read goes by the leave's status, not the record's:
+// admission records the status Dispatch shows only after the engine, so a close at done still holds
+// its earlier status here, and the read that close queued (openChecksIfMerged) is the one its check
+// waits for. Only a row no live lease holds is deleted (record.Store.OutboxWaiting), since a
+// deleted row's call already on the wire would go on, and its lane would log the row as one another
+// lane finished: such a row ends at its own run.
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -449,23 +455,24 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status stri
 		return err
 	}
 	if !used {
-		if err := e.dropWaitingRows(ctx, tx, *issue, record.OutboxKindCloseRead,
+		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindCloseRead,
 			"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it"); err != nil {
 			return err
 		}
 	}
-	if status != record.DoneStatus {
-		if err := e.dropWaitingRows(ctx, tx, *issue, record.OutboxKindStackedCarryRead,
-			"workflow: an issue that left the workflow drops the stacked carry read that waits to run; no wait of it can open a check"); err != nil {
+	if leaveSpendsStackedWaits(status) {
+		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindStackedCarryRead,
+			"workflow: an issue that left the workflow drops the stacked carry read that waits to run; the leave spent its waits"); err != nil {
 			return err
 		}
 	}
 	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
 }
 
-// dropWaitingRows deletes each row of kind of issue that waits to run, and logs each with line. It
-// stops where the store refuses a delete, since the next read would answer the same row again.
-func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, kind record.OutboxKind, line string) error {
+// dropWaitingRows stops where the store refuses a delete, since the next read would answer the same
+// row again. Each line names the leave's status beside the record's, which admission writes only
+// after the engine.
+func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, kind record.OutboxKind, line string) error {
 	for {
 		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, kind)
 		if err != nil || !found {
@@ -475,7 +482,8 @@ func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil || !dropped {
 			return err
 		}
-		e.logOnCommit(ctx, line, "issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+		e.logOnCommit(ctx, line, "issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status,
+			"leave", status)
 	}
 }
 

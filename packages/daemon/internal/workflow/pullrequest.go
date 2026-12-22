@@ -1509,16 +1509,16 @@ func (e *Engine) stackedCheckWaitsOn(ctx context.Context, tx pgx.Tx, project, re
 }
 
 // checkCanOpen is whether a merge in repo of an issue of project can still open the production
-// check that issue's stacked wait holds: the issue is of project, its waits can open a check
-// (StackedWaitsCanOpen), and it is of that repository.
+// check that issue's stacked wait holds.
 func (e *Engine) checkCanOpen(issue *record.Issue, project, repo string) bool {
 	return issue != nil && issue.Project == project && StackedWaitsCanOpen(*issue) && e.sameRepository(issue.GitHubRepo, repo)
 }
 
 // StackedWaitsCanOpen says whether a stacked check wait of issue can still open its production
-// check: the issue is at done and closed as done. A leave at any other status spends each of its
-// waits (leaveSteps), so a stacked carry read of an issue for which it answers false has nothing
-// to decide, and the outbox finishes one without reading GitHub.
+// check. A leave at any other status than done spends each of its waits (leaveSteps), so a stacked
+// carry read of an issue for which it answers false has nothing to decide, and the outbox finishes
+// one without reading GitHub; each return of the issue to done asks the read again
+// (carryIfAlreadyMerged, askStandingCarryReads).
 func StackedWaitsCanOpen(issue record.Issue) bool {
 	return issue.Phase == phase.Done && issue.Status == record.DoneStatus
 }
@@ -1562,16 +1562,16 @@ func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	return e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake)
 }
 
-// carryIfAlreadyMerged asks for the stacked carry read (readStackedCarry) of issue's wait, just
-// written on base at issue's close (openChecksIfMerged) or moved there by a hop (carryWait), where
-// base is a branch of another task of an issue (claim.BranchIssue) whose task that merges already
-// merged into that issue's default branch after the wait's time: openStackedChecks read that
-// merge's waits before this one stood on base, and no later merge of base comes to carry it. The
-// merge is that issue's merge-run row (record.Store.MergeRunPullRequestRow), merged, no merge into
-// another issue's branch, into the issue's default branch, not of base itself, and one whose merge
-// may carry base (stackedBasesCarriedBy). Any other wait waits for a later merge of its branch. The
-// read's fact checks again that the issue's check can open and that the wait still stands
-// (stackedCarryRead).
+// carryIfAlreadyMerged asks for the stacked carry read (readStackedCarry) of issue's wait, written
+// or kept on base at a return of issue to done (openChecksIfMerged, askStandingCarryReads) or moved
+// there by a hop (carryWait), where base is a branch of another task of an issue (claim.BranchIssue)
+// whose task that merges already merged into that issue's default branch after the wait's time:
+// openStackedChecks read that merge's waits before this one stood on base, or its read ended while
+// issue was not done, and no later merge of base comes to carry it. The merge is that issue's
+// merge-run row (record.Store.MergeRunPullRequestRow), merged, no merge into another issue's
+// branch, into the issue's default branch, not of base itself, and one whose merge may carry base
+// (stackedBasesCarriedBy). Any other wait waits for a later merge of its branch. The read's fact
+// checks again that the issue's check can open and that the wait still stands (stackedCarryRead).
 func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, base string) error {
 	key, ok := claim.BranchIssue(base)
 	if !ok {
@@ -1591,6 +1591,23 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 		return err
 	}
 	return e.readStackedCarry(ctx, tx, issue, wait, base, merged)
+}
+
+// askStandingCarryReads asks for the stacked carry read of each wait issue's rows still hold
+// (record.Store.StackedCheckWaitsOf), at a return of issue to done that writes no wait of its own
+// (closedHistoryMove's keep): a read of such a wait that ran while issue was not done decided
+// nothing (stackedCarryRead), and no later merge of its base comes to carry it.
+func (e *Engine) askStandingCarryReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	waits, err := e.store.StackedCheckWaitsOf(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, wait := range waits {
+		if err := e.carryIfAlreadyMerged(ctx, tx, issue, wait, wait.Base); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // stackedBasesCarriedBy is each branch whose stacked check waits merged's merge may carry:

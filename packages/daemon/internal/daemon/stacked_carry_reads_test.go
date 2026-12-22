@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,7 +56,8 @@ func (c *carriedReads) applied() []intake.StackedCarryReadDone {
 //
 // The fault it catches is a read that decides the carry without GitHub's compare, one that gives
 // up on a failed read without telling the engine, which would leave the wait for good, or one that
-// reads GitHub for an issue whose waits a leave spent.
+// asks GitHub's compare for an issue whose waits a leave spent: the fake GitHub counts each compare
+// it is asked.
 func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-208.b"
@@ -68,24 +70,28 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 		head func(t *testing.T, rig *taskBranchRig) string
 		// unknown names a waiting commit the repository does not hold.
 		unknown bool
-		done    bool
-		// left keeps the phase at done under the status backlog, as a leave at the backlog does.
-		left   bool
-		status string
+		// at and atStatus are where the record holds the issue, "" for each the issue closed at done.
+		at       phase.Phase
+		atStatus string
+		status   string
 	}{
-		{name: "held", head: onBranch, done: true, status: "ahead"},
-		{name: "not_held", done: true, status: "diverged", head: func(t *testing.T, rig *taskBranchRig) string {
+		{name: "held", head: onBranch, status: "ahead"},
+		{name: "not_held", status: "diverged", head: func(t *testing.T, rig *taskBranchRig) string {
 			return rig.github.Commit(t, "main", map[string]string{"main.txt": "main\n"}, "main moves on")
 		}},
-		{name: "unknown_commit", head: onBranch, unknown: true, done: true},
-		{name: "not_done", head: onBranch},
-		{name: "left_at_backlog", head: onBranch, left: true},
+		{name: "unknown_commit", head: onBranch, unknown: true},
+		{name: "not_done", head: onBranch, at: phase.Merging, atStatus: "retro"},
+		{name: "left_at_backlog", head: onBranch, at: phase.Done, atStatus: "backlog"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			rig := &taskBranchRig{pool: isolatedOutboxPool(t), records: record.NewStore(), github: githubtest.GitRepository(t, "acme", "widgets", "main")}
+			var compares atomic.Int32
 			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/compare/") {
+					compares.Add(1)
+				}
 				if !rig.github.Handler(w, r) {
 					githubtest.Unexpected(t, w, r)
 				}
@@ -96,11 +102,9 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 				mergeStateWait: func() time.Duration { return 0 }, handlers: []intake.Handler{reads}}
 			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: "LEGION-208", Title: "child", Phase: phase.Done, Status: record.DoneStatus, Generation: 1, Rank: "B"}
-			switch {
-			case tc.left:
-				child.Status = "backlog"
-			case !tc.done:
-				child.Phase, child.Status = phase.Merging, "retro"
+			done := tc.at == ""
+			if !done {
+				child.Phase, child.Status = tc.at, tc.atStatus
 			}
 			putOutboxIssue(t, rig.pool, rig.records, child)
 			waiting := rig.github.Commit(t, branch, map[string]string{"child.txt": "child\n"}, "the child's merge")
@@ -128,14 +132,15 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 				}
 			}
 			got := reads.applied()
-			if !tc.done {
-				if len(got) != 0 || attempts != 0 {
-					t.Fatalf("the read of an issue not done applied %+v in %d attempts, want nothing in one", got, attempts+1)
+			if !done {
+				if len(got) != 0 || attempts != 0 || compares.Load() != 0 {
+					t.Fatalf("the read of an issue not closed at done applied %+v in %d attempts after %d compares, want nothing in one with no compare",
+						got, attempts+1, compares.Load())
 				}
 				return
 			}
-			if len(got) != 1 {
-				t.Fatalf("the read applied %+v, want one fact", got)
+			if len(got) != 1 || compares.Load() == 0 {
+				t.Fatalf("the read applied %+v after %d compares, want one fact after GitHub's compare", got, compares.Load())
 			}
 			fact := got[0]
 			if fact.Issue != child.Key || fact.Repo != payload.Repo || fact.Branch != payload.Branch || fact.Base != branch || !fact.After.Equal(after) ||

@@ -516,6 +516,9 @@ type Store interface {
 	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
 	// each with the branch of the row that holds it.
 	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
+	// StackedCheckWaitsOf reads each wait issue's rows hold, by branch, each with the base it waits
+	// on.
+	StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue string) ([]StackedCheckWait, error)
 	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
 	// is a legacy look fence and can name only the newest check, and only at generation zero.
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)

@@ -16,8 +16,10 @@ body: >-
   no check opens, and the child's architect is told in `pr-merged-into-base` that Legion cannot
   confirm the change reached the default branch. A child that leaves the workflow at a status other
   than done before that read runs has the read dropped, with `workflow: an issue that left the
-  workflow drops the stacked carry read that waits to run; no wait of it can open a check`, and a
-  read that runs for it then reads nothing of GitHub.
+  workflow drops the stacked carry read that waits to run; the leave spent its waits`, and a read
+  that runs for it then reads nothing of GitHub. Each return of the child to done asks the read
+  again: a done after the backlog, and a person's triage that keeps the child closed after a todo
+  its read ran under.
 time: 2026-12-20T19:40:13Z
 custom:
     Issue: pr11337

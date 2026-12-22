@@ -108,12 +108,13 @@ func (o ReviewOrder) After(other ReviewOrder) bool {
 	return o.ID > other.ID
 }
 
-// StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
-// the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
+// StackedCheckWait is a close whose check waits for Base to merge after After, and the branch of
+// the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
 type StackedCheckWait struct {
 	Issue  string
 	Branch string
 	After  time.Time
+	Base   string
 }
 
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):
