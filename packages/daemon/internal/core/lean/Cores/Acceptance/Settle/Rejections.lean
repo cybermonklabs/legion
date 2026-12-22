@@ -148,10 +148,28 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   -- no task of `rejoinCase` verifies, so the clause asks the rejoin and its join
   exact absurd (h2.1 (by decide +kernel)).2 (by decide +kernel)
 
--- The kernel reduces several rounds of the concrete settle, including the plan lookup for evidence.
-set_option maxRecDepth 4096 in
-theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) :=
-  copy_settled rejoinCase (by decide)
+/-- The copy's settle on `rejoinCase` is its first pass. The pass from that pass's output is quiet
+(`SettleRepeat.PassQuiet`: three counts), so it changes nothing (`SettleFixpoint.settle_pass_quiet`), and the loop
+returns the first quiet pass's output (`SettleRepeat.settleRounds_stop`). So the kernel computes those counts and
+never compares the settle with the pass as unreduced terms, which recursed past any depth. -/
+theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) := by
+  have hN : (rejoinCase.s.tasks.map (·.id)).Nodup := by decide
+  have hq : SettleRepeat.PassQuiet (settlePass rejoinCase) := by decide +kernel
+  have hfix : settlePass (settlePass rejoinCase) = settlePass rejoinCase :=
+    SettleFixpoint.settle_pass_quiet _ (by rw [(copy_settled rejoinCase hN).2.2.2.2.1]; exact hN) hq
+  have hset : settleAttestations rejoinCase = settlePass rejoinCase := by
+    unfold settleAttestations
+    rcases SettleRepeat.settleRounds_stop (rejoinCase.s.tasks.length + 1) rejoinCase with
+      ⟨hnq, -⟩ | ⟨k, -, -, hfirst, h⟩
+    · exact absurd hq (hnq 1 (by decide))
+    · rw [h]
+      clear h
+      match k, hfirst with
+      | 0, _ => rfl
+      | 1, _ => exact hfix
+      | _ + 2, hfirst => exact absurd hq (hfirst 1 (by omega))
+  rw [hset]
+  exact copy_settled rejoinCase hN
 
 /-! ## Work that stands, and the old guard
 

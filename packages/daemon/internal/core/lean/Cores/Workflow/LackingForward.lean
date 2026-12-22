@@ -268,8 +268,8 @@ theorem returnLacking_stall_forward_asked (st : Stepping) (hc : Contract st.s)
     (hf : (forwardWaits (returnLacking st).s (st.s.tasks.getD j default)).2 = true) :
     (returnLacking st).effects.any (fun e => e.kind == EffectReadForward &&
       e.forward == { task := (st.s.tasks.getD j default).id,
-        «from» := (forwardWaits (returnLacking st).s (st.s.tasks.getD j default)).1,
-        to := (st.s.tasks.getD j default).pullHead }) = true := by
+                     «from» := (forwardWaits (returnLacking st).s (st.s.tasks.getD j default)).1,
+                     to := (st.s.tasks.getD j default).pullHead }) = true := by
   -- the last pass rejoins only a task that implements nothing, and returns only one that implements
   have hret : returnsLacking st.s (st.s.tasks.getD j default) = false := by
     cases h : returnsLacking st.s (st.s.tasks.getD j default)
