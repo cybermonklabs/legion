@@ -23,8 +23,9 @@ import (
 // drop, since nats.go fails no request that waits for its reply when its connection drops: the
 // read would wait out its own bound, the shared wait's (testwait.Context), and the row would fail
 // at the shared give-up.
+//
+//nolint:paralleltest // the row bounds the answer to 100 ms after nats.go reports the drop.
 func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing.T) {
-	// Not parallel: the row bounds the answer to 100 ms after nats.go reports the drop.
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)

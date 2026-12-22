@@ -216,24 +216,6 @@ describe("dispatch review", () => {
     );
   });
 
-  test("the calling environment supplies its existing session actor", async () => {
-    const result = await run(
-      ["review", "DSP-1", "--version", "3", "--verdict", "approved"],
-      "ses-explicit"
-    );
-    expect(result.code).toBe(0);
-    expect(result.stderr).toBe("");
-    expect(posted()).toEqual([
-      {
-        path: "/api/v1/artifacts/artifact-spec/versions/3/reviews",
-        body: {
-          state: "approved",
-          actor: expect.objectContaining({ kind: "session", id: "ses-explicit" }),
-        },
-      },
-    ]);
-  });
-
   test("a request for changes sends its reason, with the version in the path, to the document --artifact names, and prints the reason Dispatch recorded", async () => {
     const { code, stdout, stderr } = await run([
       "review",

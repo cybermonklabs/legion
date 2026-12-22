@@ -135,7 +135,7 @@ func TestADefaultRepositoryChangeRewritesNoStoredRepository(t *testing.T) {
 // repository its issue resolves to by its parent chain (ReadRepos, refs.IssueRepoTerms), so a
 // repository change of an issue moves the stored repo of each issue below it by that chain that
 // names no repository of its own. The tree a pass descends is another walk: it takes the `tree`
-// the daemon reports before the parent link (metrics.TreeLinks), so an issue the daemon reports
+// the daemon reports before the parent link (metrics.TreeLinksOf), so an issue the daemon reports
 // under a root above its parent stands below the root there and not below the parent.
 //
 // The history is the rig's with one issue added: a middle issue under the first tree's root,

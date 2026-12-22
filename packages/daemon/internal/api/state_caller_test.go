@@ -1459,6 +1459,9 @@ func servedShape(want map[string]any, contract int) {
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract < entryNumber(claimIdentitiesContract) {
+			delete(issue, "claims")
+		}
 		if belowNoRoundCount {
 			workers, _ := issue["workers"].(map[string]any)
 			for _, worker := range workers {
