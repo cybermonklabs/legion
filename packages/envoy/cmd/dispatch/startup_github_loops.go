@@ -167,6 +167,7 @@ func (startup *startupState) startGitHubLoops() {
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		evaluator.Bot = mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
+		evaluator.Events = appCtx.APIDeps().Events
 		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.LeasedPass(ctx, mergeWindowLeases, pass)
 		}

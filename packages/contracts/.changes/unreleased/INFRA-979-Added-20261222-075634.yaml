@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The `DispatchEvent` union gains `merge_bot.group_recorded` (each group the merge bot records for
+  a repository: its members by number with the member each is stacked on, and each pull request it
+  leaves out behind the layer below it) and `merge_window.stack_lending_changed` (each lending a
+  completed merge window pass leaves for a repository: lower, lender, stack and trunk). Both are
+  appended on each project that names the repository (`issue_key` null) and never notify.
+time: 2026-12-22T07:56:34Z
+custom:
+    Issue: INFRA-979
