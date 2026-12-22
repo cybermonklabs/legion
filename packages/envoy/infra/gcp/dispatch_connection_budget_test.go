@@ -145,9 +145,10 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 	}
 }
 
-// With migrateStep the migrate Job runs beside the earlier build's pods during every roll, so the
-// server's roll counts it as one process more, at perPod connections. A roles.server that holds
-// the five pods of a two-replica roll and not the Job is refused at preview, naming the Job's term
+// With migrateStep the migrate Job runs beside the earlier build's pods before the roll, and can
+// run beside a roll that an earlier apply left unfinished, so the server's roll counts it as one
+// process more, at perPod connections. A roles.server that holds the five pods of a two-replica
+// roll and not the Job is refused at preview, naming the Job's term
 // after the pods' and the least roles.server that fits, before anything registers; the control
 // is the same block without migrateStep, which drops the Job's term and is taken with five
 // processes. A roles.server that holds the Job too is taken, and the app renders six processes.

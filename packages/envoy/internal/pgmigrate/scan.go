@@ -83,10 +83,10 @@ var errFirstStatement = errors.New("the migration's first statement")
 // declaration but is not of that form; a value that is not a positive Go duration Postgres takes
 // whole as a statement_timeout (pinnable: a whole number of milliseconds up to 2147483647 ms, so
 // no bound is rounded, and none to 0, which turns the bound off); and a second declaration. It
-// answers zero where the file declares none.
-func statementTimeoutDeclaration(name, sql string) (time.Duration, error) {
+// answers the bound and the line that declares it, and zero for both where the file declares none.
+func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
 	if !containsFold(sql, statementTimeoutMarker) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	var declared time.Duration
 	declaredLine := 0
@@ -128,9 +128,9 @@ func statementTimeoutDeclaration(name, sql string) (time.Duration, error) {
 		return nil
 	})
 	if len(problems) > 0 {
-		return 0, errors.Join(problems...)
+		return 0, 0, errors.Join(problems...)
 	}
-	return declared, nil
+	return declared, declaredLine, nil
 }
 
 // The scanner here reads SQL text as Postgres 18 reads it. It does not reason about the grammar:

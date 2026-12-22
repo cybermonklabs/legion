@@ -44,8 +44,8 @@
 // statement an EXECUTE's integer format() call (defined below) runs, read with 0 in each %s and
 // '0' in each %L, the statement an EXECUTE's session-name format() call (defined below) runs, read
 // with each literal as %L writes it and the placeholder text in each %I, and the constant query of
-// a direct ts_stat or ts_rewrite
-// call. Here a name is a String node of that tree, compared whole: a part of a name list (a type,
+// a direct ts_stat or ts_rewrite call.
+// Here a name is a String node of that tree, compared whole: a part of a name list (a type,
 // operator, collation or column reference, or an object that a CREATE FUNCTION, DROP, COMMENT or
 // other statement names by a name list), an enum label of a CREATE TYPE ... AS ENUM, or an option's
 // value written as a word or a string. A called function's name is not a name: the rules below
