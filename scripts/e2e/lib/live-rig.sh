@@ -283,68 +283,9 @@ live_rig_subtest_pattern() {
   return 2
 }
 
-live_rig_proof() {
-  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
-  local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
-  local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
+live_rig_build_inputs() {
+  local name repo listener_from grants_from changed removed release revision image grants_release grants_revision ldflags
   local -A pins=()
-  proof_label=$1
-  evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
-  mkdir -p "$evidence"
-  transcript_to "$evidence/transcript.log"
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
-  # Every program the run execs from here on carries its mark, and teardown and the EXIT trap read
-  # the run's processes by it (marked_processes). The transcript's tee, started above, carries
-  # none, so it outlives the trap's sweep and writes the run's last line.
-  export LEGION_E2E_RUN="$work"
-  driver=$work/$slug.test
-  started=$SECONDS
-  trap live_rig_cleanup EXIT
-  test_name=${pattern%%/*}
-  test_name=${test_name#^}
-  test_name=${test_name%\$}
-
-  begin prerequisites
-  require_test_pg_dsn go git bun awk python3
-  [ -d "$root/node_modules" ] ||
-    fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the driver packs the panes' two plugins from this checkout, and their bundles import through it"
-  [ -n "${LEGION_OMP_PATH:-}" ] && [ -x "$LEGION_OMP_PATH" ] ||
-    refuse "LEGION_OMP_PATH must name an executable Oh My Pi: every pane of the rig runs it"
-  note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed), Oh My Pi $("$LEGION_OMP_PATH" --version 2>&1)"
-  case $expect in
-    pass | fail) ;;
-    *) refuse "the proof expects '$expect' of its driver: it expects pass or fail" ;;
-  esac
-  if ! choice=$(live_rig_model "$wanted" 2>&1); then
-    refuse "$choice"
-  fi
-  export LEGION_E2E_RIG_MODEL="$choice"
-  if [ "$choice" = standin ]; then
-    unset LEGION_E2E_MODEL_KEY_FILE LEGION_E2E_MODEL_KEY_COMMAND
-    {
-      printf 'model: standin (the proof asks for %s)\n' "$wanted"
-      printf "turns: the driver's scripted stand-in answers every pane; the run names no base URL and no key\n"
-    } >"$evidence/model.txt"
-    note "the panes' model: the driver's scripted stand-in (the proof asks for $wanted; LEGION_E2E_RIG_MODEL=standin)"
-  else
-    # The driver takes the command where both are named, so the file is read only where it is
-    # the key, and is refused here before anything is built.
-    key_from="a command (LEGION_E2E_MODEL_KEY_COMMAND), which Oh My Pi runs at each call"
-    if [ -z "${LEGION_E2E_MODEL_KEY_COMMAND:-}" ]; then
-      [ -f "$LEGION_E2E_MODEL_KEY_FILE" ] && [ -r "$LEGION_E2E_MODEL_KEY_FILE" ] ||
-        refuse "LEGION_E2E_MODEL_KEY_FILE names $LEGION_E2E_MODEL_KEY_FILE, which is no file this run can read"
-      key_from="a file (LEGION_E2E_MODEL_KEY_FILE), which Oh My Pi reads at each call"
-    fi
-    base=${LEGION_E2E_MODEL_BASE_URL:-${ANTHROPIC_BASE_URL:-}}
-    model_id=${LEGION_E2E_MODEL:-}
-    [ -n "$model_id" ] || model_id="the driver's default"
-    printf 'model: gateway (the proof asks for %s)\nbase url: %s\nmodel id: %s\nkey: %s\n' \
-      "$wanted" "$base" "$model_id" "$key_from" >"$evidence/model.txt"
-    note "the panes' model: the gateway at $base, model $model_id, its key from $key_from (the proof asks for $wanted; LEGION_E2E_RIG_MODEL=gateway)"
-  fi
-  require_nats_server
-  pass
-
   begin pinned-listener
   for name in PinnedRelease PinnedRevision PinnedImage PinnedGrantsRelease PinnedGrantsRevision; do
     pins[$name]=$(live_rig_pin "$name") || fail "could not read packages/daemon/internal/testenvoy/pinned.go"
@@ -449,10 +390,92 @@ EOF
   fi
   note "recorded in $evidence/listener.txt"
   pass
+}
 
-  begin driver
-  live_rig_prepare_driver "$driver" "$evidence"
+live_rig_proof() {
+  local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
+  local base model_id key_from missing leftovers line waited live_rig_status=0 live_rig_proof_failed=''
+  proof_label=$1
+  evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
+  mkdir -p "$evidence"
+  transcript_to "$evidence/transcript.log"
+  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  # Every program the run execs from here on carries its mark, and teardown and the EXIT trap read
+  # the run's processes by it (marked_processes). The transcript's tee, started above, carries
+  # none, so it outlives the trap's sweep and writes the run's last line.
+  export LEGION_E2E_RUN="$work"
+  driver=$work/$slug.test
+  started=$SECONDS
+  trap live_rig_cleanup EXIT
+  test_name=${pattern%%/*}
+  test_name=${test_name#^}
+  test_name=${test_name%\$}
+
+  begin prerequisites
+  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+    require_test_pg_dsn git bun awk python3
+    live_proof_runfiles
+    export LEGION_OMP_PATH="${LEGION_TEST_OMP:?}"
+  else
+    require_test_pg_dsn go git bun awk python3
+    [ -d "$root/node_modules" ] || fail "run bun install --frozen-lockfile before packing the plugins"
+    note "go $(go version | awk '{print $3}')"
+  fi
+  [ -n "${LEGION_OMP_PATH:-}" ] && [ -x "$LEGION_OMP_PATH" ] ||
+    refuse "LEGION_OMP_PATH must name an executable Oh My Pi: every pane of the rig runs it"
+  note "store LEGION_TEST_PG_DSN (set; not printed), Oh My Pi $("$LEGION_OMP_PATH" --version 2>&1)"
+  case $expect in
+    pass | fail) ;;
+    *) refuse "the proof expects '$expect' of its driver: it expects pass or fail" ;;
+  esac
+  if ! choice=$(live_rig_model "$wanted" 2>&1); then
+    refuse "$choice"
+  fi
+  export LEGION_E2E_RIG_MODEL="$choice"
+  if [ "$choice" = standin ]; then
+    unset LEGION_E2E_MODEL_KEY_FILE LEGION_E2E_MODEL_KEY_COMMAND
+    {
+      printf 'model: standin (the proof asks for %s)\n' "$wanted"
+      printf "turns: the driver's scripted stand-in answers every pane; the run names no base URL and no key\n"
+    } >"$evidence/model.txt"
+    note "the panes' model: the driver's scripted stand-in (the proof asks for $wanted; LEGION_E2E_RIG_MODEL=standin)"
+  else
+    # The driver takes the command where both are named, so the file is read only where it is
+    # the key, and is refused here before anything is built.
+    key_from="a command (LEGION_E2E_MODEL_KEY_COMMAND), which Oh My Pi runs at each call"
+    if [ -z "${LEGION_E2E_MODEL_KEY_COMMAND:-}" ]; then
+      [ -f "$LEGION_E2E_MODEL_KEY_FILE" ] && [ -r "$LEGION_E2E_MODEL_KEY_FILE" ] ||
+        refuse "LEGION_E2E_MODEL_KEY_FILE names $LEGION_E2E_MODEL_KEY_FILE, which is no file this run can read"
+      key_from="a file (LEGION_E2E_MODEL_KEY_FILE), which Oh My Pi reads at each call"
+    fi
+    base=${LEGION_E2E_MODEL_BASE_URL:-${ANTHROPIC_BASE_URL:-}}
+    model_id=${LEGION_E2E_MODEL:-}
+    [ -n "$model_id" ] || model_id="the driver's default"
+    printf 'model: gateway (the proof asks for %s)\nbase url: %s\nmodel id: %s\nkey: %s\n' \
+      "$wanted" "$base" "$model_id" "$key_from" >"$evidence/model.txt"
+    note "the panes' model: the gateway at $base, model $model_id, its key from $key_from (the proof asks for $wanted; LEGION_E2E_RIG_MODEL=gateway)"
+  fi
+  require_nats_server
   pass
+
+  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+    begin driver
+    driver=$(runfile "$LEGION_E2E_DRIVER")
+    if [ -n "${LEGION_E2E_RELEASE_LISTENER:-}" ]; then
+      cp "$(runfile "$LEGION_E2E_RELEASE_LISTENER")" "$work/envoy-listener"
+    fi
+    if [ "$live_rig_render_grants" != no ]; then
+      cp "$(runfile "${LEGION_E2E_RIG_GRANTS:?}")" "$evidence/grants.json"
+    else
+      rm -f "$evidence/grants.json"
+    fi
+    pass
+  else
+    live_rig_build_inputs
+    begin driver
+    live_rig_prepare_driver "$driver" "$evidence"
+    pass
+  fi
 
   begin proof
   # The driver's steps print their own `== <name>` / `ok <name>` pair between this check's, so the

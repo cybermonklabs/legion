@@ -252,6 +252,40 @@ def live_proofs():
         tools = ["gh", "omp", "tmux"],
         data = ["//scripts/e2e/lib:process-tree.sh"],
     )
+    for script in [
+        "first-message-completion.sh",
+        "first-message-failed-keep.sh",
+        "first-message-lifecycle.sh",
+        "first-message-phase.sh",
+        "first-message-receipt.sh",
+        "first-message-removed.sh",
+        "first-message-revalidate.sh",
+        "first-message-reviewer-wait.sh",
+        "first-message-scope.sh",
+        "first-message-stopped.sh",
+        "first-message-suspension.sh",
+        "first-message-unkept.sh",
+        "live-rig-smoke.sh",
+        "message-refused-rig.sh",
+    ]:
+        files = dict(_PLUGINS)
+        files["LEGION_E2E_RIG_GRANTS"] = "//scripts:e2e/testdata/live-rig-grants.json"
+        commands = [] if script == "message-refused-rig.sh" else ["LEGION_TEST_BUILD_DISPATCH"]
+        if script.startswith("first-message-"):
+            # startFirstMessageRig uses the checkout listener to authenticate Dispatch.
+            commands.extend(["LEGION_TEST_BUILD_LISTENER", "LEGION_TEST_BUILD_FIXTUREBUCKETS"])
+        else:
+            files["LEGION_E2E_RELEASE_LISTENER"] = "@live_rig_listener_amd64//:envoy-listener"
+        daemon_proof_test(
+            script = script,
+            size = "large",
+            deadline = _DEADLINES["large"],
+            envoy = commands,
+            legion = True,
+            tools = ["bun", "gh", "omp", "tmux"],
+            data = files.values() + ["//scripts/e2e/lib:live-rig.sh", "//scripts/e2e/lib:process-tree.sh"],
+            env = {key: _runfile(label) for key, label in files.items()},
+        )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],

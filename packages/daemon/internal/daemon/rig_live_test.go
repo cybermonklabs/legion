@@ -195,7 +195,11 @@ func (r *rig) cleanupAfterPanes(cleanup func()) {
 func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
-	for _, name := range []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv} {
+	inputs := []string{liveOmpPathEnv, rigGrantsEnv}
+	if opts.listenerBinary == "" && !opts.headListener {
+		inputs = append(inputs, testenvoy.PinnedListenerEnv)
+	}
+	for _, name := range inputs {
 		if os.Getenv(name) == "" {
 			t.Skipf("%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
 		}

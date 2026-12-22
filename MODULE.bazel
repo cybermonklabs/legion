@@ -779,6 +779,13 @@ use_repo(postgres, "pgbouncer_aarch64", "pgbouncer_x86_64", "postgresql16_aarch6
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_archive(
+    name = "live_rig_listener_amd64",
+    build_file_content = 'exports_files(["envoy-listener"], visibility = ["//visibility:public"])',
+    sha256 = "4def38d4f1a0b9b4fee3352b078a0d1e11a5b3694b51504b3a95889a00442590",
+    urls = ["https://github.com/cybermonklabs/legion/releases/download/legion-envoy-v36.7.0/legion-envoy-amd64.tar.gz"],
+)
+
+http_archive(
     name = "seaweedfs_linux_amd64",
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
     sha256 = "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",

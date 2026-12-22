@@ -307,23 +307,25 @@ cleanup() {
   exit "$verdict_status"
 }
 
+live_proof_runfiles() {
+  # rules_go trims the driver's source paths. Give it the root of the declared checkout.
+  export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
+  if [ -n "${LEGION_E2E_LEGION_BINARY:-}" ]; then
+    LEGION_E2E_LEGION_BINARY=$(runfile "$LEGION_E2E_LEGION_BINARY")
+    export LEGION_E2E_LEGION_BINARY
+  fi
+  if [ -n "${LEGION_E2E_PI_ENVOY:-}" ]; then
+    LEGION_E2E_PI_ENVOY=$(runfile "$LEGION_E2E_PI_ENVOY")
+    LEGION_E2E_PI_LEGION=$(runfile "${LEGION_E2E_PI_LEGION:?}")
+    export LEGION_E2E_PI_ENVOY LEGION_E2E_PI_LEGION
+  fi
+}
+
 live_daemon_proof() {
   local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
   if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
     [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
-    # A driver Bazel built names no directory of this tree in its compiled paths, so the run names
-    # the checkout it reads (LEGION_E2E_CHECKOUT_ROOT, live_agent_proof_test.go's proofCheckoutRoot).
-    export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
-    # The `legion` a target hands the driver (buildProofLegion), which the driver opens by path.
-    if [ -n "${LEGION_E2E_LEGION_BINARY:-}" ]; then
-      LEGION_E2E_LEGION_BINARY=$(runfile "$LEGION_E2E_LEGION_BINARY")
-      export LEGION_E2E_LEGION_BINARY
-    fi
-    if [ -n "${LEGION_E2E_PI_ENVOY:-}" ]; then
-      LEGION_E2E_PI_ENVOY=$(runfile "$LEGION_E2E_PI_ENVOY")
-      LEGION_E2E_PI_LEGION=$(runfile "${LEGION_E2E_PI_LEGION:?}")
-      export LEGION_E2E_PI_ENVOY LEGION_E2E_PI_LEGION
-    fi
+    live_proof_runfiles
   fi
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
