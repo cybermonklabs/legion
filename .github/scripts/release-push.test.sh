@@ -1374,7 +1374,7 @@ echo
 echo "Case: release.yaml's worker_image_release names a version only once the image's attestation verifies"
 # worker_image_release names the worker image's version reference only once the digest
 # worker_image reported has an attestation that verifies. Its verify step runs the consumers'
-# `gh attestation verify` (docs/kubernetes.md, "Pin by digest, never by tag") over that digest and
+# `gh attestation verify` (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag") over that digest and
 # refuses a digest with no attestation whatever result worker_image_attest reports, as when that
 # call's own attest job skipped. No step after it may carry an if: or a continue-on-error:, else
 # that step could run past a failed verify.

@@ -70,6 +70,12 @@ type intakeTuning struct {
 	// (heldDurable.finishTakeOver): addDurable, unless a test fails the create after its delete, or
 	// answers a durable that resumed a deleted one's state (resumeFirstCreate).
 	createDurable func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
+	// fallbackRetry is how long after the connection's grant refused the durable's config
+	// (heldDurable.refused) the intake delivers from the fallback's config before its check takes
+	// the durable over again with its own (heldDurable.check): intakeFallbackRetry, on the hold's
+	// clock. A row shortens it rather than moving a fake past it, since a move that long would pass
+	// the hold's loss deadline (intakeHoldTTL) before a renewal could land.
+	fallbackRetry time.Duration
 	// callWait is how long callNATS waits for a call's answer, in nanoseconds, on the tuning's
 	// callClock: bus.ConnLockWait. The tests' tuning holds it at no bound (math.MaxInt64), so each
 	// call is waited for whatever its time, and a test that asserts the give-up sets production's
@@ -144,6 +150,7 @@ func newIntakeTuning() *intakeTuning {
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
+		fallbackRetry:           intakeFallbackRetry,
 		log:                     slog.Default(),
 	}
 	tuning.callWait.Store(int64(bus.ConnLockWait))

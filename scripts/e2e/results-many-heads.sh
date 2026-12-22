@@ -287,20 +287,21 @@ head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
 prior_bin=$work/bin/envoy-dispatch-prior
 before_bin=$work/bin/envoy-dispatch-before
-go -C "$root/packages/envoy" build -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the named commits from"
 toolchain=$(go -C "$root/packages/envoy" env GOVERSION GOOS GOARCH | tr '\n' '-') ||
   fail "go did not name its toolchain"
-# build_commit LABEL COMMIT OUT puts the envoy-dispatch of COMMIT's packages/envoy at OUT: the
-# cache's binary of that commit and toolchain where it holds one, or else a build of an archive of
-# that tree, for which COMMIT is fetched by name into a repository of the run's own, so the
-# checkout's own clone takes no object of it. A build is kept in the cache.
+# build_commit LABEL COMMIT OUT puts the envoy-dispatch of COMMIT's packages/envoy at OUT, built
+# with the testhooks tag that every test-launched server takes (a commit that names no such tag
+# builds as without it): the cache's binary of that commit and toolchain where it holds one, or
+# else a build of an archive of that tree, for which COMMIT is fetched by name into a repository of
+# the run's own, so the checkout's own clone takes no object of it. A build is kept in the cache.
 build_commit() {
   local label=$1 commit=$2 out=$3
-  local cached=$cache/envoy-dispatch-$commit-$toolchain
+  local cached=$cache/envoy-dispatch-testhooks-$commit-$toolchain
   if [ -x "$cached" ]; then
     cp "$cached" "$out" || fail "could not copy the $label's envoy-dispatch out of $cache"
     note "took the $label's envoy-dispatch $commit from $cache"
@@ -313,7 +314,7 @@ build_commit() {
   mkdir -p "$work/$label-src"
   git -C "$work/$label-git" archive "$commit" packages/envoy | tar -x -C "$work/$label-src" ||
     fail "could not take packages/envoy out of the $label $commit"
-  go -C "$work/$label-src/packages/envoy" build -o "$out" ./cmd/dispatch ||
+  go -C "$work/$label-src/packages/envoy" build -tags testhooks -o "$out" ./cmd/dispatch ||
     fail "the $label's ./cmd/dispatch did not build"
   if ! cp "$out" "$cached.$$" || ! mv "$cached.$$" "$cached"; then
     fail "could not keep the $label's envoy-dispatch in $cache"
