@@ -41,13 +41,13 @@ def nextChange : WaitRecord :=
 theorem verifying_park_resume :
     waitAfter (Doors.decide (.status .controller "backlog")) (.active verifying) = .parked verifying ∧
     waitAfter (Doors.decide door) (.active verifying) = .parked verifying ∧
-    waitAfter (Doors.decide .resumeParked) (.parked verifying) = .active verifying :=
+    waitAfter (Doors.decide (.resumeParked .controller)) (.parked verifying) = .active verifying :=
   ⟨controller_park_keeps_wait _ _ rfl, controller_park_keeps_wait _ _ rfl, controller_resume_keeps_wait _ rfl⟩
 
 /-- The next change keeps its wait while parked and restarts with the open reason on todo. -/
 theorem next_change_park_resume :
     waitAfter (Doors.decide door) (.active nextChange) = .parked nextChange ∧
-    waitAfter (Doors.decide .resumeParked) (.parked nextChange) = .restartingChange 3 [3] :=
+    waitAfter (Doors.decide (.resumeParked .controller)) (.parked nextChange) = .restartingChange 3 [3] :=
   ⟨controller_park_keeps_wait _ _ rfl, controller_resume_restarts_change _ rfl⟩
 
 theorem refutes_park_keeps_wait :
@@ -72,7 +72,7 @@ def resumeInNewGeneration (w : WaitRecord) : WaitState :=
   .active { w with generation := w.generation + 1 }
 
 theorem refutes_resume_same_generation :
-    resumeInNewGeneration verifying ≠ waitAfter (Doors.decide .resumeParked) (.parked verifying) := by
+    resumeInNewGeneration verifying ≠ waitAfter (Doors.decide (.resumeParked .controller)) (.parked verifying) := by
   decide
 
 /-- info: 'Close.Faults.ControllerPark.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
