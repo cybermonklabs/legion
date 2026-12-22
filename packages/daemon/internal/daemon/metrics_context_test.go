@@ -32,6 +32,7 @@ func TestRuntimeAndAPIAccessSameMetrics(t *testing.T) {
 		metrics.From(ctx).IntakeMessage("dispatch", "delivered", "own")
 		return factory(ctx, listener, address, apps, roleApps, repository, st, cached, held)
 	}
+	o = bootEnviron(cfg, o)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, cfg, quietLogger(), o) }()
