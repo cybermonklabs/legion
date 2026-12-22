@@ -3796,6 +3796,7 @@ func TestDispatchKubernetesProvidersUpdateConfigMapsInPlace(t *testing.T) {
 				inputs := r.Inputs.Mappable()
 				require.Equal(t, true, inputs["enableServerSideApply"], "provider %s applies server-side", r.Name)
 				require.Equal(t, true, inputs["enableConfigMapMutable"], "provider %s updates ConfigMaps in place", r.Name)
+				require.Equal(t, true, inputs["enableSecretMutable"], "provider %s updates Secrets in place", r.Name)
 			}
 			require.NotEmpty(t, providers, "the component builds a Kubernetes provider")
 		})

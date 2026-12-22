@@ -494,9 +494,11 @@ pulumi-kubernetes replaces a ConfigMap whose `data` changes unless its provider 
 one. A users change rewrites the chart's ConfigMap, so under a provider without that setting it
 would delete the ConfigMap under three running servers, and a hub pod scheduled in that window
 could not mount its configuration. Only a provider the component builds can promise the setting,
-so the hub takes `kubeconfig` and builds `<n>-kubernetes` from it, with `enableConfigMapMutable`
-and `enableServerSideApply` both on, as `gcp:Dispatch` builds its own. Pass the hub no provider:
-it requires none, and it creates every resource, the chart's included, through the one it builds.
+so the hub takes `kubeconfig` and builds `<n>-kubernetes` from it, with `enableConfigMapMutable`,
+`enableSecretMutable`, and `enableServerSideApply` on, as `gcp:Dispatch` builds its own.
+Changing the tailnet auth key updates its Secret in place, so new pods can still read it.
+Pass the hub no provider: it requires none, and it creates every resource, the chart's included,
+through the one it builds.
 
 The kubeconfig's identity is the one the deployment acts as in the cluster, so it needs the grants
 [Before the first deployment](#before-the-first-deployment) lists. A kubeconfig that runs an exec
@@ -2854,10 +2856,9 @@ only when it restarts. The component's own Secrets restart their readers by them
 template carries a `checksum/<secret>` annotation holding the resourceVersion of every component
 Secret its environment reads, `<hostname>-dispatch` and `<hostname>-listener` on the app,
 `<hostname>-listener` on the listener, and `<hostname>-tailnet-auth-key` on the front door only
-with `tailnetAuthKey`. The Kubernetes provider replaces a Secret whose data changes, so a new
-value (a new `signInClientSecret` or `tailnetAuthKey`, a replaced generated secret) gives the
-Secret a new resourceVersion and rolls the pods that read it once the new Secret exists, and
-an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` in
+with `tailnetAuthKey`. The Kubernetes provider updates Secret data in place, so the fixed-name
+Secret remains available to starting pods. Its new resourceVersion rolls the pods that read it
+after the update; an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` in
 `<hostname>-listener`, is on both templates, since the listener serves with it and
 `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update, and until both have, a call from the app to a

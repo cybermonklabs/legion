@@ -104,6 +104,7 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	inputs := provider.Inputs.Mappable()
 	require.Equal(t, true, inputs["enableServerSideApply"])
 	require.Equal(t, true, inputs["enableConfigMapMutable"])
+	require.Equal(t, true, inputs["enableSecretMutable"], "the hub's provider updates Secrets in place")
 	value, secret := pulumitest.Plain(provider.Inputs["kubeconfig"])
 	require.True(t, secret, "the kubeconfig stays secret")
 	require.Equal(t, kubeconfig, value.StringValue())

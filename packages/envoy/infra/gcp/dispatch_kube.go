@@ -160,11 +160,10 @@ func dispatchSpread(selector *metav1.LabelSelectorArgs) (*corev1.AffinityArgs, c
 
 // secretChecksum is a component Secret's resourceVersion, stamped as checksum/<secret name> on the
 // pod template of every Deployment whose containers read that Secret through their environment,
-// which a running container never re-reads. The Kubernetes provider replaces a Secret whose data
-// changes (the component leaves enableSecretMutable off), and the replacement's new
-// resourceVersion changes the annotation, so the pods roll once the new Secret exists; an
-// unchanged Secret keeps its version, so the annotation never plans a roll by itself. Secrets the
-// component does not own (the NATS seed, the GitHub App key) carry no checksum.
+// which a running container never re-reads. The resourceVersion changes when the provider
+// updates the Secret, so the pods roll after the update. An unchanged Secret keeps its version
+// and rolls no pod. Secrets the component does not own (the NATS seed, the GitHub App key) carry
+// no checksum.
 func secretChecksum(secret *corev1.Secret) pulumi.StringOutput {
 	return secret.Metadata.ResourceVersion().Elem()
 }
@@ -467,6 +466,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		ClusterIdentifier:      cloud.clusterIdentifier,
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
+		// Starting pods must still be able to read their fixed-name Secrets while the data changes.
+		EnableSecretMutable: pulumi.Bool(true),
 	}, pulumi.Parent(comp))
 	if err != nil {
 		return dispatchAccountUIDs{}, err
