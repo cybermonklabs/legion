@@ -649,6 +649,8 @@ type Store interface {
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
 	// person has since followed with an approval of the same spec is not what the start names.
 	AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error
+	PutParkedResume(ctx context.Context, tx pgx.Tx, root Issue, park ParkedResume) error
+	ParkedResume(ctx context.Context, tx pgx.Tx, root Issue) (ParkedResume, error)
 	// ParkedDecisions is every decision owed to tree — every row whose issue stands in tree now,
 	// in any state — newest first, ties by ref. It is what the close of a tree reads: the tree
 	// ends owing each of them (workflow's warnKeptDecisionsOfAClosedTree).
@@ -1538,11 +1540,8 @@ type Store interface {
 	// tellStalledTrees), on every pass (the pass rule on admit's Admission.Apply) and every boot.
 	ControllerNoticesPending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issues []string, role claim.Role) (map[string]struct{}, error)
 
-	// PersonHandoverPending says whether outbox still holds a dispatch_status row of issue whose
-	// kind is PersonHandoverStatusRow: a finished row is deleted, so any such row
-	// is one still to run or retrying. Admission and the workflow queue no second such row, and no
-	// triage wake, for the issue while one is pending; the issue's other status rows, a hand-over
-	// row among them, are not counted.
+	// PersonHandoverPending reports a status row for a person's handover or a parked resume.
+	// Both return the same issue to admission, so neither should queue behind the other.
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// EnqueueGatedSteps writes the one gated_steps_publish row of publish's Dispatch project, due
 	// at nextAt, with the project key as its issue. The boot publishes its configured list through

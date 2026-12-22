@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -74,7 +75,12 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	now := r.now().UTC()
 	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
 	var superseded *workflow.Supersession
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// A parked decision may now queue a board write, so serialize it with
+	// admission and the other facts that can change which park is current.
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
 		pg.OnCommit(ctx, func() {
 			switch {
 			case !fresh:
@@ -134,15 +140,82 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		if at.IsZero() {
 			at = now
 		}
-		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
-			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
-				Artifact: notice.Artifact, Version: notice.Version},
-			notice, r.gatedSteps)
-		return err
+		kept := record.ParkedDecision{Issue: issue, Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at,
+			Seq: notice.Review.Seq, Artifact: notice.Artifact, Version: notice.Version}
+		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true, kept, notice, r.gatedSteps)
+		if err != nil || outcome != record.RelaySent {
+			return err
+		}
+		if issue != root {
+			member, err := r.records.Issue(ctx, tx, issue)
+			if err != nil || member == nil || member.Tree != root {
+				return err
+			}
+		}
+		return workflow.ApplyParkedDecision(ctx, tx, r.records, *stored, kept, "", r.gatedSteps, now)
 	}); err != nil {
-		return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
+		return fmt.Errorf("record the parked decision %s on %s: %w", key, issue, err)
 	}
 	return nil
+}
+
+// parkedResumeRule fences both the initial PATCH and a retry on the park that
+// authorized the row. Status text alone cannot distinguish a later park.
+type parkedResumeRule struct{ personHandoverRule }
+
+func (rule parkedResumeRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+	return rule.stillWanted(ctx, r, row, payload, issue)
+}
+
+func (parkedResumeRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+	if payload.ObservedSeq <= 0 || issue.LastSeq < payload.ObservedSeq || issue.Status != payload.ObservedStatus ||
+		!r.personHandoverStands(row, issue) {
+		return false, nil
+	}
+	if issue.LastSeq > payload.ObservedSeq {
+		events, err := r.dispatch.EventsAfter(ctx, row.Issue, payload.ObservedSeq)
+		if err != nil {
+			return false, err
+		}
+		newer, err := intake.NewestStatusChange(events, issue.LastSeq)
+		if err != nil || newer != nil {
+			return false, err
+		}
+	}
+	wanted := false
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		root, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || root == nil || !record.ParkedTree(*root) || root.Status != payload.ObservedStatus || root.Tree != root.Key {
+			return err
+		}
+		park, err := r.records.ParkedResume(ctx, tx, *root)
+		if err != nil || park.Seq != payload.ObservedSeq {
+			return err
+		}
+		if held, err := record.OperatorHoldsTree(ctx, r.records, tx, *root); err != nil || held {
+			return err
+		}
+		if payload.ResumeGate == "" {
+			wanted = true
+			return nil
+		}
+		if payload.ResumeGate != park.Gate {
+			return nil
+		}
+		gates, err := r.records.GatesOf(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		for step, gate := range gates {
+			if gate.ArtifactID == payload.ResumeGate && gate.LatestVersion >= park.GateVersion &&
+				record.TakesStep(r.gatedSteps, step) && record.GateOpen(gate) {
+				wanted = true
+				break
+			}
+		}
+		return nil
+	})
+	return wanted, err
 }
 
 // keptPodControllerSource is the processed-event source of the copies of workspace-kept and

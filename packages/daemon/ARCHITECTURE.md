@@ -81,6 +81,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox.
 
+- A controller park preserves the exact design gate the root waited on before the live wait is cleared.
+  A parked root's restart ask belongs to one park, not to the live `awaiting_person` phase.
+  A restart goes through admission only while that park still stands in Dispatch.
+
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
   A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
   a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).

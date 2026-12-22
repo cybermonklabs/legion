@@ -74,6 +74,7 @@ go_library(
         "owning_architect.go",
         "p0_start.go",
         "parked_decision.go",
+        "parked_resume.go",
         "pass_record.go",
         "phase_rows.go",
         "plan.go",

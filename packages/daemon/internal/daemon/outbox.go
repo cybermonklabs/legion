@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2122,6 +2121,8 @@ func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {
 		return ordinaryRule{}, nil
 	case record.PersonHandoverStatusRow:
 		return personHandoverRule{}, nil
+	case record.ParkedResumeStatusRow:
+		return parkedResumeRule{}, nil
 	case record.ReassertStatusRow:
 		return reassertRule{}, nil
 	case record.HandOverStatusRow:
@@ -2606,11 +2607,9 @@ func (r *outbox) openPersonAsk(ctx context.Context, issue string, ask record.Per
 	if !ok {
 		return errors.New("person ask executor has no Dispatch ask client")
 	}
-	// The episode identifies the decision even if a requeued row has a new ID.
-	key := fmt.Sprintf("legion-person-ask-%x", sha256.Sum256([]byte(issue+"\x00"+ask.Episode)))
 	_, err := writer.OpenAsk(ctx, issue, dispatch.AskWrite{
 		Question: ask.Question, Options: ask.Options, Urgency: ask.Urgency,
-	}, key)
+	}, ask.RequestKey(issue))
 	if dispatch.VerdictOf(err) == dispatch.Committed {
 		return nil
 	}

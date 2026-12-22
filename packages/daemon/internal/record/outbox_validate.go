@@ -31,6 +31,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Status == "" {
 			return fmt.Errorf("outbox status write has empty status")
 		}
+		if value.Kind == ParkedResumeStatusRow && (value.Status != "todo" || value.ObservedSeq <= 0 ||
+			(value.ObservedStatus != "backlog" && value.ObservedStatus != "icebox")) {
+			return fmt.Errorf("a parked resume writes todo from backlog or icebox at a known park sequence")
+		}
 		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
 		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
 		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move

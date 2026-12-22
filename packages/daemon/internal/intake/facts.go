@@ -1006,6 +1006,8 @@ type DispatchAskClosed struct {
 	Decline  *record.AskDecline
 	Actor    dispatch.Actor
 	Mark     record.EventMark
+	// SelectedOption is a direct person's single structured selection, not their answer text.
+	SelectedOption string
 }
 
 // ResolutionDeclined is the resolution kind of an ask a person chose not to answer

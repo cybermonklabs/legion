@@ -213,7 +213,7 @@ func lingeringRoot(status string) record.Issue {
 // architect's register_gate reads the approval from Dispatch. The step that goes from closed to
 // open on the approval logs the line applyArtifact logs of an opening, naming the approval's
 // sequence, so the opening is tied to the approval that made it.
-func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
+func TestAPrimarySpecApprovalStillHandsTheRootOver(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)

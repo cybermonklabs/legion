@@ -861,6 +861,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
+		if event.Type == "ask.answered" && record.DaemonPersonAsk(ask.ID) && closed.Actor.Person() && closed.Actor.ID != "" &&
+			ask.Answer != nil && len(ask.Answer.Selected) == 1 &&
+			(ask.Answer.Act == nil || ask.Answer.Act.Session == "") {
+			closed.SelectedOption = ask.Answer.Selected[0]
+		}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
 		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
 		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
@@ -1259,6 +1264,12 @@ type askPayload struct {
 		Version          *int   `json:"version"`
 		RequestedVersion *int   `json:"requested_version"`
 	} `json:"approval"`
+	Answer *struct {
+		Selected []string `json:"selected"`
+		Act      *struct {
+			Session string `json:"session"`
+		} `json:"act"`
+	} `json:"answer"`
 	Resolution *struct {
 		Kind          string `json:"kind"`
 		Reason        string `json:"reason"`
