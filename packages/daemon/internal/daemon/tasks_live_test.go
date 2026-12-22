@@ -725,6 +725,9 @@ type liveTasksRun struct {
 func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, boot func(*tasksRig)) *liveTasksRun {
 	t.Helper()
 	r := newTasksPodRig(t, &proof, false)
+	dispatch.stop()
+	dispatch.env = append(dispatch.env, createsStagedAttests...)
+	dispatch.start()
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, nil)
 	boot(r)
 	r.registerArchitects()

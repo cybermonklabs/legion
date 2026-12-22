@@ -31,6 +31,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/workflow/attesttarget",
     ],
 )
 

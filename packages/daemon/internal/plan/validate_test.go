@@ -268,7 +268,7 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			{ID: "a", Steps: implementer}, {ID: "b", Steps: implementer}, {ID: "c"},
 		}}},
 		// c is needed by a reference to its block in the plan's own document (planDocument): a
-		// reference into another document or issue names no task of this plan (resolveNeeds).
+		// reference into another document or issue names no task of this plan.
 		{name: "needs that lead to one task", plan: planOf(t, 1, taskNeeding("a", "b", "dispatch://ACME-1/artifact/plan-md#b-c"), taskNeeding("b"), taskNeeding("c"))},
 		{name: "a step that reads a pull request before the implementer", plan: oneTask("a", "reviewer implementer"),
 			want: []Refusal{{Task: "a", Reason: "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet}}},

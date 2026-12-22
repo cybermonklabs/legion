@@ -222,8 +222,8 @@ func TestEveryAttesterAndEveryCoReadInputMustPassBeforeDone(t *testing.T) {
 	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{
 		{Task: "a", State: record.TaskPassed, PassedHead: "a"},
 		{Task: "b", State: record.TaskPassed, PassedHead: "b"},
-		{Task: "c", Needs: []string{"a", "b"}},
-		{Task: "d", Needs: []string{"a"}},
+		{Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}},
+		{Task: "d", Needs: []string{"a"}, Attests: []string{"a"}},
 	}, Steps: map[string][]record.PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
@@ -717,7 +717,7 @@ func TestPassedWorkKeepsTheRunningTasksTextOnlyPlanRule(t *testing.T) {
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, noAttests: true, state: record.TaskRunning, place: stepPlace(1)})
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
 	starts := len(superviseRowsOf(t, f.pool, f.issue.Key, "start"))

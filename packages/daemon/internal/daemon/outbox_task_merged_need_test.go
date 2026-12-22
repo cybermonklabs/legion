@@ -50,6 +50,9 @@ func TestATaskWhoseNeedMergedStartsFromMain(t *testing.T) {
 				"g": rig.github.Commit(t, gBranch, map[string]string{"a.txt": "from g\n"}, "g"),
 			}
 			if tc.attested {
+				// A passed task without a run at its step is unreadable and the settle sends it back.
+				rig.run(t, "b")
+				rig.run(t, "g")
 				rig.attestNeeds(t, heads, "a", "b", "g")
 			}
 			main := rig.github.Commit(t, "main", map[string]string{"a.txt": "a\n"}, "LEGION-208: a (#1)")
@@ -100,7 +103,7 @@ func TestATaskWhoseNeedMergedStartsFromMain(t *testing.T) {
 					t.Errorf("e's start = %q,\nwant it to hold %q", text, want)
 				}
 			}
-			if strings.Contains(text, aBranch) {
+			if strings.Contains(text, "the work of task a on its branch ") || strings.Contains(text, `exact:"`+aBranch+`"`) {
 				t.Errorf("e's start = %q,\nwant it to name no branch of a, %s, which GitHub deleted", text, aBranch)
 			}
 		})

@@ -92,18 +92,21 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task that implements work includes an `implementer` step to open its pull request and may name other implementation roles too.
   All testing and review steps follow its last implementation step.
   The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once; each sign-off completes the acceptance its task stands at.
-  A task with no implementation step must need other tasks.
-  Legion opens its pull request, and its testing and review steps attest the work it needs.
+  A task with no implementation step must need other tasks. Legion opens its pull request from the joined work.
   An unnamed return from a test or review of its own task goes to the last implementation step before it.
   An unnamed return from a non-attesting step goes to the first.
   The last implementation step's agent does the retro.
   For a task with no implementation step, the owner does it.
   A plan may omit testing and review steps.
-  When a plan has them, the engine uses the stored step type to decide which steps attest; the owner's sign-off does not attest.
+  When a plan has them, the engine uses the stored step type to decide which steps can attest; the owner's sign-off does not attest.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementation step, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step, those steps attest only that task's own work.
+  An input's pass of its own last step lets that start happen but does not make the input done.
+  A need that merges by itself is the exception (`record.StoredPlan.PassedFor`, `JoinOf`): a task that attests it starts once its last step passed, also while it waits at its merge's gate, and any other task starts only after that merge, from the default branch, which holds it, never from the need's own branch, which GitHub may have deleted.
+  A testing or review step attests its own task when it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`.
+  A need alone adds no wait for an attester.
+  A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
