@@ -29,6 +29,7 @@ go_library(
         "default_logger.go",
         "denials.go",
         "filter_subject.go",
+        "github_rate_publish.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",

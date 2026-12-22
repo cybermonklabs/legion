@@ -81,9 +81,12 @@ type startupState struct {
 	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
-	answersLatency  *sessionanswers.Latency
-	built           routes.AppContextOptions
-	met             *metrics.Registry
+	// githubRatePublications counts the github_rate messages the process publishes
+	// (githubRatePass).
+	githubRatePublications *metrics.Counter
+	answersLatency         *sessionanswers.Latency
+	built                  routes.AppContextOptions
+	met                    *metrics.Registry
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
@@ -112,7 +115,10 @@ type startupState struct {
 	waitCounts  func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
-	waitCancel       func()
+	waitCancel func()
+	// stopGitHubRate stops the rate publisher and waits for its final flush, which ends by the
+	// serving exit deadline, before NATS closes.
+	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background

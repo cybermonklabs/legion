@@ -394,7 +394,7 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	for handled := 0; handled < c.passes; {
@@ -688,7 +688,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
@@ -1499,9 +1499,11 @@ func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, 
 	return 0, time.Time{}, nil
 }
 
-func (h heldInstallation) Record(context.Context, string, time.Duration) error { return nil }
+func (h heldInstallation) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 
@@ -1660,7 +1662,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 }
 
 // intakeKind is the caller kind both delivery intakes tag their calls with (delivery's
-// intakeCaller), which the binary test reads its counts under.
+// IntakeCaller), which the binary test reads its counts under.
 const intakeKind = "webhook_intake"
 
 // The intakes' reads the binary test's GitHub counts: the GitHub intake's of the merged pull

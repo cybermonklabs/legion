@@ -563,7 +563,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	}
 
 	// A limit on the primary App holds its JWT calls and none of the cancel App's.
-	if err := ledger.Record(ctx, AppScope, time.Hour); err != nil {
+	if _, err := ledger.Record(ctx, AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)
 	}
 	ratelimittest.HoldLimits(t, database, stagedAhead, AppScope)
@@ -610,7 +610,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 
 	// Each App's token calls are held under its own installation's scope.
 	ratelimittest.PassLimits(t, database)
-	if err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour); err != nil {
+	if _, err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the cancel installation's limit: %v", err)
 	}
 	ratelimittest.HoldLimits(t, database, stagedAhead, InstallationScope(cancelTestInstallation))
@@ -781,6 +781,52 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	// installation token, even though their rate-limit scope is AppIDScope rather than AppScope.
 	if got := counter.AppJWT(); !maps.Equal(got, map[string]int{"merge_group_cancel": 3}) {
 		t.Errorf("the App-JWT counter recorded %v, want the lookup and both mints under merge_group_cancel", got)
+	}
+}
+
+// The cancel client's installation reaches the process's github_rate set: each token it mints is
+// of its App's installation on the repository's owner, which it tells the counter of
+// (githubrate.Counter.SeeInstallation), and its reads and force-cancels are counted under that
+// installation, the message the set now holds. No list of the process names the cancel App's
+// installations, so without the word its calls reach no message.
+func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
+	t.Parallel()
+	fake := startCancelGitHub(t)
+	fake.change(func(f *cancelGitHub) {
+		f.answer["GET /repos/acme/web/actions/runs/5"] = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"id":5,"status":"queued"}`)
+		}
+		f.answer["POST /repos/acme/web/actions/runs/5/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+		}
+	})
+	counter := githubrate.NewCounter()
+	counter.SetAccumulator(githubrate.NewAccumulator("merge_group_cancel"), false)
+	var seen []string
+	counter.OnInstallation(func(app, installation, account string) { seen = append(seen, app+"/"+installation+"/"+account) })
+	cancel := fake.cancelClient(t, WithRateCounter(counter))
+	ctx := githubrate.WithCaller(t.Context(), "merge_group_cancel")
+	if _, _, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", ""); err != nil {
+		t.Fatalf("read run 5: %v", err)
+	}
+	if status, err := cancel.ForceCancel(ctx, "acme", "web", 5); err != nil || status != http.StatusAccepted {
+		t.Fatalf("force-cancel run 5: %d, %v; want 202", status, err)
+	}
+	want := strconv.Itoa(cancelTestAppID) + "/" + strconv.Itoa(cancelTestInstallation) + "/acme"
+	if len(seen) == 0 || slices.ContainsFunc(seen, func(s string) bool { return s != want }) {
+		t.Fatalf("the counter was told of %v, want only the cancel App's installation %s", seen, want)
+	}
+	callers, _ := counter.Accumulator().Take(strconv.Itoa(cancelTestInstallation))
+	total := 0
+	for _, caller := range callers {
+		if caller.Caller == "merge_group_cancel" {
+			for _, call := range caller.Calls {
+				total += call.Count
+			}
+		}
+	}
+	if total != 2 {
+		t.Fatalf("installation %d's message counts %+v, want the cancel's read and force-cancel under merge_group_cancel", cancelTestInstallation, callers)
 	}
 }
 

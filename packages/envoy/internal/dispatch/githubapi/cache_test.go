@@ -655,9 +655,11 @@ func (l *stallingLimits) Wait(ctx context.Context, _ string) (time.Duration, tim
 	}
 }
 
-func (*stallingLimits) Record(context.Context, string, time.Duration) error { return nil }
+func (*stallingLimits) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
-func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (*stallingLimits) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 

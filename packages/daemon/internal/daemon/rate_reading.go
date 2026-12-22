@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -42,7 +45,10 @@ import (
 // kinds set in their own packages include handoff_pull_request, review_assign, review_submit,
 // attestation, controller_credential and close_root_read (internal/api); token_identity
 // (internal/appauth); leak_check (internal/leakguard); launch and adoption (internal/supervise);
-// and credential_refresh and orphan_sweep (internal/runtime).
+// and credential_refresh and orphan_sweep (internal/runtime). A mint's token request under the
+// App's JWT is token_mint (appauth.TokenMintCaller), the App's call rather than an installation's,
+// which no reading line counts. rateCallers lists every one, and githubrate.Other, which each
+// github_rate message names.
 const (
 	// callerPullRequestReads is the per-issue read (readIssuePullRequest).
 	callerPullRequestReads = "pull_request_reads"
@@ -128,12 +134,14 @@ var clientBase http.RoundTripper = http.DefaultTransport
 // call the daemon makes with an installation token, the manager's own and every workflow read's,
 // counts on that installation. The counter's transport sends over clientBase with a record of
 // each TLS handshake timeout it meets (tlsTimeouts), and counts no call to GET /rate_limit under
-// the API root (githubrest.APIRoot), which costs nothing. The caller owns the transport from then
-// on, and gives it back with githubrest.SetTransport(nil) when the manager's workflow ends.
-func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) (*appauth.Manager, *githubrate.Counter) {
+// the API root (githubrest.APIRoot), which costs nothing. The manager tells released each
+// installation a token_command release names (appauth.Options.Released; recordRateReleases), nil
+// telling nothing. The caller owns the transport from then on, and gives it back with
+// githubrest.SetTransport(nil) when the manager's workflow ends.
+func countingTokens(apps config.GitHubApps, githubAPI string, released func(context.Context, []appauth.Release), log *slog.Logger) (*appauth.Manager, *githubrate.Counter) {
 	counter := githubrate.NewCounter()
 	githubrest.SetTransport(counter.Transport(githubrest.APIRoot(githubAPI), tlstimeout.Transport(clientBase, tlsTimeouts)))
-	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
+	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter, Released: released})
 	return tokens, counter
 }
 
@@ -210,6 +218,10 @@ type rateReader struct {
 	// each App's last list named it by.
 	installations map[string]map[string]rateKept
 	slugs         map[string]string
+	// listed is every installation installations holds after the last pass, stored as soon as
+	// that pass's lists are read (keepListed), as the daemon's github_rate messages take it
+	// (listedScopes), which the pass's goroutine stores and theirs reads.
+	listed atomic.Pointer[[]githubrateevents.Scope]
 }
 
 // rateTarget is one installation a pass reads: the App that listed it, the slug and the count of
@@ -314,7 +326,9 @@ func (r *rateReader) heldResets(now time.Time) []time.Time {
 // whose mint or read fails has its line all the same, carrying the failure. A failed or empty
 // list has an error line too: a prefix of a failed list is not a count of the App's installations.
 // Each list, and each installation's mint and reads, has readBound of its own, so a stalled call
-// cannot stop every later reading. A pass the daemon's stop cuts short writes nothing more.
+// cannot stop every later reading. A pass the daemon's stop cuts short writes nothing more. Every
+// call counts as callerRateReading's, but each installation token's request, which counts as
+// token_mint (appauth.TokenMintCaller).
 func (r *rateReader) pass(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerRateReading)
 	var targets []rateTarget
@@ -344,6 +358,11 @@ func (r *rateReader) pass(ctx context.Context) {
 			targets = append(targets, rateTarget{app: app, slug: listed.Slug, listed: len(listed.Installations), installation: installation})
 		}
 	}
+	// The daemon's github_rate set takes the installations these lists hold before any of them is
+	// read: the reads take a mint and a call each, so a pass over many installations runs past a
+	// whole minute, and a call counted under an installation not yet in the set is let go at that
+	// minute's messages (githubrateevents.Pass.Once).
+	r.keepListed(kept, targets)
 	now := r.now()
 	soonest := func(target rateTarget) (time.Time, bool) {
 		held := r.installations[target.app.id][target.installation.ID]
@@ -386,6 +405,53 @@ func (r *rateReader) pass(ctx context.Context) {
 		r.write(reading)
 	}
 	maps.Copy(r.installations, kept)
+}
+
+// keepListed stores, for the daemon's github_rate messages (listedScopes), every installation the
+// reading holds of each App once a pass's lists are read: the installations of targets for each
+// App whose list GitHub answered (answered), and the installations held before for each App whose
+// list it refused, in the order of the Apps' ids and then the installations'. That is the set the
+// pass leaves the reading holding. An App or an installation whose id is no number is no scope a
+// message names, and is left out.
+func (r *rateReader) keepListed(answered map[string]map[string]rateKept, targets []rateTarget) {
+	owners := map[string]map[string]string{}
+	for app, held := range r.installations {
+		if _, ok := answered[app]; ok {
+			continue
+		}
+		owners[app] = make(map[string]string, len(held))
+		for id, kept := range held {
+			owners[app][id] = kept.owner
+		}
+	}
+	for _, target := range targets {
+		if owners[target.app.id] == nil {
+			owners[target.app.id] = map[string]string{}
+		}
+		owners[target.app.id][target.installation.ID] = target.installation.Owner
+	}
+	var scopes []githubrateevents.Scope
+	for _, app := range slices.Sorted(maps.Keys(owners)) {
+		appID, err := strconv.ParseInt(app, 10, 64)
+		if err != nil {
+			continue
+		}
+		for _, id := range slices.Sorted(maps.Keys(owners[app])) {
+			if installation, err := strconv.ParseInt(id, 10, 64); err == nil {
+				scopes = append(scopes, githubrateevents.InstallationScope(appID, installation, owners[app][id]))
+			}
+		}
+	}
+	r.listed.Store(&scopes)
+}
+
+// listedScopes is every installation the reading's last pass held of each App the daemon holds a
+// key for (keepListed), none before the first pass.
+func (r *rateReader) listedScopes() []githubrateevents.Scope {
+	if listed := r.listed.Load(); listed != nil {
+		return *listed
+	}
+	return nil
 }
 
 // refusedList writes the lines of a pass whose list of app's installations GitHub refused with

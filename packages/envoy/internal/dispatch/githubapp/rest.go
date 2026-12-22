@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -98,7 +100,8 @@ func (c *Client) buildREST() error {
 	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
 	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
 	// access line's count, the observer, the receipts and the counter, and read their own answers.
-	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
+	prefix := strings.TrimSuffix(origin.EscapedPath(), "/")
+	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: prefix}
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)
 	}
@@ -123,6 +126,8 @@ func (c *Client) buildREST() error {
 					if req.Body != nil {
 						_ = req.Body.Close()
 					}
+					c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"),
+						restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
 					return nil, held
 				}
 			}
@@ -140,7 +145,7 @@ func (c *Client) buildREST() error {
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
-			c.recordRESTLimit(call.caller, call.scope, call.answer.limited)
+			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, restLimitCause(call.answer))
 		}
 		return response, err
 	})
@@ -335,16 +340,54 @@ func (c *Client) heldLimit(ctx context.Context, scope string) *RateLimitError {
 	return nil
 }
 
-func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError) {
+// countRefused counts a call the shared ledger's hold on scope refused before it was sent, which
+// no transport sees, among the calls of the process's github_rate messages under status class
+// refused and resource, the rate resource it would have spent (githubrate.Counter.Refused): under
+// the App where scope is the App's own, the scope of every call its JWT signs, as the REST
+// transport marks such a call it sends (githubrate.WithApp), and else under the installation of
+// the token authorization carries. A client with no Counter counts nothing.
+func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {
+	if scope == c.appScope {
+		ctx = githubrate.WithApp(ctx, c.rateApp)
+	}
+	c.rate.Refused(ctx, authorization, resource)
+}
+
+// restResource is the rate resource GitHub spends a REST call to path, the path under the API's
+// origin, on: code_search for its code search, search for its other searches, and core for every
+// other endpoint (GitHub's "Rate limits for the REST API").
+func restResource(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/search/code"):
+		return "code_search"
+	case strings.HasPrefix(path, "/search/"):
+		return "search"
+	}
+	return githubrate.Core
+}
+
+func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError, cause ratelimit.Cause) {
 	if c.limits == nil || scope == "" {
 		return
 	}
 	// A limit GitHub answered is recorded even after its caller's context ends.
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
-	if err := c.limits.Record(record, scope, limited.Wait); err != nil {
+	recorded, err := c.limits.Record(record, scope, limited.Wait, cause)
+	if err != nil {
 		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
+		return
 	}
+	c.reportHold(recorded, 0)
+}
+
+// restLimitCause is the cause of the limit GitHub answered a REST call with (answer), as
+// githubrate.ClassifyLimit reads it for the limit itself (rateLimitAt): its secondary limit where
+// GitHub words one, or answers 429, a Retry-After or a rate-limit message with requests remaining,
+// and its primary limit where no request remains.
+func restLimitCause(answer *restAnswer) ratelimit.Cause {
+	kind, _ := githubrate.ClassifyLimit(answer.status, answer.header, answer.body, time.Time{})
+	return limitCause(kind == githubrate.SecondaryLimit)
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {

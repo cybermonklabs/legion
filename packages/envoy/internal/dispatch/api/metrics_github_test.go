@@ -713,11 +713,11 @@ func (h *quotaTestHold) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
-func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) error {
+func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
 	h.scope, h.wait = scope, wait
-	return nil
+	return ratelimit.Limit{}, nil
 }
 
-func (*quotaTestHold) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
 }
