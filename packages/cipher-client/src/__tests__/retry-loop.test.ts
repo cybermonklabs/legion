@@ -74,8 +74,10 @@ type Answer =
   | "silent"
   | StubAnswer;
 
-/** The broker's answer, as the client's fetch returns or throws it. */
-async function respond(answer: Answer, signal: AbortSignal | null | undefined): Promise<Response> {
+/** The broker's answer, as the client's fetch returns or throws it. A broker that is silent takes
+ *  the whole request first, as a broker that holds a request it was sent does. */
+async function respond(answer: Answer, init: RequestInit | undefined): Promise<Response> {
+  const signal = init?.signal;
   if (typeof answer === "object") {
     return Response.json(answer.body, { status: answer.status ?? 200, headers: answer.headers });
   }
@@ -100,6 +102,7 @@ async function respond(answer: Answer, signal: AbortSignal | null | undefined): 
       // A real refused connection, the runtime's own error: nothing listens on port 1.
       return await fetch("http://127.0.0.1:1/", signal === null ? {} : { signal });
     case "silent":
+      await new Response(init?.body).arrayBuffer();
       return await new Promise<Response>((_resolve, reject) => {
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
@@ -162,7 +165,7 @@ async function rig(
     fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
       trades += 1;
       arrivals.push(clock.now);
-      return await respond(answer(trades, clock.now), init?.signal);
+      return await respond(answer(trades, clock.now), init);
     }) as typeof fetch,
   });
   return {
@@ -235,8 +238,9 @@ function waitsOut(outage: StubAnswer, waitMs: number): Row {
     budget: 0,
     drive: async ({ client, clock, waits, lines, arrivals, trades, advance }) => {
       const first = await client.token();
-      // Inside the 5-minute window ahead of the token's 600 s: a caller that waits for ready
-      // starts the renewal, and the broker answers it 503.
+      // Past the half life of the token's 600 s, with 200 s of it left, so no wait here is cut to
+      // half of what is left: a caller that waits for ready starts the renewal, and the broker
+      // answers it 503.
       clock.now += 400_000;
       const waiting = client.token(new AbortController().signal, READY);
       await until(() => waits.length === 1, "at the wait after the 503");
@@ -303,14 +307,14 @@ const ROWS: [string, Row][] = [
         expect(lines).toHaveLength(5);
         for (const line of lines.slice(1)) {
           expect(line).toContain(
-            `did not answer the trade of a pod's projected service-account token within ${SILENT_ATTEMPT_MS / 1000} s`
+            `the trade of a pod's projected service-account token had no answer within ${SILENT_ATTEMPT_MS / 1000} s: this machine received no response headers`
           );
         }
         expect(await outcome(call)).toBe("pending");
         life.abort();
         const ended = await outcome(call);
         expect(ended).toBeInstanceOf(TradeRetryingError);
-        expect((ended as Error).message).toContain("did not answer");
+        expect((ended as Error).message).toContain("received no response headers");
         client.close();
       },
     },
@@ -394,15 +398,16 @@ const ROWS: [string, Row][] = [
       budget: 0,
       attemptMs: SILENT_ATTEMPT_MS,
       drive: async ({ client, waits }) => {
-        // A deadline before any trade has ended is told the trade still out has not been
-        // answered, by the identity it trades: the caller's deadline is no answer about it.
+        // A deadline before any trade has ended is told how far the trade still out has got, by
+        // the identity it trades: the caller's deadline is no answer about it, and a trade still
+        // reading its identity has not reached the broker.
         const early = new AbortController();
         const before = client.token(early.signal);
         early.abort(new Error("the caller's own deadline"));
         const unanswered = await outcome(before);
         expect(unanswered).toBeInstanceOf(TradeUnansweredError);
         expect((unanswered as Error).message).toBe(
-          "the secrets broker has not yet answered the trade of a pod's projected service-account token, and the trade goes on in the background"
+          "the trade of a pod's projected service-account token has not reached the secrets broker yet: this machine is still reading the identity to trade, and the trade goes on in the background"
         );
         // A fail-fast caller with no deadline of its own is told when the trade's time runs out:
         // a trade that never returns ends, and so does the wait on it.
@@ -413,11 +418,11 @@ const ROWS: [string, Row][] = [
         await until(() => waits.length === 1, "at its first wait");
         const told = await settledWith(fast, "the fail-fast caller told");
         expect(told).toBeInstanceOf(TradeRetryingError);
-        expect((told as Error).message).toContain("did not answer");
+        expect((told as Error).message).toContain("received no response headers");
         late.abort();
         const named = await settledWith(waiting, "the waiting caller told at its deadline");
         expect(named).toBeInstanceOf(TradeRetryingError);
-        expect((named as Error).message).toContain("did not answer");
+        expect((named as Error).message).toContain("received no response headers");
         client.close();
       },
     },

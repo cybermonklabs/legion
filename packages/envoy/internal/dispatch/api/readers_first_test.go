@@ -38,9 +38,9 @@ func useReadersFirstSchema(t *testing.T) {
 // reads, edits and takes more of them beside them. This build is the slice that writes their
 // nodes, so a decision written beside a stored one is a decision node (refs' TypedFacts) even
 // under that manifest.
+//
+//nolint:paralleltest // it installs the readers-first manifest for the whole process (useReadersFirstSchema), which every test beside it would read and write by.
 func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
-	// Not parallel: it installs the readers-first manifest for the whole process
-	// (useReadersFirstSchema), which every test beside it would read and write by.
 	useReadersFirstSchema(t)
 	handler, database, documents := settlingCarryDocuments(t, pastTheRun)
 	const intro = "Introductory prose.\n\n"

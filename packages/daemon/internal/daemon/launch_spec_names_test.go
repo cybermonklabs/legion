@@ -41,8 +41,9 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // name a builder starts carrying fails here until the list has its line, and then the tmux
 // runtime's table test until the guide's table has its row; and a name no builder carries any more
 // fails here until its line is out, and then that test until its row is.
+//
+//nolint:paralleltest // it sets the stall limits in the whole process's environment (t.Setenv).
 func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T) {
-	// Not parallel: it sets the stall limits in the whole process's environment (t.Setenv).
 	for _, name := range stallLimitVariables {
 		t.Setenv(name, "1")
 	}
