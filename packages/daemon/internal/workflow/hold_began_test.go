@@ -52,7 +52,7 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	// implementerFailed seeds a failed-claim hold from implementing at the engine's clock.
 	implementerFailed := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 		t.Helper()
-		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer)
 		heldSince(t, pool, root.Key, "", stepClock, "after its implementer's failed claim")
 	}
 

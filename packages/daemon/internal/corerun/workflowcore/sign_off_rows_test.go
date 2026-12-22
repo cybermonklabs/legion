@@ -44,7 +44,7 @@ func TestTheOwnersSignOffIsTheAcceptanceStepsCompletion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Accepting, nil)
+			r := newRig(t, phase.Accepting)
 			before := r.load(workflow.Event{}).Rows
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				for _, s := range tc.signOffs {

@@ -69,7 +69,7 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 // branch).
 func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "h4"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update plan_tasks set state = 'running', step_wait = 'attestation', step_wait_since = now() where issue = $1`, issueKey)

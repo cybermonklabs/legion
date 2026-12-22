@@ -24,7 +24,7 @@ const planBody = `{"plan":"one task, four steps"}`
 // it: the plan handoff record the route wrote, version 1, under the planner's session.
 func planned(t *testing.T) (*rig, workflow.Report) {
 	t.Helper()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan the work", Given: "plan the work"})
 	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	return r, workflow.Report{Key: "handoff:LEGION-208:7:7:7:planner:planning:default:0:1:c1:", Claim: planner.Claim,
@@ -191,7 +191,7 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 // refused again and owes nothing more, since the task it owed is still owed.
 func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement round 1", Given: "implement round 1"})
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 2, Task: "implement round 2", Given: "implement round 2", MovedBack: true})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -303,7 +303,7 @@ func TestAReviewStuckNoticeReachesTheOwner(t *testing.T) {
 	t.Parallel()
 	t.Run("a review with no decision is stuck", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 		r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3"})
 		reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))

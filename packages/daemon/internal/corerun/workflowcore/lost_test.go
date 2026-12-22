@@ -42,7 +42,7 @@ func TestAWorkerLossMarkReadsBackWhatItsWriterWrote(t *testing.T) {
 // role a registered plan uses.
 func TestAStepOfARoleTheDeploymentLostLoadsAsThePlanWritesIt(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update plan_steps set role = 'gone-role' where issue = $1 and position = 3`, issueKey)
 		return err

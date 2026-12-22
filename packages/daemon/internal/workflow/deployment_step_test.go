@@ -1117,7 +1117,7 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *te
 	pool := migratedPool(t)
 	engine := lostChecker()
 	root := checkerAtStep2(t, pool)
-	heldByFailure(t, pool, deploymentEngine(), root.Key, deploymentChecker, "")
+	heldByFailure(t, pool, deploymentEngine(), root.Key, deploymentChecker)
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
 
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})

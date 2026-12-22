@@ -12,7 +12,7 @@ import (
 // needs_review.
 func TestAMoveWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.carry("pass", func(s *workflow.State) { s.Tasks[0].At = 4 })
 	if n := r.count(`select count(*) from issues where key = $1 and phase = 'reviewing' and status = 'needs_review'`, issueKey); n != 1 {
 		t.Errorf("issues in reviewing with the status needs_review = %d, want 1", n)

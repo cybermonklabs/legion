@@ -24,7 +24,7 @@ import (
 
 func joinedContractRig(t *testing.T) *rig {
 	t.Helper()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: []string{"tester", "reviewer"}}); err != nil {
 			return err

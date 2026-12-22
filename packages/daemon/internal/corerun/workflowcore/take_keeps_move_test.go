@@ -25,7 +25,7 @@ import (
 // TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging is the same step with the take alone.
 func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
 	s := r.load(workflow.Event{})
 	merger := s.Tasks[0].Line[6].Claim
@@ -58,7 +58,7 @@ func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testin
 // from the owner's acceptance into its merge, verifying, and emits no take_merge.
 func TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	before := r.load(workflow.Event{}).Tasks[0]
 	_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].State = 7, workflow.TaskVerifying }).
 		Apply(r.t.Context(), issueKey, "unclaimed-verifying", workflowcore.Event(issueKey, workflow.Event{}))

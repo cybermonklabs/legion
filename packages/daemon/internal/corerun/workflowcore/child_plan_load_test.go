@@ -12,7 +12,7 @@ import (
 
 func TestLoadReadsExplicitPlanFromSelectedSource(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	if s := r.load(workflow.Event{}); s.ExplicitPlan || len(s.Tasks) != 1 {
 		t.Fatalf("the stored default plan loaded as explicit=%t with %d tasks", s.ExplicitPlan, len(s.Tasks))
 	}

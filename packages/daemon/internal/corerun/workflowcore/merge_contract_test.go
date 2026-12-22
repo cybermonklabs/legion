@@ -257,7 +257,7 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error { return putContractPlan(ctx, tx, tc.attests, tc.tasks...) })
 			for _, st := range tc.stages {
 				r.write(st.write)
@@ -319,7 +319,7 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: pair}, contractTask{id: "b", needs: []string{"a"}, roles: pair}); err != nil {
 					return err

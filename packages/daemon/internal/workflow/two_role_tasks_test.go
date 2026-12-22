@@ -411,7 +411,7 @@ func TestAFailedClaimsHoldOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *test
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
 
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
@@ -420,7 +420,7 @@ func TestAFailedClaimsHoldOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *test
 		t.Fatalf("%s with a held stands in %s (hold %+v), want planning with no hold: b runs on", root.Key, issue.Phase, issue.Hold)
 	}
 
-	heldByFailure(t, pool, engine, root.Key, claim.RolePlanner, "")
+	heldByFailure(t, pool, engine, root.Key, claim.RolePlanner)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertHeld(t, tasks, "b", stepPlace(1), "")

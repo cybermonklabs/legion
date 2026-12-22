@@ -31,7 +31,7 @@ func TestTerminalRunOwnsTheAgentOnlyWhileItsWorkIsOpen(t *testing.T) {
 		{name: "before the child-waited retro started", kind: record.PlaceRetro, role: claim.RoleImplementer, matchingPlan: true, waitBefore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t, phase.Implementing, nil)
+			r := newRig(t, phase.Implementing)
 			token, err := claim.AgentToken("legion", issueKey, "worker-shared")
 			if err != nil {
 				t.Fatal(err)

@@ -118,7 +118,7 @@ func (r *rig) completed(row record.PhaseRow) {
 // as the core words them.
 func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.carry("messages", nil,
 		workflow.Effect{Kind: workflow.EffectPost, Message: workflow.Message{Body: "the cap is reached"}},
 		workflow.Effect{Kind: workflow.EffectRoleMessage, Message: workflow.Message{To: "legion-legion-legion-208-reviewer", Body: "the head is stuck"}},
@@ -139,7 +139,7 @@ func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 // A notice carries the role, the phase, the summary, the verdict and the topic the core names.
 func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.carry("notices", nil,
 		workflow.Effect{Kind: workflow.EffectNotice, Notice: workflow.Notice{Kind: workflow.NoticePhaseFinished, Task: "default", Place: 3,
 			Role: "tester", Phase: workflow.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}})
@@ -153,7 +153,7 @@ func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 // A merge-state read is asked of GitHub once the apply commits.
 func TestAMergeStateReadIsAskedOnCommit(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.carry("read", nil, workflow.Effect{Kind: workflow.EffectReadMergeState, Read: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}})
 	select {
 	case got := <-r.reads:
@@ -168,7 +168,7 @@ func TestAMergeStateReadIsAskedOnCommit(t *testing.T) {
 // An ancestry read the attestation waits for is queued once, however many applies ask it.
 func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	read := workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 2, Position: 4, Entry: 1}}
 	r.carry("read-1", nil, read)
 	r.carry("read-2", nil, read)
@@ -182,7 +182,7 @@ func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 // the task's row.
 func TestAJoinQueuesTheJoinAndKeepsItsStart(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.carry("join", func(s *workflow.State) {
 		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
 	},
@@ -201,7 +201,7 @@ func TestAJoinQueuesTheJoinAndKeepsItsStart(t *testing.T) {
 // run its claim's entry ended.
 func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -229,7 +229,7 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 // A late review tells the worker of the input the report of the reviewer's row it carries.
 func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"head":"h4"}`}
 	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4, HandoffCommit: "h4",
 		Summary: "two findings", HandoffRecord: "rec-review", HandoffVersion: 2, HandoffReport: `{"head":"h4"}`, HandoffSession: "ses-reviewer"})
@@ -281,7 +281,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Planning, nil)
+			r := newRig(t, phase.Planning)
 			r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 			r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, HandoffCommit: "c1",
 				Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
@@ -304,7 +304,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 // The end of a step that returns the work names the step it returns to.
 func TestAStepEndNamesTheStepItReturnsTo(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.carry("fail", func(s *workflow.State) { s.Tasks[0].At = 2 },
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 3, Role: "tester", Entry: 1,
@@ -326,7 +326,7 @@ func TestAStepEndNamesTheStepItReturnsTo(t *testing.T) {
 // the marks of what the attestation told; and the merger's receipt.
 func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	reviewed := workflow.Row{Task: "default", Place: 4, Role: "reviewer", Claim: "legion-legion-legion-208-reviewer", Commit: "h4", Summary: "approved",
 		Record: "rec-review", Version: 1, Report: `{"head":"h4"}`, Session: "ses-reviewer", Completed: ms(epoch),
 		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it", Person: true, Refused: "stale",
@@ -399,7 +399,7 @@ func TestTheLoaderReadsTheInputsAReadCompared(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Testing, nil)
+			r := newRig(t, phase.Testing)
 			joined := append([]workflow.Input{{Key: "head:default", Head: "h1"}}, tc.read...)
 			r.carry("read", func(s *workflow.State) {
 				s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead, s.Tasks[0].JoinedInputs = "h1", "h1", joined
@@ -428,7 +428,7 @@ func rowOf(s workflow.State, role string) (workflow.Row, bool) {
 // runs that started before the issue began to wait on its children.
 func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 	requested := 1
 	read := epoch.Add(-time.Hour)

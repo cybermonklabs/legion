@@ -31,7 +31,7 @@ func (r *rig) openChild(key, status string) {
 // beneath it still to happen.
 func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.openChild("LEGION-209", "todo")
 	parent := issueKey
 	recordtest.Seed(t, r.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -144,7 +144,7 @@ func TestMigratedTerminalChildWaitLoadsTheRunningTasksExactPlace(t *testing.T) {
 		{start: phase.Merging, place: record.TaskPlace{Kind: record.PlaceMerge}},
 	} {
 		t.Run(string(tc.start), func(t *testing.T) {
-			r := newRig(t, phase.Accepting, nil)
+			r := newRig(t, phase.Accepting)
 			r.openChild("LEGION-209", "todo")
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
@@ -189,7 +189,7 @@ func TestMigratedTerminalChildWaitLoadsTheRunningTasksExactPlace(t *testing.T) {
 // as a spent key's repeat.
 func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Verifying, nil)
+	r := newRig(t, phase.Verifying)
 	r.seedEntry(claim.RoleMerger, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set merger_completion_owed = true where key = $1`, issueKey)
@@ -230,7 +230,7 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 // commit, through the events door, moves the task on and starts the tester.
 func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -272,7 +272,7 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 // of that decision is written onto its row.
 func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
 	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1",
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "d1", Body: "fix the docs"}})
@@ -300,7 +300,7 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 // of it.
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", MergedIntoIssueBase: true,
 		MergeForward: &record.MergeForward{Head: "h4", Base: "b2", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: epoch}})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {

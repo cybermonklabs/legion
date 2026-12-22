@@ -58,7 +58,7 @@ func putAcceptTesterPlan(ctx context.Context, tx pgx.Tx) error {
 // this visit and a Settle move the task on to its tester.
 func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Admitted, nil)
+	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putAcceptTesterPlan(ctx, tx); err != nil {
 			return err
@@ -144,7 +144,7 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 // it; a step that clears the row's completion deletes it.
 func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	signedAt := epoch.Add(-time.Hour)
 	acceptance := record.TaskPlace{Kind: record.PlaceStep, Position: 5}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -193,7 +193,7 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 // and an architect's phases row that holds a completion: the load gives the one row of the sign-off.
 func TestTheLoaderGivesOneRowPerAcceptanceKey(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	signedAt := epoch.Add(-time.Hour)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()

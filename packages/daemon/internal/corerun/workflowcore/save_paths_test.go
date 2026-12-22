@@ -21,7 +21,7 @@ import (
 // there, waiting for the join, and the join is queued.
 func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting' where issue = $1`, issueKey)
 		return err
@@ -40,7 +40,7 @@ func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 // starts on it.
 func TestAReportOfNoCommitAndNoRecordStartsTheNextStep(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan", Given: "plan"})
 	r.completed(record.PhaseRow{Role: claim.RolePlanner, Claim: "legion-legion-legion-208-planner", StepPlace: 1, Summary: "planned",
 		HandoffVersion: 1, Verdict: workflow.VerdictPass})
@@ -69,7 +69,7 @@ func TestAStartOnTheReviewersOwnApprovalStartsOnItsRow(t *testing.T) {
 	t.Parallel()
 	moveOn := func(t *testing.T, person bool) (*rig, int64, error) {
 		t.Helper()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: "default", Role: claim.RoleReviewer,
@@ -136,7 +136,7 @@ func TestAMoveIntoTheOwnersStepOnTheReviewersOwnApprovalReportsTheReviewersRow(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Reviewing, nil)
+			r := newRig(t, phase.Reviewing)
 			var logged bytes.Buffer
 			r.log = slog.New(slog.NewTextHandler(&logged, nil))
 			r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", StepPlace: 3, HandoffCommit: "c3",

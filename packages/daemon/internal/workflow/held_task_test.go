@@ -357,7 +357,7 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 
 	t.Run("a's move to done leaves the issue held for c's failed claim", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
-		heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
+		heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer)
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertRuns(t, tasks, "a", stepPlace(1))
 		assertHeld(t, tasks, "c", stepPlace(1), "")
@@ -388,7 +388,7 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		}
 
 		clockReads(engine, later)
-		heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
+		heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer)
 
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
@@ -399,9 +399,9 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 	t.Run("d's stop keeps the moment the failed claims' hold of the issue began", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
 		apply := applyFacts(t, pool, engine)
-		heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
+		heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer)
 		clockReads(engine, later)
-		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer)
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertHeld(t, tasks, "a", stepPlace(1), "")
 		assertHeld(t, tasks, "c", stepPlace(1), "")
