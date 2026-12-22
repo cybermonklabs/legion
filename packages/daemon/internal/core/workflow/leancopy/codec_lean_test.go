@@ -549,7 +549,7 @@ func TestCodecAgreesWithLean(t *testing.T) {
 		values := []workflow.Handoff{
 			{Role: workflow.Tester},
 			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{}},
-			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}, Record: "ordinary-report"},
 		}
 		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindHandoff, values,
 			leancopy.PutHandoff, leancopy.GetHandoff, leancopy.MarkHandoff); err != nil {

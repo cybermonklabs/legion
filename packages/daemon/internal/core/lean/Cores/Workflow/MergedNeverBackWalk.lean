@@ -1433,14 +1433,16 @@ theorem MergedNeverBack.settlePass_eq (st : Stepping) :
   unfold settlePass
   rfl
 
-/-- One pass of the loop: it leaves the stepping, rejoins a task that implements nothing and does not run waiting for
-its join (where its join went stale, passed or waiting for nothing; where its work was rejected or its join is stale at
-its wait for attestation; or at a wait for attestation before its first join), or moves on a task that runs and waits
-for its attestation at a step of its line, the sign-off's move marking the effects from the pass's own on
+/-- One pass of the loop leaves the stepping, rejoins a task that is not waiting for its join, or moves on a
+task waiting for attestation at a step of its line. An implementing task rejoins only on the listed-input
+retry with completion inputs ready. The sign-off's move marks the effects from the pass's own on
 (`acceptedMove`, INFRA-6532 S4). -/
 theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ (implements t = false ∧ ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin) ∧
+      (y = st ∨ ((implements t = false ∨
+          (retriesListedInput settled t (stepAt t t.«at»).1.role = true ∧
+            (completionInputs settled t t.«at»).2 = true)) ∧
+          ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin) ∧
           ∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
         t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
           ∃ p c e w, y = acceptedMove p t st.effects.length (moveOn st (taskIndex st.s.tasks t.id).1 c e w)) := by
@@ -1456,6 +1458,31 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
          obtain ⟨⟨⟨-, hst⟩, -⟩, -⟩ := hc
          rcases hst with hp | ⟨⟨-, he⟩, -⟩ <;> simp_all (config := { decide := true })))
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, ?_, _, _, _, _, rfl⟩)⟩ <;> simp_all)
+
+private def listedRetryFixture (ready : Bool) (ordinary : Bool := false) : Stepping :=
+  let impl : LineStep := { default with phase := Implementing, role := Implementer, implements := true }
+  let test : LineStep := { default with phase := Testing, role := Tester, attests := true }
+  let a : Task := { default with id := "a", line := [impl], «at» := 1, state := TaskPassed,
+    passedHead := if ready then "repaired" else "" }
+  let t : Task := { default with id := "t", line := if ordinary then [test] else [impl, test],
+    «at» := if ordinary then 1 else 2, state := TaskRunning, wait := if ordinary then "" else WaitAttestation,
+    needs := if ordinary then ["a"] else [], passedHead := "own", attestationTargets := some ["a"] }
+  let run : Run := { default with task := "t", place := 2, role := Tester, entry := 1 }
+  let failure : Attestation := { default with task := "a", attester := "t", position := 2, entry := 1,
+    verdict := VerdictFail }
+  { default with s := { default with attests := true, tasks := [a, t], runs := [run], evidence := [failure] } }
+
+theorem MergedNeverBack.settleBody_listed_retry_controls :
+    let ready := listedRetryFixture true
+    let held := listedRetryFixture false
+    let stale := listedRetryFixture true true
+    let next := fun st : Stepping =>
+      (MergedNeverBack.settleBody st.s (st.s.tasks.getD 1 default) st).value
+    ((next ready).s.tasks.getD 1 default).wait = WaitJoin ∧
+      ((next ready).s.tasks.getD 1 default).«at» = 2 ∧
+      (next held).s = held.s ∧
+      ((next stale).s.tasks.getD 1 default).wait = WaitJoin := by
+  decide +kernel
 
 /-- The pass's loop leaves a task that runs and waits for its join: none of its clauses reads it. -/
 theorem MergedNeverBack.body_joinWait (settled : State) (t : Task) (st : Stepping) (hr : t.state = TaskRunning)
