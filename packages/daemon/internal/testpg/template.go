@@ -69,17 +69,7 @@ func CloneStore(t testing.TB, prefix string) *store.Store {
 // ClonePool opens a clone with the daemon's pool configuration, including its text rule.
 func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	t.Helper()
-	config, err := pg.PoolConfig(Clone(t, prefix))
-	if err != nil {
-		t.Fatalf("configure a pool on the cloned database: %v", err)
-	}
-	config.ConnConfig.Tracer = sqlcheck.Process
-	pool, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open a pool on the cloned database: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
+	return OpenPool(t, Clone(t, prefix))
 }
 
 // OpenPool opens a pool on a test's existing clone and traces its statements.

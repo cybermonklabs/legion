@@ -68,9 +68,6 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		e.logUnappliedSettlement(ctx, fact, *pr, candidate)
 		if pr.Run != nil {
 			*pr = settled
-			// The row is written back as it was read, its head run apart: it is a write back
-			// (record.PullRequestWriteBack). Nothing in the daemon reads the kind; in tests the base
-			// and state log logs a move of the base or the state under it, and the test fails.
 			if err := e.store.PutPullRequest(ctx, tx, *pr, record.PullRequestWriteBack); err != nil {
 				return intake.Result{}, err
 			}

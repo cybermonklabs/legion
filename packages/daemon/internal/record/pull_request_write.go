@@ -33,10 +33,6 @@ const (
 	pullRequestWriteLeftReopen PullRequestWrite = "left-reopen"
 )
 
-// pullRequestWriteSetting is the transaction-local setting that holds the kind of the write of a
-// pull request being made, and nothing between writes. The database reads it at the row, so a write
-// through a SQL function, a trigger of another table, COPY or any other statement is of no kind.
-// Setting it costs two statements a write.
 const pullRequestWriteSetting = "legion.pull_request_write"
 
 // underPullRequestWrite runs write, PutPullRequest's one statement, with tx's writes named kind,

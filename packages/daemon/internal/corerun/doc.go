@@ -66,8 +66,6 @@
 //     its fact before the load (Core.OpenFact) and settles it after the last carrier
 //     (Core.SettleFact), in the same transaction. Apply and DeliverPoint start with the subject's
 //     tree scope (store.TransactScoped); in a caller's transaction the held scope must cover the
-//     subject before the runner locks either row. The outer transaction runner handles refusals,
-//     including retrying under the exclusive barrier when initializing the composition requires
-//     reading spent keys across subjects. An error rolls back everything of the apply.
+//     subject before the runner locks either row. An error rolls back everything of the apply.
 //  5. The composed step only. A Runner holds the one Core whose composed step it calls.
 package corerun
