@@ -335,7 +335,9 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 // recordEvents) is observed at the daemon's commit time, which can be past Dispatch's clock when
 // the daemon's runs ahead, and a whole read made after it is the newer state all the same; the
 // events follow the same rule the other way round, field by field, so whichever of the two
-// Dispatch writes last is the newest. The read's own legion_reads row keeps the read's time.
+// Dispatch writes last is the newest. The read's own legion_reads row keeps the read's time, and
+// a value the read moved takes that time as its changed_at, the moment the read saw it change,
+// whatever moment the row's order took.
 //
 // One statement, so a read of some hundreds of fields is one round trip, and Postgres's own jsonb
 // comparison decides what changed: a Go encoding that ordered an object's keys differently from
@@ -358,12 +360,12 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
 		select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
 			coalesce(found.value, 'null'::jsonb), moment.at,
-			case when newest.issue_key is not null then moment.at end
+			case when newest.issue_key is not null then $5::timestamptz end
 		from found
 		full join newest on newest.issue_key = found.issue_key and newest.field = found.field
 		cross join moment
 		where coalesce(newest.value, 'null'::jsonb) is distinct from coalesce(found.value, 'null'::jsonb)
-	`+upsertCurrent+appendHistory(`null`), project, issueKeys, fields, values, at)
+	`+upsertCurrent+appendHistory(`$5::timestamptz`), project, issueKeys, fields, values, at)
 	if err != nil {
 		return 0, fmt.Errorf("store the Legion observations of %s: %w", project, err)
 	}
@@ -392,7 +394,7 @@ const upsertCurrent = `
 // appendHistory ends a write of legion_current that names its rows `written` (a CTE over the
 // insert with upsertCurrent's conflict rule): it returns the rows the write moved and appends each
 // to legion_observations, with changedAt, the SQL of the moment the daemon says the value changed
-// (a batch's `at`; null for a whole read, which names none). The history is no longer what
+// (a batch's `at`, or a whole read's own time). The history is no longer what
 // legion_current is made from, but two readers still read it: GET
 // /api/v{1,2}/projects/{key}/legion/observations, which pi-legion's catch-up capture reads past
 // states from, and ChildStartHistory, which asks whether a child ever reached a started phase. A
