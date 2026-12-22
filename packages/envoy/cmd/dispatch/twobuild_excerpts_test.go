@@ -2152,6 +2152,8 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	_, currentCommit := twoBuildCurrentSource(t)
+	sameSource := builds.build.commit == currentCommit
 
 	// The twin, migrated and served by the previous binary alone. Its schema says whether that
 	// build reads the owed row: a release before migration 20261205112557 holds no
@@ -2339,7 +2341,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	}
 	writeBackoffOneHour(t, "shared database", builds.database, doc.ID, owedVersion)
 	releaseSharedExcerpts()
-	prev := builds.startPrevious(t, referenceEnv())
+	prev := builds.startPrevious(t, excerptEnv())
 	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),
@@ -2374,9 +2376,12 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// database settles, the rolled-back build answers the latest version's cut of each mention as
 	// the twin does.
 	clearBackoffAndNotify(t, "shared database", builds.database, doc.ID)
-	releaseSharedIndex()
-	releaseTwin()
-	waitForExcerptSettlementAs(t, rolledBack.name, rolledBack.database, prevReadsOwed, []string{doc.ID}, prev)
+	rolledBack.releaseForIndex(t, func() {
+		releaseSharedIndex()
+		wakeTwoBuildBlockIndex(t, rolledBack.database)
+	}, sameSource)
+	twin.releaseForIndex(t, releaseTwin, sameSource)
+	waitForExcerptSettlementAs(t, rolledBack.name, rolledBack.database, prevReadsOwed, []string{doc.ID}, rolledBack.process)
 	waitForExcerptSettlement(t, twin.name, twin.database, []string{twinDoc.ID}, twin.process)
 	compareWithTwin("after the rollback's drains", rolledBack, "block", latestCuts)
 	requireOwedLikeTwin("after the rollback's drains", rolledBack)
