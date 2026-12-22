@@ -611,8 +611,10 @@ type sessionAnswersQuery struct {
 
 // agentMessagesQuery is GET /api/v1/agents/{session_id}/messages's query.
 type agentMessagesQuery struct {
-	// Root reads one conversation without the activity window. A non-member is an empty list;
-	// a present value that is not a whole message uuid is 400 MESSAGE_ID_INPUT.
+	// Root reads one conversation without the activity window, under the list's rule of what the
+	// caller may read. A root that is not one of the session's conversations, or that stands on an
+	// issue whose project the caller does not read, is an empty list; a present value that is not
+	// a whole message uuid is 400 MESSAGE_ID_INPUT.
 	Root string `query:"root"`
 }
 

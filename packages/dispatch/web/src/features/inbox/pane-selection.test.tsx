@@ -22,13 +22,12 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { replyRow } from "../threads/replies-fixture";
 import { inboxEntryState } from "./entry-state";
 import { Inbox } from "./Inbox";
-import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
+import { installInboxApiMocks, mockAskReads, mockCommentThreadReads } from "./inbox-fixture";
 import {
   address,
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
-  mockMissingCommentReads,
   RouteProbe,
   renderInbox,
   rowIds,
@@ -92,7 +91,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([askA, askB]);
   const getAsk = mockAskReads([askA, askB, askC]);
   const getIssue = mockIssueReads();
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -448,7 +447,7 @@ for (const [order, title] of [
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const getIssue = mockIssueReads();
-    const getComment = mockMissingCommentReads();
+    const getComment = mockCommentThreadReads([]);
     const threads = holdThreadsRead();
     const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
     const { queryClient, unmount } = renderInbox("/?item=reply:c1");

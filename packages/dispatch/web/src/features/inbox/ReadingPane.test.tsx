@@ -88,9 +88,13 @@ import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { decisionReadinessQuery } from "./decision-readiness";
-import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { type InboxOpenTiming, inboxOpenResultSelector } from "./inbox-open-timing";
-import { mockMissingCommentReads } from "./inbox-page-fixture";
 import { startInboxRowRead } from "./inbox-row-reads";
 import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
@@ -2504,8 +2508,9 @@ test("an approval draws the ask card of a version answered with no reading", asy
 });
 
 // The pane reads the server's read of a version's asks, the owner's asks and the live text, only
-// for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it
-// holds `:ask{`. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
+// for a version that holds an ask block, by the server's test of a text (pmdoc.HoldsWaitingOpener,
+// which looks for the opener mark of each type that waits on a person): it holds `:ask{` under the
+// shipped manifest. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
 // block, so an approval of one starts neither read.
 test("an approval of a plan document's version starts neither the owner's asks read nor the live text read", async () => {
   await warmMarkdownRenderer();
@@ -3202,7 +3207,7 @@ test("Open page of the Reply thread of a question in no document opens the threa
 });
 
 test("Open page of a comment thread anchored in a project document opens the thread's own page at its section heading", async () => {
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3408,7 +3413,7 @@ async function paneBody(): Promise<HTMLElement> {
 }
 
 test("a comment thread on an issue shows the issue and the thread, with no document", async () => {
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const { view } = renderThread(threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } }));
   try {
     const body = await paneBody();
@@ -3420,7 +3425,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
       "href",
       "/issues/CORE-1?comment=comment-1"
     );
-    await waitFor(() => expect(getComment).toHaveBeenCalled());
+    await waitFor(() => expect(getComment.mock.calls.map(([id]) => id)).toEqual(["comment-1"]));
   } finally {
     view.unmount();
     getComment.mockRestore();
@@ -3431,7 +3436,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
 // no subject left and reads as the deleted line, an edited one carries ` · edited`, and one that
 // stands unedited carries neither.
 test("a thread's subject line reads as deleted for a deleted root and marks an edited one", async () => {
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const subject = async (overrides: Partial<MyReplyThreadRow>) => {
     const { view } = renderThread(
       threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, ...overrides })
@@ -3528,7 +3533,7 @@ test("an ask's thread shows the ask's own card", async () => {
 });
 
 test("a comment thread in a document opens that document at its block", async () => {
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3552,7 +3557,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   // On the fake clock from before the first render, so the settle the pane starts there is a
   // timer this test moves the clock past rather than a wait of its own.
   jest.useFakeTimers();
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor({ orphaned: true }),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3578,7 +3583,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
 });
 
 test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3698,7 +3703,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
   }
 });
 
-/** A thread's root comment on `issueKey`, as the issue's comments read answers it. */
+/** A thread's root comment on `issueKey`, as the comment read answers it. */
 function rootComment(id: string, issueKey: string): Comment {
   return {
     ...commentDeliveryFields(),
@@ -7716,7 +7721,7 @@ test("a decision's Reply row drawn again with the same row makes no second commi
 });
 
 test("a comment thread's column drawn again with the same row makes no second commit, and with a changed row draws the change", async () => {
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -7759,7 +7764,7 @@ function LiveColumn(): ReactNode {
 // body shows the delete in the first commit after the event only where the feed tells both
 // writes' observers together.
 test("a live delete of a reply in a comment thread anchored in a document is drawn in the first commit after the event", async () => {
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },

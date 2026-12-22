@@ -285,11 +285,11 @@ func TestAPrivateDocumentsAskAnswersItsPartiesWhoDoNotReadItsProjectAsAMissingOn
 	if askedOf, waitingOn := waits(defaulted); askedOf != nil || waitingOn != unlistedPerson {
 		t.Fatalf("the ask %s names %v and waits on %q, want no recipient and bob by the project's default", defaulted, askedOf, waitingOn)
 	}
-	rig.makePrivate(t)
-	send(unlistedPerson, http.MethodGet, documentPath+"/asks", nil, http.StatusNotFound)
 	if !listsThread(getMyReplies(t, rig.handler, unlistedPerson, "?state=inbox"), replied) {
 		t.Fatalf("bob's Inbox holds no Reply row of the answered ask %s he replied on", replied)
 	}
+	rig.makePrivate(t)
+	send(unlistedPerson, http.MethodGet, documentPath+"/asks", nil, http.StatusNotFound)
 
 	missing := uuid.NewString()
 	for _, party := range []struct{ name, ask string }{

@@ -52,9 +52,14 @@ function select(
   if (previous !== next) previous?.endBound();
 }
 
+/** The open of the row the reader selected (`selectedId`). The Inbox can draw another row's pane
+ *  (`drawnId`) for a moment after a key selects a row (`PaneSelection.paneId`): the open stays the
+ *  selected row's until its pane draws, and a newer press or a selection that moves on ends it
+ *  unmarked. */
 export function useInboxOpenTiming(
   selectedId: string | undefined,
-  paneRef: RefObject<HTMLElement | null>
+  paneRef: RefObject<HTMLElement | null>,
+  drawnId: string | undefined = selectedId
 ) {
   const client = useQueryClient();
   const slot = useRef<InboxOpenSelection | undefined>(undefined);
@@ -94,8 +99,9 @@ export function useInboxOpenTiming(
   );
 
   const start = (id: string, event: Event | undefined) => {
-    // A second press on this row does not replace its open.
-    if (id === selectedId) {
+    // A second press on this row does not replace its open, and a press on the row whose pane is
+    // drawn already, its result painted, starts none.
+    if (id === selectedId || id === drawnId) {
       if (slot.current?.id !== id) select(slot, undefined);
       return;
     }

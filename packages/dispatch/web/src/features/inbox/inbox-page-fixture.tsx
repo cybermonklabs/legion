@@ -12,7 +12,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { answerRequests } from "../../__tests__/network";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -282,12 +282,6 @@ export function address(): string {
 /** The pane reads one field of the question's issue: whether it is closed. */
 export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
-}
-
-export function mockMissingCommentReads() {
-  return spyOn(api, "getComment").mockRejectedValue(
-    new ApiError(404, { code: "NOT_FOUND", error: "no comment seeded" })
-  );
 }
 
 /** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */

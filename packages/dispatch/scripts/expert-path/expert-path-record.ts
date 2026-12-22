@@ -1,7 +1,7 @@
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import { INBOX_DIAGNOSTICS } from "./expert-path-inbox-open";
 import { readInboxRecord, renderInboxReport, validateInboxRows } from "./expert-path-inbox-record";
-import { stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
+import { ROUTES, stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
 import {
   BOUND,
   BUILD_UNKNOWN,
@@ -16,7 +16,7 @@ import {
   deploymentSpan,
   type Figure,
   figureRank,
-  LEGACY_INBOX_SERVER_PARTS,
+  INBOX_R1_ROUTES,
   MINIMUM,
   OVER_BOUND,
   PER_BUILD_LABEL,
@@ -208,25 +208,50 @@ interface RecordFormat {
 /** A row as a record holds it, which can name a step of an earlier format. */
 type CheckedRow = Omit<ReportRow, "step"> & { step: string };
 
-function currentRule(step: Step, legacyInbox = true): StepRule {
+function currentRule(step: Step): StepRule {
   const pressParts: Readonly<Partial<Record<Step, Readonly<Record<string, string>>>>> =
     PRESS_SERVER_PARTS;
   return {
     ...STEPS[step],
     kind: stepKind(step),
-    serverParts:
-      step === "inbox-open" && legacyInbox
-        ? LEGACY_INBOX_SERVER_PARTS
-        : Object.values(pressParts[step] ?? {}),
+    serverParts: Object.values(pressParts[step] ?? {}),
     requestParts: Object.values(REQUEST_PARTS).flatMap(([first, label]) =>
       first === step ? [label] : []
     ),
   };
 }
 
+/** The Inbox open as a record of an earlier format holds it: without the server parts of
+ *  `routes`, reads its Inbox did not time yet. */
+function inboxOpenWithout(routes: readonly string[]): StepRule {
+  return {
+    ...currentRule("inbox-open"),
+    serverParts: Object.entries(PRESS_SERVER_PARTS["inbox-open"])
+      .filter(([route]) => !routes.includes(route))
+      .map(([, part]) => part),
+  };
+}
+
 const CURRENT: RecordFormat = {
-  steps: Object.fromEntries(STEP_IDS.map((step) => [step, currentRule(step)])),
+  steps: {
+    ...Object.fromEntries(STEP_IDS.map((step) => [step, currentRule(step)])),
+    "inbox-open": inboxOpenWithout(INBOX_R1_ROUTES),
+  },
   deliverySplit: true,
+};
+
+// Formats 3–5 were published before Inbox started timing the focused comment read.
+const previousInboxOpen = inboxOpenWithout([ROUTES.comment, ...INBOX_R1_ROUTES]);
+const BEFORE_FOCUSED_COMMENT: RecordFormat = {
+  ...CURRENT,
+  steps: { ...CURRENT.steps, "inbox-open": previousInboxOpen },
+};
+
+/** Format 7: the Inbox open's R1 production record, which times every read an open sends
+ *  (`INBOX_R1_ROUTES` among them) and carries its joint event evidence. */
+const INBOX_R1: RecordFormat = {
+  ...CURRENT,
+  steps: Object.fromEntries(STEP_IDS.map((step) => [step, currentRule(step)])),
 };
 
 function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
@@ -265,7 +290,7 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
     {
       steps: {
         ...SHARED_STEPS,
-        "inbox-open": currentRule("inbox-open"),
+        "inbox-open": previousInboxOpen,
         "issue-answer": earlierPress("Issue answer ask", currentRule("issue-a-answer").serverParts),
         "issue-comment": earlierPress(
           "Issue post comment",
@@ -276,26 +301,22 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
       deliverySplit: true,
     },
   ],
-  ["4", CURRENT],
-  ["5", CURRENT],
-  [
-    "6",
-    {
-      ...CURRENT,
-      steps: Object.fromEntries(STEP_IDS.map((step) => [step, currentRule(step, false)])),
-    },
-  ],
+  ["4", BEFORE_FOCUSED_COMMENT],
+  ["5", BEFORE_FOCUSED_COMMENT],
+  ["6", CURRENT],
+  ["7", INBOX_R1],
 ]);
 
 function formatForRows(rows: readonly CheckedRow[]): RecordFormat {
+  const format6Parts = CURRENT.steps["inbox-open"]?.serverParts ?? [];
   return rows.some(
     (row) =>
       row.inboxR1 ||
       (row.step === "inbox-open" &&
         row.part.startsWith("Server GET ") &&
-        !LEGACY_INBOX_SERVER_PARTS.includes(row.part))
+        !format6Parts.includes(row.part))
   )
-    ? (FORMATS.get("6") ?? CURRENT)
+    ? INBOX_R1
     : CURRENT;
 }
 
@@ -569,7 +590,8 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 5.`;
+const FORMAT = `${FORMAT_PREFIX} 6.`;
+const INBOX_R1_FORMAT = `${FORMAT_PREFIX} 7.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
@@ -636,7 +658,7 @@ export function renderReport(
   const lines = [
     "# Dispatch expert-path timing",
     "",
-    formatForRows(summary.rows) === CURRENT ? FORMAT : "Timing report format: 6.",
+    formatForRows(summary.rows) === CURRENT ? FORMAT : INBOX_R1_FORMAT,
     "",
     ...(summary.inboxOpen === undefined ? [] : ["Inbox open R1 production record.", ""]),
     ...context,

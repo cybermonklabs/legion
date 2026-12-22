@@ -27,7 +27,7 @@ import {
   HISTORICAL_PRESS_ENDPOINT,
   type InboxEvent,
   type Inputs,
-  LEGACY_INBOX_SERVER_PARTS,
+  INBOX_R1_ROUTES,
   markServer,
   PRESS_REQUEST_PART,
   PRESS_SERVER_PARTS,
@@ -409,15 +409,18 @@ export function collectRequestParts(
 
 export function ensurePressServerParts(input: Inputs, collect: Collect, hasPart: HasPart): void {
   const { selection } = input;
+  const inboxParts = Object.entries(PRESS_SERVER_PARTS["inbox-open"]);
   const scopedInbox =
     input.inboxRepair !== undefined ||
-    Object.values(PRESS_SERVER_PARTS["inbox-open"]).some(
-      (part) => !LEGACY_INBOX_SERVER_PARTS.includes(part) && hasPart("inbox-open", part)
-    );
+    inboxParts.some(([route, part]) => INBOX_R1_ROUTES.includes(route) && hasPart("inbox-open", part));
+  // Outside the R1 record (format 7) the report is format 6, which names no R1 read.
+  const format6Parts = inboxParts
+    .filter(([route]) => !INBOX_R1_ROUTES.includes(route))
+    .map(([, part]) => part);
   for (const step of PRESS_STEPS) {
     const parts =
       step === "inbox-open" && !scopedInbox
-        ? LEGACY_INBOX_SERVER_PARTS
+        ? format6Parts
         : Object.values(PRESS_SERVER_PARTS[step]);
     for (const part of parts) {
       if (hasPart(step, part)) continue;

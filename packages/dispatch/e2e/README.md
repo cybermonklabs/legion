@@ -2,6 +2,19 @@
 
 In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
+## Checking planted faults
+
+Run `bazel test --config=ci //packages/dispatch:e2e_planted_faults_apply` from
+the repository root. Every patch under `e2e/planted-faults/` gets its own test
+and cache result. The test applies the patch without fuzz, type-checks the app
+with `tsc -p`, and reverses the patch. It starts from the compiler's incremental
+record of the already-checked clean app, not another fault's tree.
+
+To check one patch, use its path under `e2e/planted-faults/` with the extension
+removed and `/` replaced by `_`. For example, `task_form/text-paste-pastes-nothing.patch`
+has the target `//packages/dispatch:e2e_planted_fault_task_form_text-paste-pastes-nothing`.
+This check does not run the browser row that the patch is meant to fail.
+
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
@@ -1417,6 +1430,9 @@ where the command names it (above, after the harness inputs).
 
 The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run from this package, and the header of each file holds the rest of its contract.
 `bash e2e/tools/browser-job.sh --commit <sha> --targets <labels> --out <dir>` runs `bazel test --config=ci` of the targets at a pushed commit in a build Job, in the image that ci.yaml's `&browser-image` names at that commit, and copies the records of each target back to `<dir>`.
+The launcher accepts a commit that contains `.github/scripts/dispatch-browser-runtime-inputs.sh`, and the Job runs that script.
+Without the script, the commit must define `func browser()` in `tools/bazelci/cmd/runtime-inputs/main.go`, which provides lane-free `runtime-inputs browser` (on main, `688f1614` or later).
+The Job runs the launcher's copy in that case; the launcher refuses any other commit before it starts a Job.
 `bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
 Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.

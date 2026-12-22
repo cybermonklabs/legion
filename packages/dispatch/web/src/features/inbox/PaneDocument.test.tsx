@@ -26,8 +26,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DWELL_MS } from "../shell/useDwell";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { COLUMN_LIMIT_MS, DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks } from "./inbox-fixture";
-import { mockMissingCommentReads } from "./inbox-page-fixture";
+import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import {
   DocumentOwner,
   DocumentPane,
@@ -69,7 +68,7 @@ beforeEach(() => {
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
-  getComment = mockMissingCommentReads();
+  getComment = mockCommentThreadReads([]);
 });
 
 afterEach(() => {

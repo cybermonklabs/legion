@@ -95,11 +95,14 @@ function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly st
   return answer;
 }
 
+/** The one read of a comment thread, `GET /api/v1/comments/{id}` under `["comment", id]`, which
+ *  the pane observes and the press sends (`startInboxRowRead`); cancelled when the last observer
+ *  that took it leaves. */
 export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
   queryOptions({
     ...commentQuery(threadId),
-    queryFn: ({ client }) =>
-      read((press) => api.getComment(threadId, press)).then((answer) =>
+    queryFn: ({ client, signal }) =>
+      read((press) => api.getComment(threadId, press, signal)).then((answer) =>
         namingSessions(client, answer, commentSessions(answer))
       ),
   });

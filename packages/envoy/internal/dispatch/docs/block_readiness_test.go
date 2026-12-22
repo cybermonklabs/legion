@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -225,7 +224,7 @@ func TestBlockReadinessAgreesWithSocketAdmission(t *testing.T) {
 				writeIssueClosed(t, service.store, "DOC-1", true)
 			}
 			if test.oldFleet {
-				fleetProcess(t, service, 0, 0, store.OwnerLockProtocol, 0)
+				fleetProcess(t, service, 0, 0, 0)
 			}
 			answer := readBlockReadiness(t, service, artifactID, blocks[0].ID, test.query)
 			// Every socket joins read-only (Service.authorize) and only its token's answer can
@@ -294,7 +293,7 @@ func TestBlockReadinessCreatesNoRoomPreloadOrGrant(t *testing.T) {
 	if admissions != 0 {
 		t.Fatalf("readiness recorded %d socket admissions", admissions)
 	}
-	fleetProcess(t, service, 0, 0, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, 0, 0, 0)
 	server := newTestServer(t, service)
 	query := page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
 	if socket, authenticated := admission(t, server.URL, artifactID, query, query.Get("schema_version")); socket || authenticated {

@@ -1,4 +1,4 @@
-import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import type { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type InboxOpenMissedPaint, PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
   type JournalEvent,
@@ -38,9 +38,19 @@ const ISSUE_COMMENT_PARTS = {
   [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}`,
 } as const;
 export const PRESS_SERVER_PARTS = {
-  "inbox-open": Object.fromEntries(
-    Object.values(DISPATCH_TIMING_GET_ROUTES).map((route) => [route, `Server GET ${route}`])
-  ),
+  "inbox-open": {
+    [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
+    [ROUTES.comment]: `Server GET ${ROUTES.comment}`,
+    [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
+    [ROUTES.issueMessage]: `Server GET ${ROUTES.issueMessage}`,
+    [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
+    [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
+    [ROUTES.live]: `Server GET ${ROUTES.live}`,
+    [ROUTES.readiness]: `Server GET ${ROUTES.readiness}`,
+  } satisfies Record<
+    (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES],
+    string
+  >,
   "issue-a-answer": ASK_ANSWER_PARTS,
   "issue-a-comment": ISSUE_COMMENT_PARTS,
   "issue-b-answer": ASK_ANSWER_PARTS,
@@ -48,13 +58,9 @@ export const PRESS_SERVER_PARTS = {
   "live-send": { [ROUTES.live]: `Server POST ${ROUTES.live}` },
 } as const satisfies Partial<Record<Step, Readonly<Record<string, string>>>>;
 
-export const LEGACY_INBOX_SERVER_PARTS = [
-  ROUTES.ask,
-  ROUTES.issueComments,
-  ROUTES.issueMessages,
-  ROUTES.artifactComments,
-  ROUTES.live,
-].map((route) => `Server GET ${route}`);
+/** The Inbox open's reads a record times from format 7, the R1 production record's, on: the
+ *  thread's own issue message, and a decision question's readiness. */
+export const INBOX_R1_ROUTES: readonly string[] = [ROUTES.issueMessage, ROUTES.readiness];
 export type PressStep = keyof typeof PRESS_SERVER_PARTS;
 export const PRESS_STEPS = Object.keys(PRESS_SERVER_PARTS) as PressStep[];
 export const PRESS_TIMING_FIELDS = {

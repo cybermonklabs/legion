@@ -749,6 +749,10 @@
                             "value": "0.0.0.0"
                           },
                           {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
+                          },
+                          {
                             "name": "NATS_URLS",
                             "value": "nats://example-hub.envoy.svc.cluster.local:4222"
                           },
@@ -2654,6 +2658,40 @@
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
             ],
+            "name": "example-dispatch-merge-bot-runner",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "name": "merge-bot-runner",
+                "namespace": "example-dispatch"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-merge-bot-runner"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
             "name": "example-dispatch-tailnet",
             "object": {
               "apiVersion": "v1",
@@ -4268,6 +4306,10 @@
                           {
                             "name": "DISPATCH_LISTEN_HOST",
                             "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
                           },
                           {
                             "name": "NATS_URLS",
@@ -6173,6 +6215,40 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "example-dispatch-merge-bot-runner",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "name": "merge-bot-runner",
+                "namespace": "example-dispatch"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-merge-bot-runner"
         },
         {
           "register": {
@@ -12373,6 +12449,10 @@
                             "value": "0.0.0.0"
                           },
                           {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
+                          },
+                          {
                             "name": "NATS_URLS",
                             "value": "nats://example-hub.envoy.svc.cluster.local:4222"
                           },
@@ -14214,6 +14294,40 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "example-dispatch-merge-bot-runner",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "name": "merge-bot-runner",
+                "namespace": "example-dispatch"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-merge-bot-runner"
         },
         {
           "register": {
