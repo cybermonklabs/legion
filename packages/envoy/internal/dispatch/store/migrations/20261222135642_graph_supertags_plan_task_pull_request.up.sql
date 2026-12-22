@@ -56,7 +56,7 @@ with moved as (
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 select 'attribute', id, 'position', 'value', ordinal::text, now(),
        '{"kind":"system","id":"block-schema-plan-task-pull-request"}'::jsonb, 0, null, true
-from moved;
+from moved order by ordinal;
 
 update graph_nodes
 set attributes = '{"block_type":true,"content":"block+","render":"host","version":20,"position":0}'::jsonb

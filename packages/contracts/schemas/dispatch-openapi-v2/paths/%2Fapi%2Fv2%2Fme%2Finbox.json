@@ -1,0 +1,159 @@
+{
+  "get": {
+    "description": "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each conversation of theirs with an agent, as GET /api/v2/me/threads answers it (kind thread); and the counts of the Inbox number, which are the caller's whole Inbox whatever the query narrows: asks_waiting (the asks waiting on them whose turn it is and that they have not snoozed past now), threads_unread (agent conversations included), needs_you (their sum) and by_type. state is inbox (the default), every thread in the Inbox, or unread; it narrows the thread entries and keeps every ask entry. waiting_on decides whose asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it), or anyone. type keeps the entries of the types it names (question, decision, approval, thread), and issue=\u003ckey\u003e or artifact=\u003cdocument id\u003e one owner's entries, an agent conversation then in no answer; both are 400 INVALID_QUERY. The answer is a report, not a list: it holds every entry the query keeps, with no limit and no offset. shape is list (the default) or counts, which answers the counts alone, read by statements that build no entry. Each entry names its kind, its type (an ask's thread keeps the ask's type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked live priority its issue advances, own or inherited, which an entry of no priority leaves out. Entries are newest first by at, ids breaking ties; total counts the entries the query keeps. Dispatch-As-Of gives the time of the answer. as_of reads the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now). At a cut the read answers the ask entries open at the cut, by the rule GET /api/v1/inbox applies at a cut. It answers no thread entry, no total and no count: user_threads, the agent marks and the snoozes keep no history, and Dispatch-As-Of-Absent names each member it leaves out.",
+    "operationId": "getApiV2MeInbox",
+    "parameters": [
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "shape",
+        "in": "query",
+        "schema": {
+          "default": "list",
+          "enum": [
+            "list",
+            "counts"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "state",
+        "in": "query",
+        "schema": {
+          "default": "inbox",
+          "enum": [
+            "inbox",
+            "unread"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "waiting_on",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "type",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "question",
+              "decision",
+              "approval",
+              "thread"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "issue",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "artifact",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MeInbox"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "APPROVE_ONLY_TOKEN": 403,
+      "ASSIGNEE_NOT_ALLOWED": 400,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESTRICTED_MEMBER": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}
