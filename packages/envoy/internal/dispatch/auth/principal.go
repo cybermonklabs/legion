@@ -41,7 +41,7 @@ type PrincipalStore interface {
 	// SignInSubjectPrincipal records a verified sign-in for a Workspace domain, its verified name
 	// and the ID token's hostedDomain, as PeopleStore.SignInSubject does, asking outlives and
 	// answering held as it does, and binds principal as SignInPrincipal binds it.
-	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives OutlivingAsk, principal Principal) (run string, held bool, err error)
+	SignInSubjectPrincipal(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives SignInOutlivingAsk, principal Principal) (run string, held bool, err error)
 	// BoundPrincipal is the principal email's binding at run names while it stands: found is false
 	// for a run that is not the binding's, for an address whose row a sign-in has written since the
 	// binding (a sign-in of a build that binds no principal among them), and for an address with no

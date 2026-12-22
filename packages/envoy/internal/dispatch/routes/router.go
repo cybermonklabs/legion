@@ -79,11 +79,10 @@ type AppContext struct {
 	principals auth.PrincipalStore
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
-	InsecureCookie bool
-	apiDeps        api.Deps
-	// Sign-in and sign-out share this question so both use the same definition of
-	// access that outlives the browser.
-	outliving auth.OutlivingAsk
+	InsecureCookie  bool
+	apiDeps         api.Deps
+	outliving       auth.OutlivingAsk
+	signInOutliving auth.SignInOutlivingAsk
 	// lifetime is AppContextOptions.Lifetime, which New passes to api.Register.
 	lifetime context.Context
 	// devSignInHost is the dashboard origin's host:port when the dev sign-in route is mounted,
@@ -492,6 +491,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		trustedProxies:    opts.TrustedProxyRanges,
 		apiDeps:           apiDeps,
 		outliving:         api.OutlivingAsk(&apiDeps),
+		signInOutliving:   api.SignInOutlivingAsk(&apiDeps),
 		eventHead:         eventHead,
 		lifetime:          opts.Lifetime,
 		apiV1End:          opts.APIV1End,
@@ -778,9 +778,9 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
 	principal, verified := identity.VerifiedPrincipal(session.Claims)
 	if r.ctx.principals == nil || !verified {
-		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.outliving)
+		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.signInOutliving)
 	}
-	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.outliving, principal)
+	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, r.ctx.signInOutliving, principal)
 }
 
 // issueSession ensures the person's session generation and sets the session cookie a sign-in

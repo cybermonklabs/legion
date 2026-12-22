@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -31,6 +32,7 @@ import (
 	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -140,7 +142,8 @@ type credentialsRig struct {
 	dispatch *laterHandler
 	people   testPeople
 	// brokerFront is what Dispatch reaches the broker through.
-	brokerFront *brokerFront
+	brokerFront         *brokerFront
+	brokerAccessTimeout time.Duration
 	// transport carries the token exchange and the front's calls to the broker. It is the rig's,
 	// so a test server's Close beside it breaks none of them.
 	transport *http.Transport
@@ -153,8 +156,10 @@ type credentialsRig struct {
 // takes a person's sign-in on a machine with the rig's own fake Google
 // (ciphertest.WithPersonSignIn).
 type rigOptions struct {
-	broker        []ciphertest.Option
-	machineSignIn bool
+	broker              []ciphertest.Option
+	machineSignIn       bool
+	dispatchConnections int32
+	withoutPrincipal    bool
 }
 
 // newCredentialsRig builds the rig under options. The broker's options come before the rig's own
@@ -200,8 +205,22 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		"DISPATCH_ACCESS_ACCOUNTS":                  brokerAccountSubject,
 	}))
 	database := storetest.Open(t)
+	if options.dispatchConnections != 0 {
+		config := database.Pool.Config()
+		config.MaxConns, config.MinConns, config.MinIdleConns = options.dispatchConnections, 0, 0
+		small, err := pgxpool.NewWithConfig(t.Context(), config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		database.Pool = store.NewPool(small)
+		t.Cleanup(small.Close)
+	}
 	signIn := signInFlow(boot)
 	people := testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, signIn), pool: database.Pool}
+	var signInPeople auth.PeopleStore = people
+	if options.withoutPrincipal {
+		signInPeople = struct{ auth.PeopleStore }{people}
+	}
 	serviceTokens := serviceTokenVerifier(boot)
 	if err := serviceTokens.Discover(testwait.Context(t)); err != nil {
 		t.Fatalf("discover the cluster issuer Dispatch verifies the broker's token against: %v", err)
@@ -210,10 +229,15 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	if err != nil {
 		t.Fatalf("build Dispatch's check of the broker's tokens: %v", err)
 	}
-	handler := routerFor(t, boot, routes.AppContextOptions{
-		SignIn: signIn, People: people, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
-		BrokerTokens: brokerTokens, OIDC: serviceTokens, ServerURL: rigOrigin,
+	appCtx, err := appContextFor(t, boot, routes.AppContextOptions{
+		SignIn: signIn, People: signInPeople, Store: database, Sessions: peoplestore.NewPgSessionStore(database.Pool),
+		BrokerTokens: brokerTokens, OIDC: serviceTokens, ServerURL: rigOrigin, Lifetime: t.Context(),
 	})
+	if err != nil {
+		t.Fatalf("build the router: %v", err)
+	}
+	handler := routerFromAppContext(t, appCtx)
+	brokerAccessTimeout := appCtx.APIDeps().AgentSecrets.HTTP.Timeout
 	dispatch.serve(handler)
 
 	client := ciphertest.NewClient(t, broker.URL, strings.TrimPrefix(broker.URL, "http://"))
@@ -221,6 +245,7 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	return &credentialsRig{
 		t: t, google: google, googleKey: googleKey, broker: broker, client: client, handler: handler, dispatch: dispatch,
 		people: people, brokerFront: front, transport: transport, secrets: map[string]string{},
+		brokerAccessTimeout: brokerAccessTimeout,
 	}
 }
 
@@ -284,9 +309,11 @@ func (c *clusterIssuer) tokenFile(t *testing.T, subject, audience string) string
 // it, when it waits that long before it passes a call on. It records every call it receives,
 // stopped, slowed or not.
 type brokerFront struct {
-	url     string
-	stopped atomic.Bool
-	delay   atomic.Int64
+	lookupHook     atomic.Pointer[func(*http.Request)]
+	accessCanceled atomic.Pointer[func()]
+	url            string
+	stopped        atomic.Bool
+	delay          atomic.Int64
 
 	mu       sync.Mutex
 	received []brokerAsk
@@ -323,6 +350,11 @@ func newBrokerFront(t *testing.T, brokerURL string, transport http.RoundTripper)
 			select {
 			case <-time.After(delay):
 			case <-r.Context().Done():
+				if r.URL.Path == "/v1/person-access" {
+					if note := front.accessCanceled.Load(); note != nil {
+						(*note)()
+					}
+				}
 				return
 			}
 		}
@@ -334,6 +366,9 @@ func newBrokerFront(t *testing.T, brokerURL string, transport http.RoundTripper)
 				}
 			}
 			panic(http.ErrAbortHandler)
+		}
+		if hook := front.lookupHook.Load(); hook != nil {
+			(*hook)(r)
 		}
 		proxy.ServeHTTP(w, r)
 	}))

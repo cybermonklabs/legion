@@ -42,8 +42,7 @@ func Outliving(ctx context.Context, q store.Queryer, client *Client, person stri
 	return access.Any(), nil
 }
 
-// OutlivingAsk is Outliving on q and client as the question a sign-in of another Google account
-// asks first.
+// OutlivingAsk binds the query source for sign-out and the background membership pass.
 func OutlivingAsk(q store.Queryer, client *Client) auth.OutlivingAsk {
 	return func(ctx context.Context, email string) (bool, error) {
 		return Outliving(ctx, q, client, email)

@@ -519,6 +519,10 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	// The lookup can block until after the approver's session or access ends.
+	if input.Code != nil && s.refuseHeldDecider(w, r, actor) {
+		return
+	}
 	decide := client.Deny
 	if input.State == "approved" {
 		decide = client.Approve

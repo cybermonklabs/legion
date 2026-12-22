@@ -139,7 +139,6 @@ func TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts(t *testing.T
 		}}, earlierBrokerAccess{ExchangeEntries: 1}, nil},
 		{"only a pod account mapping", earlierAccountRigOptions(ciphertest.WithPersonPod("system:serviceaccount:example:person", "person-pod", rigAda)), earlierBrokerAccess{PodOperatorMappings: 1}, nil},
 		{"broker stopped", earlierAccountRigOptions(), earlierBrokerAccess{}, func(r *credentialsRig, _ *rigPerson) { r.stopBroker(true) }},
-		{"broker does not answer within five seconds", earlierAccountRigOptions(), earlierBrokerAccess{}, func(r *credentialsRig, _ *rigPerson) { r.slowBroker(7 * time.Second) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -156,6 +155,56 @@ func TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts(t *testing.T
 			requireEarlierAccount(t, r, a, b)
 		})
 	}
+
+	t.Run("fallback callback with no principal store", func(t *testing.T) {
+		t.Parallel()
+		opts := earlierAccountRigOptions()
+		opts.withoutPrincipal = true
+		r := newCredentialsRig(t, opts)
+		a := r.signIn(rigAda)
+		r.mintPersonalToken(a)
+		b := &rigPerson{email: a.email, subject: anotherGoogleSubject}
+		r.signInAs(b, b.subject)
+		if got := r.personalTokenGet(a, whoami); got.status != http.StatusUnauthorized || got.code != "MEMBERSHIP_HELD" {
+			t.Fatalf("A's earlier personal token after B's fallback callback: %s, want 401 MEMBERSHIP_HELD", got)
+		}
+		requireEarlierAccount(t, r, a, b)
+		if got := r.cookieGet(b, whoami); got.status != http.StatusOK {
+			t.Fatalf("B's fallback callback session: %s, want 200", got)
+		}
+		var bound bool
+		if err := r.people.pool.QueryRow(testwait.Context(t), `select exists (select 1 from browser_principals where email = $1)`, b.email).Scan(&bound); err != nil || bound {
+			t.Fatalf("fallback callback bound a principal: %t (%v), want no binding", bound, err)
+		}
+	})
+
+	t.Run("broker does not answer within five seconds", func(t *testing.T) {
+		t.Parallel()
+		r := newCredentialsRig(t, earlierAccountRigOptions())
+		if r.brokerAccessTimeout != 5*time.Second {
+			t.Fatalf("the callback's broker client timeout is %s, want 5s", r.brokerAccessTimeout)
+		}
+		a := r.signIn(rigAda)
+		b := &rigPerson{email: a.email, subject: anotherGoogleSubject}
+		canceled := make(chan time.Time, 2)
+		note := func() { canceled <- time.Now() }
+		r.brokerFront.accessCanceled.Store(&note)
+		r.slowBroker(20 * time.Second)
+		for range 2 {
+			asks := len(r.brokerFront.asks())
+			r.signInAs(b, b.subject)
+			requireEarlierAccount(t, r, a, b)
+			select {
+			case at := <-canceled:
+				calls := r.brokerFront.asks()[asks:]
+				if len(calls) != 1 || calls[0].path != "/v1/person-access" || calls[0].person != a.email || at.Sub(calls[0].at) < 4*time.Second {
+					t.Fatalf("broker canceled the wrong or an early request: %+v", calls)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the slow broker did not observe the callback cancel its access request")
+			}
+		}
+	})
 
 	t.Run("the same account releases an ordinary hold without asking the broker", func(t *testing.T) {
 		t.Parallel()

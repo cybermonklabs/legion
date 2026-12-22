@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -251,6 +252,23 @@ func (s *server) deciderHold(r *http.Request, person string) error {
 			return err
 		}
 		standing, err = s.recordedHold(ctx, person)
+		if err == nil && !standing.Held {
+			// Login may have waited for Google after reading the session generation.
+			// A replacement can end that session without leaving a hold.
+			if cookie, ok := s.deps.Identity.(identity.CookieIdentity); ok {
+				session, valid := auth.SessionFromRequest(r, cookie.SigningKey)
+				if !valid {
+					return identity.ErrNoIdentity
+				}
+				generation, found, checkErr := cookie.Sessions.CurrentSessionGeneration(ctx, session.Login)
+				if checkErr != nil {
+					return checkErr
+				}
+				if !found || generation != session.Generation {
+					return identity.ErrNoIdentity
+				}
+			}
+		}
 	}
 	if err != nil {
 		return err
