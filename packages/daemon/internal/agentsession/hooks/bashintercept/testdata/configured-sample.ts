@@ -144,13 +144,13 @@ const alphabet = [
   "$",
   "\u0000",
 ];
-const flags = ["", "", "", "m", "s", "y", "ms", "g", "my", "sy"];
+const flags = ["", "", "", "m", "s", "y", "ms", "g", "my", "sy", "i", "im", "is"];
 
 export function* configuredSample(): Generator<ConfiguredCase> {
   let seed = 1;
   function random(n: number): number {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed % n;
+    return Math.floor((seed / 2 ** 32) * n);
   }
   function pick(xs: string[]): string {
     const item = xs[random(xs.length)];

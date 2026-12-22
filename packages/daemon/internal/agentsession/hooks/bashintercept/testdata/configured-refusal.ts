@@ -33,6 +33,12 @@ export function configuredRefusal(pattern: string, flags: string, compiles: bool
       syntax += span;
     }
   }
+  let depth = 0;
+  for (const char of syntax) {
+    if (char === "(") depth++;
+    if (char === ")") depth--;
+    if (depth > 1000) return "size-limit";
+  }
   if (/\(\?<[^=!]/.test(syntax)) return "named-capture";
   if (/\(\?[ims-]+:/.test(syntax)) return "inline-flags";
   if (decimalEscape && /\((?!\?)/.test(syntax)) return "decimal-escape-with-capture";

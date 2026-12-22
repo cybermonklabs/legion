@@ -120,6 +120,10 @@ func TestUnsafeRegexDialectIsRefused(t *testing.T) {
 	if err := Configure([]Rule{long}); err == nil || !strings.Contains(err.Error(), `rule 1 for "read": regex pattern exceeds 64 KiB`) {
 		t.Fatalf("oversized rule: want a rule-specific size error, got %v", err)
 	}
+	deep := Rule{Pattern: strings.Repeat("(", 1001) + "a" + strings.Repeat(")", 1001), Tool: "read"}
+	if err := Configure([]Rule{deep}); err == nil || !strings.Contains(err.Error(), `rule 1 for "read": regex group nesting exceeds 1000`) {
+		t.Fatalf("deep rule: want a rule-specific depth error, got %v", err)
+	}
 	t.Cleanup(func() { Configure(nil) })
 }
 

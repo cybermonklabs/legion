@@ -164,9 +164,13 @@ func TestConfiguredRulesMatchOmp(t *testing.T) {
 			}
 			continue
 		}
+		if !row.Compiles {
+			t.Errorf("Configure accepted %q with flags %q, which JavaScript rejects", row.Pattern, row.Flags)
+			continue
+		}
 		out := runCommand(t, spec, hooks.PreToolUse, "bash", row.Command, tools)
 		decision := hooks.Parse(hooks.PreToolUse, spec, out)
-		if got := decision.Verdict == hooks.VerdictDeny; got != (row.Compiles && row.Block) || out.Exit != 0 && out.Exit != 2 {
+		if got := decision.Verdict == hooks.VerdictDeny; got != row.Block || out.Exit != 0 && out.Exit != 2 {
 			t.Errorf("rule %q flags %q on %q: verdict %s exit %d; omp compiled=%t blocked=%t", row.Pattern, row.Flags, row.Command, decision.Verdict, out.Exit, row.Compiles, row.Block)
 		}
 	}

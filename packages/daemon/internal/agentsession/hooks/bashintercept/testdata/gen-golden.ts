@@ -5,6 +5,13 @@ import { dirname, join } from "node:path";
 import { configuredRefusal } from "./configured-refusal";
 import { type ConfiguredCase, configuredSample } from "./configured-sample";
 
+const bunVersion = readFileSync(
+  new URL("../../../../../../../.bun-version", import.meta.url),
+  "utf8"
+).trim();
+if (Bun.version !== bunVersion)
+  throw new Error(`Loaded Bun ${Bun.version}, expected ${bunVersion}`);
+
 const pin = "18.18.6";
 function locate(subpath: string): string {
   const specifier = `@oh-my-pi/pi-coding-agent@${pin}/${subpath}`;
@@ -49,6 +56,18 @@ const { extractFlatShellCommandSegments, extractLeadingCdTarget } = await import
   locate("tools/shell-tokenize")
 );
 const { DEFAULT_BASH_INTERCEPTOR_RULES } = await import(locate("exec/settings"));
+
+type Rule = { pattern: string; flags?: string; tool: string; message: string };
+
+function checkBashTool(command: string, tools: string[], rules: Rule[]) {
+  const initial = checkBashInterception(command, tools, rules);
+  if (initial.block) return initial;
+  const rest = extractLeadingCdTarget(command)?.rest;
+  return rest !== undefined && rest !== command
+    ? checkBashInterception(rest, tools, rules, command)
+    : initial;
+}
+
 const toolSets = [
   ["bash", "read", "write", "edit"],
   ["bash", "read", "grep", "glob", "edit", "write"],
@@ -73,7 +92,7 @@ if (Bun.argv.includes("--configured")) {
     } catch {
       compiles = false;
     }
-    const { block } = checkBashInterception(
+    const { block } = checkBashTool(
       command,
       ["read"],
       [{ pattern, flags, tool: "read", message: "Read instead." }]
@@ -93,12 +112,8 @@ const bashAdvice: Record<string, string> = {
 };
 for (const command of commands) {
   const segments = extractFlatShellCommandSegments(command);
-  const rest = extractLeadingCdTarget(command)?.rest;
   for (const tools of toolSets) {
-    let decision = checkBashInterception(command, tools, DEFAULT_BASH_INTERCEPTOR_RULES);
-    if (!decision.block && rest !== undefined && rest !== command) {
-      decision = checkBashInterception(rest, tools, DEFAULT_BASH_INTERCEPTOR_RULES, command);
-    }
+    const decision = checkBashTool(command, tools, DEFAULT_BASH_INTERCEPTOR_RULES);
     const { block, message = "", suggestedTool: tool = "" } = decision;
     const end = message.indexOf("\n\nOriginal command: ");
     const originalAdvice = message.slice("Blocked: ".length, end);

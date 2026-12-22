@@ -247,6 +247,9 @@ func translateRegex(rule Rule) (string, error) {
 			tok.kind == rxEscape && strings.ContainsRune("xu0123456789", tok.char)) {
 			return "", fmt.Errorf("flag i cannot reproduce the case folding of %q", tok.text)
 		}
+		if fold && inClass && tok.kind == rxClassSet && tok.char == 'W' {
+			return "", fmt.Errorf(`\W inside a character class is not supported with flag i`)
+		}
 		if assertion && tok.kind == rxQuantifier {
 			return "", fmt.Errorf("quantified assertion")
 		}
@@ -269,6 +272,9 @@ func translateRegex(rule Rule) (string, error) {
 				return "", fmt.Errorf(`\1–\9 in a pattern with a capturing group is not supported`)
 			}
 		case rxCaptureOpen, rxGroupOpen, rxLookbehindOpen:
+			if len(groups) == 1000 {
+				return "", fmt.Errorf("regex group nesting exceeds 1000")
+			}
 			groups = append(groups, tok.kind)
 		case rxGroupClose:
 			if len(groups) > 0 {
