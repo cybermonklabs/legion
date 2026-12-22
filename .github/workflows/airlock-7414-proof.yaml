@@ -1,0 +1,31 @@
+name: Airlock credential proof
+on:
+  push:
+    branches: ['scratch/infra-7414-airlock-reader-fixtures']
+permissions:
+  contents: read
+jobs:
+  envoy-client:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Apply only the fixture fix to the failing train tree
+        run: |
+          test "$(git rev-parse HEAD^)" = ad9a2c69d6745bb0eb601cbaf0816a61eb1a893f
+          train=5448428c445b5f6a05606c062d05259862553df8
+          patch=$(mktemp)
+          git diff HEAD^^ HEAD^ > "$patch"
+          test "$(git diff --name-only HEAD^^ HEAD^)" = $'packages/envoy-client/src/__tests__/broker-credential-signins.test.ts\npackages/envoy-client/src/__tests__/dispatch-review-proxy.test.ts'
+          git fetch --no-tags --depth=1 origin "$train"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$train"
+          git apply --check "$patch"
+          git apply "$patch"
+          git diff --stat
+          test -s packages/envoy-client/src/__tests__/fixture-secrets.test.ts
+      - uses: ./.github/actions/setup-bazel
+      - run: bazel test --config=ci --test_output=all //packages/envoy-client:bun_test
