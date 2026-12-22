@@ -1463,6 +1463,9 @@ func PermanentRefusal(err error) (*Error, bool) {
 	if !errors.As(err, &refusal) {
 		return nil, false
 	}
+	if refusal.Status == http.StatusServiceUnavailable && refusal.Code == "ISSUE_CHECKS_UNREADABLE" {
+		return refusal, true
+	}
 	switch {
 	case refusal.Code == "ISSUE_CHANGED",
 		refusal.Code == "",

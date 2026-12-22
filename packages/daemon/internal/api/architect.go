@@ -2103,7 +2103,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 				a.issue, a.status, a.act, err, a.act))
 		return
 	case errors.As(err, &dispatchError):
-		if dispatchError.Status == http.StatusConflict && dispatchError.Code == dispatch.IssueChecksNotPassing {
+		if dispatchError.Code == dispatch.IssueChecksNotPassing {
 			const code = "CLOSE_CHECKS_NOT_PASSING"
 			s.log.Info("api: Dispatch refused a close for its checks; nothing was written or recorded", "issue", a.issue, "act", a.act, "code", code)
 			s.writeFailure(w, r, http.StatusConflict, code,
