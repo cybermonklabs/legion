@@ -30,7 +30,7 @@ open Workflow Workflow.SettleAttest Workflow.OnMainRejoin
 /-! ## The plants -/
 
 /-- The body of `settlePass`'s loop with a stale-join rejoin that skips a task on main (the planted fault;
-first-start-guard 225183f7, the same at 9864f5a7 but for the skip). -/
+first-start-guard 225183f7, the same at 9864f5a7 but for the skip); the rest is the copy's at c2101c3a. -/
 def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -45,18 +45,25 @@ def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppi
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
+    return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
-  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  let pull := if ran then entry.pullRequest else t.pullNumber
+  let approvedHead :=
+    if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+    else ""
+  return .yield (moveOnWithApproval st ti { word, version := row.version, role := row.role, session := row.session,
+                                            head := row.commit, verdict := row.verdict, summary := row.summary,
+                                            body := row.report } ended worked approvedHead pull)
 
 /-- Today's settle of the attestations (first-start-guard 225183f7). -/
 def skipSettle (st : Stepping) : Stepping :=

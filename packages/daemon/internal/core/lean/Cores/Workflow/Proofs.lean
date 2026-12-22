@@ -2028,8 +2028,8 @@ theorem afterTaken_planning (hc : Case.current s r = true)
     (hp : (Case.stands s r == Planning || Case.stands s r == Retro) = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (moveOn (takenSt s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
-    rateStep, phaseOf]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA,
+    readStep, rateStep, phaseOf]
   simp only [hc, hl, hp, hr, hnv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false]
 
@@ -2044,8 +2044,8 @@ theorem afterTaken_implementing (hc : Case.current s r = true)
       else if appliesImplementation s.pullRequest = true then
         moveOn (takenSt s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
       else takenSt s t r)) := by
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
-    rateStep, phaseOf]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA,
+    readStep, rateStep, phaseOf]
   simp only [hc, hl, hp, hi, hr, hnv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false]
 
@@ -2062,8 +2062,8 @@ theorem afterTaken_testing (hc : Case.current s r = true)
       else if (r.verdict == VerdictFail) = true then
         returnWork (stepTaken s t r) (Case.index s r) r.returnTo (carried s t r) "" (ended s t r) (worked s t r)
       else stepTaken s t r)) := by
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
-    rateStep, stepTaken, phaseOf, hr, Bool.false_eq_true, ↓reduceIte]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA,
+    readStep, rateStep, stepTaken, phaseOf, hr, Bool.false_eq_true, ↓reduceIte]
   simp only [hc, hl, hp, hi, ht, hr, hnv, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false]
   by_cases hp1 : (r.verdict == VerdictPass) = true <;> by_cases hf1 : (r.verdict == VerdictFail) = true <;>
@@ -2077,17 +2077,19 @@ theorem afterTaken_reviewing (hc : Case.current s r = true)
     (ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = false)
     (hv : (Case.stands s r == Reviewing) = true) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (settleRound (clearRound (takenSt s t r) (Case.index s r)) (Case.index s r) (completedRow s t r) byCompletion t
+      (settleRound (roundCleared (takenSt s t r) (Case.index s r)) (Case.index s r) (completedRow s t r) byCompletion t
         (carried s t r) (ended s t r) (worked s t r))) := by
   have hs : Case.stands s r = Reviewing := by simpa using hv
   have hret : (Case.stands s r == Retro) = false := by rw [hs]; decide
   have hpl : (Case.stands s r == Planning) = false := by rw [hs]; decide
   have hst : (Case.stands s r == StepPhase) = false := by rw [hs]; decide
   have hte : (Case.stands s r == Testing) = false := by rw [hs]; decide
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, readStep,
-    rateStep, phaseOf]
+  rw [← clearRound_snd_eq]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA,
+    readStep, rateStep, phaseOf]
   simp only [hc, hl, hi, hv, hr, hret, hpl, hst, hte, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and,
     Id.run_pure, Bool.and_false, Bool.false_and, Bool.false_or, Bool.or_false]
+  try rfl
 
 /-- A rerun's report is current (S3, point 2). -/
 theorem rerun_current (hr : Case.rerun s r = true) : Case.current s r = true := by
@@ -2121,7 +2123,8 @@ theorem afterTaken_rerun_test (hl : lateReviewReport s (Case.task s r) (Case.row
       else rerunTaken s t r := by
   have hc := rerun_current hr
   have hst : (Case.stands s r == Retro) = false := by rw [rerun_stands hr]; decide
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, rerunTaken]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA,
+    rerunTaken]
   simp only [hc, hl, hp, hi, ht, hr, hst, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
     Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
@@ -2135,7 +2138,7 @@ the task's round cleared (the composed route closes its episode on this report, 
 round's own read of GitHub's merge state, and a rerun defers none). -/
 theorem afterTaken_rerun_review (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
     (hr : Case.rerun s r = true) (hv : (phaseOf s r == Reviewing) = true) :
-    afterTaken s t r = endRound (settleRound (clearRound (takenSt s t r) (Case.index s r)) (Case.index s r)
+    afterTaken s t r = endRound (settleRound (roundCleared (takenSt s t r) (Case.index s r)) (Case.index s r)
       (completedRow s t r) byCompletion t (carried s t r) (ended s t r) (worked s t r)) (Case.index s r) := by
   have hc := rerun_current hr
   have hst : (Case.stands s r == Retro) = false := by rw [rerun_stands hr]; decide
@@ -2144,10 +2147,12 @@ theorem afterTaken_rerun_review (hl : lateReviewReport s (Case.task s r) (Case.r
   have hi : (phaseOf s r == Implementing) = false := by simp only [beq_iff_eq] at hv; rw [hv]; decide
   have ht : (phaseOf s r == Testing || phaseOf s r == StepPhase) = false := by
     simp only [beq_iff_eq] at hv; rw [hv]; decide
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken]
+  rw [← clearRound_snd_eq]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA]
   simp only [hc, hl, hp, hi, ht, hv, hr, hst, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true,
     ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
+  try rfl
 
 /-- The step after rule 17 of the report of a planning or retro step that runs again in place at its task's merge: its
 pass records and moves nothing (`rerunPassed`, R5; LEGION 2026-12-17 23:31Z, point 2). -/
@@ -2159,7 +2164,8 @@ theorem afterTaken_rerun_plan (hl : lateReviewReport s (Case.task s r) (Case.row
   have hsp : (phaseOf s r == StepPhase) = false := by
     simp only [Bool.or_eq_true, beq_iff_eq] at hp
     rcases hp with h | h <;> rw [h] <;> decide
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, rerunTaken]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA,
+    rerunTaken]
   simp only [hc, hl, hp, hr, hst, hsp, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
     Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
@@ -2177,7 +2183,8 @@ theorem afterTaken_rerun_implementing
   have hst : (Case.stands s r == Retro) = false := by rw [rerun_stands hr]; decide
   have hsp : (phaseOf s r == StepPhase) = false := by
     simp only [beq_iff_eq] at hi; rw [hi]; decide
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, rerunTaken]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, afterTakenA,
+    rerunTaken]
   simp only [hc, hl, hp, hi, hr, hst, hsp, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true,
     ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]

@@ -17,12 +17,14 @@ states of `Witnesses/Round.lean`.
 - G1 `StepEarlierRunDecidesNothing` (`step_earlier_run_decides_nothing`): a review of an earlier run decides nothing.
 - G2 `MergeOnlyOnYes`, `ChangeResetReadsNo`, `ChangeKeeps` (`tellMerger_merges_only_on_yes`,
   `changeOn_reset_reads_no`, `changeOn_no_reset_keeps`): the approval is yes or no (INFRA-3570 spec v117, R13, with the
-  owner's answer to D7): the merger merges only on yes, a reset event sets no when it happens, a change that is no reset
-  event (a merge of main, a change of base) keeps it. The forward-merge comparison and its read are gone, and with them
-  the read's guarantees. The step-level statements are `ApprovalBool.lean`'s.
+  owner's answer to D7, as S3's Go c2101c3a reads it): the merger merges only on yes, or on a line with no reviewer's
+  step; a reset event sets no when it happens; a change that is no reset event (a merge of main, a change of base) keeps
+  it, or carries a pre-upgrade approval at the merge (`carriesLegacy`). The forward-merge comparison and its read are
+  gone, and with them the read's guarantees. The step-level statements are `ApprovalBool.lean`'s.
 - G3 `SettleTellsOnce` (`settleRound_tells_once`): a stuck round is told once for each head and cause.
 - G4 `ResetOwesRerun`, `RoundNamesNoLimit` (`resetApproval_owes_rerun`, `settleRound_round_names_no_limit`): no wait
-  forever at an approval that reads no; a round waiting on GitHub names no program wait (the owner's ask d5dc55fd).
+  forever at an approval that reads no; the round's own obligation (since c2101c3a the generic Open of kind `round`)
+  keeps the start limit (the owner's ask d5dc55fd).
 - G5 `SettleKeepsMergedWork` (`settleRound_keeps_merged_work`, with N4's exact equation `settleRound_onMain`): work
   merged to main is never sent back by the round.
 
@@ -131,59 +133,82 @@ theorem step_earlier_run_decides_nothing : StepEarlierRunDecidesNothing step := 
 /-! ## G2: the approval is yes or no (INFRA-3570 spec v117, R13 and design rows 12 and 13) -/
 
 /-- R13 v117 ("the merger reads it when it merges a head") and point 4 of 2026-12-17 23:31Z (the merger merges once no
-stale step runs again): the approval of the task's own pull request reads yes, and no step of the task at `ti` whose
-pass went stale runs again. Restated from S3's `ApprovalStandsAt`, whose approved head and carry chain are gone: the
-merge reads no commit an approval approved. Its conjunct "Legion read every commit up to the head" is gone with the
-comparison (the owner's answer to D7): equal to the rule. -/
+stale step runs again): the approval of the task's own pull request reads yes, or the task's line has no reviewer's
+step, and no step of the task at `ti` whose pass went stale runs again. Restated for S3's Go c2101c3a (old form:
+`st.s.pullRequest.approval.yes = true ∧ (st.s.tasks.getD ti default).reruns = []`): a line with no reviewer's step
+merges on no (`merges := len(t.Reruns) == 0 && (!needsReview || pr.Approval.Yes)`, Go `core/workflow/approval.go:150`
+and `:156`; `Faults/RoundMergeUnapproved.merge_may_old_false`). -/
 def MergeMay (st : Stepping) (ti : Nat) : Prop :=
-  st.s.pullRequest.approval.yes = true ∧ (st.s.tasks.getD ti default).reruns = []
+  (st.s.pullRequest.approval.yes = true ∨ rolePlace (st.s.tasks.getD ti default) Reviewer = 0) ∧
+    (st.s.tasks.getD ti default).reruns = []
 
 /-- G2 (1) over a teller of the merger: a merger newly told to merge at the head is told so only where the approval
-reads yes there (`MergeMay`). Restated from S3's `MergeToldOnlyWhereApproved`. -/
+reads yes there, or the task's line has no reviewer's step (`MergeMay`). Restated from S3's
+`MergeToldOnlyWhereApproved`, and for c2101c3a through `MergeMay`. -/
 def MergeOnlyOnYes (tell : Stepping → Nat → Stepping) : Prop :=
   ∀ st ti, (tell st ti).s.pullRequest.mergerTold = "merge@" ++ st.s.pullRequest.head →
     st.s.pullRequest.mergerTold ≠ "merge@" ++ st.s.pullRequest.head → MergeMay st ti
 
 /-- G2 (2) over a change of the task's own pull request (`State.ownsPullRequest`): a change that is a reset event
-(`resetBy`: a new commit that is no merge of main at a new head, R13 v117 with the owner's answer to D7) leaves the
-approval reading no. Restated over `changeOn`'s event from S3's change from `old`, whose reset events (a change of
-base, a head back at the head Legion read up to) the owner's answer replaced. -/
+(`resetBy`: a head change without a forward merge of main, other than a return to the exact approved head, R13 v117
+with the owner's answer to D7 and c2101c3a) leaves the approval reading no. Restated over `changeOn`'s event from S3's
+change from `old`, whose reset events (a change of base, a head back at the head Legion read up to) the owner's answer
+replaced. -/
 def ChangeResetReadsNo (chg : Stepping → Nat → PullRequestEvent → Stepping) : Prop :=
   ∀ st ti p, State.ownsPullRequest st.s p.pullRequest = true →
     (resetBy (.change st.s.pullRequest p.pullRequest p.newWork)).isSome = true →
     (chg st ti p).s.pullRequest.approval.yes = false
 
+/-- Go's `carryLegacyApproval` test (`core/workflow/approval.go:531-545` at c2101c3a) at a move of the task's own pull
+request to `p.pullRequest` from `st`'s: the task at `ti` stands at its merge on a line with a reviewer's step, the pull
+request the event carries is open, no approval reads yes, none was ever reset (`resetWhy` empty), no rerun is owed, and
+the reviewer's row recorded an approval of exactly the head the move starts from. -/
+def carriesLegacy (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Bool :=
+  let t := st.s.tasks.getD ti default
+  let place := rolePlace t Reviewer
+  let d := (rowAt st.s.rows t.id place Reviewer).decision
+  !(place == 0 || standing t != Merging || p.pullRequest.state != PullRequestOpen || st.s.pullRequest.approval.yes ||
+      st.s.pullRequest.resetWhy != "" || !t.reruns.isEmpty) &&
+    (st.s.pullRequest.head != "" && d.state == DecisionApproved && d.head == st.s.pullRequest.head)
+
 /-- G2 (3) over a change of the task's own pull request: a change that is no reset event (a merge of main, extra edits
-included; a change of base; R13 v117 with the owner's answer to D7) leaves the approval as it was. -/
+included; a change of base; R13 v117 with the owner's answer to D7) leaves the approval as it was, or, since S3's Go
+c2101c3a, a forward move at the merge with no new work carries a pre-upgrade approval to yes at the head the move
+starts from (`carriesLegacy`; Go `carryLegacyApproval`, `core/workflow/approval.go:531-550`, called at `:512-514`).
+Restated for c2101c3a (old form: the approval as it was, with no exception;
+`Faults/RoundMergeUnapproved.change_keeps_old_false`). -/
 def ChangeKeeps (chg : Stepping → Nat → PullRequestEvent → Stepping) : Prop :=
   ∀ st ti p, State.ownsPullRequest st.s p.pullRequest = true →
     resetBy (.change st.s.pullRequest p.pullRequest p.newWork) = none →
-    (chg st ti p).s.pullRequest.approval = st.s.pullRequest.approval
+    (chg st ti p).s.pullRequest.approval = st.s.pullRequest.approval ∨
+      p.newWork = false ∧ p.pullRequest.head ≠ st.s.pullRequest.head ∧ carriesLegacy st ti p = true ∧
+        (chg st ti p).s.pullRequest.approval = { yes := true, head := st.s.pullRequest.head }
 
 theorem hold_ne_merge (x y : String) : "hold" ++ "@" ++ x ≠ "merge@" ++ y := by
   intro h
   have := congrArg (fun s => s.toList.head?) h
   simp at this
 
+/-- The mark `tellMerger` leaves: the mark as it was, or the mark of the head it tells, `merge` where no stale step runs
+again and, on a line with a reviewer's step, the approval reads yes; else `hold`. Restated for S3's Go c2101c3a (old
+form: `merge` exactly where `(approval.yes && reruns.isEmpty) = true`): a line with no reviewer's step merges on no
+(Go `core/workflow/approval.go:150` and `:156`; `Faults/RoundMergeUnapproved.tellMerger_told_old_false`). -/
 theorem tellMerger_told (st : Stepping) (ti : Nat) :
     (tellMerger st ti).s.pullRequest.mergerTold = st.s.pullRequest.mergerTold ∨
     (tellMerger st ti).s.pullRequest.mergerTold =
-      (if (st.s.pullRequest.approval.yes && (st.s.tasks.getD ti default).reruns.isEmpty) = true then "merge"
-       else "hold") ++ "@" ++ st.s.pullRequest.head := by
+      (if ((st.s.tasks.getD ti default).reruns.isEmpty &&
+          (!(rolePlace (st.s.tasks.getD ti default) Reviewer != 0) || st.s.pullRequest.approval.yes)) = true
+        then "merge" else "hold") ++ "@" ++ st.s.pullRequest.head := by
   unfold tellMerger
   simp only [Id.run]
-  by_cases hm : (st.s.pullRequest.approval.yes && (st.s.tasks.getD ti default).reruns.isEmpty) = true
-  all_goals
-    simp only [hm, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact Or.inl rfl
-    · split
-      · exact Or.inl rfl
-      · right
-        split <;> rfl
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | exact Or.inr rfl
 
-/-- G2 (1) (INFRA-3570 spec v117, R13: "the merger reads it when it merges a head"): the merger is told to merge a head
-only where the approval reads yes and no stale step runs again. -/
+/-- G2 (1) (INFRA-3570 spec v117, R13: "the merger reads it when it merges a head"; c2101c3a): the merger is told to
+merge a head only where the approval reads yes, or the task's line has no reviewer's step, and no stale step runs
+again. -/
 theorem tellMerger_merges_only_on_yes : MergeOnlyOnYes tellMerger := by
   intro st ti h1 h2
   rcases tellMerger_told st ti with h | h
@@ -191,8 +216,20 @@ theorem tellMerger_merges_only_on_yes : MergeOnlyOnYes tellMerger := by
   · rw [h] at h1
     split at h1
     · rename_i hm
-      simp only [Bool.and_eq_true, List.isEmpty_iff] at hm
-      exact hm
+      have hrr : (st.s.tasks.getD ti default).reruns = [] := by
+        cases h' : (st.s.tasks.getD ti default).reruns
+        · rfl
+        · rw [h'] at hm
+          simp at hm
+      refine ⟨?_, hrr⟩
+      cases hy : st.s.pullRequest.approval.yes
+      · right
+        rw [hy] at hm
+        cases hb : (rolePlace (st.s.tasks.getD ti default) Reviewer != 0)
+        · simpa using hb
+        · rw [hb] at hm
+          simp at hm
+      · exact Or.inl rfl
     · exact absurd h1 (hold_ne_merge _ _)
 
 /-! ### What keeps the pull request -/
@@ -339,7 +376,7 @@ theorem resetOn_reads_no (st : Stepping) (ti : Nat) (o : OwnEvent) (h : (resetBy
     · rename_i hy
       split
       · rw [rerunAgain_approval]
-        simpa using hy
+        split <;> simpa using hy
       · simpa using hy
   · simp_all
 
@@ -353,40 +390,103 @@ theorem resetBy_change_head (old new new' : PullRequest) (w : Bool) (h : new'.he
     resetBy (.change old new' w) = resetBy (.change old new w) := by
   simp only [resetBy, h]
 
-/-- `changeOn` on the task's own pull request: the event's pull request with the fields the core alone writes kept,
-its approval reset where the change is a reset event (`resetOn`), and the merger told what it reads (`tellMerger`). -/
+/-- The task's own pull request as `changeOn` takes it: the event's, with the fields the core alone writes kept. -/
+def ownTaken (st : Stepping) (p : PullRequestEvent) : Stepping :=
+  { st with s.pullRequest := { p.pullRequest with
+      approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
+      mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt,
+      seenId := st.s.pullRequest.seenId } }
+
+/-- `changeOn` on the task's own pull request: the event's pull request with the fields the core alone writes kept
+(`ownTaken`), its approval reset where the change carries new work (`resetOn`), else, where the head moves, a
+pre-upgrade approval carried or the reviewer's step owed again (`carryLegacyApproval`), and the merger told what it
+reads (`tellMerger`). Restated for S3's Go c2101c3a (old form: `tellMerger (resetOn (ownTaken st p) ti (.change
+st.s.pullRequest (ownTaken st p).s.pullRequest p.newWork)) ti`): a forward move at the merge carries
+(`core/workflow/approval.go:510-519`; `Faults/RoundMergeUnapproved.changeOn_own_old_false`). -/
 theorem changeOn_own (st : Stepping) (ti : Nat) (p : PullRequestEvent)
     (ho : State.ownsPullRequest st.s p.pullRequest = true) :
     changeOn st ti p =
-      tellMerger (resetOn { st with s.pullRequest := { p.pullRequest with
-          approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
-          mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt,
-          seenId := st.s.pullRequest.seenId } } ti
-        (.change st.s.pullRequest { p.pullRequest with
-          approval := st.s.pullRequest.approval, resetWhy := st.s.pullRequest.resetWhy,
-          mergerTold := st.s.pullRequest.mergerTold, seenAt := st.s.pullRequest.seenAt,
-          seenId := st.s.pullRequest.seenId } p.newWork)) ti := by
+      tellMerger
+        (if p.newWork = true then resetOn (ownTaken st p) ti (.change st.s.pullRequest (ownTaken st p).s.pullRequest true)
+         else if (st.s.pullRequest.head != p.pullRequest.head) = true then
+           carryLegacyApproval (ownTaken st p) ti st.s.pullRequest.head
+         else ownTaken st p) ti := by
   unfold changeOn
   simp only [ho, ↓reduceIte]
   rfl
 
+/-- A change with no new work is no reset event. -/
+theorem resetBy_change_noWork (old new : PullRequest) : resetBy (.change old new false) = none := rfl
+
 /-- G2 (2) (INFRA-3570 spec v117, R13: "An event that resets the approval sets it to no when the event happens"; the
-owner's answer to D7): a change of the task's own pull request that is a reset event, a new commit that is no merge of
-main at a new head, leaves the approval reading no. Restated from S3's `approvalOnChange_reset_reads_no` over
-`changeOn`, whose reset events the owner's answer gives: equal to the rule. -/
+owner's answer to D7): a change of the task's own pull request that is a reset event, a head change without a forward
+merge of main, leaves the approval reading no. Restated from S3's `approvalOnChange_reset_reads_no` over `changeOn`,
+whose reset events the owner's answer gives: equal to the rule. -/
 theorem changeOn_reset_reads_no : ChangeResetReadsNo changeOn := by
   intro st ti p ho hs
-  rw [changeOn_own st ti p ho, tellMerger_approval]
-  exact resetOn_reads_no _ _ _ (by rw [resetBy_change_head _ _ _ _ rfl]; exact hs)
+  have hw : p.newWork = true := by
+    cases hw : p.newWork
+    · rw [hw, resetBy_change_noWork] at hs
+      cases hs
+    · rfl
+  have hs' := hs
+  rw [hw] at hs'
+  rw [changeOn_own st ti p ho, tellMerger_approval, if_pos hw]
+  exact resetOn_reads_no _ _ _
+    (by rw [resetBy_change_head st.s.pullRequest p.pullRequest (ownTaken st p).s.pullRequest true rfl]; exact hs')
+
+/-- `carryLegacyApproval` at `changeOn`'s forward move: the approval as it was, or, where `carriesLegacy` holds, yes at
+the head the move starts from. -/
+theorem carry_approval (st : Stepping) (ti : Nat) (p : PullRequestEvent) :
+    (carryLegacyApproval (ownTaken st p) ti st.s.pullRequest.head).s.pullRequest.approval = st.s.pullRequest.approval ∨
+      carriesLegacy st ti p = true ∧
+        (carryLegacyApproval (ownTaken st p) ti st.s.pullRequest.head).s.pullRequest.approval =
+          { yes := true, head := st.s.pullRequest.head } := by
+  unfold carryLegacyApproval ownTaken
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · next hg =>
+    simp only [Bool.not_eq_true] at hg
+    split
+    · next hd =>
+      right
+      refine ⟨?_, ?_⟩
+      · unfold carriesLegacy
+        dsimp only
+        rw [hg, hd]
+        rfl
+      · simp only [Bool.and_eq_true, beq_iff_eq] at hd
+        exact congrArg (fun h => ({ yes := true, head := h } : Approval)) hd.2
+    · exact Or.inl (rerunAgain_approval _ _ _ _ _)
 
 /-- G2 (3) (INFRA-3570 spec v117, R13, with the owner's answer to D7: a merge of main never resets, extra edits
-included, and a change of base resets nothing): a change of the task's own pull request that is no reset event leaves the
-approval as it was; `tellMerger` writes only the merger's mark. Restated from S3's `approvalOnChange_no_reset_keeps`
-over `changeOn`: equal to the rule. -/
+included, and a change of base resets nothing; c2101c3a's legacy carry): a change of the task's own pull request that
+is no reset event leaves the approval as it was, or carries a pre-upgrade approval; `tellMerger` writes only the
+merger's mark. Restated from S3's `approvalOnChange_no_reset_keeps` over `changeOn`, and for c2101c3a through
+`ChangeKeeps`. -/
 theorem changeOn_no_reset_keeps : ChangeKeeps changeOn := by
   intro st ti p ho hn
-  rw [changeOn_own st ti p ho, tellMerger_approval,
-    resetOn_none _ _ _ (by rw [resetBy_change_head _ _ _ _ rfl]; exact hn)]
+  rw [changeOn_own st ti p ho, tellMerger_approval]
+  by_cases hw : p.newWork = true
+  · rw [if_pos hw]
+    have hn' := hn
+    rw [hw] at hn'
+    have hn'' : resetBy (.change st.s.pullRequest (ownTaken st p).s.pullRequest true) = none := by
+      rw [resetBy_change_head st.s.pullRequest p.pullRequest (ownTaken st p).s.pullRequest true rfl]
+      exact hn'
+    left
+    rw [resetOn_none _ _ _ hn'']
+    try rfl
+  · rw [if_neg hw]
+    have hw' : p.newWork = false := by simpa using hw
+    by_cases hh : (st.s.pullRequest.head != p.pullRequest.head) = true
+    · rw [if_pos hh]
+      rcases carry_approval st ti p with h | ⟨hc, h⟩
+      · exact Or.inl h
+      · exact Or.inr ⟨hw', fun e => bne_iff_ne.mp hh e.symm, hc, h⟩
+    · rw [if_neg hh]
+      exact Or.inl rfl
 
 /-! ## G3: a stuck round is told once -/
 

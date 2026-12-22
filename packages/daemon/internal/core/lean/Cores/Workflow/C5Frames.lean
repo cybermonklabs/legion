@@ -86,8 +86,8 @@ theorem linked_getD {s : State} {R : String → Int64 → Prop} {tasks : List Ta
   · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
     exact Or.inl ⟨rfl, rfl, rfl⟩
 
-theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
-    (h : LinesFrom s tasks) (ht : Linked s t) : LinesFrom s (putTask tasks i t) := by
+theorem lines_putTask {s : State} {R : String → Int64 → Prop} {tasks : List Task} {i : Nat} {t : Task}
+    (h : LinesFrom s tasks R) (ht : Linked s t R) : LinesFrom s (putTask tasks i t) R := by
   intro x hx
   simp only [putTask] at hx
   rcases List.mem_or_eq_of_mem_set hx with hx | rfl
@@ -161,11 +161,12 @@ theorem staleIn_getD {s : State} {ti : Nat} {p : Int64} (h : p ∈ stalePlaces s
 
 /-- A task written from a linked one, with its id, line and own pull request, its reruns among the linked one's or
 stale steps of an input task of its id, and its round as it was or cleared. -/
-theorem linked_reruns {s : State} {t u : Task} (h : Linked s t) (hid : u.id = t.id) (hline : u.line = t.line)
+theorem linked_reruns {s : State} {R : String → Int64 → Prop} {t u : Task} (h : Linked s t R) (hid : u.id = t.id)
+    (hline : u.line = t.line)
     (hr : ∀ p ∈ u.reruns, p ∈ t.reruns ∨ StaleIn s t.id p)
     (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl)
     (hps : u.pullState = t.pullState := by rfl)
-    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u := by
+    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u R := by
   rcases h with ⟨h, h', h''⟩ | ⟨original, hm, hi, hl, hp1, hp2, hrr⟩
   · refine Or.inl ⟨hline.trans h, hid.trans h', ?_⟩
     rcases hround with hround | hround
@@ -175,31 +176,51 @@ theorem linked_reruns {s : State} {t u : Task} (h : Linked s t) (hid : u.id = t.
       fun p hp => ?_⟩
     rcases hr p hp with hp | hp
     · exact hrr p hp
-    · exact Or.inr (by rw [hi]; exact hp)
+    · exact Or.inr (Or.inl (by rw [hi]; exact hp))
+
+/-- `linked_reruns`, where a rerun may also be a place the allowance `R` admits for the task's id (since S3's Go
+c2101c3a: `carryLegacyApproval`'s rerun of the reviewer's step at a widened pull request event). -/
+theorem linked_reruns_allowed {s : State} {R : String → Int64 → Prop} {t u : Task} (h : Linked s t R)
+    (hid : u.id = t.id) (hline : u.line = t.line)
+    (hr : ∀ p ∈ u.reruns, p ∈ t.reruns ∨ StaleIn s t.id p ∨ R t.id p)
+    (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl)
+    (hps : u.pullState = t.pullState := by rfl)
+    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u R := by
+  rcases h with ⟨h, h', h''⟩ | ⟨original, hm, hi, hl, hp1, hp2, hrr⟩
+  · refine Or.inl ⟨hline.trans h, hid.trans h', ?_⟩
+    rcases hround with hround | hround
+    · exact hround.trans h''
+    · exact hround
+  · refine Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp1.trans hps.symm, hp2.trans hpm.symm,
+      fun p hp => ?_⟩
+    rcases hr p hp with hp | hp | hp
+    · exact hrr p hp
+    · exact Or.inr (Or.inl (by rw [hi]; exact hp))
+    · exact Or.inr (Or.inr (by rw [hi]; exact hp))
 
 /-- A task written from a linked one with its id and line, its reruns as they were or left behind (a return out of the
 merge, Q2). -/
-theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
+theorem linked_of_fields {s : State} {R : String → Int64 → Prop} {t u : Task} (h : Linked s t R)
     (hid : u.id = t.id) (hline : u.line = t.line)
     (hrr : u.reruns = t.reruns ∨ u.reruns = [] := by first | exact Or.inl rfl | exact Or.inr rfl)
     (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl)
     (hps : u.pullState = t.pullState := by rfl)
-    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u :=
+    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u R :=
   linked_reruns h hid hline (fun p hp => by
     rcases hrr with hrr | hrr
     · exact Or.inl (hrr ▸ hp)
     · rw [hrr] at hp; simp at hp) hround hps hpm
 
-theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
-    (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
-    Linked s (forIn xs t (fun a t => pure (ForInStep.yield (f a t))) : Id Task) := by
+theorem linked_forIn {α : Type} {s : State} {R : String → Int64 → Prop} (xs : List α) (t : Task)
+    (f : α → Task → Task) (h : Linked s t R) (hf : ∀ a t, Linked s t R → Linked s (f a t) R) :
+    Linked s (forIn xs t (fun a t => pure (ForInStep.yield (f a t))) : Id Task) R := by
   induction xs generalizing t with
   | nil => exact h
   | cons a xs ih =>
     rw [List.forIn_cons]
     exact ih (f a t) (hf a t h)
 
-theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
+theorem linked_merging {s : State} {R : String → Int64 → Prop} {t : Task} {place : Int64} (h : Linked s t R)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
@@ -210,7 +231,7 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
 
 /-- `linked_merging`, with the input task's own pull request, which is the task's. -/
-theorem linked_merging_pull {s : State} {t : Task} {place : Int64} (h : Linked s t)
+theorem linked_merging_pull {s : State} {R : String → Int64 → Prop} {t : Task} {place : Int64} (h : Linked s t R)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role ∧
@@ -234,7 +255,7 @@ theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodu
     · exact eq_of_ids_nodup hN.2 ha' hb' hab
 
 /-- A task of the stepping names, at each place, the role its input task's step there has. -/
-theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
+theorem role_named {s : State} {R : String → Int64 → Prop} {t : Task} (h : Linked s t R) (place : Int64) :
     RoleNamed s t.id place (stepAt t place).1.role := by
   intro hn T hT hid _
   rcases h with ⟨-, h0, -⟩ | ⟨original, ho, hi, hl, -, -, -⟩
@@ -345,17 +366,20 @@ theorem stepAt_nil {t : Task} {p : Int64} (h : t.line = []) : (stepAt t p).2 = f
     simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, List.length_nil] at hc
     exact absurd (Int64.le_trans (Int64.not_lt.mp hc.1) (Int64.not_lt.mp hc.2)) (by decide)
 
-/-- A rerun of a task the stepping holds, at a place of its line, is a rerun entry of its id. -/
-theorem rerunEntry_of_linked {s : State} {t : Task} {p : Int64} (h : Linked s t) (hs : (stepAt t p).2 = true)
-    (hp : p ∈ t.reruns ∨ StaleIn s t.id p) : RerunEntry s t.id p := by
+/-- A rerun of a task the stepping holds, at a place of its line, is a rerun entry of its id, or a place the
+allowance `R` admits for that id (since S3's Go c2101c3a). Old form: `RerunEntry s t.id p` alone, of `Linked s t`
+with no allowance. -/
+theorem rerunEntry_of_linked {s : State} {R : String → Int64 → Prop} {t : Task} {p : Int64} (h : Linked s t R)
+    (hs : (stepAt t p).2 = true) (hp : p ∈ t.reruns ∨ StaleIn s t.id p) : RerunEntry s t.id p ∨ R t.id p := by
   rcases hp with hp | ⟨o, ho, hid, hp⟩
   · rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, -, -, -, hrr⟩
     · rw [stepAt_nil hl] at hs
       cases hs
-    · rcases hrr p hp with hp | ⟨o, ho', hid', hp⟩
-      · exact ⟨original, ho, hi, Or.inl hp⟩
-      · exact ⟨o, ho', hid'.trans hi, Or.inr hp⟩
-  · exact ⟨o, ho, hid, Or.inr hp⟩
+    · rcases hrr p hp with hp | ⟨o, ho', hid', hp⟩ | hp
+      · exact Or.inl ⟨original, ho, hi, Or.inl hp⟩
+      · exact Or.inl ⟨o, ho', hid'.trans hi, Or.inr hp⟩
+      · exact Or.inr (by rw [← hi]; exact hp)
+  · exact Or.inl ⟨o, ho, hid, Or.inr hp⟩
 
 /-- S3 (INFRA-3570 spec v109, R27; the plan's 1.4 row 3; LEGION, 2026-12-17 23:31Z, points 1-3): the widened
 `pull_request` event (`cause` not `""`) settles the round of the task it names (`roundAfter`), after the review's own

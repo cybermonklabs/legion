@@ -260,6 +260,9 @@ import Cores.Workflow.Faults.ApprovalUnbound
 import Cores.Workflow.Faults.SettleBindsTaskPull
 import Cores.Workflow.Faults.RerunRunMarked
 import Cores.Workflow.Faults.RecordedResetsApprovedHead
+import Cores.Workflow.Faults.ApprovalLineWritten
+import Cores.Workflow.Faults.LegacyCarryNewWork
+import Cores.Workflow.Faults.LegacyCarryUnread
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

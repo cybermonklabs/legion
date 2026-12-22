@@ -36,7 +36,8 @@ open Workflow Workflow.SettleAttest Workflow.OnMainRejoin
 
 /-! ## The plant -/
 
-/-- The body of `settlePass`'s loop with a waiting rejoin that excludes `onMain` tasks (`!onMain t`). -/
+/-- The body of `settlePass`'s loop with a waiting rejoin that excludes `onMain` tasks (`!onMain t`); the rest is the
+copy's at c2101c3a. -/
 def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -51,18 +52,25 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMain t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
+    return .yield st
+  if step.phase == Merging && !t.reruns.isEmpty then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
-  let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
+  let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  let pull := if ran then entry.pullRequest else t.pullNumber
+  let approvedHead :=
+    if step.phase == Reviewing && !rejected && row.decision.state == DecisionApproved && pull > 0 then row.decision.head
+    else ""
+  return .yield (moveOnWithApproval st ti { word, version := row.version, role := row.role, session := row.session,
+                                            head := row.commit, verdict := row.verdict, summary := row.summary,
+                                            body := row.report } ended worked approvedHead pull)
 
 /-- One pass of the settle of the attestations with `guardBody`, the waiting rejoin that excludes `onMain` tasks. -/
 def guardSettle (st : Stepping) : Stepping :=

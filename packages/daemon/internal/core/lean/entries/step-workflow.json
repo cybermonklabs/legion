@@ -227,7 +227,10 @@
       "Cores.Workflow.Faults.RoundOpenRouted",
       "Cores.Workflow.Faults.RoundCloseRouted",
       "Cores.Workflow.Faults.RerunRunMarked",
-      "Cores.Workflow.Faults.RecordedResetsApprovedHead"
+      "Cores.Workflow.Faults.RecordedResetsApprovedHead",
+      "Cores.Workflow.Faults.ApprovalLineWritten",
+      "Cores.Workflow.Faults.LegacyCarryNewWork",
+      "Cores.Workflow.Faults.LegacyCarryUnread"
     ],
     "archive": "Cores.Workflow.Link"
   },
