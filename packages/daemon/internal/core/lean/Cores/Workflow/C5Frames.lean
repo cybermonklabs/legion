@@ -170,22 +170,63 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
 
 /-- A taken report moves its own task on (rule 17), returns it to the report's `returnTo` or, where
 that is 0 or a review round is rejected, to its return target, or, where that is 0 too, to the place it stands at
-again (`returnPlace`, `Step.lean`). At testing, a tester's report on a check states record is decided by
-`decideTesting`, which returns the task to the place its test record names (`namedReturn`): a place after 0 before
-the one it stands at, which the proof of the report path reads from the record, not from the report. -/
+again (`returnPlace`, `Step.lean`). A tester's report at testing that states a check states serial (`statesDecide`) is
+decided by `decideTesting` instead, which returns the task to the place the standing test record names where the
+walk takes it from the task's place (`namedReturn`). That record is the row `rowOf` finds at the task's step, which
+the input does not tie to the report: `rows` may hold two rows of one step. -/
 def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
   let source := Case.task s r
   task = source.id ∧
     (place = source.«at» + 1 ∨ place = r.returnTo ∨ place = returnTarget source ∨ place = source.«at» ∨
-      (stepAt source source.«at»).1.phase = Testing ∧ 0 < place ∧ place < source.«at»)
+      statesDecide r = true ∧ (stepAt source source.«at»).1.phase = Testing ∧ 0 < place ∧
+        returnRefusal s.issue source source.«at» Testing place = "")
 
-/-- The testing decision (`decideTesting`, at a tester's report at testing on a check states record or at the
-`testing` event) moves a task that stands at a testing step `p` of its line on to the place after `p`, or returns it
-(`returnPlace`): to a place after 0 before `p` its record names (`namedReturn`), to its return target from `p`, or to
-`p` again. -/
+/-- The testing decision of `t` can move it: a tester's report of `t` stands on the check states (`standingTester`:
+`t` runs at a step of testing whose row is completed with a serial and no verdict) and `t` waits on nothing else, as
+`decideTesting` asks before it moves a task. -/
+def TestingDecides (s : State) (t : Task) : Prop :=
+  (standingTester s t).2.2 = true ∧ t.wait = ""
+
+/-- Some task's testing decision can move it (`TestingDecides`). -/
+def TestingStands (s : State) : Prop := ∃ t ∈ s.tasks, TestingDecides s t
+
+/-- The places the testing decision moves a task `t` that stands at `p` to: the place after `p`, or back
+(`returnPlace`) to a place a test record names where the walk takes it from `p` (`namedReturn`), to its return
+target from `p`, or to `p` again. -/
+def TestingTarget (s : State) (t : Task) (p place : Int64) : Prop :=
+  place = p + 1 ∨ 0 < place ∧ returnRefusal s.issue t p Testing place = "" ∨
+    place = returnTarget { t with «at» := p } ∨ place = p
+
+/-- The testing decision (`decideTesting`, at the `testing` event) moves a task whose decision can move it, from the
+place it stands at, to a place `TestingTarget` names. Within one event, a decision can also find a task that an
+earlier decision's failed attestation returned, as an input, to its last implementation, where its line has a step of
+testing there; the decision then moves it from there. -/
 def TestingEntry (s : State) (task : String) (place : Int64) : Prop :=
-  ∃ t ∈ s.tasks, t.id = task ∧ ∃ p, (stepAt t p).2 = true ∧ (stepAt t p).1.phase = Testing ∧
-    (place = p + 1 ∨ 0 < place ∧ place < p ∨ place = returnTarget { t with «at» := p } ∨ place = p)
+  ∃ t ∈ s.tasks, t.id = task ∧
+    (TestingDecides s t ∧ TestingTarget s t t.«at» place ∨
+      TestingStands s ∧ s.attests = true ∧ (stepAt t (lastImplementation t)).2 = true ∧
+        (stepAt t (lastImplementation t)).1.phase = Testing ∧ TestingTarget s t (lastImplementation t) place)
+
+/-- The testing decision of `t` in the stepping `st` moves it (`decideTesting`): its decision can move it
+(`TestingDecides`), its report names a tested head, and the check states at that head leave no check waited for and
+do not fail only work already on main. -/
+def TestingMovesAt (st : Stepping) (t : Task) : Prop :=
+  TestingDecides st.s t ∧ (standingTester st.s t).1.testedHead ≠ "" ∧
+    (testingMoveOf st.s t (standingTester st.s t).1 (standingTester st.s t).1.testedHead).waitsFor = "" ∧
+    ¬ ((testingMoveOf st.s t (standingTester st.s t).1 (standingTester st.s t).1.testedHead).failing ≠ [] ∧
+      (failedOnMain st t (standingTester st.s t).1).2 = true)
+
+/-- At the end of a read or at a wait's bound, the `testing` event decides only the report its wait names
+(`testingEventStep`). -/
+def TestingWaitIs (e : TestingEvent) (s : State) (t : Task) : Prop :=
+  e.cause = CauseHeadUnread ∨ e.cause = CauseWaitBound →
+    e.wait.task = t.id ∧ e.wait.completed = (standingTester s t).1.completed ∧
+      e.wait.record = (standingTester s t).1.record ∧ e.wait.serial = (standingTester s t).1.serial
+
+/-- A decision of the `testing` event moves a task of the input. The event settles the attestations, which moves on
+the tasks waiting for theirs and can rejoin a task, only where a decision moved a task (`testingDecisions`). -/
+def TestingMoved (s : State) (e : Event) : Prop :=
+  ∃ t ∈ s.tasks, TestingMovesAt { s, effects := [], «at» := e.«at» } t ∧ TestingWaitIs e.testing s t
 
 /-- A failed attestation can return an input to its last implementation, and so can a `Settle` a passed task whose own
 head's read lacks an input, or that it cannot read, no run of it at its place standing in the current generation
@@ -223,7 +264,8 @@ event's move of the task it reaches, or a merge's entry of it again at its place
 `AwaitAgent` hands over; a
 `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
 whose own head's read lacks an input; and the `testing` event's decisions (`TestingEntry`), the inputs a decision
-returns, and its settle's moves of the tasks waiting for attestation. -/
+returns, and, where a decision moved a task (`TestingMoved`), its settle's moves of the tasks waiting for their
+attestation. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -234,18 +276,20 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place) ∨
     e.kind = EventTesting ∧ (TestingEntry s task place ∨ InputReturnEntry s task place ∨
-      WaitingAttestationPlaceCandidate s task place)
+      TestingMoved s e ∧ WaitingAttestationPlaceCandidate s task place)
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report, a `Settle` or a `testing` event that moved a task, where the plan
-attests and does not linger, of a task that implements nothing, at its first attesting step. It reads none of the
-pass's guards (ready inputs, a current join, rejected work), so it is exact only together with the settle statement
-`SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of a state whose task ids are distinct, where it fixes the whole
-answer, and at a taken report the report statement `ValidReportAdvancesRule`, which states a taken report's cases (no
-theorem fixes a taken report's answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+only `settleAttestations` calls): a taken report, a `Settle`, or a `testing` event whose decision moved a task
+(`TestingMoved`; `testingDecisions` settles only then), where the plan attests and does not linger, of a task that
+implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current join,
+rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a
+`Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the report
+statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's answer
+whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventTesting) ∧ s.attests = true ∧
-    s.lingers = false ∧ ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
+  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventTesting ∧ TestingMoved s e) ∧
+    s.attests = true ∧ s.lingers = false ∧
+    ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/
 

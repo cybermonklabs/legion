@@ -966,22 +966,23 @@ theorem Reached.of_tasks {a b : Stepping} (h : Reached s src a) (ht : b.s.tasks 
   exact h
 
 /-- The testing decision of the task at `ti` keeps `Reached` where `src` admits that task at its place once its
-tester's report stands. -/
+tester's report stands and it waits on nothing else, as the decision asks before it moves it. -/
 theorem reached_keeps {st : Stepping} {ti : Nat}
-    (hs : (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true → SrcAt s src st ti) :
+    (hs : (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true → (st.s.tasks.getD ti default).wait = "" →
+      SrcAt s src st ti) :
     TestingFrame.Keeps (Reached s src) st ti where
   emit _ _ _ h := h.of_tasks rfl
   told _ _ h := h.of_tasks rfl
   bounds _ _ h := h.of_tasks rfl
   evidence q row entry fails _ h := h.of_tasks (TestingFrame.settleTesterEvidence_tasks q ti row entry fails)
   movedAt _ _ h := h.of_tasks rfl
-  moveOn q _ _ _ hq hS _ h := by
+  moveOn q _ _ _ hq hS hw h := by
     have hl : ti < q.s.tasks.length := by rw [hq]; exact TestingFrame.standing_lt hS
-    exact ⟨waits_moveOn h.1 ((hs hS).same hq), fun hd =>
+    exact ⟨waits_moveOn h.1 ((hs hS hw).same hq), fun hd =>
       (ids_moveOn _ _ _ _ _ (by rw [h.2 hd]; exact hd) hl).trans (h.2 hd)⟩
-  returnWork q _ _ _ _ _ hq hS _ _ _ h := by
+  returnWork q _ _ _ _ _ hq hS hw _ _ h := by
     have hl : ti < q.s.tasks.length := by rw [hq]; exact TestingFrame.standing_lt hS
-    exact ⟨waits_returnWork h.1 ((hs hS).same hq), fun hd =>
+    exact ⟨waits_returnWork h.1 ((hs hS hw).same hq), fun hd =>
       (ids_returnWork _ _ _ _ _ _ _ (by rw [h.2 hd]; exact hd) hl).trans (h.2 hd)⟩
 
 /-- What the report path's steppings keep: who waits for attestation, and with distinct ids, the ids. -/
@@ -1011,7 +1012,7 @@ theorem ReachAt.reached {r : Report} {t : Core.Time} {X : Stepping} (hT : Taken 
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
   | @testing st hp =>
     have hK : Reached s (AtSource s r) st := ⟨hp.kept.waits, fun _ => hp.kept.ids⟩
-    exact TestingFrame.decideTesting_keeps (reached_keeps fun _ => Kept.srcAt (r := r) hp.kept) hK
+    exact TestingFrame.decideTesting_keeps (reached_keeps fun _ _ => Kept.srcAt (r := r) hp.kept) hK
       testingCauseReport
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
