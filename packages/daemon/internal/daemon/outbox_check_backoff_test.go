@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -584,17 +585,16 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 	worker := r.live(issue.Key, issue.Key, claim.RoleTester)
 	worker.Role = claim.RoleReviewer
 	conn := r.worker(worker.Token)
-	provision := r.runner.acts.provision
-	r.runner.acts.provision = func(ctx context.Context, req workspace.Request) (workspace.Workspace, error) {
+	r.runner.acts = outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 		r.admitClaims(worker)
-		return provision(ctx, req)
-	}
+		return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+	}}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
 		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(),
 		Task: "Production check of " + issue.Key}, check.OpenedAt)
 	row.ID = 93
-	if err := r.runner.execute(r.ctx, row); err == nil {
-		t.Fatal("the look start accepted a claim that cannot report the look")
+	if err := r.runner.execute(r.ctx, row); err == nil || !strings.Contains(err.Error(), "cannot report as tester") {
+		t.Fatalf("the look start returned %v; want refusal of the ineligible claim", err)
 	}
 	r.settle()
 	if got := len(conn.Prompts()); got != 0 {
