@@ -53,21 +53,6 @@ daemon_go_run_tests() {
   status=${statuses[0]}
 }
 
-# CI has one EXPECTED_SKIPS table, keyed by import path. Its targets narrow the package's
-# allowance to the names they run. Do the same for the Job's selection, which may span targets.
-daemon_go_database_skips() {
-  local log=$1 pattern=$2 packages=$3 package failed=0
-  while IFS= read -r package; do
-    echo "database-skips-check: $package"
-    # The inventory can exceed the limit on an exec argument. Pass it to a new shell on stdin
-    # and use the builtin source to give the tested checker the selection.
-    bash -c 'IFS= read -r pattern; source "$0" "$@" "-run=^($pattern)\$"' \
-      packages/envoy/scripts/database-skips.sh --report "$log" --package "$package" <<<"$pattern" ||
-      failed=1
-  done <<<"$packages"
-  return "$failed"
-}
-
 daemon_go_shared_executable() {
   local copy=$1 path=$2 fields object generation sha256
   fields=$(jq -er '[.object, .generation, .sha256] | if all(.[]; type == "string" and length > 0) then @tsv else error("invalid shared executable copy") end' <<<"$copy") || return 1
@@ -151,7 +136,7 @@ daemon_go_module_downloads() {
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
-  local -a database_skip_codes=()
+  local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats"
@@ -245,11 +230,12 @@ daemon_go_main() {
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
   : >"$actual_steps"
   : >"$actual_skips"
+  : >"$database_checks"
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-    local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status check_code
+    local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     go_test=(go -C "$dir" test)
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
@@ -313,22 +299,12 @@ daemon_go_main() {
         "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
       step_status=$status
     fi
-    check_code=null
-    if [ "$dir" = packages/envoy ] && [ "$step_status" -eq 0 ]; then
-      local checked_packages
-      if [ "$whole" = true ]; then
-        checked_packages=$import_path
-        # The two runs with -skip and -run select complementary sets of this build's inventory.
-        pattern=$(jq -r 'join("|")' <<<"$names")
-      else
-        # A named step can select tests from several packages. Go also reports packages where
-        # the selection matched nothing; those did not give us a report of any test to check.
-        checked_packages=$(jq -r 'select(.Test != null) | .Package // empty' "$logged" | sort -u) || return 3
-      fi
-      check_code=0
-      daemon_go_database_skips "$logged" "$pattern" "$checked_packages" >>"$errors" 2>&1 || check_code=1
+    if [ "$dir" = packages/envoy ]; then
+      python3 "$(dirname "$0")/daemon-go-job-envoy.py" "$logged" "$module" \
+        <<<"$names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
+    else
+      echo null >>"$database_checks"
     fi
-    database_skip_codes+=("$check_code")
     jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step" >>"$actual_steps"
     step_codes+=("$step_status")
     gcloud storage cp "$logged" "$destination/step-$n.log"
@@ -346,11 +322,11 @@ daemon_go_main() {
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
   jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
-    --argjson skip_codes "$(printf '%s\n' "${database_skip_codes[@]}" | jq -s '.')" \
+    --slurpfile checks "$database_checks" \
     --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
       .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
-      .database_skip_check_exit_codes = $skip_codes |
+      .database_skip_checks = $checks |
       .skipped_subtests = [$skips | splits("\n") | select(length > 0) | split("\t") |
         {step:(.[0] | tonumber), test:.[1], count:(.[2] | tonumber)}]
     ' "$config" > "$out/run.json"

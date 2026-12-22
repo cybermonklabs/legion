@@ -138,13 +138,18 @@ The output directory holds the Job manifest, `config.json` (the configuration th
 The same run data, except the manifest, is copied to the bucket.
 The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
 `run.json` records nonzero subtest skip counts by step and test.
-For an Envoy step whose Go commands exit zero, the Job runs the tested tree's `database-skips.sh` on its JSON log.
-The checker uses the same `EXPECTED_SKIPS` allowance as Bazel, by Go package and the step's selection.
-For split whole-package steps, the selections from the two database servers together are the inventory of that build.
-The Job records the check's exit in `run.json` as `database_skip_check_exit_codes` (`null` for steps not checked) and puts the checker output in the step's stderr log.
-An unexpected Envoy test or subtest skip fails the verdict; a skip the checker accepts still prints `RESULT ... skip` but does not fail or skip the overall verdict.
-The verdict also fails when a named test failed or is missing, or a step's Go exit was nonzero.
-Otherwise it is skip when a named test skipped outside the Envoy check, and the line names each one: `VERDICT skip tests=<comma-separated names>`.
+For an Envoy step, the Job runs the tested tree's `database-skips.sh` on its JSON log.
+The checker uses Bazel's `EXPECTED_SKIPS` allowance for the tests in the step.
+For a whole package, the selections from the two database servers together are the inventory of that build.
+The Job reads the tested tree's Bazel targets to identify tests selected only by targets tagged `ci-excluded`.
+The client prints `NOT RUN BY CI` with the opt-in target for those tests.
+Their top-level skips still make the verdict skip, but do not enter the database skip check.
+The client prints each checked skip and its reason.
+An allowed skip does not change a passing verdict.
+An unexpected test or subtest skip makes the verdict skip, even when Go reported its parent test as passing.
+The Job records these decisions in `run.json` under `database_skip_checks` and saves the checker output in the step's stderr log.
+A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
+Otherwise a skip verdict names the tests and subtests that caused it: `VERDICT skip tests=<comma-separated names>`.
 The runner reads the top-level test events from `go test -json`.
 For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that emitted no result is missing.

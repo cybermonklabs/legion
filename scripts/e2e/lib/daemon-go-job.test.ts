@@ -156,6 +156,7 @@ function checkout(
     "daemon-go-job.sh",
     "daemon-go-job.yaml",
     "lib/daemon-go-job-run.sh",
+    "lib/daemon-go-job-envoy.py",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
     "lib/report-port.sh",
@@ -2465,26 +2466,44 @@ test("the client fails a step whose exit code is nonzero though its test passed"
 });
 
 test.each([
-  ["unallowed subtest", false, 1, false],
-  ["allowed test", true, 0, false],
-  ["allowed test in a whole package", true, 0, true],
+  ["unallowed subtest", "TestArtifact/database", 4, false],
+  ["allowed test", "TestPrioritiesReadTimeOnTheClock", 0, false],
+  ["allowed test in a whole package", "TestPrioritiesReadTimeOnTheClock", 0, true],
+  ["opt-in test", "TestOptInCorpus", 4, false],
+  ["tested-tree allowance", "TestAllowedOnlyByTheTestedTree", 0, false],
+  ["test also selected by CI", "TestOptInCorpus", 4, false],
 ] as const)(
   "the client judges an Envoy %s using CI's database skip rule",
-  (_, allowed, code, whole) => {
+  (scenario, skipped, code, whole) => {
     const packageDir = "./internal/dispatch/api";
     const Package = "github.com/sjawhar/envoy/internal/dispatch/api";
     const checker = "packages/envoy/scripts/database-skips.sh";
+    const policy = readFileSync(join(root, checker), "utf8");
     const { dir, fixture, repo, step } = artifactJob({
       "packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.24\n",
-      [checker]: readFileSync(join(root, checker), "utf8"),
+      "packages/envoy/internal/dispatch/api/BUILD.bazel": `
+OPT_IN = ["TestOptInCorpus"]
+go_test(name = "api_test", args = ["-test.skip", anchored(OPT_IN)])
+go_test_part(
+    name = "api_corpus_measurement_test",
+    of = "api_test",
+    args = ["-test.run", anchored(OPT_IN)],
+    tags = ["manual", "ci-excluded"],
+)
+${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", of = "api_test", args = ["-test.run", anchored(OPT_IN)])' : ""}
+`,
+      [checker]:
+        scenario === "tested-tree allowance"
+          ? policy.replace("TestPrioritiesReadTimeOnTheClock", skipped)
+          : policy,
     });
-    const skipped = allowed ? "TestPrioritiesReadTimeOnTheClock" : "TestArtifact/database";
     const goLog = join(dir, "go.log");
-    const tests = allowed ? ["TestArtifact", skipped] : ["TestArtifact"];
+    const tests = skipped.includes("/") ? ["TestArtifact"] : ["TestArtifact", skipped];
     const events = [
       { Action: "start" },
       { Action: "run", Test: "TestArtifact" },
       { Action: "run", Test: skipped },
+      { Action: "output", Test: skipped, Output: "    api_test.go:7: fixture is unavailable\n" },
       { Action: "skip", Test: skipped },
       { Action: "pass", Test: "TestArtifact" },
       { Action: "pass" },
@@ -2538,7 +2557,7 @@ esac
       })
     );
     const ran = Bun.spawnSync(
-      ["bash", runner, config, join(dir, "job-out"), fixture, join(dir, "job-work")],
+      ["bash", stagedRunner(dir), config, join(dir, "job-out"), fixture, join(dir, "job-work")],
       {
         cwd: repo,
         env: {
@@ -2556,14 +2575,21 @@ esac
     const result = step(join(dir, "out"), {}, whole ? "*" : tests.join(","), selection);
     const stdout = result.stdout.toString();
     expect({ code: result.exitCode, stdout }).toMatchObject({ code });
-    expect(stdout).toContain(allowed ? "VERDICT pass\n" : "VERDICT fail\n");
-    if (allowed) {
-      expect(stdout).toContain(`RESULT ${skipped} skip`);
-    } else {
+    expect(stdout).toContain(code === 0 ? "VERDICT pass\n" : `VERDICT skip tests=${skipped}\n`);
+    if (scenario === "opt-in test") {
+      expect(stdout).toContain(
+        `NOT RUN BY CI ${skipped} (opt-in target //packages/envoy/internal/dispatch/api:api_corpus_measurement_test)`
+      );
+    } else if (scenario === "test also selected by CI") {
+      expect(stdout).not.toContain(`NOT RUN BY CI ${skipped}`);
+      expect(stdout).toContain(`SKIP ${skipped} packages=${Package}: fixture is unavailable`);
+    } else if (scenario === "unallowed subtest") {
       expect(stdout).toContain(
         `RESULT TestArtifact pass packages=${packageDir} skipped_subtests=1`
       );
-      expect(result.stderr.toString()).toContain(`SKIP ${Package} ${skipped}`);
+      expect(stdout + result.stderr.toString()).toContain("fixture is unavailable");
+    } else {
+      expect(stdout).toContain(`RESULT ${skipped} skip`);
     }
   }
 );

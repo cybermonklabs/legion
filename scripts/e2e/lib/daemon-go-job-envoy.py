@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Apply the tested Envoy tree's database skip checker to one Job step."""
+
+import ast
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+TEST_RULES = {"go_test", "go_test_part"}
+SKIP_REASON = re.compile(r"\s*[^\n]+\.go:\d+: (.+)")
+
+
+def opt_in_tests(directory):
+    """Find tests selected by ci-excluded Go targets but not by their CI peers."""
+    build = directory / "BUILD.bazel"
+    if not build.exists():
+        return {}
+    tree = ast.parse(build.read_text(), str(build))
+    bindings = {target.id: statement.value for statement in tree.body
+                if isinstance(statement, ast.Assign) for target in statement.targets
+                if isinstance(target, ast.Name)}
+
+    def value(node):
+        if isinstance(node, ast.Name):
+            return value(bindings[node.id])
+        if isinstance(node, ast.List):
+            return [value(item) for item in node.elts]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return value(node.left) + value(node.right)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "anchored":
+            return "^(" + "|".join(value(node.args[0])) + ")$"
+        # Dispatch API names its no-database tests with one checked-in file per test.
+        if isinstance(node, ast.ListComp):
+            match = re.fullmatch(r'\[(\w+)\.removeprefix\(([\'"].*?[\'"])\) for \1 in glob\((\[.*\])\)\]',
+                                 ast.unparse(node))
+            if match and not node.generators[0].ifs:
+                prefix = ast.literal_eval(match[2])
+                patterns = ast.literal_eval(match[3])
+                return [path.relative_to(directory).as_posix().removeprefix(prefix)
+                        for pattern in patterns for path in directory.glob(pattern)]
+        return ast.literal_eval(node)
+
+    def flags(rule):
+        args = value(rule["args"]) if "args" in rule else []
+        selection = {"run": "", "skip": ""}
+        words = iter(args)
+        for word in words:
+            flag, equals, pattern = word.partition("=")
+            key = flag.lstrip("-").removeprefix("test.")
+            if flag.lstrip("-") in ("test.run", "test.skip"):
+                selection[key] = (pattern if equals else next(words)).replace("$$", "$")
+        return selection["run"], selection["skip"]
+
+    rules = []
+    markers = {id(node) for node in ast.walk(tree)
+               if isinstance(node, ast.Constant) and node.value == "ci-excluded"}
+    if not markers:
+        return {}
+    for statement in tree.body:
+        call = statement.value if isinstance(statement, ast.Expr) else None
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in TEST_RULES):
+            continue
+        rule = {arg.arg: arg.value for arg in call.keywords}
+        tags = rule.get("tags", ast.List(elts=[]))
+        # Follow a shared tags constant as well as a list on the rule itself.
+        while isinstance(tags, ast.Name):
+            tags = bindings.get(tags.id, ast.List(elts=[]))
+        used = markers.intersection(id(node) for node in ast.walk(tags))
+        if used:
+            run, skip = flags(rule)
+            if not re.fullmatch(r"\^\((?:Test|Fuzz|Example)\w*(?:\|(?:Test|Fuzz|Example)\w*)*\)\$", run):
+                raise ValueError(f"{value(rule['name'])} has no explicit list of opt-in tests")
+            rules.append((value(rule["name"]), run, skip))
+        else:
+            rules.append((None, rule, None))
+    if not any(label for label, _, _ in rules):
+        raise ValueError("cannot read ci-excluded Go targets")
+
+    def selected(name, run, skip):
+        return (not run or re.search(run, name)) and (not skip or not re.search(skip, name))
+
+    opted_in = {name: f"//{directory}:{label}" for label, run, skip in rules if label
+                for name in run[2:-2].split("|") if selected(name, run, skip)}
+    for label, rule, _ in rules:
+        if label is None:
+            run, skip = flags(rule)
+            opted_in = {name: target for name, target in opted_in.items() if not selected(name, run, skip)}
+    return opted_in
+
+
+def judge(log, module, tests):
+    done, reasons, opt_ins, checked = {}, {}, {}, set()
+    failed = False
+    with tempfile.TemporaryDirectory() as work:
+        report = Path(work) / "checked.jsonl"
+        with report.open("w") as out, log.open() as events:
+            for line in events:
+                event = json.loads(line)
+                package, name, action = event.get("Package", ""), event.get("Test"), event.get("Action")
+                failed |= action == "fail"
+                if not name:
+                    out.write(line)
+                    continue
+                if package not in opt_ins:
+                    relative = package.removeprefix(module)
+                    if relative and (not relative.startswith("/") or any(
+                            part in ("", ".", "..") for part in relative[1:].split("/"))):
+                        raise ValueError(f"not an Envoy test package: {package}")
+                    opt_ins[package] = opt_in_tests(Path("packages/envoy" + relative))
+                target = opt_ins[package].get(name.split("/", 1)[0])
+                key = package, name
+                if action == "output" and (reason := SKIP_REASON.fullmatch(event["Output"].strip())):
+                    reasons[key] = reason[1]
+                if action in ("pass", "skip", "fail") and (key not in done or action != "pass"):
+                    done[key] = (action, target)
+                if target is None:
+                    checked.add(package)
+                    out.write(line)
+
+        rejected = set()
+        status = int(failed)
+        for package in sorted(checked):
+            pattern = "|".join(name for name in tests if name not in opt_ins[package])
+            if not pattern:
+                raise ValueError(f"no selected tests in checked package {package}")
+            # The shell reads the selection on stdin, so it may exceed the limit on an exec argument.
+            result = subprocess.run(
+                ["bash", "-c", 'IFS= read -r pattern; source "$0" "$@" "-run=^($pattern)\\$"',
+                 "packages/envoy/scripts/database-skips.sh", "--report", str(report), "--package", package],
+                input=pattern + "\n", capture_output=True, text=True, check=False,
+            )
+            print(result.stdout, end="", file=sys.stderr)
+            print(result.stderr, end="", file=sys.stderr)
+            prefix = f"SKIP {package} "
+            unexpected = {(package, line.removeprefix(prefix)) for line in result.stdout.splitlines()
+                          if line.startswith(prefix)}
+            if result.returncode != 0 and not unexpected:
+                # A fully skipped package cannot pass the shared checker; distinguish that from
+                # a report the checker could not read or bind to the selection.
+                results = {key: action for key, (action, target) in done.items() if key[0] == package and not target}
+                if results and set(results.values()) == {"skip"} and "holds no test of" in result.stderr:
+                    unexpected = set(results)
+                else:
+                    status = 1
+            rejected.update(unexpected)
+
+    details = [{"package": package, "test": name, "target": target, "action": action,
+                "rejected": (package, name) in rejected,
+                "reason": reasons.get((package, name), "Go did not report a skip reason")}
+               for (package, name), (action, target) in sorted(done.items())
+               if action == "skip" or (target and "/" not in name)]
+    return {"status": status, "tests": details}
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(judge(Path(sys.argv[1]), sys.argv[2], json.load(sys.stdin))))
+    except (OSError, ValueError, KeyError, SyntaxError, StopIteration) as error:
+        sys.exit(f"Envoy database skip check: {error}")

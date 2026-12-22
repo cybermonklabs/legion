@@ -60,7 +60,7 @@ root=$(cd "$here/../.." && pwd)
 # ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
 # and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-envoy.py daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
     -C "${2:-$root}" .github/ci-tools.yaml
 }
@@ -517,22 +517,28 @@ while IFS=$'\t' read -r number name count; do
 done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 declare -A checked_envoy_steps=()
-checks=$(jq -er --slurpfile steps <(printf '%s' "$step_json") '
+checks=$(jq -ce --slurpfile steps <(printf '%s' "$step_json") '
   . as $run |
-  [$steps[0] | to_entries[] | select(.value.dir == "packages/envoy" and $run.step_exit_codes[.key] == 0) |
-    [$run.database_skip_check_exit_codes[.key], (.key + 1)] |
-    if (.[0] == 0 or .[0] == 1) then @tsv else error("no database skip verdict for Envoy step \(.[1])") end] |
-  join("\n")' "$out/run.json") || exit 3
+  [$steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
+    .key as $index | $run.database_skip_checks[$index] |
+    if ((.status == 0 or .status == 1) and (.tests | type == "array")) then . + {step: ($index + 1)}
+    else error("no database skip verdict for Envoy step \($index + 1)") end]' "$out/run.json") || exit 3
 while IFS=$'\t' read -r check_code number; do
   [ -n "$number" ] || continue
-  if [ "$check_code" = 0 ]; then
-    checked_envoy_steps["$number"]=1
-  else
+  checked_envoy_steps["$number"]=1
+  if [ "$check_code" != 0 ]; then
     echo "step $number: Envoy database skip check failed" >&2
     cat "$out/step-$number.stderr.log" >&2
     result=1
   fi
-done <<<"$checks"
+done < <(jq -r '.[] | [.status, .step] | @tsv' <<<"$checks")
+jq -r '.[] | .tests[] | if .target then
+  "NOT RUN BY CI \(.test) (opt-in target \(.target))" +
+  (if .action == "skip" then ": \(.reason)" else "" end)
+  elif .rejected then "SKIP \(.test) packages=\(.package): \(.reason)"
+  else "ALLOWED SKIP \(.test) packages=\(.package): \(.reason)" end' <<<"$checks"
+mapfile -t skipped < <(jq -r '[.[] | .tests[] | select(.rejected or
+  (.target != null and .action == "skip" and (.test | contains("/") | not))) | .test] | unique[]' <<<"$checks")
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
