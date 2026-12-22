@@ -1283,6 +1283,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
+  /** The plan tasks in the same document that this task attests to. */
+  attests: "attests",
   branches: "branches",
   /** The CI run whose conclusion at the pull request's head is a check's result, read in place
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
@@ -1320,6 +1322,8 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
   parent: "stands under",
   program: "program",
+  /** The pull request recorded on the plan task, not the issue. */
+  pull_request: "pull request",
   /** Whether a newer decision stands in this one's place. */
   replaced: "replaced",
   run: "run",
@@ -1344,6 +1348,9 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   uncertainty_reason: "why unsure",
   urgency: "urgency",
   when: "when",
+  /** Where a plan task works: its issue's working copy, a working copy of its own, or a pod of
+   *  its own. */
+  workspace: "workspace",
 } as const);
 
 /**

@@ -35,6 +35,8 @@ export interface RelayRegistration<Result> {
    *  registration starts and again before each resend, so a topic the session stopped following
    *  while this one waited is not named again. */
   readonly followed: () => Iterable<string>;
+  /** Exact private addresses the host registered for a task subagent on this relay. */
+  readonly subagentTopics?: () => Iterable<string>;
   /** The Legion roles this session holds, which decide the controller notice lane it may follow. */
   readonly roles?: readonly string[];
   /** This session's outage report, told once per outage. */
@@ -165,6 +167,7 @@ export async function registerWithRelay<Result>({
   relayMissing,
   ownAgentSubject,
   followed,
+  subagentTopics,
   roles,
   outage,
   send,
@@ -181,7 +184,12 @@ export async function registerWithRelay<Result>({
     outage.noRelay(refused, relayMissing);
     throw refused;
   }
-  let topics = registrationTopics(ownAgentSubject, followed(), roles);
+  const requestedTopics = () => {
+    const topics = registrationTopics(ownAgentSubject, followed(), roles);
+    if (subagentTopics !== undefined) topics.push(...subagentTopics());
+    return topics;
+  };
+  let topics = requestedTopics();
   relay.setFollowed(topics);
   for (;;) {
     let result: Result;
@@ -205,7 +213,7 @@ export async function registerWithRelay<Result>({
       // The resend names only this call's topics the session still follows: the listener merges
       // a registration's topics into the row, so one unsubscribed while this call waited would
       // be put back. Leaving a topic out removes nothing there.
-      const still = new Set(registrationTopics(ownAgentSubject, followed(), roles));
+      const still = new Set(requestedTopics());
       topics = topics.filter((topic) => !refused.topics.includes(topic) && still.has(topic));
       continue;
     }
