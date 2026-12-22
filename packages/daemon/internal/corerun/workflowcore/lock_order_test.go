@@ -14,12 +14,13 @@ import (
 )
 
 // The one order of locks the workflow core's applies keep: the pool's fact gate, the project
-// barrier, the tree and pull-request keys, the project's core_obligation_tables row, the subject's
-// core_subjects row. So an apply that waits on the barrier holds no row of the core and no
-// pull-request key. It is held where the apply's own transaction takes the barrier (a direct
-// apply, store.TransactScoped) and where the core's lock of the composition takes it (an apply in a
-// transaction the runner marked and that holds no barrier yet, testpg.TransactNoBarrierYet). Neither
-// case runs in a waived transaction (testpg.TransactUnserialized), in which no take sends anything.
+// barrier, the tree and pull-request keys, the issue's core_issue_tables row, the subject's
+// core_subjects row, and last the project's core_obligation_tables row where the step needs it.
+// So an apply that waits on the barrier holds no row of the core and no pull-request key. It is
+// held where the apply's own transaction takes the barrier (a direct apply, store.TransactScoped)
+// and where the core's lock of the composition takes it (an apply in a transaction the runner
+// marked and that holds no barrier yet, testpg.TransactNoBarrierYet). Neither case runs in a waived
+// transaction (testpg.TransactUnserialized), in which no take sends anything.
 func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,7 +73,7 @@ func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 					else 'pull-request key ' || l.objid end order by 1), '{}')
 				from pg_locks l left join pg_class c on c.oid = l.relation
 				where l.pid = $1 and l.granted and (
-					(l.locktype = 'relation' and c.relname in ('core_obligation_tables', 'core_subjects') and l.mode in ('RowShareLock', 'RowExclusiveLock'))
+					(l.locktype = 'relation' and c.relname in ('core_issue_tables', 'core_obligation_tables', 'core_subjects') and l.mode in ('RowShareLock', 'RowExclusiveLock'))
 					or (l.locktype = 'advisory' and l.classid = 1208005))`, waiter).Scan(&held); err != nil {
 				t.Fatal(err)
 			}

@@ -1,20 +1,15 @@
 package workflowcore_test
 
 import (
-	"context"
 	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // secondIssue is a second issue of the rig's project, a root of its own tree.
@@ -25,20 +20,7 @@ const secondIssue = "LEGION-209"
 // and its planner's claim.
 func (r *rig) secondPlanned(first workflow.Report) workflow.Report {
 	r.t.Helper()
-	recordtest.Seed(r.t, r.pool, record.Issue{Key: secondIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: secondIssue, Project: "LEGION", Title: "second", Phase: phase.Planning, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
-	var planner claim.Token
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		run, err := recordtest.SeedEntry(ctx, tx, record.NewStore(), secondIssue, claim.RolePlanner,
-			record.RunEntry{Entry: 1, Task: "plan the work", Given: "plan the work"}, epoch.Add(-time.Hour))
-		if err == nil {
-			planner = run.Claim
-		}
-		return err
-	})
-	second := first
-	second.Key, second.Claim = "second-plan", string(planner)
-	return second
+	return r.plannedAs(secondIssue, secondIssue, "second-plan", first)
 }
 
 // twoConcurrentIssues creates two genuine report obligations on distinct

@@ -483,7 +483,6 @@ func downtimeAcrossEveryPoint(r *rig, report workflow.Report, f *runnerFault) er
 	return nil
 }
 
-
 // built is the daemon of project on clock: the production runner (workflowcore.Runner over a new
 // adapter), or, where f changes it, the production adapter with f's change (changedCore), each
 // built afresh as a daemon started again builds it.

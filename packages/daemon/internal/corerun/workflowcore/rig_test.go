@@ -135,14 +135,20 @@ func (r *rig) write(write func(ctx context.Context, tx pgx.Tx) error) {
 // the engine logging to the rig's log.
 func (r *rig) adapter() workflowcore.Core {
 	records := record.NewStore()
+	return workflowcore.New(records, r.engine(records))
+}
+
+// engine is a new engine over records, as a daemon started again builds it, logging to the rig's
+// log.
+func (r *rig) engine(records record.Store) *engine.Engine {
 	log := r.log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
+	return engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
 		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr },
 		Hooks: []engine.Hook{{Name: "back", On: engine.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
-			Prompt: "Read the failing check first."}}}, log, workflowtest.Core))
+			Prompt: "Read the failing check first."}}}, log, workflowtest.Core)
 }
 
 // runner is a new runner of a new adapter on the rig's clock.
