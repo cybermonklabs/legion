@@ -650,7 +650,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the boot's start row: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != by || got.LastStartRow != 0 || got.Pending != nil ||
 				len(resumesOf(rt, token)) != 0 || outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 1 {
 				t.Fatalf("under the %s's hold the implementer is %s by %s with last start %d, pending %+v, %d resumes and %d start rows; want it held, nothing queued, the row waiting",
@@ -670,7 +670,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the boot's start row after the resume: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 0 || got.LastStartRow != row || got.Pending == nil || got.Pending.LookID != id ||
 				got.Pending.CheckLook.Look != 1 || !strings.Contains(got.Pending.Task, intake.LookIDLine(id)) {
 				t.Fatalf("after the %s's resume: %d start rows, last start %d, pending %+v; want the boot's row %d run and look 1's new task held for the implementer",
@@ -721,7 +721,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the two start rows: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			got := machine.Claim()
 			if outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 0 || got.LastStartRow != row || len(resumesOf(rt, token)) != 1 || got.Pending == nil || got.Pending.LookID != id ||
 				!strings.Contains(got.Pending.Task, intake.LookIDLine(id)) || got.Pending.Task == olderTask {
@@ -1607,7 +1607,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		}
 
 		gated.release <- struct{}{}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		r.retire(false)
 		if got := machine.Claim().Pending; got != nil {
 			t.Fatalf("tester holds %+v once the send settled, want nothing: the row run again retires look 1's task", got)
