@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -183,5 +184,100 @@ func TestAReviewOfAnIssueHeldForItsPlansNeedsIsTakenOnceByTheVersionThatEndsTheH
 				t.Fatalf("after the review's delivery past the hold b and #45 stand %+v, want %+v: the core took the review once", got, want)
 			}
 		})
+	}
+}
+
+// unreadB has GitHub's answer for b's pull request #45 unread at head-b, where CI settled on the
+// head with its one check run passed, as seedMergeStateRound seeds #42: an approval of head-b by b's
+// reviewer waits on that answer alone.
+func unreadB(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	pr := pullRequestsOf(t, pool, key)[45]
+	pr.CheckedHead = "head-b"
+	pr.CheckRuns = []record.AttemptRun{{Name: "unit tests", ID: 1, Head: "head-b", Conclusion: record.RunSucceeded}}
+	seedPR(t, pool, pr)
+	if _, err := pool.Exec(t.Context(), `update pull_requests set mergeability = '', merge_state = ''
+		where repo = 'sjawhar/legion' and number = 45`); err != nil {
+		t.Fatalf("clear GitHub's answer on #45: %v", err)
+	}
+}
+
+// An approval kept while its issue is held for its plan's unrecorded needs, and given to the
+// workflow core by the version that ends the hold, asks GitHub for the merge state its round waits
+// on, as the same approval asks where nothing holds the issue: the core leaves that read to the
+// engine, which asks it after it applies a review (Engine.Apply's askMergeState). Each case is b's
+// reviewer's approval of #45 at head-b, through the review App, with GitHub's answer for head-b
+// unread and CI settled there (unreadB).
+//   - The control: on the plan whose c needs a and b, nothing holds the issue, and the approval asks
+//     one read, of #45. b stands at its reviewer's step until GitHub answers; its answer, mergeable
+//     and clean with every check concluded, moves b on.
+//   - Held: on the plan of a and b alone, the hold keeps the approval, and the version that keeps a
+//     and b and adds c, needing both, ends the hold and gives it. The version asks one read, of
+//     #45, and b stands at its reviewer's step; the same answer leaves b and #45 where the control's
+//     left them.
+//
+// The fault it catches is a version that gives a kept approval to the core and asks nothing of
+// GitHub: the round stands on an approval whose merge state nobody reads, until another fact of
+// #45 or a restart asks (its control: the version gives each kept review to the middle of the
+// engine's review handling, applyReview at 9744f6c5, which leaves out the read Engine.Apply asks).
+func TestAnApprovalTheVersionGivesAsksGitHubForTheMergeStateItWaitsOn(t *testing.T) {
+	t.Parallel()
+	b := PullRequestKey{Repo: "sjawhar/legion", Number: 45}
+	at := stepClock.Add(time.Hour)
+	answer := intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 45, Base: "main", HeadSHA: "head-b",
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReviewsRequested: new(0),
+		HeadChecks: record.HeadChecksConcluded, ReadAt: at}
+	approval := func(key string) intake.PullRequestReview {
+		review := reviewOfB(t, key, true)
+		review.State, review.Body = "approved", "Ship it."
+		return review
+	}
+	reading := func(engine *Engine) *[]PullRequestKey {
+		var asked []PullRequestKey
+		engine.cfg.ReadMergeState = func(read PullRequestKey) { asked = append(asked, read) }
+		return &asked
+	}
+
+	controlPool, controlEngine, _, controlRoot := seedReviewOfB(t, false)
+	unreadB(t, controlPool, controlRoot.Key)
+	controlAsked := reading(controlEngine)
+	controlApply := applyFacts(t, controlPool, controlEngine)
+	mustTake(t, "the approval on the plan whose needs are recorded", controlApply("approval", approval(controlRoot.Key)))
+	if !slices.Equal(*controlAsked, []PullRequestKey{b}) {
+		t.Fatalf("the control's approval asked GitHub for reads %v, want one of #45: the case's premise", *controlAsked)
+	}
+	assertTask(t, tasksOf(t, controlPool, controlEngine, controlRoot.Key), "b", record.TaskRunning, stepPlace(2))
+	clockReads(controlEngine, at)
+	mustTake(t, "GitHub's answer for #45 on the plan whose needs are recorded", controlApply("answer", answer))
+	want := reviewTakenOf(t, controlPool, controlEngine, controlRoot.Key)
+	if want.state == record.TaskRunning && want.place == stepPlace(2) {
+		t.Fatalf("the control's b after GitHub's answer stands %+v, want it moved on from its reviewer's step: the case's premise", want)
+	}
+
+	pool, engine, _, root := seedReviewOfB(t, true)
+	unreadB(t, pool, root.Key)
+	asked := reading(engine)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "the approval while the issue is held", apply("approval", approval(root.Key)))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks || heldReviewsOf(t, pool, root.Key) != 1 {
+		t.Fatalf("%s after the approval stands %s keeping %d reviews, want held for its plan's unrecorded needs keeping the approval: the case's premise",
+			root.Key, sinksSeen(t, pool, engine, root.Key), heldReviewsOf(t, pool, root.Key))
+	}
+	before := len(*asked)
+	mustTake(t, "version 2, which ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer", "tester"}), keyed(t, "b", "", []string{"implementer", "reviewer"}),
+		keyed(t, "c", "", []string{"implementer", "tester"}, "a", "b"))))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil || heldReviewsOf(t, pool, root.Key) != 0 {
+		t.Fatalf("%s after version 2 stands %s keeping %d reviews, want no hold and none kept", root.Key, sinksSeen(t, pool, engine, root.Key),
+			heldReviewsOf(t, pool, root.Key))
+	}
+	if got := (*asked)[before:]; !slices.Equal(got, []PullRequestKey{b}) {
+		t.Fatalf("version 2, which gave the kept approval, asked GitHub for reads %v, want one of #45, as the approval asks where nothing holds the issue", got)
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, stepPlace(2))
+	clockReads(engine, at)
+	mustTake(t, "GitHub's answer for #45 after version 2", apply("answer", answer))
+	if got := reviewTakenOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after GitHub's answer b and #45 stand %+v, want %+v, as the answer left them where nothing held the issue", got, want)
 	}
 }

@@ -279,7 +279,7 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 }
 
 // keepHeldReview keeps fact, a review of a pull request of issue that the workflow core applied
-// nothing of because it holds issue for its plan's unrecorded needs (applyReview), under key, the
+// nothing of because it holds issue for its plan's unrecorded needs (review), under key, the
 // core's event key of the review as it arrived, and the entry the daemon's record of its submission
 // names: a webhook of GitHub's and the review App's submission through the daemon (api's
 // submitReview) apply it alike, and the record keeps the review nowhere else, so without the keep
@@ -301,13 +301,16 @@ func (e *Engine) keepHeldReview(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil
 }
 
-// giveHeldReviews gives the workflow core, once the version ended the hold of issue, each review
-// the hold kept for issue's generation (keepHeldReview), in the order the hold kept them, as the
-// review it is (applyReview): the core judges each on the state the version left, at the pull
-// request's head the record holds now, under the key that head gives it (reviewEventKey), as it
-// judges a review that arrives then. Each kept review is taken as it is given
-// (record.TakeHeldReviews), so a version that ends a hold again gives nothing again; a redelivery
-// of a review given here is one event again for the core.
+// giveHeldReviews gives each review the hold kept for issue's generation (keepHeldReview), once
+// the version ended the hold of issue, in the order the hold kept them, to the engine's apply of a
+// fact (Engine.Apply) in the version's transaction: the path a review that arrives then takes. So
+// the record supplies the daemon's submission of a review whose webhook the hold kept before the
+// review route recorded it (attachSubmittedReview); the core judges each on the state the version
+// left, at the pull request's head the record holds now, under the key that head gives it
+// (reviewEventKey); and the review asks the read of GitHub's merge state its round owes
+// (askMergeState). Each kept review is taken as it is given (record.TakeHeldReviews), so a version
+// that ends a hold again gives nothing again; a redelivery of a review given here is one event
+// again for the core.
 func (e *Engine) giveHeldReviews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	kept, err := record.TakeHeldReviews(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -318,7 +321,7 @@ func (e *Engine) giveHeldReviews(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err := json.Unmarshal(held.Review, &fact); err != nil {
 			return fmt.Errorf("decode the review %s the hold of %s kept: %w", held.Key, issue.Key, err)
 		}
-		if err := e.applyReview(ctx, tx, fact); err != nil {
+		if _, err := e.Apply(ctx, tx, fact); err != nil {
 			return err
 		}
 	}
