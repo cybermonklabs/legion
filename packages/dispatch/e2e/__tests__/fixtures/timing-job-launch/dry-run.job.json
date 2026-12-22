@@ -1,0 +1,475 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "generateName": "legion-rt-",
+    "namespace": "builds-linux",
+    "labels": {
+      "theorem.dev/kind": "legion-remote-test",
+      "legion-remote-test/run": "20261216T050000Z-0123456789ab-0001",
+      "owner": "example-owner",
+      "project": "linux",
+      "lane": "legion-remote-test",
+      "theorem.dev/omp-session": "00000000-0000-0000-0000-000000000000"
+    },
+    "annotations": {
+      "theorem.dev/omp-session-title": "timing-job-launch fixture",
+      "theorem.dev/cost-usd": "0.16",
+      "theorem.dev/expected-cpu-hours": "3.62",
+      "theorem.dev/expected-memory-gib-hours": "7.75",
+      "legion-remote-test/ref": "0000000000000000000000000000000000000000"
+    }
+  },
+  "spec": {
+    "backoffLimit": 3,
+    "podReplacementPolicy": "Failed",
+    "ttlSecondsAfterFinished": 86400,
+    "activeDeadlineSeconds": 5400,
+    "podFailurePolicy": {
+      "rules": [
+        {
+          "action": "Count",
+          "onPodConditions": [
+            {
+              "type": "DisruptionTarget"
+            }
+          ]
+        },
+        {
+          "action": "FailJob",
+          "onExitCodes": {
+            "containerName": "test",
+            "operator": "In",
+            "values": [3, 137]
+          }
+        }
+      ]
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "theorem.dev/kind": "legion-remote-test",
+          "owner": "example-owner",
+          "project": "linux",
+          "lane": "legion-remote-test",
+          "theorem.dev/omp-session": "00000000-0000-0000-0000-000000000000",
+          "theorem.dev/restartable": "true"
+        },
+        "annotations": {
+          "theorem.dev/omp-session-title": "timing-job-launch fixture",
+          "size.theorem.dev/source": "measured",
+          "size.theorem.dev/test": "{\"runs\":4,\"window\":\"2026-11-22..2026-11-23\",\"cpu_mean_p95\":0.93,\"cpu_peak_p95\":6.53,\"mem_peak_max_gib\":2.60,\"mem_peak_max_gib_native\":4.04,\"eph_peak_max_gib\":4.2,\"at\":\"2026-11-23T03:00Z\",\"tool\":\"in-pod cgroup sampler of legion-remote-test.sh, CPU matched by Cloud Monitoring\"}"
+        }
+      },
+      "spec": {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "activeDeadlineSeconds": 5400,
+        "terminationGracePeriodSeconds": 25,
+        "nodeSelector": {
+          "cloud.google.com/compute-class": "build-nosandbox-spot"
+        },
+        "tolerations": [
+          {
+            "key": "cloud.google.com/gke-spot",
+            "operator": "Equal",
+            "value": "true",
+            "effect": "NoSchedule"
+          }
+        ],
+        "volumes": [
+          {
+            "name": "work",
+            "emptyDir": {
+              "sizeLimit": "16Gi"
+            }
+          },
+          {
+            "name": "toolchain",
+            "emptyDir": {
+              "sizeLimit": "2Gi"
+            }
+          },
+          {
+            "name": "pgdata",
+            "emptyDir": {
+              "medium": "Memory",
+              "sizeLimit": "2Gi"
+            }
+          },
+          {
+            "name": "pgshm",
+            "emptyDir": {
+              "medium": "Memory",
+              "sizeLimit": "1Gi"
+            }
+          },
+          {
+            "name": "natsdata",
+            "emptyDir": {
+              "sizeLimit": "2Gi"
+            }
+          },
+          {
+            "name": "browsershm",
+            "emptyDir": {
+              "medium": "Memory",
+              "sizeLimit": "1Gi"
+            }
+          }
+        ],
+        "initContainers": [
+          {
+            "name": "postgres",
+            "image": "registry.example/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "restartPolicy": "Always",
+            "args": [
+              "postgres",
+              "-c",
+              "max_connections=1000",
+              "-c",
+              "log_checkpoints=off",
+              "-c",
+              "pg_textsearch.compress_segments=off"
+            ],
+            "env": [
+              {
+                "name": "POSTGRES_PASSWORD",
+                "value": "ci"
+              },
+              {
+                "name": "POSTGRES_INITDB_ARGS",
+                "value": "--auth-host=scram-sha-256"
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "1",
+                "memory": "3Gi",
+                "ephemeral-storage": "1Gi"
+              },
+              "limits": {
+                "cpu": "2",
+                "memory": "3Gi",
+                "ephemeral-storage": "1Gi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "pgdata",
+                "mountPath": "/var/lib/postgresql"
+              },
+              {
+                "name": "pgshm",
+                "mountPath": "/dev/shm"
+              }
+            ]
+          },
+          {
+            "name": "nats",
+            "image": "registry.example/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "restartPolicy": "Always",
+            "securityContext": {
+              "runAsUser": 1000,
+              "runAsGroup": 1000
+            },
+            "args": [
+              "nats-server",
+              "-js",
+              "-a",
+              "127.0.0.1",
+              "-p",
+              "4222",
+              "-m",
+              "8222",
+              "-sd",
+              "/data"
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "250m",
+                "memory": "512Mi",
+                "ephemeral-storage": "1Gi"
+              },
+              "limits": {
+                "cpu": "1",
+                "memory": "512Mi",
+                "ephemeral-storage": "1Gi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "natsdata",
+                "mountPath": "/data"
+              }
+            ]
+          },
+          {
+            "name": "go-toolchain",
+            "image": "registry.example/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "command": ["/bin/sh", "-c", "true"],
+            "resources": {
+              "requests": {
+                "cpu": "1",
+                "memory": "1Gi",
+                "ephemeral-storage": "1Gi"
+              },
+              "limits": {
+                "cpu": "2",
+                "memory": "1Gi",
+                "ephemeral-storage": "1Gi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "toolchain",
+                "mountPath": "/toolchain"
+              }
+            ]
+          },
+          {
+            "name": "bun-toolchain",
+            "image": "registry.example/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "command": ["/bin/sh", "-c", "true"],
+            "resources": {
+              "requests": {
+                "cpu": "1",
+                "memory": "1Gi",
+                "ephemeral-storage": "1Gi"
+              },
+              "limits": {
+                "cpu": "2",
+                "memory": "1Gi",
+                "ephemeral-storage": "1Gi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "toolchain",
+                "mountPath": "/toolchain"
+              }
+            ]
+          }
+        ],
+        "containers": [
+          {
+            "name": "test",
+            "image": "registry.example/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "command": [
+              "/bin/bash",
+              "-c",
+              "set -uo pipefail\n# The pod's script, cut to the lines that run the command (legion-remote-test.sh).\ntest_env=(HOME=/work/home TMPDIR=/work/tmp \"RT_ROOT=/work/src\" \"RT_DIR=/work/src/$$RT_DIR\" \"RT_CMD=$$RT_CMD\"\n\t\"PROOF_JOB_NAME=$$PROOF_JOB_NAME\" \"PROOF_POD_NAME=$$PROOF_POD_NAME\")\nrunuser -u \"$$test_user\" -- env -i \"$${test_env[@]}\" bash -c '\n\tcd \"$$RT_DIR\" || exit 2\n\teval \"$$RT_CMD\"'"
+            ],
+            "env": [
+              {
+                "name": "RT_REF",
+                "value": "0000000000000000000000000000000000000000"
+              },
+              {
+                "name": "RT_RUN",
+                "value": "20261216T050000Z-0123456789ab-0001"
+              },
+              {
+                "name": "RT_REPO",
+                "value": "https://github.com/cybermonklabs/legion"
+              },
+              {
+                "name": "RT_BUCKET",
+                "value": "example-bucket"
+              },
+              {
+                "name": "RT_CLASS",
+                "value": "build-nosandbox-spot"
+              },
+              {
+                "name": "RT_IMAGE",
+                "value": "registry.example/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              {
+                "name": "RT_BROWSER",
+                "value": "1"
+              },
+              {
+                "name": "RT_RUNTIME",
+                "value": "native"
+              },
+              {
+                "name": "RT_LOAD",
+                "value": "0"
+              },
+              {
+                "name": "RT_DIR",
+                "value": "."
+              },
+              {
+                "name": "RT_CMD",
+                "value": "true"
+              },
+              {
+                "name": "RT_GOTOOLCHAIN",
+                "value": "local"
+              },
+              {
+                "name": "RT_JJ_URL",
+                "value": "https://example.invalid/jj.tar.gz"
+              },
+              {
+                "name": "RT_JJ_MEMBER",
+                "value": "./jj"
+              },
+              {
+                "name": "RT_JJ_SHA",
+                "value": "0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              {
+                "name": "RT_OMP_URL",
+                "value": ""
+              },
+              {
+                "name": "RT_OMP_SHA",
+                "value": ""
+              },
+              {
+                "name": "RT_OMP_PIN",
+                "value": ""
+              },
+              {
+                "name": "RT_GOMAXPROCS",
+                "value": "6"
+              },
+              {
+                "name": "RT_ENV_SKIPS",
+                "value": ""
+              },
+              {
+                "name": "RT_USER_SKIP",
+                "value": ""
+              },
+              {
+                "name": "RT_PR_BASE",
+                "value": ""
+              },
+              {
+                "name": "RT_PR_BASE_SHA",
+                "value": ""
+              },
+              {
+                "name": "RT_PR",
+                "value": ""
+              },
+              {
+                "name": "RT_GH_URL",
+                "value": ""
+              },
+              {
+                "name": "RT_GH_SHA",
+                "value": ""
+              },
+              {
+                "name": "RT_DEADLINE_MINUTES",
+                "value": "90"
+              },
+              {
+                "name": "RT_STORE_KEY",
+                "value": "20261216T050000Z-0123456789ab-0001"
+              },
+              {
+                "name": "RT_ARTIFACTS",
+                "value": "/work/out"
+              },
+              {
+                "name": "RT_GOCACHE",
+                "value": "out/legion/gocache/go1.27.3/sh.tar.gz"
+              },
+              {
+                "name": "PROOF_IMAGE",
+                "value": "registry.example/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              {
+                "name": "PROOF_POD_NAME",
+                "valueFrom": {
+                  "fieldRef": {
+                    "apiVersion": "v1",
+                    "fieldPath": "metadata.name"
+                  }
+                }
+              },
+              {
+                "name": "PROOF_POD_UID",
+                "valueFrom": {
+                  "fieldRef": {
+                    "apiVersion": "v1",
+                    "fieldPath": "metadata.uid"
+                  }
+                }
+              },
+              {
+                "name": "PROOF_JOB_NAME",
+                "valueFrom": {
+                  "fieldRef": {
+                    "apiVersion": "v1",
+                    "fieldPath": "metadata.labels['batch.kubernetes.io/job-name']"
+                  }
+                }
+              },
+              {
+                "name": "PROOF_JOB_UID",
+                "valueFrom": {
+                  "fieldRef": {
+                    "apiVersion": "v1",
+                    "fieldPath": "metadata.labels['batch.kubernetes.io/controller-uid']"
+                  }
+                }
+              },
+              {
+                "name": "PROOF_NAMESPACE",
+                "valueFrom": {
+                  "fieldRef": {
+                    "apiVersion": "v1",
+                    "fieldPath": "metadata.namespace"
+                  }
+                }
+              }
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "6",
+                "memory": "12Gi",
+                "ephemeral-storage": "16Gi"
+              },
+              "limits": {
+                "cpu": "6",
+                "memory": "12Gi",
+                "ephemeral-storage": "16Gi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "work",
+                "mountPath": "/work"
+              },
+              {
+                "name": "toolchain",
+                "mountPath": "/toolchain"
+              },
+              {
+                "name": "pgdata",
+                "mountPath": "/pgdata",
+                "readOnly": true
+              },
+              {
+                "name": "natsdata",
+                "mountPath": "/data"
+              },
+              {
+                "name": "browsershm",
+                "mountPath": "/dev/shm"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

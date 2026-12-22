@@ -183,6 +183,14 @@ type publishFrameResponderInput struct {
 	Responding bool `json:"responding"`
 }
 
+// The hook refuses extensions so a fixture typo cannot silently change the stop being tested.
+type publishFrameInterruptInput struct {
+	V         int      `json:"v"`
+	Outcome   string   `json:"outcome"`
+	Withdrawn []string `json:"withdrawn"`
+	Reason    string   `json:"reason"`
+}
+
 // publishAgentStreamFrame injects one frame into a session's viewers on every process. Mounted
 // only with Deps.TestHooksEnabled: the e2e harness runs Dispatch with NATS disabled, so a browser
 // test of the conversation view has no session and no bus to take frames from, and each process
@@ -246,6 +254,19 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		call.As, call.Responding = as, body.Responding
+	case "interrupt":
+		// Only the normal stop route may turn this configured answer into a withdrawal.
+		if len(frame) > 0 {
+			if err := refuseUndeclaredMembers(&publishFrameInterruptInput{}, frame); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if _, valid := agentstream.ParseInterruptAnswer(frame); !valid {
+				writeError(w, r, apicode.FrameInput, "interrupt takes a valid stop answer, or an empty body to reset it")
+				return
+			}
+		}
+		call.As, call.Frame = as, string(frame)
 	default:
 		call.Frame = string(frame)
 	}
