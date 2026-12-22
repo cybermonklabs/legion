@@ -19,7 +19,7 @@ func TestRebuildDriftFailsByName(t *testing.T) {
 			t.Errorf("the statement the rebuild at %s was made from must pass: %v", pos, err)
 		}
 	}
-	const pos = "internal/dispatch/refs/item_blocks.go:1271"
+	const pos = "internal/dispatch/refs/item_blocks.go:1359"
 	r, ok := rebuilds[pos]
 	if !ok {
 		t.Fatalf("no rebuild at %s", pos)
@@ -32,43 +32,33 @@ func TestRebuildDriftFailsByName(t *testing.T) {
 	}
 }
 
-// prefixStatementsAtB is each statement of refs/prefix.go the census reads by hand, by its position,
-// as the census renders it at the tested main the census file was taken at (222d669e).
-var prefixStatementsAtB = map[string]string{
-	"internal/dispatch/refs/prefix.go:288": `and item.artifact_id = (select id from artifacts where ref_key = ⟨args.param(scope.Document)⟩)`,
-	"internal/dispatch/refs/prefix.go:291": `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.⟨column⟩, ⟨ItemKind(kind).postMarkColumns("item")⟩ from ⟨table⟩ item left join issues issue on issue.key = item.issue_key left join artifacts doc on doc.id = item.artifact_id where item.id >= ⟨low⟩::uuid and item.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by item.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
-	"internal/dispatch/refs/prefix.go:335": `select m.id, m.issue_key, m.body, ⟨ItemMessage.postMarkColumns("m")⟩ from messages m where m.id >= ⟨args.param(lower)⟩::uuid and m.id <= ⟨args.param(upper)⟩::uuid`,
-	"internal/dispatch/refs/prefix.go:341": `(select message_issue.project_key from issues message_issue where message_issue.key = m.issue_key)`,
-	"internal/dispatch/refs/prefix.go:345": `, up as ( select c.id as candidate, m.id as node, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id where c.issue_key is null union all select u.candidate, m.id, m.target, m.in_reply_to from up u join messages m on m.id = u.in_reply_to ), root as (select candidate, node, target from up where in_reply_to is null), thread as ( select candidate, node from root union all select t.candidate, m.id from thread t join messages m on m.in_reply_to = t.node )`,
-	"internal/dispatch/refs/prefix.go:360": `coalesce((select r.target from root r where r.candidate = c.id) = ⟨args.param("session:" + viewer.Session)⟩, false) or exists ( select 1 from thread t join messages m on m.id = t.node where t.candidate = c.id and m.author->>'kind' = 'session' and m.author->>'id' = ⟨args.param(viewer.Session)⟩ )`,
-	"internal/dispatch/refs/prefix.go:366": `with recursive candidates as (⟨candidates⟩)⟨threads⟩ select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, ⟨inConversation⟩ from candidates c left join issues i on i.key = c.issue_key order by c.id`,
-	"internal/dispatch/refs/prefix.go:450": `select ⟨documentColumns("a")⟩, a.name from artifacts a where a.id >= ⟨low⟩::uuid and a.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by a.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
-	"internal/dispatch/refs/prefix.go:506": `select t.block_id, t.text, ⟨documentColumns("a")⟩ from artifacts a cross join lateral ( select distinct on (b.block_id) b.block_id, b.text from document_block_texts b where b.artifact_id = a.id and b.version <= ⟨version⟩ and starts_with(lower(b.block_id), ⟨written⟩) order by b.block_id, b.version desc ) t where a.ref_key = ⟨document⟩ and t.text is not null and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = ⟨version⟩)⟨visible⟩ order by t.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
-	"internal/dispatch/refs/prefix.go:520": `select d.block_id, d.excerpt, ⟨documentColumns("a")⟩ from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = ⟨document⟩ and starts_with(lower(d.block_id), ⟨written⟩)⟨visible⟩ order by d.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
-	"internal/dispatch/refs/prefix.go:627": `coalesce((select item_issue.project_key from issues item_issue where item_issue.key = item.issue_key), (select item_document.project_key from artifacts item_document where item_document.id = item.artifact_id))`,
-}
-
-// TestPrefixRebuildsSitAtBsStatements holds the rebuilds of refs/prefix.go to the statements B
-// renders there: each has a rebuild at its position made from its text, and no rebuild of the file
-// sits where B renders none. The census drifts only where a statement lands on a rebuild's
-// position, so a statement that moves elsewhere would leave its rebuild unused and be read by the
-// classifier instead.
-func TestPrefixRebuildsSitAtBsStatements(t *testing.T) {
-	const file = "internal/dispatch/refs/prefix.go:"
-	for pos, text := range prefixStatementsAtB {
-		r, ok := rebuilds[pos]
-		if !ok {
-			t.Errorf("B renders a statement at %s and no rebuild sits there", pos)
-			continue
-		}
-		if err := r.drift(statement{pos: pos, text: text}); err != nil {
-			t.Error(err)
-		}
+// TestUnusedRebuildFailsByName holds the census to taking each rebuild: statements rendered at
+// every rebuild's position pass, an inlined fragment's among them, and the same statements with
+// one of them on another line, as a change above it in its file leaves it, fail naming the
+// position its rebuild still names, as they do where only a walk's unreached start sits there.
+func TestUnusedRebuildFailsByName(t *testing.T) {
+	var rendered []statement
+	for pos, r := range rebuilds {
+		rendered = append(rendered, statement{pos: pos, text: r.template, inlined: pos == "internal/dispatch/refs/prefix.go:345"})
 	}
-	for pos := range rebuilds {
-		if _, rendered := prefixStatementsAtB[pos]; strings.HasPrefix(pos, file) && !rendered {
-			t.Errorf("the rebuild at %s sits where B renders no statement", pos)
-		}
+	if err := unusedRebuilds(rendered); err != nil {
+		t.Errorf("a statement at each rebuild's position must pass: %v", err)
+	}
+	const pos = "internal/dispatch/refs/prefix.go:627"
+	moved := slices.Clone(rendered)
+	at := slices.IndexFunc(moved, func(s statement) bool { return s.pos == pos })
+	if at < 0 {
+		t.Fatalf("no rebuild at %s", pos)
+	}
+	moved[at].pos = "internal/dispatch/refs/prefix.go:628"
+	if err := unusedRebuilds(moved); err == nil || !strings.Contains(err.Error(), pos) {
+		t.Errorf("a rebuild no statement is rendered at must fail naming %s: %v", pos, err)
+	} else {
+		t.Logf("must-fail control a statement moved off its rebuild's line: %v", err)
+	}
+	unreached := append(moved, statement{pos: pos, text: "⟨standingWalkSQL(name, kindExpr, idExpr, &below)⟩", walkUnreached: true})
+	if err := unusedRebuilds(unreached); err == nil || !strings.Contains(err.Error(), pos) {
+		t.Errorf("a walk's unreached start must take no rebuild, so %s must fail: %v", pos, err)
 	}
 }
 
