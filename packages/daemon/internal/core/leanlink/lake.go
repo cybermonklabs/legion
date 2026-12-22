@@ -88,6 +88,7 @@ func printAxioms(project string, modules, names []string) printed {
 	print.Dir = dir
 	print.Stdin = strings.NewReader(src.String())
 	out, err := print.CombinedOutput()
+	fmt.Print(string(out))
 	if err != nil {
 		return printed{err: fmt.Errorf("#print axioms of %s: %w\n%s", strings.Join(modules, " "), err, out)}
 	}
