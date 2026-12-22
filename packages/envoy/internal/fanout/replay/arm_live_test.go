@@ -130,10 +130,37 @@ func stepContext(t testing.TB) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(testnats.Context(t), stepWait)
 }
 
-// connection is one owner's storage connection and the proxy a hold cuts.
+// connection is one owner's storage connection, the proxy a hold cuts, and the replica's pinned
+// connection, which goes through the same proxy; the router's own connection has no pinned one.
 type connection struct {
-	conn  *natsgo.Conn
-	proxy *testnats.Proxy
+	conn   *natsgo.Conn
+	proxy  *testnats.Proxy
+	pinned *store.PinnedClient
+}
+
+// restore ends c's hold and returns once the replica has both its connections back: the storage
+// connection reconnected in place, and the pinned connection dialled anew. The hold ends the
+// pinned connection too, and a replica confirms a registration only on the replacement, once it
+// has dialled it, so the model's step after the restore needs it.
+func (c connection) restore(t *testing.T) {
+	before := c.conn.Stats().Reconnects
+	var ended *bus.Client
+	if c.pinned != nil {
+		ended = c.pinned.Client()
+	}
+	c.proxy.Restore()
+	testwait.Until(t, "a held storage connection to reconnect", func() (uint64, bool) {
+		n := c.conn.Stats().Reconnects
+		return n, n > before && c.conn.IsConnected()
+	})
+	if c.pinned == nil {
+		return
+	}
+	testwait.Until(t, "the replica to dial its pinned connection again", func() (bool, bool) {
+		client := c.pinned.Client()
+		dialled := client != ended && client.Connected()
+		return dialled, dialled
+	})
 }
 
 // scanArm drives the scan arm: each model term's owner is a scan.Partition the replay steps
@@ -152,9 +179,9 @@ func newScanArm(w *world) *scanArm {
 
 func (a *scanArm) contend(term int) error {
 	conn, proxy := connect(a.w, term)
-	a.conns[term] = connection{conn, proxy}
 	cfg := scanConfig(a.w, term, a.clock)
 	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
+	a.conns[term] = connection{conn: conn, proxy: proxy, pinned: cfg.Pinned}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
 	acq, err := scan.Contend(ctx, conn, cfg, 0)
@@ -340,12 +367,7 @@ func (a *scanArm) hold() {
 
 func (a *scanArm) heal() {
 	for _, c := range a.conns {
-		before := c.conn.Stats().Reconnects
-		c.proxy.Restore()
-		testwait.Until(a.w.t, "a held storage connection to reconnect", func() (uint64, bool) {
-			n := c.conn.Stats().Reconnects
-			return n, n > before && c.conn.IsConnected()
-		})
+		c.restore(a.w.t)
 	}
 }
 
@@ -435,7 +457,7 @@ func routerConfig(w *world, term int, clk *clocktest.Fake) router.Config {
 // owner its position on.
 func (a *routerArm) activateRouter() error {
 	conn, proxy := connect(a.w, 1)
-	a.rconn = connection{conn, proxy}
+	a.rconn = connection{conn: conn, proxy: proxy}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
 	r, err := router.ActivateRouter(ctx, conn, routerConfig(a.w, 0, nil))
@@ -472,10 +494,10 @@ func (a *routerArm) resumedThrough(term int) (position, error) {
 
 func (a *routerArm) contend(term int) error {
 	conn, proxy := connect(a.w, term)
-	a.conns[term] = connection{conn, proxy}
 	a.clocks[term] = clocktest.New(time.Now())
 	cfg := routerConfig(a.w, term, a.clocks[term])
 	cfg.Pinned = a.w.rig.KeepPinned(a.w.t, proxy.URL())
+	a.conns[term] = connection{conn: conn, proxy: proxy, pinned: cfg.Pinned}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
 	acq, err := router.ContendOwner(ctx, conn, cfg, 0)
@@ -689,12 +711,7 @@ func (a *routerArm) heal() {
 		a.routed, a.committed = checkpoint, checkpoint
 	}
 	for _, c := range a.connections() {
-		before := c.conn.Stats().Reconnects
-		c.proxy.Restore()
-		testwait.Until(a.w.t, "a held storage connection to reconnect", func() (uint64, bool) {
-			n := c.conn.Stats().Reconnects
-			return n, n > before && c.conn.IsConnected()
-		})
+		c.restore(a.w.t)
 	}
 }
 
