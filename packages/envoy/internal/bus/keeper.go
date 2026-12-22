@@ -91,8 +91,6 @@ func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval t
 	if c.stopped() || c.operatorMade {
 		return
 	}
-	c.keeperDone = make(chan struct{})
-	go c.keep(c.keeperDone, cfg, buckets, interval)
 }
 
 // keep is the keeper: every interval on the keeper's clock (WithKeepClock) it puts back what the
