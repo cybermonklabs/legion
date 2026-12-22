@@ -36,7 +36,7 @@ func composedWritesAtV1(t *testing.T) ([]string, []api.Route) {
 func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 	t.Parallel()
 	writes, routes := composedWritesAtV1(t)
-	bound, unresolved := api.GoingBoundWrites(routes, 1)
+	bound, unresolved := api.GoingBoundWrites(routes)
 	for _, tool := range unresolved {
 		t.Errorf("%s binds a row to a route the composed server does not serve at /api/v1", tool)
 	}
@@ -63,7 +63,7 @@ func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
 	t.Parallel()
 	writes, routes := composedWritesAtV1(t)
-	bound, _ := api.GoingBoundWrites(routes, 1)
+	bound, _ := api.GoingBoundWrites(routes)
 	var gap []string
 	for _, write := range writes {
 		if _, isBound := bound[write]; !isBound {

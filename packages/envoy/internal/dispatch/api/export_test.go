@@ -28,21 +28,20 @@ func GoingToolsLeftOut() []string {
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route Route) string { return route.route.Description }
 
-// GoingBoundWrites is each tool whose rows of the going table of version (1 or 2) bind a route of
-// routes, sorted, by the "<method> <pattern>" of that route at that version, and each tool whose
-// row names no route of routes there. Every tool of a route shared by two is kept, so a check of
-// the tools is the same whatever order the table's map gives them in.
-func GoingBoundWrites(routes []Route, version int) (bound map[string][]string, unresolved []string) {
+// GoingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
+// sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
+// route of routes there. Every tool of a route shared by two is kept, so a check of the tools is
+// the same whatever order the table's map gives them in.
+func GoingBoundWrites(routes []Route) (bound map[string][]string, unresolved []string) {
 	served := map[RouteRef]apiRoute{}
 	for _, route := range routes {
-		if route.route.Version == apiVersion(version) {
+		if route.route.Version == apiV1 {
 			served[route.route.ref] = route.route
 		}
 	}
-	table := goingToolTables[apiVersion(version)]
 	bound = map[string][]string{}
-	for _, tool := range slices.Sorted(maps.Keys(table)) {
-		for _, row := range table[tool] {
+	for _, tool := range slices.Sorted(maps.Keys(goingToolRoutes)) {
+		for _, row := range goingToolRoutes[tool] {
 			route, held := served[row.Route]
 			if !held {
 				unresolved = append(unresolved, tool)

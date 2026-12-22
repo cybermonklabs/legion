@@ -234,8 +234,7 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table holds the /api/v2 going table to the successors of
 // the composed /api/v1 rows (theV2GoingTableIsTheSuccessorsOfTheV1Table).
-//
-//nolint:paralleltest // its subtests add a tool's rows to goingToolRoutesV2, the table every server of the package reads at Register.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
+	t.Parallel()
 	api.TheV2GoingTableIsTheSuccessorsOfTheV1Table(t, composed(t, apptest.WithoutTestHooks()))
 }
