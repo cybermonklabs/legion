@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -147,6 +150,57 @@ func TestAnEarlyTakeWritesNoOwnStateWhereThePlanWouldVerify(t *testing.T) {
 				if task.VerifyingOver {
 					t.Fatalf("after the early take of a's merge task %s of %s is named as the task a verifying stands over, want none", task.Task, issue.Key)
 				}
+			}
+		})
+	}
+}
+
+// S5 (INFRA-3570): a take of a task's merge before the issue's last starts each task whose needs
+// that merge made done once. In a tree that runs the take's writer starts it (enterVerifying's
+// startReady); in a lingering tree no task starts (takeLingering). The apply's settle starts nothing
+// more for the take: Save queues no move past a task's last step for a take (queueReady, runReady).
+// Here a merges by itself (merges="true") and b needs a, waiting at no act, and GitHub's merge of a's
+// own pull request at a's merge is the core's early take. A start of b moves it to its first step,
+// waiting for the join of its needs (record.StepWaitJoin), and queues one task_branch row at its
+// join attempt, which each start raises.
+//
+// The fault this catches is the settle's start of the tasks a take made ready (Save's queueReady for
+// a take, then runReady), which starts b in the lingering tree, where the take's writer starts none.
+// Its control is the tree that runs, where b starts once, by the take's writer.
+func TestAnEarlyTakeStartsEachTaskItMadeReadyOnce(t *testing.T) {
+	t.Parallel()
+	for _, tree := range s5TakeTrees() {
+		t.Run(tree.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			issue, engine := tree.build(t, pool)
+			a := s5TaskA(record.TaskRunning, s5AtMergePlace)
+			a.merges = true
+			s5Merges(t, pool, issue, a, s5Sibling{name: "b needs a", early: true, b: &planTask{id: "b", steps: []string{"implementer"},
+				agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskWaiting}})
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-ready-merged-a",
+				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply a's merge: %v", err)
+			}
+			tasks := tasksIn(planNow(t, pool, issue.Key))
+			if a := tasks["a"]; a.State != record.TaskDone || a.Place != s5AtMergePlace {
+				t.Fatalf("premise: after a's merge task a stands %s at %+v, want done at its merge: the core took its merge", a.State, a.Place)
+			}
+			if got := storedIssue(t, pool, issue.Key); got.OwnState != record.IssueStateNone || got.Phase == phase.Verifying {
+				t.Fatalf("premise: after a's merge %s stands %s with own state %q, want it out of verifying: b was unfinished, so the take was early",
+					issue.Key, got.Phase, got.OwnState)
+			}
+			b, rows := tasks["b"], joinRowAttempts(t, pool, issue.Key, "b")
+			if tree.lingers {
+				if b.State != record.TaskWaiting || b.JoinAttempt != 0 || len(rows) != 0 {
+					t.Fatalf("after a's early take in the lingering tree task b stands %s at %+v, join attempt %d, task_branch rows at attempts %v; want it still waiting, never started: no task starts while the tree lingers",
+						b.State, b.Place, b.JoinAttempt, rows)
+				}
+				return
+			}
+			if b.State != record.TaskRunning || b.Place != stepPlace(1) || b.StepWait != record.StepWaitJoin || b.JoinAttempt != 1 || !slices.Equal(rows, []int{1}) {
+				t.Fatalf("after a's early take task b stands %s at %+v waiting %q, join attempt %d, task_branch rows at attempts %v; want it started once: at its first step, waiting for its join at attempt 1, one row",
+					b.State, b.Place, b.StepWait, b.JoinAttempt, rows)
 			}
 		})
 	}
