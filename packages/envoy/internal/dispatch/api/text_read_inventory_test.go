@@ -17,7 +17,7 @@ package api
 //     read named, which only an older server's answer or the shared live feed may give a page.
 //   - Nested objects carry it too, each for its own text: a comment thread's replies, an ask
 //     thread's replies, a message thread's replies, a broadcast recipient's message and replies,
-//     the newest reply of a row of GET /me/replies (`reply`, model.MyReplyReply) and the reply of
+//     the newest reply of a row of GET /me/replies (`reply`, displaymodel.MyReplyReply) and the reply of
 //     a row of GET /me/answers (`reply`, displaymodel.MyAnswerReply).
 //   - A row that stands for a text without being its object carries it on the row, for the text
 //     the row names: a /me/replies row for its thread's root (`kind`, `thread_id`; `agent` rows
@@ -62,6 +62,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/answertreetest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -1719,7 +1720,7 @@ func scopedItemBlock(t *testing.T, handler http.Handler, collection, id, phrase 
 			if response.Code != http.StatusOK {
 				t.Fatalf("read the blocks of %s %s: status=%d body=%s", collection, id, response.Code, response.Body.String())
 			}
-			blocks := decodeBody[model.ItemBlocks](t, response)
+			blocks := decodeBody[displaymodel.ItemBlocks](t, response)
 			for _, block := range blocks.Blocks {
 				if blocks.Indexed && strings.Contains(block.Text, phrase) {
 					return block.ID, true
