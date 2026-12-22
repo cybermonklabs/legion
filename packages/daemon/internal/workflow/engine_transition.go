@@ -364,7 +364,11 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		return "", record.Issue{}, err
 	}
 	passedBefore := w.State.StepsPassed()
-	if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
+	if trigger == TriggerChecksPassed {
+		if err := e.endTasks(ctx, tx, issue, to, record.DoneStatus); err != nil {
+			return "", record.Issue{}, err
+		}
+	} else if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
 		return "", record.Issue{}, err
 	}
 	taskFinished := !passedBefore && w.State.StepsPassed()

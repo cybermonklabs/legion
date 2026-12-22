@@ -34,7 +34,11 @@ func (e *Engine) FirstMessageWorker(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil || root == nil {
 		return "", "", false, err
 	}
-	if !pods.StillTheWorkflows(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+	standing, err := MemberRootStanding(ctx, e.store, tx, issue, *root)
+	if err != nil {
+		return "", "", false, err
+	}
+	if !pods.StillTheWorkflows(issue.Standing(), standing, record.OutOfWorkflow) {
 		return "", "", false, nil
 	}
 	walks, err := readWalks(ctx, e.store, tx, issue)

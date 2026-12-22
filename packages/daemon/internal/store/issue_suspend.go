@@ -72,7 +72,8 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
 		var rootLeft bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.phase = 'done'
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation,
+			root.phase = 'done' and not `+reopenedMemberTree+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &rootLeft)
 		if errors.Is(err, pgx.ErrNoRows) {

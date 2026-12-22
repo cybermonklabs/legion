@@ -134,19 +134,12 @@ func TestARootsCloseClosesItsTreeOnceItsRetrosHaveEnded(t *testing.T) {
 	})
 }
 
-// No move of a member of a tree whose root has closed is refused TREE_LINGERING: the closed root
-// holds none of its members where it stood. Each row seeds the member under the root LEGION-208,
-// standing in implementing, closes the root as done (leave), and applies one move of the member the
-// linger refused before: a worker's backward move, the owner's plan, the owner's stop of a task, the
-// operator's restart and a role's report of a defect. Each acts: nothing refuses it, but a report
-// of a defect, which only the reporter's rule may refuse.
 func TestNoMoveOfAMemberOfAClosedTreeIsRefusedTreeLingering(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		member func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue
 		fact   func(t *testing.T, member record.Issue) intake.Fact
-		acts   bool
 	}{
 		{"a worker's backward move",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -154,14 +147,14 @@ func TestNoMoveOfAMemberOfAClosedTreeIsRefusedTreeLingering(t *testing.T) {
 			},
 			func(t *testing.T, member record.Issue) intake.Fact {
 				return intake.BackwardMove{Issue: member.Key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the change misses a case"}
-			}, true},
+			}},
 		{"the owner's plan",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				return stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 			},
 			func(t *testing.T, member record.Issue) intake.Fact {
 				return ownersPlan(t, member.Key, member.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))
-			}, true},
+			}},
 		{"the owner's stop of a task",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
@@ -169,22 +162,22 @@ func TestNoMoveOfAMemberOfAClosedTreeIsRefusedTreeLingering(t *testing.T) {
 				firstStep(t, pool, engine, member.Key)
 				return member
 			},
-			func(t *testing.T, member record.Issue) intake.Fact { return ownersStop(t, member, "a") }, true},
+			func(t *testing.T, member record.Issue) intake.Fact { return ownersStop(t, member, "a") }},
 		{"the operator's restart",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				return stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
 			},
 			func(t *testing.T, member record.Issue) intake.Fact {
 				return intake.RestartPhase{Issue: member.Key, Role: claim.RoleImplementer}
-			}, true},
+			}},
 		{"a role's report of a defect",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				return stepChild(t, pool, "LEGION-209", phase.Merging, nil)
 			},
 			func(t *testing.T, member record.Issue) intake.Fact {
 				return intake.DefectReport{Issue: member.Key, Role: claim.RoleArchitect, By: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
-					Text: "The page is blank after a save.", Head: "head-43"}
-			}, false},
+					Text: "The page is blank after a save.", Head: headOne}
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -193,13 +186,7 @@ func TestNoMoveOfAMemberOfAClosedTreeIsRefusedTreeLingering(t *testing.T) {
 			seedAt(t, pool, root, phase.Implementing)
 			member := tc.member(t, pool, engine)
 			leaveAs(t, pool, engine, root.Key, "done")
-			result := applyFacts(t, pool, engine)(fmt.Sprintf("member-%s", tc.name), tc.fact(t, member))
-			if result.Refusal != nil && result.Refusal.Code == "TREE_LINGERING" {
-				t.Fatalf("%s of %s under its closed root = %+v, want no TREE_LINGERING", tc.name, member.Key, result.Refusal)
-			}
-			if tc.acts && result.Refusal != nil {
-				t.Fatalf("%s of %s under its closed root was refused: %+v", tc.name, member.Key, result.Refusal)
-			}
+			mustTake(t, tc.name, applyFacts(t, pool, engine)(fmt.Sprintf("member-%s", tc.name), tc.fact(t, member)))
 		})
 	}
 }

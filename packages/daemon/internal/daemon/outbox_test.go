@@ -2649,6 +2649,77 @@ func TestAStartOnAClosedTreeResumesNothing(t *testing.T) {
 	}
 }
 
+func TestAChildsFirstArchitectLaunchesInAReopenedTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status string
+		label, stale bool
+	}{
+		{name: "closed root without a label", status: record.DoneStatus},
+		{name: "parked root", status: "backlog", label: true},
+		{name: "stale reopen mark", status: "backlog", label: true, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			root := runningRoot("LEGION-208", phase.Done)
+			root.Status, root.HandedOver = tc.status, tc.label
+			putOutboxIssue(t, pool, records, root)
+			child := runningRoot("LEGION-209", phase.Planning)
+			child.Tree, child.Parent = root.Key, &root.Key
+			putOutboxIssue(t, pool, records, child)
+			trees := outboxTreeStore(t, pool, root.Key)
+			var epoch uint64
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				life, found, err := records.TreeLifecycle(ctx, tx, "legion", root.Key)
+				if err != nil {
+					return err
+				}
+				if !found || !life.OpenUnderWorkflow() {
+					return fmt.Errorf("tree %s has no open workflow lifecycle", root.Key)
+				}
+				epoch = life.Epoch
+				if tc.stale {
+					epoch++
+				}
+				return records.MarkTreeReopened(ctx, tx, root.Key, epoch)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup.store, sup.deps.Store = trees, trees
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees,
+				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+					return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(req.Issue)}, nil
+				}},
+			}
+			start := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: root.Key,
+				Role: claim.RoleArchitect, Generation: child.Generation}, time.Now())
+			start.ID = 59
+			err := runner.execute(ctx, start)
+			token := mustClaimToken(t, child.Key, claim.RoleArchitect)
+			launches := launchesSince(rt, token, 0)
+			if tc.stale {
+				if !errors.Is(err, wait.ErrWaiting) || len(launches) != 0 {
+					t.Fatalf("first start with a stale epoch = %v, launches %v; want it waiting with no launch", err, launches)
+				}
+				return
+			}
+			if err != nil || len(launches) != 1 || launches[0].Method != "Spawn" {
+				t.Fatalf("first start in the reopened tree = %v, launches %v; want one fresh spawn", err, launches)
+			}
+			machine, found := sup.Machine(token)
+			if !found || machine.Claim().TreeEpoch != epoch {
+				t.Fatalf("the architect must hold its reopened tree epoch %d (machine found: %t)", epoch, found)
+			}
+		})
+	}
+}
+
 // An ancestor stops the starts of an issue only inside the issue's own tree
 // (workflow.StoppedAncestor). A carried orphan — a child a person's labelled todo carried into a
 // tree of its own while its old root stood parked (admission's orphan carry) — keeps that root as

@@ -71,8 +71,7 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
-// The fixture seeds legacy waits through current record writers, which need the later
-// design-news placement and fresh-start columns before the wait conversion runs.
+// The fixture keeps the wait conversion pending while preparing the schema used by current writers.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -90,7 +89,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != designNewsPlacementStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			migration.Version != noLingerMigration && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

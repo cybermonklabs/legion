@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -2330,6 +2331,24 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	return issue, pr, why, err
 }
 
+// ReopenedTreeRuns uses the reopened epoch only for a root whose own work is stopped.
+func ReopenedTreeRuns(ctx context.Context, store record.Store, tx pgx.Tx, root record.Issue) (bool, error) {
+	if root.TreeReopenedEpoch == 0 || !record.Stopped(root) {
+		return false, nil
+	}
+	return record.TreeRunning(ctx, store, tx, root, nil)
+}
+
+func MemberRootStanding(ctx context.Context, store record.Store, tx pgx.Tx, issue, root record.Issue) (pods.Standing, error) {
+	standing := root.Standing()
+	if issue.Key == root.Key {
+		return standing, nil
+	}
+	reopened, err := ReopenedTreeRuns(ctx, store, tx, root)
+	standing.ReopenedForMember = reopened
+	return standing, err
+}
+
 // A member needs no Legion label of its own. A Dispatch ancestor outside its tree cannot stop
 // the member's background work.
 func StoppedAncestor(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (string, error) {
@@ -2341,8 +2360,17 @@ func StoppedAncestor(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 		if ancestor.Key == issue.Key || ancestor.Tree != issue.Tree {
 			continue
 		}
-		if ancestor.Key == issue.Tree && !ancestor.HandedOver {
-			return fmt.Sprintf("ancestor %s no longer carries the Legion label", ancestor.Key), nil
+		if ancestor.Key == issue.Tree {
+			reopened, err := ReopenedTreeRuns(ctx, store, tx, ancestor)
+			if err != nil {
+				return "", err
+			}
+			if reopened {
+				continue
+			}
+			if !ancestor.HandedOver {
+				return fmt.Sprintf("ancestor %s no longer carries the Legion label", ancestor.Key), nil
+			}
 		}
 		if !record.InWorkflow(ancestor) {
 			return fmt.Sprintf("ancestor %s is out of the workflow at status %s in %s", ancestor.Key, ancestor.Status, ancestor.Phase), nil

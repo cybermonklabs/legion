@@ -945,6 +945,63 @@ func TestANoticeOfAChildReparentedOutsideTheRecordReachesItsTreesRoot(t *testing
 	}
 }
 
+func TestANoticeWaitsForAnArchitectInAReopenedTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		epoch int
+		waits bool
+	}{
+		{name: "the open epoch matches", epoch: 1, waits: true},
+		{name: "the reopen mark is stale", epoch: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const child = "LEGION-2"
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			root := noticeTree(t, pool, records, true)
+			trees := outboxTreeStore(t, pool, root.Key)
+			if _, err := pool.Exec(ctx, `update issues set tree_reopened_epoch = $1 where key = $2`, tc.epoch, root.Key); err != nil {
+				t.Fatal(err)
+			}
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaim(t, sup, child, supervise.StateWorking)
+			topic := architectTopic(t, child)
+			publisher := &holderPublisher{absent: map[string]bool{topic: true}}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+				supervisor: sup, trees: trees, project: "legion", now: time.Now, owedDelivered: tellCoreNothing,
+				corePoint: refuseCorePoint, coreNow: time.Now}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, child, record.Notice{
+				Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			wantQueued := 0
+			if tc.waits {
+				wantQueued = 1
+			}
+			if queued := outboxRows(t, pool); queued != wantQueued {
+				t.Fatalf("outbox has %d rows after the absent architect's notice, want %d", queued, wantQueued)
+			}
+			if !tc.waits {
+				return
+			}
+			publisher.setAbsent()
+			if _, err := pool.Exec(ctx, `update outbox set next_at = now() where issue = $1`, child); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != topic || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %v, want the retained notice sent to %s once", delivered, topic)
+			}
+		})
+	}
+}
+
 // A child re-parented under another tree's root stays in its own tree: its notices go to its own
 // architect while that holds its role, else, as its close does, to its own tree's root architect;
 // none goes to the other tree's.

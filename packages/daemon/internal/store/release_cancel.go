@@ -668,9 +668,9 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	var tree string
 	var generation, treeGeneration, retroRun int64
 	var issuePhase, status, rootPhase, rootStatus, retroAgent string
-	var retroHolds, checkOpen bool
+	var retroHolds, checkOpen, reopened bool
 	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status,
-		root.phase, root.status, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
+		root.phase, root.status, `+reopenedMemberTree+`, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
 		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
 		from issues i join issues root on root.key = i.tree
 		left join lateral (select generation, agent from run_retros
@@ -678,7 +678,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
 		&tree, &generation, &treeGeneration, &issuePhase, &status, &rootPhase, &rootStatus,
-		&retroHolds, &checkOpen, &retroRun, &retroAgent)
+		&reopened, &retroHolds, &checkOpen, &retroRun, &retroAgent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
@@ -686,7 +686,7 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 		return issueStanding{}, fmt.Errorf("read %s for the resumes of its cancelled release: %w", issue, err)
 	}
 	own := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}
-	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus}
+	root := pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, ReopenedForMember: reopened}
 	ordinary := pods.StillTheWorkflows(own, root, outOfWorkflow)
 	own.RetroHolds, own.CheckOpen = retroHolds, checkOpen
 	live := pods.StillTheWorkflows(own, root, outOfWorkflow)

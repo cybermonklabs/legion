@@ -118,6 +118,7 @@ func TestAsksOfARootAreMirroredWhateverTheirOrder(t *testing.T) {
 		order := tc.order
 		t.Run(fmt.Sprint(order), func(t *testing.T) {
 			pool, apply := askRig(t)
+			seedTreeLifecycle(t, pool, "LEGION-208")
 			before := recordedRoot(t, pool)
 			for _, i := range order {
 				apply(fmt.Sprintf("event-%d", i), events[i])

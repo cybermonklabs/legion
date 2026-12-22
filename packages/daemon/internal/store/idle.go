@@ -164,6 +164,14 @@ var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.open
 // closed issue. The workflow and outbox additionally hold each wake to the check's worker.
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
 
+// The tree lifecycle is keyed by the claim project token, not the Dispatch project key.
+// Read the epoch in the same snapshot as the member and root; a retro's open lifecycle alone is not enough.
+const reopenedMemberTree = `(i.key <> root.key and root.key = root.tree and root.tree_reopened_epoch is not null
+	and exists (select 1 from tree_lifecycles lifecycle
+		where lifecycle.project = regexp_replace(lower(root.project), '[^a-z0-9]', '', 'g')
+			and lifecycle.tree = root.key and lifecycle.epoch = root.tree_reopened_epoch
+			and lifecycle.authority = 'workflow' and not lifecycle.cleanup_started))`
+
 // StandsForUnstartedClaim is whether issue still asks a claim no start has run against to stand,
 // read in tx with the issue's row and its root's locked for share. A start that has just stored a
 // claim of issue asks it in a transaction of its own: a leave or a tree's close reads the issue's
@@ -179,11 +187,11 @@ const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue
 // (record.OutOfWorkflow), which the store does not restate.
 func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
 	var issuePhase, status, rootPhase, rootStatus string
-	var openCheck bool
-	err := tx.QueryRow(ctx, `select i.phase, i.status, root.phase, root.status,
+	var openCheck, reopened bool
+	err := tx.QueryRow(ctx, `select i.phase, i.status, root.phase, root.status, `+reopenedMemberTree+`,
 		exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)
 		from issues i join issues root on root.key = i.tree where i.key = $1 for share of i, root`, issue).Scan(
-		&issuePhase, &status, &rootPhase, &rootStatus, &openCheck)
+		&issuePhase, &status, &rootPhase, &rootStatus, &reopened, &openCheck)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -195,7 +203,7 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 	}
 	return pods.StillTheWorkflows(
 		pods.Standing{Phase: phase.Phase(issuePhase), Status: status},
-		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus},
+		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, ReopenedForMember: reopened},
 		outOfWorkflow), nil
 }
 
@@ -359,7 +367,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1
 			and i.status <> all($2) and i.phase <> 'done'
-			and root.status <> all($2) and root.phase <> 'done'
+			and ((root.status <> all($2) and root.phase <> 'done') or `+reopenedMemberTree+`)
 			and `+unownedClaims+`
 			union
 			select i.key from run_retros rr
@@ -417,7 +425,7 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1 and i.key <> i.tree
 			and i.phase = 'done' and i.status = any($2)
-			and root.status <> all($2) and root.phase <> 'done'
+			and ((root.status <> all($2) and root.phase <> 'done') or `+reopenedMemberTree+`)
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
 				and c.state not in ('failed', 'retired', 'suspended'))
@@ -1233,7 +1241,7 @@ func (s *Store) idleRecordsOf() IdleRecords {
 var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation,
-		root.phase, root.status, root.tree_generation,
+		root.phase, root.status, root.tree_generation, ` + reopenedMemberTree + `,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
@@ -1265,7 +1273,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	var running []byte
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration,
-		&rootPhase, &view.Root.Status, &rootGeneration,
+		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.ReopenedForMember,
 		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

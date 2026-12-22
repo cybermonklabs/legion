@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
@@ -16,6 +17,40 @@ func TestAFollowedTopicMessageWakesTheReleasedSession(t *testing.T) {
 	const session = "session-implementer"
 	rig.apply("followed-topic", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: session, At: wakeAt, Report: "report-followed"})
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeFollowedTopic, "a topic your session follows (`"+session+"`)")
+}
+
+func TestAFollowedTopicWakesAReleasedMemberOfAReopenedTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		epoch    int
+		wantWake bool
+	}{
+		{name: "the open epoch matches", epoch: 1, wantWake: true},
+		{name: "the reopen mark is stale", epoch: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const root, child, session = "LEGION-208", "LEGION-209", "session-child-implementer"
+			rig := newWakeRig(t)
+			seedTreeLifecycle(t, rig.pool, root)
+			member := stepChild(t, rig.pool, child, phase.Implementing, nil)
+			seedReleasedClaimOf(t, rig.pool, child, claim.RoleImplementer, session, int64(member.Generation))
+			execSQL(t, rig.pool, `update issues set phase = 'done', status = 'backlog' where key = 'LEGION-208'`)
+			if _, err := rig.pool.Exec(t.Context(), `update issues set tree_reopened_epoch = $1 where key = $2`, tc.epoch, root); err != nil {
+				t.Fatal(err)
+			}
+			rig.apply("followed-member", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: session, At: wakeAt, Report: "report-followed"})
+			if tc.wantWake {
+				start := oneWakeOf(t, rig.pool, child, claim.RoleImplementer, pods.WakeFollowedTopic, session)
+				if start.Tree != root || start.Generation != member.Generation {
+					t.Fatalf("wake names tree %s and generation %d, want %s at generation %d", start.Tree, start.Generation, root, member.Generation)
+				}
+			} else if len(wakeStarts(t, rig.pool)) != 0 || len(podResumesOf(t, rig.pool, child)) != 0 {
+				t.Fatal("a stale reopen mark permitted a wake")
+			}
+		})
+	}
 }
 
 // Every daemon reads the followed report, but a daemon that does not hold the session takes

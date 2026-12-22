@@ -135,7 +135,8 @@ type noticeRoute struct {
 // root's close all see this one state, so a reparent committing meanwhile cannot show them half of itself.
 type treeSnapshot struct {
 	noticeRoute
-	earlier []record.OutboxRow
+	earlier  []record.OutboxRow
+	reopened bool
 	// phaseRead is a close-wait notice's issue as this read found it, and when; nil for a notice
 	// of every other kind (closeWaitHolds).
 	phaseRead *closeWaitRead
@@ -237,6 +238,9 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		}
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
+			return err
+		}
+		if tree.reopened, err = workflow.ReopenedTreeRuns(ctx, r.records, tx, tree.root); err != nil {
 			return err
 		}
 		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
@@ -444,9 +448,21 @@ func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }
 
+func runsInReopenedNoticeTree(member record.Issue, root string) bool {
+	return member.Key != root && member.Tree == root && record.InWorkflow(member)
+}
+
+func (t treeSnapshot) closedToArchitect(architect claim.Token) bool {
+	if t.root.Phase != phase.Done {
+		return false
+	}
+	owner, _ := architect.Issue()
+	return !t.reopened || !runsInReopenedNoticeTree(t.issues[owner], t.root.Key)
+}
+
 // architectEnded says why an owning architect's claim cannot receive a notice.
-func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
-	if tree.root.Phase == phase.Done {
+func architectEnded(tree treeSnapshot, architect claim.Token, state supervise.ClaimState) string {
+	if tree.closedToArchitect(architect) {
 		return "its tree has closed"
 	}
 	if record.ClaimEnded(state) {
@@ -478,7 +494,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 // retired claim is read no second time: it is never empty, so the second read would hold the
 // notice for ever; it is coming only while a start that brings it work is queued.
 func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
-	if tree.root.Phase == phase.Done || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
+	if tree.closedToArchitect(token) || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
 		return false, nil
 	}
 	for _, issue := range tree.issues {

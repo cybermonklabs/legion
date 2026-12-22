@@ -1829,6 +1829,89 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	}
 }
 
+func TestAReopenedTreeKeepsItsMembersPodsInTheWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		epoch     uint64
+		authority treelifecycle.Authority
+		live      bool
+	}{
+		{name: "current workflow epoch", epoch: 1, authority: treelifecycle.AuthorityWorkflow, live: true},
+		{name: "stale reopen mark", epoch: 2, authority: treelifecycle.AuthorityWorkflow},
+		{name: "operator lifecycle", epoch: 1, authority: treelifecycle.AuthorityOperator},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const child, left = "LEGION-209", "LEGION-210"
+			st := migratedStore(t)
+			ctx := t.Context()
+			if _, err := st.OpenTreeLifecycle(ctx, "legion", rootIssue, tc.authority); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(ctx, `insert into issues
+				(key, tree, project, title, phase, generation, status, rank, tree_generation, last_dispatch_seq, tree_reopened_epoch) values
+				($1, $1, 'LEGION', 'parked root', 'done', 1, 'backlog', 'A', 1, 1, $3),
+				($2, $1, 'LEGION', 'reopened member', 'implementing', 1, 'in_progress', 'B', 1, 1, null),
+				($4, $1, 'LEGION', 'closed member', 'done', 1, 'done', 'C', 1, 1, null)`,
+				rootIssue, child, tc.epoch, left); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{child, left} {
+				token, err := claim.NewToken("legion", key, claim.RoleArchitect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: key,
+					TreeEpoch: 1, Role: claim.RoleArchitect, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for key, want := range map[string]bool{child: tc.live, rootIssue: false} {
+					got, err := StandsForUnstartedClaim(ctx, tx, key, record.OutOfWorkflow)
+					if err != nil || got != want {
+						t.Errorf("unstarted claim of %s stands = %t, %v; want %t", key, got, err, want)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []struct {
+				issue string
+				act   bool
+			}{{child, !tc.live}, {rootIssue, true}, {left, true}} {
+				acted, err := st.IssueSuspension(ctx, "legion", IssueClose{Issue: target.issue, Tree: rootIssue,
+					IssueGeneration: 1, TreeGeneration: 1, Row: 17}, record.OutOfWorkflow)
+				if err != nil || acted != target.act {
+					t.Errorf("suspension of %s acts = %t, %v; want %t", target.issue, acted, err, target.act)
+				}
+			}
+			view := idleViewOf(t, st, child)
+			if got := pods.StillTheWorkflows(view.Standing(), view.RootStanding(), record.OutOfWorkflow); !view.Found || got != tc.live {
+				t.Errorf("idle view found = %t, member pod live = %t; want a view and live = %t", view.Found, got, tc.live)
+			}
+			if got, err := st.UnownedPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses); err != nil || slices.Contains(got, child) != tc.live {
+				t.Errorf("unowned pods = %v, %v; want reopened member included = %t", got, err, tc.live)
+			}
+			if got, err := st.LeftPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses); err != nil || slices.Contains(got, left) != tc.live {
+				t.Errorf("left pods = %v, %v; want the independently closed member included = %t", got, err, tc.live)
+			}
+			markReleaseOf(t, st, child, 18, 20, 22, 0, claim.RoleArchitect)
+			decision, err := st.IssueRelease(ctx, "legion", IssueReleased{Issue: child, Tree: rootIssue,
+				IssueGeneration: 1, TreeGeneration: 1, Row: 22}, record.OutOfWorkflow)
+			if err != nil || (decision.Act == ReleaseActs) != tc.live {
+				t.Errorf("release decision = %s for %s, %v; want it to act = %t", decision.Act, decision.Cause, err, tc.live)
+			}
+			cancelled, err := st.CancelIssueRelease(ctx, "legion", child, resumeRow, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()})
+			if err != nil || slices.Contains(cancelled.Resumed, claim.RoleArchitect) != tc.live {
+				t.Errorf("cancel resumed %v, %v; want the architect resumed = %t", cancelled.Resumed, err, tc.live)
+			}
+		})
+	}
+}
+
 // A queued start waits for its selected task's open run, not the issue's aggregate phase.
 // The same projected fence must drive admission's owed-row repair and the backstop's slot wait.
 func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {

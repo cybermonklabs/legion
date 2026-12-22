@@ -92,6 +92,37 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	})
 }
 
+func TestATodoOnAClosedChildLaunchesItsPlannerAndArchitectInTheReopenedTree(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	rig.put(rig.member(doorChild, doorRoot, phase.Done, record.DoneStatus, "V"))
+	confirmOutboxNeverMerged(t, rig.pool, doorChild)
+	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3,
+		Type: "issue.updated", Status: "backlog", HandedOver: true, Title: "root", Rank: "U"})
+	rig.drain()
+	var closedEpoch uint64
+	if err := rig.pool.QueryRow(rig.ctx, `select epoch from tree_lifecycles
+		where project = 'legion' and tree = $1 and cleanup_confirmed_at is not null`, doorRoot).Scan(&closedEpoch); err != nil {
+		t.Fatalf("read the parked tree's confirmed cleanup: %v", err)
+	}
+	called := len(rig.rt.Calls())
+	rig.written("child-todo", childAt("todo", 2), smoke)
+	rig.drain()
+	if root := readIssue(t, rig.pool, doorRoot); root.Phase != phase.Done || root.Status != "backlog" || root.Generation != 1 ||
+		root.TreeReopenedEpoch != closedEpoch+1 {
+		t.Fatalf("root after the child's todo = %+v; want backlog, generation 1, reopen epoch %d", root, closedEpoch+1)
+	}
+	if child := readIssue(t, rig.pool, doorChild); child.Tree != doorRoot || child.Phase != phase.Planning || child.Generation != 2 {
+		t.Fatalf("child after todo = %+v; want planning at generation 2 in %s", child, doorRoot)
+	}
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
+		token := mustClaimToken(t, doorChild, role)
+		if launches := launchesSince(rig.rt, token, called); len(launches) != 1 || launches[0].Method != "Spawn" {
+			t.Errorf("launches of %s after the child's todo = %v, want one spawn", role, launches)
+		}
+	}
+}
+
 // A start queued for news alone (record.SuperviseRequest.News) of a child's own architect has the
 // shape of that architect's first start: the architect's role on a child, with no phase and no
 // task. It is no first start (childArchitectFirstStart). It carries news to a claim that already

@@ -3141,7 +3141,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
-	if stoppedWithTree(tree.root.Phase == phase.Done, held) {
+	if stoppedWithTree(tree.closedToArchitect(architect), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
@@ -5637,10 +5637,8 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 // only for a child started before that change (plan D9), and this child's first phase start did
 // queue the start.
 //
-// The root is read by its own place in the workflow (record.InWorkflow): a closed root holds the
-// row until a re-admission puts it back. The root waiting in the line is read beside it because a
-// re-admission puts the root back in the workflow at once (admit's readmit) while the tree is
-// opened only by the promotion that gives the root its slot.
+// A stopped root keeps the first start queued unless its tree reopened for members.
+// An ordinary re-admitted root still waits for its slot.
 //
 // So the row ends in one of three ways: the tree runs again and the child's branch row finishes,
 // and the start creates and spawns the claim as every first start of a child's architect does; the
@@ -5910,8 +5908,7 @@ func (r *outbox) backgroundWorkStopped(ctx context.Context, issue record.Issue) 
 // out the whole time the tree was closed: so the wait on the row keeps the order the child's first phase start
 // queued the two in (workflow's gateOpened), and no role of the issue starts before its branch
 // exists. It is all read in one read-only repeatable-read transaction, so the rule judges one state
-// of the root, its gate and the outbox, once per try and for that start alone: the gate is not read
-// of a root out of the workflow, nor the branch row of a tree that does not run.
+// of the root, its lifecycle and the outbox. Only an ordinary re-admission checks QueuedRoot.
 func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""
@@ -5920,8 +5917,14 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !first {
 			return err
 		}
-		waits := !record.InWorkflow(*root)
-		if !waits {
+		var waits bool
+		if record.Stopped(*root) {
+			reopened, err := workflow.ReopenedTreeRuns(ctx, r.records, tx, *root)
+			if err != nil {
+				return err
+			}
+			waits = !reopened
+		} else {
 			lifecycle, gate, err := record.RootFacts(ctx, r.records, tx, *root, r.gatedSteps)
 			if err != nil {
 				return err

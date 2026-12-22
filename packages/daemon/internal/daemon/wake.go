@@ -618,54 +618,44 @@ func (r *outbox) startQueuedWait(detail, issue string, role claim.Role) error {
 // workflow qualifies normally. After a close, only the worker of an open check's inter-look
 // wait or a claim an eligible retro uses qualifies. No other role is revived.
 func (r *outbox) wakeableIssue(ctx context.Context, key string, token claim.Token) (record.Issue, bool, error) {
-	issue, err := r.issue(ctx, key)
-	if err != nil {
-		return record.Issue{}, false, err
-	}
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return record.Issue{}, false, err
-	}
-	if root == nil {
-		return issue, false, nil
-	}
-	live := pods.StillTheWorkflows(issue.Standing(), root.Standing(), record.OutOfWorkflow)
-	if !live {
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			check, err := workflow.CheckWakeOf(ctx, r.records, tx, issue, token, time.Time{})
+	var issue record.Issue
+	var live bool
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := r.records.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if recorded == nil {
+			return fmt.Errorf("workflow issue %s is not recorded", key)
+		}
+		issue = *recorded
+		root := recorded
+		if issue.Tree != issue.Key {
+			root, err = r.records.Issue(ctx, tx, issue.Tree)
+			if err != nil || root == nil {
+				return err
+			}
+		}
+		standing, err := workflow.MemberRootStanding(ctx, r.records, tx, issue, *root)
+		if err != nil {
+			return err
+		}
+		live = pods.StillTheWorkflows(issue.Standing(), standing, record.OutOfWorkflow)
+		if live {
+			return nil
+		}
+		check, err := workflow.CheckWakeOf(ctx, r.records, tx, issue, token, time.Time{})
+		if err != nil || check != nil {
 			live = check != nil
 			return err
-		}); err != nil {
-			return record.Issue{}, false, err
 		}
-	}
-	if !live {
-		if live, err = r.retroHoldsClaim(ctx, issue, token); err != nil {
-			return record.Issue{}, false, err
-		}
-	}
-	return issue, live, nil
-}
-
-// retroHoldsClaim is whether a retro after a close holds issue's pod for its released claim token
-// (pods.Standing.RetroHolds): token is the agent of the issue's open retro after its close, which
-// an idle release took once its turn ended, or the architect of a tree root while its tree takes the
-// wake of a retro's finding (a retro after the close of an issue of the tree open, or the last one
-// ended within the hour Envoy keeps the finding's message), for the finding that retro sends it. It
-// is the rule the workflow's wake of a released claim reads (workflow.RetroWakeOf), read here in a
-// transaction of its own at the outbox's clock, so the wake of a delivery the daemon holds and a
-// listener's wake bring the same claims back. Any other released claim of a closed issue, or of a
-// tree whose root left the workflow, is not held.
-func (r *outbox) retroHoldsClaim(ctx context.Context, issue record.Issue, token claim.Token) (bool, error) {
-	var holds bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, architect, err := workflow.RetroWakeOf(ctx, r.records, tx, issue, token, r.now())
-		holds = run != 0 || architect
+		live = run != 0 || architect
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether a retro after a close holds the pod of %s for %s: %w", issue.Key, token, err)
+		return record.Issue{}, false, fmt.Errorf("read wake eligibility of %s: %w", key, err)
 	}
-	return holds, nil
+	return issue, live, nil
 }
 
 // parkedLaunch is whether view's launch is parked by the wake pacing over no process, and that

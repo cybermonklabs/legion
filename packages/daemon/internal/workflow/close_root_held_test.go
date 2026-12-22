@@ -12,11 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldRoot is LEGION-208 held from implementing for its task a, which its owner stopped before
-// its implementer began a turn, with no pull request: the shape of the root of
-// dispatch://INFRA-3570, whose person answered "Close it". The implementer's claim stands,
-// launched and never in a turn; the
-// tree's architect, whose turns are the architect's and no worker's, has had one.
+// Only the architect has turned, but the worker's phase entry already owes the run's retro.
 func heldRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -105,7 +101,10 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 				t.Fatalf("the status write %+v, want %+v", write, want)
 			}
 			assertOutboxCount(t, pool, string(record.OutboxKindTreeClose), 0)
-			assertOutboxCount(t, pool, string(record.OutboxKindWorkspaceRemove), 1)
+			if retro, found := runRetroOf(t, pool, root.Key, root.Generation); !found || !retro.open() {
+				t.Fatalf("the closed root's retro = %+v (found %t), want it open before workspace removal", retro, found)
+			}
+			assertOutboxCount(t, pool, string(record.OutboxKindWorkspaceRemove), 0)
 		})
 	}
 }

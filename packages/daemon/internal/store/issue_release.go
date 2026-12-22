@@ -595,12 +595,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status, rootPhase, rootStatus string
-		var retroHolds, checkOpen bool
+		var retroHolds, checkOpen, reopened bool
 		err = tx.QueryRow(ctx, `select i.generation, i.phase, i.status,
-			root.tree_generation, root.phase, root.status, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
+			root.tree_generation, root.phase, root.status, `+reopenedMemberTree+`, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
 			release.Issue, release.Tree).Scan(&issueGeneration, &issuePhase, &status,
-			&rootGeneration, &rootPhase, &rootStatus, &retroHolds, &checkOpen)
+			&rootGeneration, &rootPhase, &rootStatus, &reopened, &retroHolds, &checkOpen)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -609,7 +609,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		}
 		live := pods.StillTheWorkflows(
 			pods.Standing{Phase: phase.Phase(issuePhase), Status: status, RetroHolds: retroHolds, CheckOpen: checkOpen},
-			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus},
+			pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, ReopenedForMember: reopened},
 			outOfWorkflow)
 		if uint64(issueGeneration) != release.IssueGeneration || uint64(rootGeneration) != release.TreeGeneration || !live {
 			return nil

@@ -235,8 +235,9 @@ type IdleRoot struct {
 	// AwaitingPerson is whether the root waits on a person (phase awaiting_person) and Answered
 	// whether that person has answered, which leaves the root waiting only for the admission pass
 	// that resumes it on the slot it holds.
-	AwaitingPerson bool
-	Answered       bool
+	AwaitingPerson    bool
+	Answered          bool
+	ReopenedForMember bool
 }
 
 // PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
@@ -751,6 +752,8 @@ type Standing struct {
 	// pod is still eligible for release. That is the pod's eligibility, not a claim's: a wake after
 	// the issue's close reaches only the check's own worker between looks (workflow.CheckWakeOf).
 	CheckOpen bool
+	// ReopenedForMember is set on a root's standing only for a member of its verified open epoch.
+	ReopenedForMember bool
 }
 
 // Standing is the issue's own standing, and RootStanding its tree root's.
@@ -759,7 +762,7 @@ func (v IdleView) Standing() Standing {
 }
 
 func (v IdleView) RootStanding() Standing {
-	return Standing{Phase: v.Root.Phase, Status: v.Root.Status}
+	return Standing{Phase: v.Root.Phase, Status: v.Root.Status, ReopenedForMember: v.Root.ReopenedForMember}
 }
 
 // InWorkflow is whether one issue's status and phase alone are still the workflow's: it carries
@@ -776,10 +779,12 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 	return !outOfWorkflow(s.Status) && s.Phase != phase.Done
 }
 
-// StillTheWorkflows is whether an issue and its tree root are both still the workflow's to run:
-// neither is out of the workflow by status or phase (InWorkflow). An open production check or a
-// retro after a close also keeps the pod eligible for release. Wakes after a close separately
-// check whether the particular claim serves that work.
+func (s Standing) TreeRuns(outOfWorkflow func(status string) bool) bool {
+	return s.ReopenedForMember || s.InWorkflow(outOfWorkflow)
+}
+
+// An open production check or a retro after a close also keeps the pod eligible for release.
+// Wakes after a close separately check whether the particular claim serves that work.
 //
 // It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
 // wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's
@@ -791,7 +796,7 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 // one of the four and sits below workflow, so the rule lives here, where both reach it.
 func StillTheWorkflows(issue, root Standing, outOfWorkflow func(status string) bool) bool {
 	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
-	return check || issue.RetroHolds || issue.InWorkflow(outOfWorkflow) && root.InWorkflow(outOfWorkflow)
+	return check || issue.RetroHolds || issue.InWorkflow(outOfWorkflow) && root.TreeRuns(outOfWorkflow)
 }
 
 // QuietSince is when anything of the pod was last recorded — the newest claim write of any of its

@@ -758,7 +758,7 @@ func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
 // authorizes a child's close, so the suspension LeftPodClose decides is one that acts.
 func leftUnderRunningTree(view pods.IdleView) bool {
 	return !view.IsRoot() && view.Phase == phase.Done && record.OutOfWorkflow(view.Status) &&
-		view.RootStanding().InWorkflow(record.OutOfWorkflow)
+		view.RootStanding().TreeRuns(record.OutOfWorkflow)
 }
 
 // UnownedPodRelease decides whether an issue's pod may be released because no claim of the issue

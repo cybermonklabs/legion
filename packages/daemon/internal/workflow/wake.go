@@ -555,7 +555,11 @@ func (e *Engine) listenerWakeExited(ctx context.Context, tx pgx.Tx, exited super
 			return err
 		}
 	}
-	if !pods.StillTheWorkflows(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+	standing, err := MemberRootStanding(ctx, e.store, tx, *issue, *root)
+	if err != nil {
+		return err
+	}
+	if !pods.StillTheWorkflows(issue.Standing(), standing, record.OutOfWorkflow) {
 		if reportKind == intake.ListenerWakeRole {
 			return e.retroWake(ctx, tx, exited)
 		}
@@ -1311,7 +1315,11 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	var retroRun uint64
 	var retroWake bool
 	var check *record.ProductionCheck
-	if !pods.StillTheWorkflows(issue.Standing(), root.Standing(), record.OutOfWorkflow) {
+	standing, err := MemberRootStanding(ctx, e.store, tx, *issue, *root)
+	if err != nil {
+		return false, err
+	}
+	if !pods.StillTheWorkflows(issue.Standing(), standing, record.OutOfWorkflow) {
 		retroRun, retroWake, err = RetroWakeOf(ctx, e.store, tx, *issue, released.Token, e.now())
 		if err != nil {
 			return false, err

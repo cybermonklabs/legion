@@ -61,6 +61,10 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 	read := func(key string) (*record.Issue, error) { return e.store.Issue(ctx, tx, key) }
 	opened := 0
 	for _, issue := range issues {
+		// Moving a parked member into a live tree preserves its task position, not an open run.
+		if record.OutOfWorkflow(issue.Status) {
+			continue
+		}
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return 0, err

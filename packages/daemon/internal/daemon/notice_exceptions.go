@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // noticeExceptionSubjects is where the Envoy listener reports a role-lane forward it could not
@@ -269,7 +270,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		return err
 	}
 	state := held.State
-	if ended := architectEnded(tree, state); ended != "" {
+	if ended := architectEnded(tree, architect, state); ended != "" {
 		// An architect whose claim has ended may still be coming: its start can be queued, as a
 		// root's first start waits behind its branch row while that row's notice runs, and a failed
 		// child architect starts again at its child's next phase start. Such a notice is held for
@@ -546,7 +547,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return err
 	}
 	if !holdsRole(held) {
-		root, closed, err := r.issueTree(ctx, issue)
+		root, closed, err := r.noticeTreeOf(ctx, issue, reported.architect)
 		if err != nil {
 			return err
 		}
@@ -648,17 +649,33 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	return nil
 }
 
-// issueTree is the root of the tree of issue and whether the root has left the workflow.
-func (r *outbox) issueTree(ctx context.Context, issue string) (root string, closed bool, err error) {
-	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+func (r *outbox) noticeTreeOf(ctx context.Context, issue string, architect claim.Token) (root string, closed bool, err error) {
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || recorded == nil {
 			return err
 		}
 		root = recorded.Tree
 		treeRoot, err := r.records.Issue(ctx, tx, recorded.Tree)
-		closed = treeRoot != nil && treeRoot.Phase == phase.Done
-		return err
+		if err != nil || treeRoot == nil || treeRoot.Phase != phase.Done {
+			return err
+		}
+		closed = true
+		owner, valid := architect.Issue()
+		if !valid || owner == root {
+			return nil
+		}
+		reopened, err := workflow.ReopenedTreeRuns(ctx, r.records, tx, *treeRoot)
+		if err != nil || !reopened {
+			return err
+		}
+		if owner != issue {
+			if recorded, err = r.records.Issue(ctx, tx, owner); err != nil || recorded == nil {
+				return err
+			}
+		}
+		closed = !runsInReopenedNoticeTree(*recorded, root)
+		return nil
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("read the tree of %s: %w", issue, err)
