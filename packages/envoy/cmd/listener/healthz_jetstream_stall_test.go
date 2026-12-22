@@ -37,13 +37,15 @@ const healthzWithin = 3500 * time.Millisecond
 // answer, while a core PING still gets its PONG. It is how JetStream alone stops answering.
 // stallFirst drops only the first few such requests and forwards the rest, which is how one
 // request is lost on a connection that stays up. swallowed holds the subject of each request it
-// dropped, in the order the client sent them.
+// dropped, in the order the client sent them, and dropped holds the same requests with the reply
+// subject each named, so a row can answer one as a server would.
 type subjectStallRelay struct {
 	listener net.Listener
 	target   string
 	relayed  string
 
 	swallowed testwait.Stream[string]
+	dropped   testwait.Stream[droppedRequest]
 
 	mu       sync.Mutex
 	prefixes []string
@@ -51,6 +53,21 @@ type subjectStallRelay struct {
 	// limited is set by stallFirst, which drops only left more requests.
 	limited bool
 	left    int
+}
+
+// droppedRequest is a request subjectStallRelay dropped: its subject, and the reply subject its
+// answer was to go to, "" for a publish that named none.
+type droppedRequest struct {
+	subject string
+	reply   string
+}
+
+// replyOf is the reply subject the fields of a PUB or HPUB line name, "" when they name none.
+func replyOf(fields []string) string {
+	if (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5) {
+		return fields[2]
+	}
+	return ""
 }
 
 func startSubjectStallRelay(t *testing.T, uri string) *subjectStallRelay {
@@ -114,6 +131,7 @@ func (r *subjectStallRelay) relay(client net.Conn) {
 			}
 			if r.stalls(fields[1]) {
 				r.swallowed.Add(fields[1])
+				r.dropped.Add(droppedRequest{subject: fields[1], reply: replyOf(fields)})
 				continue
 			}
 		}

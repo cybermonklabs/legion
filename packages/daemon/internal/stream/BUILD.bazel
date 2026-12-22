@@ -42,7 +42,6 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
-        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",
@@ -53,20 +52,5 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )

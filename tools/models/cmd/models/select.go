@@ -76,7 +76,7 @@ func newSelect(dir string, stdout, stderr io.Writer) *cobra.Command {
 	flags.StringArrayVar(&filters.Stages, "stage", nil, "select this stage (repeatable)")
 	flags.StringArrayVar(&filters.Properties, "property", nil, "select this property (repeatable)")
 	flags.StringVar(&changed, "changed-since", "", "compare this commit with HEAD")
-	flags.BoolVar(&lists, "lists", false, "at --depth deep, print each leg's route, --jobs and checks for ci.yaml's formal-models-deep job")
+	flags.BoolVar(&lists, "lists", false, "at --depth deep, print each leg's route, --jobs and checks")
 	flags.IntVar(&runner.MemoryGiB, runnerFlags[0], 0, "with --lists: the GiB of memory of the runner the legs landed on")
 	flags.IntVar(&runner.CPUs, runnerFlags[1], 0, "with --lists: the CPUs of the runner the legs landed on")
 	flags.IntVar(&runner.LimitMinutes, runnerFlags[2], 0, "with --lists: the job limit, in minutes, of the runner the legs landed on")

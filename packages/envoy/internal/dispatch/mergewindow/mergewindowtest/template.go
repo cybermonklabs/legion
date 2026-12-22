@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // template is the origin of this test binary, which the first test that makes one builds: set by
@@ -60,11 +62,11 @@ type originTemplate struct {
 // Main runs the package's tests with one origin for them all, which each NewOrigin copies.
 // A package whose tests call NewOrigin or NewHarness uses it as its TestMain:
 // func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, which can make origins while Run runs,
-// as Main does:
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, which can make
+// origins while Run runs, as Main does:
 // func TestMain(m *testing.M) { os.Exit(mergewindowtest.Run(func() int { return testnats.Main(m) })) }.
 // A package can as well give Main to the other harness's Run, as the merge window's own tests do:
 // os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) })).
@@ -105,7 +107,7 @@ func buildTemplate(dir string) (map[string]string, error) {
 	}
 	o := &Origin{root: dir, home: home, shas: shas}
 	for _, args := range [][]string{{"repack", "-a", "-d", "-n", "-q", "--no-write-bitmap-index"}, {"pack-refs", "--all"}} {
-		if _, err := o.run(context.Background(), o.repository(), nil, args...); err != nil {
+		if _, err := o.run(context.Background(), o.Repository(), nil, args...); err != nil {
 			return nil, fmt.Errorf("pack the template origin's repository: %w", err)
 		}
 	}

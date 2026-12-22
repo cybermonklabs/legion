@@ -36,7 +36,9 @@ var eventStoreCases = filepath.Join("..", "..", "internal", "dispatch", "telemet
 
 // eventStoreCaseDirs are the event store's cases: each directory under eventStoreCases, and the
 // directory TELEMETRY_RIG_EVENTS names (scripts/telemetry-rig.sh), which must be absolute, since
-// this package's tests run from another directory than the rig's, unless it is one of those.
+// this package's tests run from another directory than the rig's, unless it is one of those: one
+// that holds the same files (telemetrytest.SameCase), as a case under Bazel's runfiles does the
+// checkout's.
 func eventStoreCaseDirs(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(eventStoreCases)
@@ -60,7 +62,7 @@ func eventStoreCaseDirs(t *testing.T) []string {
 		t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not absolute: this test runs in cmd/listener, not where the rig named it", named)
 	}
 	for _, dir := range dirs {
-		if abs, err := filepath.Abs(dir); err == nil && abs == filepath.Clean(named) {
+		if telemetrytest.SameCase(dir, named) {
 			return dirs
 		}
 	}
@@ -396,8 +398,9 @@ func (l *listenerSender) postGitHub(t testing.TB, path, event, delivery string, 
 
 // ciLaneLine is the line the webhook route's CI lane writes for a workflow_job or workflow_run
 // delivery it took (internal/webhook's publishCILane): its result, stored, duplicate or marker, the
-// delivery, the subject and the stream sequence.
-var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" subject=(\S+) sequence=(\d+)`)
+// delivery, the App whose webhook delivered it (target_id, which the pattern does not capture), the
+// subject and the stream sequence.
+var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" target_id=\\?"[^"\\]*\\?" subject=(\S+) sequence=(\d+)`)
 
 // deliverCI posts a github-ci publish to the listener's GitHub route as GitHub sends it, its event
 // and its body as sent (telemetrytest.Publish.CIBody), signed, and answers the CI lane's result for

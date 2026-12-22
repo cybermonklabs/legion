@@ -17,8 +17,10 @@ import (
 	"testing"
 )
 
-// moduleRoot is the Envoy module's directory from this package's own. Under Bazel the test's data
-// holds the module's Go files there (//packages/envoy:go_tree).
+// moduleRoot is the Envoy module's directory from this package's own. Under Bazel the target's
+// data holds there the Go files its tests read: cievidence_test holds internal/bus's and
+// internal/dispatch/api's (go_files), and cievidence_conclusion_table_test every one of the
+// module's (//packages/envoy:go_tree).
 const moduleRoot = ".."
 
 // passedOver is each site outside cievidence that names conclusion words or constants and classes
@@ -26,6 +28,8 @@ const moduleRoot = ".."
 // with why it is no second table. A new entry is read by the reviewer of the pull request that adds
 // it, before that pull request merges.
 var passedOver = map[string]string{
+	"cmd/cipher/answer_words.go pilotGrantDecisionWords switch result.State": "the broker's decision on an agent-secrets grant request, " +
+		"not a GitHub check conclusion",
 	"cmd/cipher/main.go cmdExec switch state": "the state of an agent-secrets request (granted, pending, denied, cancelled, expired), no conclusion",
 	"cmd/spec-check/citations.go readNeeds expression result": "the result a workflow's needs context gives an awaited job (success, failure, cancelled or skipped), " +
 		"which says whether the job ran; it reads no check's conclusion and gives no class",
@@ -50,8 +54,6 @@ var passedOver = map[string]string{
 	"internal/dispatch/mergewindow/cancel/github.go activeStatuses slice []string": "the statuses of a workflow run that has not completed, no conclusion",
 	"internal/dispatch/mergewindow/evaluator.go Evaluator.post expression c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
 		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
-	"internal/dispatch/mergewindow/evaluator.go publication.deferSuccesses if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
-		"failure or success, which orders its posts; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
 		"it reads no conclusion GitHub gave",
 }

@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -286,6 +289,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DEFINE_BOUND": "10s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.GoingFrozenSearch != nil {
+			t.Error("DISPATCH_TEST_GOING_FROZEN_SEARCH unset: GoingFrozenSearch is set, want nil (the local search)")
+		}
+		frozenFile := func(answer string) string {
+			path := filepath.Join(t.TempDir(), "frozen-search.jsonl")
+			line := `{"project":"INFRA","words":"What is the status of INFRA-1588?","reads":[{"read_at":"2026-12-20T01:26:06Z","answer":` + answer + `}]}`
+			if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+				t.Fatalf("write the frozen search: %v", err)
+			}
+			return path
+		}
+		held := frozenFile(`{"results":[],"total":0,"limit":20,"offset":0,"took_ms":1500}`)
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_GOING_FROZEN_SEARCH": held})
+		if boot.GoingFrozenSearch == nil {
+			t.Fatal("DISPATCH_TEST_GOING_FROZEN_SEARCH set: GoingFrozenSearch is nil")
+		}
+		if options := appContextOptions(boot, routes.AppContextOptions{}); options.GoingFrozenSearch != boot.GoingFrozenSearch {
+			t.Error("DISPATCH_TEST_GOING_FROZEN_SEARCH: the router is not handed the frozen search")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1",
+			"DISPATCH_TEST_GOING_FROZEN_SEARCH": frozenFile(`{"results":[],"took_ms":900,"degraded":"meaning_timeout"}`)},
+			"read 1 is degraded (meaning_timeout)")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1",
+			"DISPATCH_TEST_GOING_FROZEN_SEARCH": filepath.Join(t.TempDir(), "absent.jsonl")}, "no such file")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_GOING_FROZEN_SEARCH": held}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.HorizonStallAfter != 0 {
 			t.Errorf("DISPATCH_TEST_HORIZON_STALL_AFTER unset: HorizonStallAfter = %v, want 0 (the horizon's own horizonStallAfter, five seconds)", boot.HorizonStallAfter)
@@ -385,7 +415,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s=true: MergeBotFast true, want only 1 to set it", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
-		// Its reader, the bot's pauses under the setting, is TestMergeBotStagingRuntime's fast cases.
+		// Its reader, the bot's pauses under the setting, is every whole-process merge bot proof
+		// (startMergeBotRuntime).
 	},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIReconcileAtStart {
@@ -435,6 +466,91 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
+	},
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.IntakeTakeDeadline.IsZero() {
+			t.Errorf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE unset: IntakeTakeDeadline = %q, want the zero value (each try at production's bounds)", boot.IntakeTakeDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 17, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_INTAKE_TAKE_DEADLINE": want.String()})
+			if got := boot.IntakeTakeDeadline; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE=%q: IntakeTakeDeadline = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "5s", "0", "2026-12-17"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_INTAKE_TAKE_DEADLINE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_INTAKE_TAKE_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_INTAKE_TAKE_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_INTAKE_TAKE_DEADLINE")
+	},
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.RoomQueryDeadline.IsZero() {
+			t.Errorf("DISPATCH_TEST_ROOM_QUERY_DEADLINE unset: RoomQueryDeadline = %q, want the zero value (the room queries' 500 ms budget)", boot.RoomQueryDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROOM_QUERY_DEADLINE": want.String()})
+			if got := boot.RoomQueryDeadline; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q: RoomQueryDeadline = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "500ms", "0", "2026-12-21"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROOM_QUERY_DEADLINE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_ROOM_QUERY_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ROOM_QUERY_DEADLINE")
+	},
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.EnvoyCallDeadline.IsZero() {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE unset: EnvoyCallDeadline = %q, want the zero value (each call's window)", boot.EnvoyCallDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 19, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ENVOY_CALL_DEADLINE": want.String()})
+			if got := boot.EnvoyCallDeadline; got.String() != want.String() {
+				t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: EnvoyCallDeadline = %q, want %q", want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "5s", "0", "2026-12-19"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ENVOY_CALL_DEADLINE": invalid},
+				fmt.Sprintf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")
+
+		// The router's listener client ends GET /api/v1/agents's read of the listener at the
+		// setting's moment: a moment already past ends the call before it goes out, where the
+		// call's window lets the same read reach the listener.
+		var reads atomic.Int32
+		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reads.Add(1)
+			_, _ = w.Write([]byte("[]"))
+		}))
+		defer listener.Close()
+		agents := func(overrides map[string]string) *httptest.ResponseRecorder {
+			t.Helper()
+			overrides["DISPATCH_TEST_HOOKS"] = "1"
+			overrides["ENVOY_URL"] = listener.URL
+			response := httptest.NewRecorder()
+			routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).
+				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
+			return response
+		}
+		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
+		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable ||
+			!strings.Contains(response.Body.String(), "the end "+past.String()) || reads.Load() != 0 {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 naming the call's end and no read",
+				past, response.Code, response.Body.String(), reads.Load())
+		}
+		if response := agents(map[string]string{}); response.Code != http.StatusOK || reads.Load() != 1 {
+			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
+		}
 	},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.RedeliveryInterval != 0 {

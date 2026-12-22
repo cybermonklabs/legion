@@ -175,5 +175,5 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 }
 
 func familyJavaRequired() verdict.Verdict {
-	return verdict.Verdict{Status: verdict.NotRun, Detail: "families run with MODELS_JAVA=1 in " + selection.FamilyCIRoute}
+	return verdict.Verdict{Status: verdict.NotRun, Detail: "families need Java; use " + selection.FamilyCIRoute}
 }

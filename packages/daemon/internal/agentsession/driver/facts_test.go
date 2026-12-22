@@ -25,8 +25,9 @@ func TestCheckpointFactsPreserveModelAndSpend(t *testing.T) {
 		{Method: event.MethodRemote, Outcome: "failed", Usage: &event.Usage{Input: 2}},
 		{Method: event.MethodSoft, Outcome: "chosen", Usage: &event.Usage{Input: 10}},
 	}})
+	// A checkpoint written before the outcome field accounted for failed attempts separately.
 	add(event.KindCheckpoint, event.Checkpoint{Usage: &event.Usage{Input: 4}, Attempts: []event.Attempt{
-		{Method: event.MethodSoft, Outcome: "failed", Detail: "no summary", Usage: &event.Usage{Input: 1}},
+		{Method: event.MethodSoft, Usage: &event.Usage{Input: 1}},
 	}})
 	cp := event.Checkpoint{Turn: &f.turn, Totals: f.totals}
 	r := factsOf(cp, core.State{Turn: 1, Phase: core.Running})

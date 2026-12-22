@@ -180,7 +180,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "stop-lost-group-by-remembered-id",
             _HARNESS + "executor",
-            "executor",
+            "executor_core",
             "TestNoStopAfterRecordLoss",
             "a group without a record was stopped",
         ),
@@ -367,17 +367,71 @@ audit_control(
 )
 
 [
-    audit_control("control_audit_" + patch.replace("-", "_"), library, target, case, message)
+    audit_control(
+        "control_audit_" + patch.replace("-", "_"),
+        library,
+        target,
+        case,
+        message,
+    )
     for patch, library, target, case, message in [
-        ("compare-served-model", _HARNESS + "reqctx", "e2e_compaction", "TestCompactionMethods/run/remote_openai", "the next model request compacted again:"),
-        ("replay-to-any-model", _HARNESS + "reqctx", "e2e_compaction", "TestCompactionMethods/run/foreign_provider_item", "foreign route saw a native item"),
-        ("shake-clears-nothing", _HARNESS + "reqctx", "e2e_compaction", "TestCompactionMethods/run/shake", 'did not contain "was cleared at a compaction"'),
-        ("checkpoint-per-attempt", _HARNESS + "driver", "e2e_compaction", "TestCompactionMethods/run/default_order_falls_through", "compaction committed 5 checkpoints; want exactly one"),
-        ("register-extra-method", _HARNESS + "agentdef", "e2e_compaction", "TestCompactionMethods/run/offered_methods_match", "an undocumented compaction method is offered"),
-        ("accept-client-frame-uri", _HARNESS + "gateway", "gateway", "TestClientCannotSubmitAnInternalFrameURI", "refused frame URIs committed"),
-        ("omit-withdrawal", _HARNESS + "compact", "compact", "TestHandoffWithdrawsEveryTool/openai-responses", 'want "none"'),
+        (
+            "compare-served-model",
+            _HARNESS + "reqctx",
+            "e2e_compaction",
+            "TestCompactionMethods/run/remote_openai",
+            "the next model request compacted again:",
+        ),
+        (
+            "replay-to-any-model",
+            _HARNESS + "reqctx",
+            "e2e_compaction",
+            "TestCompactionMethods/run/foreign_provider_item",
+            "foreign route saw a native item",
+        ),
+        (
+            "shake-clears-nothing",
+            _HARNESS + "reqctx",
+            "e2e_compaction",
+            "TestCompactionMethods/run/shake",
+            'did not contain "was cleared at a compaction"',
+        ),
+        (
+            "checkpoint-per-attempt",
+            _HARNESS + "driver",
+            "e2e_compaction",
+            "TestCompactionMethods/run/default_order_falls_through",
+            "compaction committed 5 checkpoints; want exactly one",
+        ),
+        (
+            "register-extra-method",
+            _HARNESS + "agentdef",
+            "e2e_compaction",
+            "TestCompactionMethods/run/offered_methods_match",
+            "an undocumented compaction method is offered",
+        ),
+        (
+            "accept-client-frame-uri",
+            _HARNESS + "gateway",
+            "gateway",
+            "TestClientCannotSubmitAnInternalFrameURI",
+            "refused frame URIs committed",
+        ),
+        (
+            "omit-withdrawal",
+            _HARNESS + "compact",
+            "compact",
+            "TestHandoffWithdrawsEveryTool/openai-responses",
+            'want "none"',
+        ),
         ("empty-allowlist", "//packages/envoy/agentloop", "compact", "TestHandoffWithdrawsEveryTool/openai-responses", 'want "none"'),
-        ("mutate-earlier-request-byte", _HARNESS + "compact", "compact", "TestHandoffWithdrawsEveryTool/openai-responses", "the handoff request's prefix changed"),
+        (
+            "mutate-earlier-request-byte",
+            _HARNESS + "compact",
+            "compact",
+            "TestHandoffWithdrawsEveryTool/openai-responses",
+            "the handoff request's prefix changed",
+        ),
     ]
 ]
 

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 )
 
@@ -70,7 +71,7 @@ func (m remote) Run(ctx context.Context, in Input) (Result, error) {
 		ToolChoice: window.ToolChoice, ToolChanges: window.ToolChanges,
 		OutputTokens: output, Time: window.Time, Compact: &agentloop.CompactRequest{},
 	})
-	usage := event.Usage(reply.Step.Usage)
+	usage := modelcall.RecordedUsage(reply.Step.Usage)
 	res := Result{Usage: &usage}
 	if err != nil {
 		return res, err

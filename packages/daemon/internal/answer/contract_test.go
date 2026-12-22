@@ -38,6 +38,7 @@ var (
 // process has ended. A new Oh My Pi process then reads the session through RPC, which holds the
 // question, the gh call with its result, and the reply.
 func TestAnswerContractOnEachAPI(t *testing.T) {
+	t.Parallel()
 	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
 		t.Run(api.api, func(t *testing.T) {
 			r := newRig(t, api)
@@ -310,10 +311,11 @@ func TestAnswerWithoutAReplyInFormPostsNothing(t *testing.T) {
 
 // refusal is the first stand-in's answer to the answer's first model call: an OpenAI Responses
 // stream that fails with OpenAI's refusal of content it flags for cybersecurity risk, after it
-// reported standInUsage, so the refused call has tokens to price. Oh My Pi tries no such call
-// again, and holds every route whose model its catalog places in OpenAI's family, or in no family
-// it knows, unused for the rest of the hour, its default; the answer goes on on the next model of
-// its chain that is open.
+// reported standInUsage, so the refused call has tokens to price. The refusal ends the request it
+// answers: that request's fallback walk passes over every route whose model the catalog places in
+// OpenAI's family, or in no family it knows, and the answer goes on on the next model of its chain
+// of another family; Oh My Pi cools no route for the refusal and keeps nothing of it for a later
+// request (RefusalWalk, packages/ai/src/refusal-walk.ts at the pin).
 func refusal() step {
 	return step{body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"cyber_policy","message":"This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."}`)}
 }

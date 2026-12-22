@@ -99,29 +99,28 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 // logMinted writes one MintMessage line for each slot of a value a minter made for name (its
 // split, or the split a release that holds nothing back would take of it, as redact.go takes it),
 // with why the release holds it, minted or served its scope's token, and what the release minted
-// it from: a GitHub account's slot names that account, and the repositories of it alone, since
-// each account's token names its own repositories.
+// it from: a GitHub account's slot names that account and the repositories of it alone.
 func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released releasedName) {
 	split := released.split
 	if !released.behindAirlock() {
 		split, _ = airlockSplitOf("", released.secretType, released.gitHubValue, released.value)
 	}
 	from := released.from
-	reason := "release-minted"
-	if from.scope == scopeServed {
-		reason = "release-cache"
-	}
 	var permissions string
 	for _, permission := range slices.Sorted(maps.Keys(from.permissions)) {
 		permissions = strings.TrimSpace(permissions + " " + permission + ":" + from.permissions[permission])
 	}
+	reason := "release-minted"
+	if from.scope == scopeServed {
+		reason = "release-cache"
+	}
 	for _, slot := range split.slots() {
 		sum := sha256.Sum256([]byte(split.values[slot]))
-		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "reason", reason, "type", released.secretType, "slot", slot}
 		account := from.account
 		if owner, ok := strings.CutPrefix(slot, SlotGitHubPrefix); ok {
 			account = owner
 		}
+		fields := []any{"enrollment", enrollmentID, "grant", grantID, "secret", name, "way", way, "reason", reason, "type", released.secretType, "slot", slot}
 		if from.app != "" {
 			fields = append(fields, "app", from.app)
 		}
@@ -258,6 +257,9 @@ type releasedName struct {
 	// installation holds left out, by account (secrets.Minted.LeftOut); nil for any other name
 	// and where the cut left nothing out.
 	leftOut map[string][]string
+	// scopes is, for a GitHub name, the installation each account's token is of, by account
+	// (secrets.Minted.Scopes); nil for any other name.
+	scopes map[string]secrets.TokenScope
 	// from is what a minter minted the value from (mintedFromOf), which its MintMessage lines
 	// name; zero for a stored value.
 	from mintedFrom
@@ -269,13 +271,15 @@ func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
 // airlock alone — in the grant's own name order, and takes the split of each name the airlock
-// holds back, which of a value-token GitHub profile is served its scope's token (release). Once
-// every value is read, each stored one is checked against the policy as it stands then
-// (recheckStoredSources), so a retag that lands during the reads never releases what the secret
-// stores once it is a type. A read that fails after it minted a value for an earlier name, or for
-// this one, hands that value to nobody, so it starts each such value's give-back (giveBack) before
-// it answers the failure; the give-back runs in the background, and a broker that stops first
-// cuts it short and leaves the token to lapse.
+// holds back, which of a value-token GitHub profile is served its scope's token (release). It runs
+// with no transaction open: no Secrets Manager read, no mint and no wait on Current's writer lock
+// (RefuseValue) holds the head's share lock. A read that fails after it minted a value for an
+// earlier name, or for this one, hands that value to nobody, so it starts each such value's
+// give-back (giveBack) before it answers the failure; the give-back runs in the background, and a
+// broker that stops first cuts it short and leaves the token to lapse. Each stored value it read is
+// checked against the policy as it stands once the reads are done in the transaction that records
+// the release (auditGrantUsed, recheckStoredSources), so a retag that lands during the reads never
+// releases what the secret stores once it is a type.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
@@ -311,14 +315,14 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, checked.repositories, entry != nil)
+		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil)
 		if err != nil {
 			return nil, err
 		}
 		// Held for the give-back as soon as it is read, so a split that refuses this value gives
 		// it back as well as every value before it.
 		read = append(read, releasedName{name: g.name, value: minted.Value, expires: minted.Expires, secretType: served.Type(),
-			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, from: from})
+			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, scopes: minted.Scopes, from: from})
 		released := &read[len(read)-1]
 		way := ""
 		if entry != nil {
@@ -330,9 +334,6 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if _, _, mintedType, _ := policy.ParseTypeSource(g.source); mintedType {
 			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)
 		}
-	}
-	if err := m.recheckStoredSources(ctx, grantID, checked.granted); err != nil {
-		return nil, err
 	}
 	return read, nil
 }
@@ -458,8 +459,18 @@ func releasedNames(read []releasedName) []string {
 // end of a claim's pod hands what it held to a live pod of the claim that no other transaction
 // holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
+//
+// The transaction's first read takes the policy head for share and compares it with the set the
+// release captured, needing its shared full validation too (fence): a head that moved while the
+// values were read or minted, or an observation PolicyAgeLimit old, writes no row and answers
+// errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
+// runs again or refuses. Then the stored values are checked against the live policy
+// (recheckStoredSources), whose end of the grant commits in this transaction.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	fields := use.recorded(checked.reason)
+	if revision := revisionText(checked.set.Head.Revision); revision != "" {
+		fields = append(fields, recordedField{"policy_revision", revision})
+	}
 	detail := make(auditDetail, len(fields))
 	attrs := make([]any, 0, 6+2*len(fields))
 	attrs = append(attrs, "grant", grantID, "request", checked.requestID, "enrollment", checked.enrollmentID)
@@ -467,13 +478,17 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
-	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
+	// read after the grant's lock must see what a writer the lock waited for committed, where
+	// REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.beginFenced(ctx, checked.set, true)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
+		return tx.finish(ctx, err)
+	}
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
@@ -487,10 +502,10 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err != nil {
 		return err
 	}
-	if err := audit(ctx, tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
+	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.commit(ctx); err != nil {
 		return err
 	}
 	m.logger().Info(ReleasedMessage, attrs...)

@@ -13,6 +13,11 @@ The normal bound applies again at the first pass after the issue takes a slot, s
 A phase worker whose phase is open is reminded five minutes after a turn that did not complete it (`reminderMs`, `packages/pi-shared/src/stall-limits.ts`), a turn that ended with background work of its own still running included; that work's result wakes the session sooner.
 A worker whose declared wait stands (`declare_wait`) is not reminded until the wait ends, so of the workers in an open phase only one that declared what it waits on is released.
 Each live claim of the pod must also have reported to the daemon, after its last turn, that it runs no background work.
+A background task or job of the worker's own that has ended counts as background work until its result has reached the worker's conversation, since that result can start a turn of its own in the issue's working copy.
+On Claude Code that is a backgrounded command or a background subagent, until the `<task-notification>` prompt naming it, a `TaskStop` of it, or ten minutes after a `Stop` first no longer listed it (`UNREPORTED_TASK_BOUND_MS`, `packages/claude-envoy/src/background-tasks.ts`), whichever comes first.
+A turn that ends in a `StopFailure` or an operator's stop carries no task list, so a task owed there, and the background work that turn end keeps for a tool call it saw, hold until a later `Stop`, the task's notification, or two hours, the longest a backgrounded command may run in Claude Code 2.1.311 (`UNLISTED_TASK_SAFETY_BOUND_MS`).
+A background workflow or a remote subagent is not followed this way.
+On Oh My Pi it is any job, until the job manager no longer lists it among the results it owes (`delivery.pendingJobIds`).
 Neither the pod's image nor its claims' plugin contracts hold it: a pod on another image than the configuration names, a pod with a live claim on another plugin contract than the daemon's, Oh My Pi or Claude Code, and a pod with any other drift that drains are released as any other idle pod, and the issue's next pod is built from the configuration then, on the configured image ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The daemon must still read the pod's image, and holds the pod under `image` where it cannot: no Sandbox, no pod, a pod that is not the Sandbox's own, an ended pod, an issue key no Sandbox name can be built from, or a failed read of the runtime's store.
 The pod of a root that waits on a person's answer in `awaiting_person` is kept until that answer comes; its children are not.
@@ -53,7 +58,7 @@ A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds wh
 A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
 The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.
-The launcher reads every visible jj commit and every Git ref outside jj's own of the disk, and not only the work under a working copy or a bookmark ([Pausing a project](pausing-a-project.md#pausing-a-project) says what that read counts).
+The launcher reads every visible jj commit and every Git ref outside jj's own of the disk, not only the work the ordinary workspace read counts ([Pausing a project](pausing-a-project.md#pausing-a-project) says what that read counts).
 A launcher that cannot make that read, as on an older worker image, keeps the pod as one that could not read the disk (`unowned_workspace_unread`).
 For launchers that do not support the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
@@ -91,6 +96,9 @@ A child whose Sandbox the runtime does not hold, which is nearly every such chil
 A pause keeps the pod (`paused`, `pause_held`), and so do a stopped claim that still records a process (`unowned_claim_process`) and an operator's suspension (`unowned_operator_suspended`).
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running:
 a lingering tree is closed when its linger ends, a root that has left the workflow has had its tree's close already or belongs to the operator, and a role stop or a Sandbox suspension of the issue that is still queued is that close at work.
+A member of a lingering tree that stands in verifying is the one exception to the first: the linger spares its production check's worker and its retro's agent and suspends nothing of a pod it spared a claim in, and the member may stay in verifying after its check closes, after a fail, a check closed as not run, or a pass beside a check that has none.
+So in a tree inside its linger, the close of the member's last open check queues its Sandbox's suspension where no retro of it is still open (`checkClosed`, `internal/workflow/check.go`), and the report or the bound of the member's retro closes its agent's claim and queues the suspension where no check of it is still open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+No pass lists such a member once its claims have all stopped, and without those suspensions a pod a look woke after the linger began stood with nobody in it until the linger ended.
 An open look of the issue's production check holds the pod as `tree_not_live` too, until the look's report or its bound.
 Between looks, an open check leaves the pod to the ordinary idle release.
 Where only that open check makes the pod the release's, the release keeps the pod while the operator or the controller holds a suspension over any claim of it (`unowned_operator_suspended`), as this pass keeps it.
@@ -391,12 +399,22 @@ The claim records which agent its session is (`supervise.Claim.SessionAgent`), s
 A start the daemon queues for a child's own architect does as the first does too: the child's first phase start queues one, and each later phase start of the child queues one for an architect that failed, the move into `accepting` among them (`childArchitectStart` and `reviveArchitect`, `internal/workflow`).
 Such a release arms no backstop, and it leaves the issue's wake marks and the open backstops of an earlier release as it found them.
 
-What the read counts is every commit under a working copy or a local bookmark that no remote branch or tag reaches, and a change in the working copy (`workspaceWorkRevset`, `internal/shim/workspace_work.go`).
-A commit with no change and no description counts for nothing, and so does a commit that a remote branch or tag reaches:
-it is on GitHub, and the next pod's workspace fetch brings it back.
+What the read counts is every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
+A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
+A commit with no change and no description counts for nothing, and so does a commit that an origin branch or a tag known to be on origin reaches.
 So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), and `main`'s commits newer than the issue's branch read as nothing unpushed.
-The one work the read does not count is a commit that no working copy and no local bookmark reaches, such as a side head a role left with `jj new <base>` over its own change, so a release can take such a commit;
-counting every visible head would count the deleted branches above.
+An otherwise-unreferenced commit that an origin fetch left visible after origin rewrote or deleted its branch does not count: origin's branch reached it when the fetch brought it in, and it may be another issue's or person's work, so a release can take it.
+An older pod's reader can answer the ordinary read without counting side heads.
+When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
+That read also counts commits a fetch left visible, so it can keep a pod for those commits.
+If the launcher cannot affirm the all-head read, the read fails.
+A release that would delete the disk keeps the pod, while a release that retains its volume follows the retained-volume rule described above.
+jj alone can be wrong about which commits a remote branch reaches: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it.
+A role's `git fetch --depth=1 origin main` in the pod's whole clone writes `main`'s new tip into `.git/shallow`, and jj then reads every older commit of `main` as one no remote branch reaches; Legion's own fetches ask for no depth.
+Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`, `internal/workspace/work.go`).
+If the jj query for origin tag targets fails, the read fails.
+Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git can still count as local work until the daemon's [bounded live check of origin](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) confirms it.
+Where the clone has a `.git/shallow` and work is still listed, the read checks that Git holds the whole history `origin`'s refs reach; where Git lacks part of it, the read fails, naming `git fetch --unshallow origin` in the clone, and the release declines as for any read that failed (`historyWhole`).
 The wake task of a release and the plugin's recreated-workspace notice say so in the same words (`internal/workflow/workspace-after-release.txt`).
 The daemon sends the read the final head of each of the issue's merged pull requests that the issue's record names (`store.Store.MergedHeads`): the merge snapshot's head, the head a start of a next change was written with, in a queued start or in a claim's pending task, and the head of each task's pull request that merged.
 The read leaves each such head and its ancestors out (`shimwire.WorkspaceWork.MergedHeads`), because a squash merge leaves a pull request's final head on no branch of `origin` once GitHub deletes the branch, while the clone keeps it visible, so a working copy left on it would read as work and keep the pod.

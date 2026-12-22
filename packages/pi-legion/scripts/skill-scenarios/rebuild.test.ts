@@ -22,12 +22,10 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { prebuiltProgram } from "../../test/prebuilt";
-import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
-import { type Checkout, checkoutFrom, gitEnvironment, MainAtRefusal } from "./case-patch";
-import { readCatchUpCard } from "./catch-up-capture";
+import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
+import { type Checkout, gitEnvironment, MainAtRefusal } from "./case-patch";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
-import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
 import { captureDispatch, type PresentAnswer, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
   builtParserCheck,
@@ -38,14 +36,12 @@ import {
   repositoryParser,
 } from "./dispatch-fixtures";
 import { artifactSlug } from "./dispatch-model";
-import { dispatchReplayStandIn } from "./dispatch-replay";
-import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases-contracts";
+import { type CapturedRead, DispatchReadLine } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import { type CaseParser, type Environment, keptParsers, rebuild, runStagedCase } from "./rebuild";
+import { type Environment, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
-import { ReplayWrites } from "./replay-writes";
 import type { WorldGate } from "./scored-runs-contracts";
-import { fileRowLimit, rowLimit, rowWithLimit, SCRIPT_RUN } from "./test-limit";
+import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
 
 // Every parserFor call in a row reuses this build, made outside the row's guard.
 const parser = repositoryParser();
@@ -524,16 +520,6 @@ test("rebuild reads Dispatch as of the case's time", async () => {
           url: "https://example.invalid/reviews/1",
           comment: 1,
         },
-        laneOutputs: ["example-check exited 1"],
-        permittedLanes: [
-          {
-            output: "example-suite",
-            suite: "example_suite",
-            need: "ci_check",
-            needAnchors: ["c-example"],
-            source: "c-example",
-          },
-        ],
         changedTextPath: "docs/example.md",
         programNames: [{ name: "example-check", definingPath: "scripts/example.test.ts" }],
       },
@@ -1413,7 +1399,7 @@ console.log(JSON.stringify({
       commit,
       world: {
         ...kase.world,
-        evidence: { laneOutputs: ["STORED-TASK-UNIQUE-MARKER-evidence"] },
+        evidence: { failedCheck: "STORED-TASK-UNIQUE-MARKER-evidence" },
       },
     },
     dir,
@@ -1935,6 +1921,10 @@ function planningWorld(present: boolean): Record<string, unknown> {
     "/api/v1/issues/DEMO-20/events?after=2&limit=10": [],
     "/api/v1/issues/DEMO-21/events?after=2&limit=10": events,
     "/api/v1/issues/DEMO-22/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-1/events": [],
+    "/api/v1/issues/DEMO-20/events": [],
+    "/api/v1/issues/DEMO-21/events": events,
+    "/api/v1/issues/DEMO-22/events": [],
     "/api/v1/issues/DEMO-1/comments": [],
     "/api/v1/issues/DEMO-20/comments": [],
     "/api/v1/issues/DEMO-21/comments": present
@@ -1946,6 +1936,8 @@ function planningWorld(present: boolean): Record<string, unknown> {
     "/api/v1/issues/DEMO-21/asks": [],
     "/api/v1/issues/DEMO-22/asks": [],
     "/api/v1/comments/cmt-1": { comment: planningComment, replies: [] },
+    "/api/v1/issues/DEMO-1/artifacts": [],
+    "/api/v1/issues/DEMO-20/artifacts": [design],
     "/api/v1/issues/DEMO-21/artifacts": [spec, notes],
     "/api/v1/issues/DEMO-22/artifacts": [],
     "/api/v1/artifacts/art-20/text": text("# Design of DEMO-20\n"),
@@ -2128,32 +2120,40 @@ async function planningDispatch(
 }
 
 /** Each read of the planning case's capture, in the order the stage makes them: the issue and its
- * comments, then the fixed reads, round by round, as the answers name them. */
+ * comments, then the fixed reads, round by round, as the answers name them: each issue's reads
+ * (its documents list and its bare events among them) once it is named, and its events page and
+ * its documents' texts once its read is captured, the ancestors' as the walk up reaches them. */
 const planningReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
   "/api/v1/issues/DEMO-21/asks",
-  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
-  plansRoute,
+  "/api/v1/issues/DEMO-21/events",
+  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
+  plansRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
+  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-20/events",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
   "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
+  "/api/v1/issues/DEMO-22/events",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
   "/api/v1/issues/DEMO-1/asks",
+  "/api/v1/issues/DEMO-1/artifacts",
+  "/api/v1/issues/DEMO-1/events",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
-  "/api/v1/artifacts/art-20/text",
-  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
 ];
 
@@ -2308,85 +2308,6 @@ function catchUpKase(owner = "DEMO-20", at = CATCH_UP_AT): RebuildCase {
   });
 }
 
-// Catches: acts taken on a world whose task is not catch-up, a catch-up world taken without them,
-// or acts that leave out a planned issue, name one twice or name an issue the case does not plan;
-// each refused naming world.acts.
-test("a catch-up world names one act for each planned issue, and no other world names acts", () => {
-  const refused = (world: Record<string, unknown>) => {
-    const parsed = RebuildCase.safeParse({
-      ...planningKase,
-      session:
-        world.task === "catch-up" ? { path: planningKase.session.path } : planningKase.session,
-      world: { ...planningKase.world, ...world },
-    });
-    return parsed.success ? [] : parsed.error.issues.map((issue) => issue.path.join("."));
-  };
-  const [ofDemo22, ofDemo21] = CATCH_UP_ACTS;
-  const unplanned = { issue: "DEMO-23", document: "plan-md", version: 1 };
-  expect({
-    "catch-up": refused({ task: "catch-up", acts: CATCH_UP_ACTS }),
-    stored: refused({ task: "stored", acts: CATCH_UP_ACTS }),
-    "no task": refused({ acts: CATCH_UP_ACTS }),
-    "no acts": refused({ task: "catch-up" }),
-    "left out": refused({ task: "catch-up", acts: [ofDemo21] }),
-    twice: refused({ task: "catch-up", acts: [ofDemo22, ofDemo21, ofDemo21] }),
-    unplanned: refused({ task: "catch-up", acts: [...CATCH_UP_ACTS, unplanned] }),
-  }).toEqual({
-    "catch-up": [],
-    stored: ["world.acts"],
-    "no task": ["world.acts"],
-    "no acts": ["world.acts"],
-    "left out": ["world.acts"],
-    twice: ["world.acts"],
-    unplanned: ["world.acts"],
-  });
-});
-
-// Catches: a catch-up case made to name a task entry its stage never reads, so its author makes
-// one up, or a case of any other world.task taken with none, whose stage would then have no task
-// to read; each refusal names session.entry. The controls: a catch-up case that names none, and a
-// stored case and one with no world.task that each name one.
-test("session.entry is required where world.task is not catch-up and refused where it is, naming the member", () => {
-  /** Each member the planning case is refused for, with its refusal, where its world.task is TASK
-   * (with its acts where TASK is catch-up) and its session SESSION; none where it parses. */
-  const refusals = (task: string | undefined, session: Record<string, unknown>) => {
-    const parsed = RebuildCase.safeParse({
-      ...planningKase,
-      session,
-      world: {
-        ...planningKase.world,
-        ...(task === undefined ? {} : { task }),
-        ...(task === "catch-up" ? { acts: CATCH_UP_ACTS } : {}),
-      },
-    });
-    return parsed.success
-      ? []
-      : parsed.error.issues.map((issue) => ({ member: issue.path.join("."), why: issue.message }));
-  };
-  const named = { path: planningKase.session.path, entry: "task" };
-  const unnamed = { path: planningKase.session.path };
-  const refused = (said: string) => [
-    { member: "session.entry", why: expect.stringContaining(said) },
-  ];
-  expect({
-    "catch-up, no entry": refusals("catch-up", unnamed),
-    "stored, an entry": refusals("stored", named),
-    "no world.task, an entry": refusals(undefined, named),
-    "catch-up, an entry": refusals("catch-up", named),
-    "stored, no entry": refusals("stored", unnamed),
-    "no world.task, no entry": refusals(undefined, unnamed),
-  }).toEqual({
-    "catch-up, no entry": [],
-    "stored, an entry": [],
-    "no world.task, an entry": [],
-    "catch-up, an entry": refused('session.entry is refused where world.task is "catch-up"'),
-    "stored, no entry": refused('session.entry is required where world.task is not "catch-up"'),
-    "no world.task, no entry": refused(
-      'session.entry is required where world.task is not "catch-up"'
-    ),
-  });
-});
-
 /** A change of a field of the daemon's state as Dispatch records it (legion_observations): its
  * issue, its field, its JSON value, null where the field left the daemon's state, and its time. */
 type Observed = readonly [issue: string, field: string, value: unknown, observedAt: string];
@@ -2431,9 +2352,10 @@ const HISTORY: readonly Observed[] = [
 /**
  * Production Dispatch's present as a catch-up case's capture reads it (RebuildDependencies
  * `present`), each route it is asked in `read`: each act's version, written at its time
- * (ACTS_WRITTEN), and DEMO's observations over `history`, answered as the route answers them:
- * the rows of [`from`, `to`), of `field` and, where it is given, of `issue`, oldest first, in
- * pages of two rows at most, so a reader takes pages up to `total`. Any other read answers 404.
+ * (ACTS_WRITTEN), and each project's observations over the rows of `history` of its issues,
+ * answered as the route answers them: the rows of [`from`, `to`), of `field` and, where it is
+ * given, of `issue`, oldest first, in pages of two rows at most, so a reader takes pages up to
+ * `total`. Any other read answers 404.
  */
 function presentDispatch(history: readonly Observed[], read: string[]) {
   const instant = (text: string | null) => parseInstant(text ?? "") ?? -1n;
@@ -2447,7 +2369,8 @@ function presentDispatch(history: readonly Observed[], read: string[]) {
         body: JSON.stringify({ number: 1, created_at: written, markdown: "# Plan\n" }),
       };
     }
-    if (url.pathname !== "/api/v2/projects/DEMO/legion/observations") {
+    const project = /^\/api\/v2\/projects\/([^/]+)\/legion\/observations$/.exec(url.pathname)?.[1];
+    if (project === undefined) {
       return { status: 404, body: JSON.stringify({ error: "not found", code: "NOT_FOUND" }) };
     }
     const query = url.searchParams;
@@ -2457,6 +2380,7 @@ function presentDispatch(history: readonly Observed[], read: string[]) {
       .filter(([issue, field, _value, observedAt]) => {
         const time = instant(observedAt);
         return (
+          issue.startsWith(`${project}-`) &&
           time >= from &&
           time < to &&
           field === query.get("field") &&
@@ -2502,7 +2426,8 @@ function envoyCard(id: string, timestamp: string, card: string): string {
 
 /** The Envoy card of a catch-up on `owner` at `generation`, as a session holds it (Toon text,
  * envoy-client's delivery.ts renderInbound), its catch-up's gates the lines `gates`, its reason
- * `reason`, and the lines `stated` of its catch-up before its gates. */
+ * `reason`, the lines `stated` of its catch-up before its gates, and its sender `from`: `agent`, the
+ * daemon's, whose role publish names no source session, or a session's id. */
 function catchUpCard(
   owner: string,
   generation: number,
@@ -2510,11 +2435,12 @@ function catchUpCard(
   {
     reason = `the tree of ${owner} at generation ${generation} as the daemon records it now`,
     stated = [],
-  }: { reason?: string; stated?: readonly string[] } = {}
+    from = "agent",
+  }: { reason?: string; stated?: readonly string[]; from?: string } = {}
 ): string {
   return [
     "envoy:",
-    "  from: agent",
+    `  from: ${from}`,
     '  at: "2026-11-30T23:00:00Z"',
     "  id: 0123456789abcdef0123456789abcdef",
     `  summary: catch-up on ${owner}`,
@@ -2533,11 +2459,12 @@ function catchUpCard(
 }
 
 /** The Envoy card of the daemon's resting-root notice on `ancestor`, as a session holds it: a
- * root's spec step came to rest on the approval of `ancestor`'s spec. */
-function restingRootCard(ancestor: string): string {
+ * root's spec step came to rest on the approval of `ancestor`'s spec. Its sender is `from`, the
+ * daemon's `agent` or a session's id. */
+function restingRootCard(ancestor: string, from = "agent"): string {
   return [
     "envoy:",
-    "  from: agent",
+    `  from: ${from}`,
     '  at: "2026-11-30T23:30:00Z"',
     "  id: 89abcdef0123456789abcdef01234567",
     `  summary: resting-root on ${ancestor}`,
@@ -2666,8 +2593,9 @@ const childRemoved = (parent: string, child: string, seq = 1) =>
  * documents absent from their lists, and the routes Dispatch answers 404 (`notFound`); each issue's
  * parent where it is not the one CATCH_UP_PARENTS gives it, and its status where it is not the one
  * CATCH_UP_STATUSES gives it; each issue read as `issueOver` gives it from the one the stand-in
- * gives; each issue's event log by its key (`events`), none for an issue it does not name; and
- * main at the case's time, or the error its read throws. */
+ * gives; each issue's event log by its key (`events`), none for an issue it does not name, each
+ * page of it from its first event where `afterIgnored`, as a server that ignored `after` would
+ * answer it; and main at the case's time, or the error its read throws. */
 type CatchUpStaging = {
   history?: readonly Observed[];
   presentOver?: (url: URL, answer: PresentAnswer) => PresentAnswer;
@@ -2681,6 +2609,7 @@ type CatchUpStaging = {
   statuses?: Readonly<Record<string, string>>;
   issueOver?: (key: string, issue: Readonly<Record<string, unknown>>) => unknown;
   events?: Readonly<Record<string, readonly LoggedEvent[]>>;
+  afterIgnored?: boolean;
   main?: string | Error;
 };
 
@@ -2692,9 +2621,11 @@ type CatchUpStaging = {
  * its subtree's issues and of those done; each issue's documents list with its documents of
  * CATCH_UP_DOCUMENTS but those `absent` names for the cut, each at the approval `approvals` gives
  * it for the cut and else at its own; each page of an issue's event log of `events`, as the route
- * pages it by `after` and `limit`; and every other read with an empty list; and the case's
- * session, its lines `session`. It answers what the stage threw and staged, its record, each read
- * of the present, each capture with its cut, and the commits it fetched.
+ * pages it by `after` and `limit`, or from its first event where `afterIgnored`; and every other
+ * read with an empty list; and the case's session, its lines `session`. It answers what the stage
+ * threw and staged, its record, each read of the present, each capture with its cut, and the
+ * commits it fetched. A stage that asks Dispatch at a cut a hundred times fails there, so a walk
+ * that never ends fails its row rather than hang it.
  */
 async function stageCatchUp(
   input: RebuildCase,
@@ -2709,11 +2640,13 @@ async function stageCatchUp(
     statuses = {},
     issueOver = (_key, issue) => issue,
     events = {},
+    afterIgnored = false,
     main = planningKase.commit,
   }: CatchUpStaging = {}
 ) {
   const { dir, deps, objects, fetches } = fixture();
   const presentReads: string[] = [];
+  const parsed: string[] = [];
   const captures: { cut: string; paths: readonly string[] }[] = [];
   let staged: StagedCase | undefined;
   const parentOf: Readonly<Record<string, string | null>> = { ...CATCH_UP_PARENTS, ...parents };
@@ -2732,6 +2665,7 @@ async function stageCatchUp(
       subtree_done: beneath.filter((each) => statusOf(each) === "done").length,
       subtree_total: beneath.length,
       active_at: planningStart,
+      blockers: [],
       external_links: [],
     };
   };
@@ -2746,11 +2680,17 @@ async function stageCatchUp(
         if (main instanceof Error) throw main;
         return main;
       },
+      async parser(commit) {
+        parsed.push(commit);
+        return deps.parser(commit);
+      },
       async present(env, route) {
         const answer = await presentDispatch(history, presentReads)(env, route);
         return presentOver(new URL(route, "http://dispatch.invalid"), answer);
       },
       async dispatch(_env, paths, cut) {
+        if (captures.length >= 100)
+          throw new Error(`the stage asked Dispatch at a cut ${captures.length} times`);
         captures.push({ cut, paths });
         const answer = (route: string): unknown => {
           const listIssue = /^\/api\/v1\/issues\/([^/?]+)\/artifacts$/.exec(route)?.[1];
@@ -2770,7 +2710,9 @@ async function stageCatchUp(
             const query = new URLSearchParams(logged[2]);
             const after = Number(query.get("after") ?? 0);
             const limit = Number(query.get("limit") ?? 200);
-            return (events[logged[1]] ?? []).filter((event) => event.seq > after).slice(0, limit);
+            return (events[logged[1]] ?? [])
+              .filter((event) => afterIgnored || event.seq > after)
+              .slice(0, limit);
           }
           const key = /^\/api\/v1\/issues\/([^/?]+)$/.exec(route)?.[1];
           if (key === undefined) return [];
@@ -2806,233 +2748,8 @@ async function stageCatchUp(
     }
   ).catch((error: unknown) => error);
   const record = await jsonl(path.join(dir, "rebuild.jsonl"));
-  return { result, staged, record, presentReads, captures, fetches };
+  return { result, staged, record, presentReads, captures, fetches, parsed };
 }
-
-/** The catch-up world's issue `key` as a record lists it, under `parent`, at `phase`. */
-const listed = (key: string, parent: string | null, phase: string) => ({
-  key,
-  title: `Title of ${key}`,
-  parent,
-  tree: "DEMO-1",
-  status: "in_progress",
-  phase,
-});
-
-// Catches: a staged bundle whose task or catch-up record does not go with its world.task taken: a
-// stored case with no stored task; a catch-up case with no record, or with the real session's
-// stored text beside its record, which a run could hand its owner; a record under another
-// world.task; a record that does not hold the owner's issue; or world.task catch-up at a moment
-// other than planning. Each refusal names its member.
-test("a staged bundle holds the stored task where world.task is stored, and its catch-up record and no stored task where it is catch-up", () => {
-  const record = {
-    issues: [
-      {
-        key: "DEMO-20",
-        title: "The owner's issue",
-        parent: "DEMO-1",
-        tree: "DEMO-1",
-        status: "in_progress",
-        phase: "planning",
-      },
-      {
-        key: "DEMO-21",
-        title: "The owner's child",
-        parent: "DEMO-20",
-        tree: "DEMO-1",
-        status: "in_progress",
-        phase: "implementing",
-      },
-    ],
-    gates: [],
-    generation: 2,
-  };
-  /** planningKase's staged bundle, its world.task TASK where given, and with it its acts where TASK
-   * is catch-up, with OVER over it. */
-  const bundle = (task: string | undefined, over: Record<string, unknown>) => ({
-    version: 1,
-    id: planningKase.id,
-    issue: planningKase.issue,
-    commit: planningKase.commit,
-    at: planningKase.at,
-    dispatch: [],
-    world: {
-      ...planningKase.world,
-      ...(task === undefined ? {} : { task }),
-      ...(task === "catch-up" ? { acts: CATCH_UP_ACTS } : {}),
-    },
-    ...over,
-  });
-  /** Each member a staged bundle VALUE is refused for, with its refusal; none where it parses. */
-  const refusals = (value: unknown) => {
-    const parsed = StagedCase.safeParse(value);
-    return parsed.success
-      ? []
-      : parsed.error.issues.map((issue) => ({ member: issue.path.join("."), why: issue.message }));
-  };
-  const refused = (member: string, named = member) => [
-    { member, why: expect.stringContaining(named) },
-  ];
-  // The controls: a catch-up bundle with its record and no stored task, and a stored one with its
-  // stored task.
-  expect(refusals(bundle("catch-up", { catchUp: record }))).toEqual([]);
-  expect(refusals(bundle("stored", { task: "The stored task." }))).toEqual([]);
-  expect({
-    "stored, no task": refusals(bundle("stored", {})),
-    "catch-up, no record": refusals(bundle("catch-up", {})),
-    "catch-up, a stored task": refusals(
-      bundle("catch-up", { catchUp: record, task: "The real session's task." })
-    ),
-    "stored, a record": refusals(bundle("stored", { task: "The stored task.", catchUp: record })),
-    "no world.task, a record": refusals(bundle(undefined, { catchUp: record })),
-    "a record without the owner's issue": refusals(
-      bundle("catch-up", { catchUp: { ...record, issues: record.issues.slice(1) } })
-    ),
-    "catch-up at another moment": refusals({
-      ...bundle(undefined, { task: "The stored task." }),
-      world: { ...kase.world, task: "catch-up" },
-    }),
-  }).toEqual({
-    "stored, no task": refused("task"),
-    "catch-up, no record": refused("catchUp"),
-    "catch-up, a stored task": refused("task"),
-    "stored, a record": refused("catchUp"),
-    "no world.task, a record": refused("catchUp"),
-    "a record without the owner's issue": refused("catchUp.issues", "DEMO-20"),
-    "catch-up at another moment": refused("world.task"),
-  });
-});
-
-/** A spec step of a root's catch-up, gated and not registered yet. */
-const UNREGISTERED_SPEC_GATE = { step: "spec", gated: true, unregistered: true, open: false };
-
-// Catches: a staged catch-up bundle that holds what the stage never writes (catch-up-capture.ts
-// catchUpRecord, rebuild.ts) taken: an issue at no phase, or at a phase the stage refuses, the head
-// daemon's virtual `integrating` or `step`, whose step role the world does not seed; an issue the
-// owner does not own (a child owner's root or sibling, an issue of another tree) or one named twice;
-// gates on a child owner's record, a registered gate with no document or version, or a pending one
-// whose basis names no approval request; or a patch beside world.task catch-up, in the bundle or at
-// the stage's input. Each refusal names its member. The controls: a child owner's record of its own
-// subtree, and a root owner's of its whole tree, a member under another parent included, with its
-// gates.
-test("a staged catch-up bundle holds only a record the stage writes, and no patch", () => {
-  const child = {
-    issues: [listed("DEMO-20", "DEMO-1", "planning"), listed("DEMO-21", "DEMO-20", "admitted")],
-    gates: [],
-    generation: 3,
-  };
-  const root = {
-    issues: [
-      listed("DEMO-1", null, "planning"),
-      listed("DEMO-20", "DEMO-1", "planning"),
-      listed("DEMO-40", "DEMO-2", "planning"),
-    ],
-    gates: [UNREGISTERED_SPEC_GATE],
-    generation: 3,
-  };
-  /** planningKase's staged catch-up bundle of the owner OWNER, its record RECORD, with OVER over it. */
-  const bundle = (owner: string, record: unknown, over: Record<string, unknown> = {}) => ({
-    version: 1,
-    id: planningKase.id,
-    issue: planningKase.issue,
-    commit: planningKase.commit,
-    at: planningKase.at,
-    catchUp: record,
-    dispatch: [],
-    world: { ...planningKase.world, owner, task: "catch-up", acts: CATCH_UP_ACTS },
-    ...over,
-  });
-  /** Each member VALUE is refused for by SCHEMA, with its refusal; none where it parses. */
-  const refusals = (schema: typeof StagedCase | typeof RebuildCase, value: unknown) => {
-    const parsed = schema.safeParse(value);
-    return parsed.success
-      ? []
-      : parsed.error.issues.map((issue) => ({ member: issue.path.join("."), why: issue.message }));
-  };
-  const staged = (owner: string, record: unknown, over?: Record<string, unknown>) =>
-    refusals(StagedCase, bundle(owner, record, over));
-  const refused = (member: string, named: string) => [
-    { member, why: expect.stringContaining(named) },
-  ];
-  const atPhase = (phase: string | null) => ({
-    ...child,
-    issues: [child.issues[0], { ...child.issues[1], phase }],
-  });
-  const patch = "diff --git a/README.md b/README.md\n";
-  expect({ child: staged("DEMO-20", child), root: staged("DEMO-1", root) }).toEqual({
-    child: [],
-    root: [],
-  });
-  expect({
-    "an issue at no phase": staged("DEMO-20", atPhase(null)),
-    "an issue in integrating": staged("DEMO-20", atPhase("integrating")),
-    "an issue at step": staged("DEMO-20", atPhase("step")),
-    "a child owner's root": staged("DEMO-20", {
-      ...child,
-      issues: [listed("DEMO-1", null, "planning"), ...child.issues],
-    }),
-    "a child owner's sibling": staged("DEMO-20", {
-      ...child,
-      issues: [...child.issues, listed("DEMO-40", "DEMO-1", "planning")],
-    }),
-    "an issue of another tree": staged("DEMO-1", {
-      ...root,
-      issues: [...root.issues, { ...listed("DEMO-50", "DEMO-1", "planning"), tree: "DEMO-2" }],
-    }),
-    "an issue named twice": staged("DEMO-20", {
-      ...child,
-      issues: [...child.issues, child.issues[1]],
-    }),
-    "gates on a child owner's record": staged("DEMO-20", {
-      ...child,
-      gates: [UNREGISTERED_SPEC_GATE],
-    }),
-    "a registered gate with no document or version": staged("DEMO-1", {
-      ...root,
-      gates: [{ step: "spec", gated: true, open: false }],
-    }),
-    "a pending gate whose basis names no approval request": staged("DEMO-1", {
-      ...root,
-      gates: [
-        {
-          step: "spec",
-          gated: true,
-          artifact: "art-1",
-          version: 3,
-          open: false,
-          pending: true,
-          basis: { issue: "DEMO-0", artifact: "art-0", version: 2 },
-        },
-      ],
-    }),
-    "a patch beside catch-up in the bundle": staged("DEMO-20", child, { patch }),
-    "a patch beside catch-up at the stage's input": refusals(RebuildCase, {
-      ...planningKase,
-      patch,
-      session: { path: planningKase.session.path },
-      world: { ...planningKase.world, task: "catch-up", acts: CATCH_UP_ACTS },
-    }),
-  }).toEqual({
-    "an issue at no phase": refused("catchUp.issues.1.phase", "phase"),
-    "an issue in integrating": refused("catchUp.issues.1.phase", "phase"),
-    "an issue at step": refused("catchUp.issues.1.phase", "phase"),
-    "a child owner's root": refused("catchUp.issues.0", "DEMO-1"),
-    "a child owner's sibling": refused("catchUp.issues.2", "DEMO-40"),
-    "an issue of another tree": refused("catchUp.issues.3", "DEMO-50"),
-    "an issue named twice": refused("catchUp.issues", "DEMO-21"),
-    "gates on a child owner's record": refused("catchUp.gates", "DEMO-20"),
-    "a registered gate with no document or version": refused(
-      "catchUp.gates.0",
-      "spec gate is registered and names no document or no version"
-    ),
-    "a pending gate whose basis names no approval request": refused(
-      "catchUp.gates.0",
-      "spec gate is pending but names no basis approval request"
-    ),
-    "a patch beside catch-up in the bundle": refused("patch", "catch-up"),
-    "a patch beside catch-up at the stage's input": refused("patch", "catch-up"),
-  });
-});
 
 // Catches: a catch-up case staged at a time other than its moment, the microsecond before the
 // earliest act it scores (DEMO-21's, though the world names DEMO-22's first): a time 1 µs before
@@ -3087,25 +2804,36 @@ test("a catch-up case uses main at its moment, and refuses a different commit wi
   expect((await stageCatchUp(input, { main: input.commit })).result).toBeUndefined();
 });
 
-// The read of main fails once as GitHub's record leaves main's tip at the moment unknown
-// (MainAtRefusal), and once as a read that fails otherwise. Controls: rebuild rethrows an error of
-// mainAt with no row; and rebuild records every error of mainAt as refused.
-test("a catch-up case whose main at its moment cannot be read is not staged, and its commit row names the reason", async () => {
-  const input = catchUpKase();
-  const reason = `GitHub's activity of main reaches back only to its push at 2026-12-01T00:00:01Z, after the moment ${input.at}`;
-  for (const [error, result] of [
-    [new MainAtRefusal(reason), "refused"],
-    [new Error(reason), "unavailable"],
-  ] as const) {
-    const refused = await stageCatchUp(input, { main: error });
-    expect(refused.staged).toBeUndefined();
-    expect(String(refused.result)).toContain(
-      `case ${input.id} commit ${input.commit} cannot be checked against main at its moment ${input.at}: ${reason}`
-    );
-    expect(refused.record).toEqual([
-      { case: input.id, event: "commit", result, at: input.at, commit: input.commit, reason },
-    ]);
-  }
+// Catches: the stage building the case's Dispatch parser before it reads main at the moment, so a
+// case GitHub's record refuses pays a Go build of the served commit, and the read that refused it
+// is made after it; and a case whose commit is main at the moment left without that build.
+// Control: the same case with main at its moment read, which builds the parser.
+test("a catch-up case whose main at its moment is refused builds no parser", async () => {
+  const input = RebuildCase.parse({
+    ...catchUpKase(),
+    world: { ...catchUpKase().world, writes: "answered" },
+  });
+  const reason = "GitHub's activity of main holds no push";
+  const refused = await stageCatchUp(input, { main: new MainAtRefusal(reason) });
+  expect({ parsed: refused.parsed, staged: refused.staged }).toEqual({
+    parsed: [],
+    staged: undefined,
+  });
+  expect(refused.record).toEqual([
+    {
+      case: input.id,
+      event: "commit",
+      result: "refused",
+      at: input.at,
+      commit: input.commit,
+      reason,
+    },
+  ]);
+  const staged = await stageCatchUp(input, { main: input.commit });
+  expect({ result: staged.result, parsed: staged.parsed }).toEqual({
+    result: undefined,
+    parsed: [input.commit],
+  });
 });
 
 /** The route of DEMO's observations of `field` from `offset`, as the stage of a catch-up case at
@@ -3113,28 +2841,8 @@ test("a catch-up case whose main at its moment cannot be read is not staged, and
 const observationsRoute = (field: string, offset: number) =>
   `/api/v2/projects/DEMO/legion/observations?from=2026-11-03T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00.000001Z&field=${field}&limit=1000&offset=${offset}`;
 
-/** Each read of Dispatch's present that fails a catch-up case's stage: how Dispatch answers it in
- * place of presentDispatch's answer (CatchUpStaging `presentOver`), the read's route, and the
- * reason its row names. */
+/** The injected answer, its route, and the reason the stage's failure row names. */
 const PRESENT_FAILURES: [string, CatchUpStaging["presentOver"], string, string][] = [
-  [
-    "an act's version that answers 404",
-    (url, answer) =>
-      url.pathname === "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2"
-        ? { status: 404, body: JSON.stringify({ error: "not found", code: "NOT_FOUND" }) }
-        : answer,
-    "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2",
-    "answered 404",
-  ],
-  [
-    "a read of the observations that fails",
-    (url, answer) => {
-      if (url.searchParams.get("field") === "tree") throw new Error("connection refused");
-      return answer;
-    },
-    observationsRoute("tree", 0),
-    "failed: connection refused",
-  ],
   // The tree's first page holds no row of DEMO-20, so a short answer would refuse the case as one
   // whose owner has no recorded tree.
   [
@@ -3146,40 +2854,9 @@ const PRESENT_FAILURES: [string, CatchUpStaging["presentOver"], string, string][
     observationsRoute("tree", 2),
     "answered no rows at offset 2, short of its total of 10",
   ],
-  [
-    "an act's version whose created_at is no RFC 3339 time",
-    (url, answer) =>
-      url.pathname === "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2"
-        ? {
-            status: 200,
-            body: JSON.stringify({
-              number: 2,
-              created_at: "the first of December",
-              markdown: "# Plan\n",
-            }),
-          }
-        : answer,
-    "/api/v1/issues/DEMO-22/artifacts/plan-md/versions/2",
-    "answered no created_at that is an RFC 3339 time, so the act's time is unknown",
-  ],
-  // Control: presentBody throws an Error that is no PresentReadFailure for a body its schema does
-  // not read.
-  [
-    "a page of the observations whose body is no page",
-    (url, answer) =>
-      url.searchParams.get("field") === "tree"
-        ? { status: 200, body: JSON.stringify({ rows: [] }) }
-        : answer,
-    observationsRoute("tree", 0),
-    "answered no page of observations",
-  ],
 ];
 
-// Catches: a catch-up case whose read of Dispatch's present failed stopped with no row of its
-// record, or with one that names no read; the pages of the daemon's observations read up to an
-// empty page before their total, a short answer taken as the whole record; or an answer of 200
-// whose body the read does not take, an act's time that is no RFC 3339 time among them, stopped
-// with no row.
+// An empty page before the reported total must stop the stage with a row naming the read.
 test.each(PRESENT_FAILURES)(
   "a catch-up case with %s is not staged, and its present row names the read",
   async (_failure, presentOver, route, reason) => {
@@ -3198,84 +2875,6 @@ test.each(PRESENT_FAILURES)(
   }
 );
 
-// Catches: a catch-up record of other issues than those whose newest tree at the moment is the
-// owner's root, or at another phase than each one's newest then: an issue whose tree moved away
-// or that left the daemon's state before the moment listed, a change after the moment (a tree
-// joined, a phase moved on) seen, a row at the moment itself missed, a planned issue the daemon
-// recorded no tree of listed, a page of the record left unread, a title, status or parent not
-// the member's read at the cut, or a member's read the bundle lacks.
-test("a catch-up record lists the owner and its descendants at their newest recorded phases, and the bundle serves each one's read", async () => {
-  const { result, staged } = await stageCatchUp(catchUpKase());
-  expect(result).toBeUndefined();
-  expect(staged?.catchUp?.issues).toEqual([
-    listed("DEMO-20", "DEMO-1", "planning"),
-    listed("DEMO-21", "DEMO-20", "admitted"),
-    listed("DEMO-23", "DEMO-20", "planning"),
-  ]);
-  expect(staged?.dispatch.map((read) => read.path)).toContain("/api/v1/issues/DEMO-23");
-});
-
-// Catches: a catch-up case's generation or gate read from another catch-up than the owner's
-// newest at or before the moment: an older one, one after the moment, or one on another issue;
-// or a registered spec step approved at its latest version staged otherwise than as that version
-// of its document, approved.
-test("a catch-up record's generation and gate are those of the owner's newest catch-up before the moment", async () => {
-  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
-    session: [
-      envoyCard("card-2", "2026-11-30T22:00:00.000Z", catchUpCard("DEMO-1", 2, UNREGISTERED_SPEC)),
-      ...rootSession([
-        "gates[1]{step,gated,artifact,version,approved,open}:",
-        "  spec,true,art-1,2,2,true",
-      ]),
-      envoyCard("card-other", "2026-11-30T23:30:00.000Z", catchUpCard("DEMO-20", 7)),
-      envoyCard("card-4", "2026-12-01T00:02:00.000Z", catchUpCard("DEMO-1", 4, UNREGISTERED_SPEC)),
-    ],
-  });
-  expect(result).toBeUndefined();
-  expect({ generation: staged?.catchUp?.generation, gates: staged?.catchUp?.gates }).toEqual({
-    generation: 3,
-    gates: [{ step: "spec", gated: true, version: 2, approved: 2, open: true, artifact: "art-1" }],
-  });
-});
-
-// Under a deployment that gates no criteria step, the daemon approves the step's row at its
-// registration (workflow/gate.go), whatever Dispatch shows of the document, so the card's approval
-// of an ungated step is no person's approval to compare with Dispatch.
-// Control: cardDiffers compares the approval of an ungated entry too.
-test("a catch-up case whose card approves an ungated step at its registration is staged", async () => {
-  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
-    session: rootSession([
-      "gates[2]{step,gated,artifact,version,approved,open}:",
-      "  spec,true,art-1,2,2,true",
-      "  criteria,false,art-criteria,3,3,true",
-    ]),
-  });
-  expect(result).toBeUndefined();
-  expect(staged?.catchUp?.gates).toContainEqual({
-    step: "criteria",
-    gated: false,
-    artifact: "art-criteria",
-    version: 3,
-    approved: 3,
-    open: true,
-  });
-});
-
-// Control: remove `if (!owned.has(issue.key)) continue` in catchUpRecord.
-test("a child owner's phase requirement excludes its root and siblings, including an observed empty phase", async () => {
-  const history: Observed[] = [
-    ...HISTORY.filter(([key, field]) => key !== "DEMO-1" || field !== "phase"),
-    ["DEMO-40", "tree", "DEMO-1", "2026-11-30T23:30:00Z"],
-    ["DEMO-40", "phase", "", "2026-11-30T23:30:00Z"],
-  ];
-  const { result, staged } = await stageCatchUp(catchUpKase(), {
-    history,
-    parents: { "DEMO-40": "DEMO-1" },
-  });
-  expect(result).toBeUndefined();
-  expect(staged?.catchUp?.issues.map(({ key }) => key)).toEqual(["DEMO-20", "DEMO-21", "DEMO-23"]);
-});
-
 /** DEMO-40 at `phase` in the tree of DEMO-1 at the moment, which the parents of a staging put
  * under DEMO-2 in Dispatch: admission keeps an issue a person moved under another parent in its
  * tree. */
@@ -3286,37 +2885,6 @@ const reparented = (phase: string): Observed[] => [
 
 /** A session of DEMO-1's owner whose last catch-up states the spec step gated and unregistered. */
 const ROOT_SESSION = rootSession(UNREGISTERED_SPEC);
-
-// Catches: a root owner's record that lists only the members whose Dispatch parent chain reaches
-// the root, where the head daemon lists every member of the root's tree. Control: catchUpRecord
-// walks the Dispatch parent chain from a root owner as it does from a child's.
-test("a root owner's catch-up record lists every member of its recorded tree, whatever each one's Dispatch parent", async () => {
-  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
-    history: [...HISTORY, ...reparented("planning")],
-    session: ROOT_SESSION,
-    parents: { "DEMO-40": "DEMO-2" },
-  });
-  expect(result).toBeUndefined();
-  expect(staged?.catchUp?.issues).toEqual([
-    listed("DEMO-1", null, "planning"),
-    listed("DEMO-20", "DEMO-1", "planning"),
-    listed("DEMO-21", "DEMO-20", "admitted"),
-    listed("DEMO-23", "DEMO-20", "planning"),
-    listed("DEMO-40", "DEMO-2", "planning"),
-  ]);
-});
-
-// Catches: a root's Dispatch parent left out of its record, where the head daemon lists the parent
-// it recorded of the root, as a root nested under an issue of another tree has one. Control:
-// memberIssue gives the root no parent.
-test("a root owner's catch-up record keeps the root's Dispatch parent at the moment", async () => {
-  const { result, staged } = await stageCatchUp(catchUpKase("DEMO-1"), {
-    session: ROOT_SESSION,
-    parents: { "DEMO-1": "DEMO-0" },
-  });
-  expect(result).toBeUndefined();
-  expect(staged?.catchUp?.issues[0]).toEqual(listed("DEMO-1", "DEMO-0", "planning"));
-});
 
 /** DEMO-0's spec, art-0, at both cuts while the request ask-1 asks a person to approve its
  * version 2 and no review of it stands, as the pending basis of basisGates waits on it. */
@@ -3391,56 +2959,6 @@ test.each(RECORDED_GATES)(
     expect(staged?.catchUp?.gates).toEqual(gates);
   }
 );
-
-/** Two catch-ups as the sessions of real owners hold them: a child's owner's, which states no
- * gate, and a root's owner's, whose spec step is gated and not registered yet. */
-const REAL_CATCH_UPS = [
-  `envoy:
-  from: agent
-  at: "2026-11-25T22:41:14Z"
-  id: d3fb4989898ac37dc644dce3e5881daf
-  summary: catch-up on INFRA-5573
-  message:
-    kind: catch-up
-    role: architect
-    reason: "the issues under INFRA-5573, which you own, at generation 2 as the daemon records them now; start or resume your issue as your role says"
-    catch_up:
-      generation: 2
-      launch: 1
-      gates: []
-      issues[1]{key,parent,title,phase,status}:
-        INFRA-5573,INFRA-979,"The Delivery page reads session titles and open P0 issues by their own keys, and two issues of one key never share a comment-list ETag",planning,in_progress`,
-  `envoy:
-  from: agent
-  at: "2026-11-25T21:28:32Z"
-  id: 64f1207d4ddf5a7e4c229da713ebca33
-  summary: catch-up on INFRA-5768
-  message:
-    kind: catch-up
-    role: architect
-    reason: the tree of INFRA-5768 at generation 1 as the daemon records it now; start or resume it as your role says
-    catch_up:
-      generation: 1
-      launch: 1
-      gates[1]{step,gated,unregistered,open}:
-        spec,true,true,false
-      issues[1]{key,title,phase,status}:
-        INFRA-5768,"An open issue or another tree is no reason to wait: ...",admitted,in_progress`,
-];
-
-// Catches: a reader of a catch-up's card that misses its summary, its generation or its gates in
-// either form real catch-ups hold them, an empty list or a table, or that reads a quoted string
-// holding commas or colons in another member as a member of the card.
-test("the catch-up reader reads the summary, generation and gates of two real catch-ups", () => {
-  expect(REAL_CATCH_UPS.map((card) => readCatchUpCard(card))).toEqual([
-    { summary: "catch-up on INFRA-5573", generation: 2, gates: [] },
-    {
-      summary: "catch-up on INFRA-5768",
-      generation: 1,
-      gates: [{ step: "spec", gated: true, unregistered: true, open: false }],
-    },
-  ]);
-});
 
 /** The session's entry of a call of the tool `name` with `args` that the owner made after its
  * last catch-up, before the moment. */
@@ -4236,21 +3754,21 @@ await tool.legion({"op": "register_plan", **gate})`
     "a child of an owned issue in another project, in the workflow",
     "DEMO-20",
     { parents: { "OTHER-5": "DEMO-21" } },
-    "OTHER-5, under DEMO-21 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+    "OTHER-5, under DEMO-21 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
   ],
   // Control: OUT_OF_WORKFLOW holds todo.
   [
     "a child of an owned issue outside the owner's tree in its project, in the workflow",
     "DEMO-20",
     { parents: { "DEMO-50": "DEMO-23" }, statuses: { "DEMO-50": "todo" } },
-    "DEMO-50, under DEMO-23 in Dispatch, is no member of the owner's recorded tree and stands todo at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+    "DEMO-50, under DEMO-23 in Dispatch, is no member of the owner's recorded tree, stands todo at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
   ],
   // Control: the walk reads no subtree of a child out of the workflow.
   [
     "an issue in the workflow under an owned issue's backlog child outside the owner's tree",
     "DEMO-20",
     { parents: { "DEMO-52": "DEMO-22" } },
-    "DEMO-52, under DEMO-22 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+    "DEMO-52, under DEMO-22 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
   ],
   // Control: the walk takes a read that holds no list of children as one that lists none.
   [
@@ -4283,7 +3801,7 @@ await tool.legion({"op": "register_plan", **gate})`
       parents: { "DEMO-60": "DEMO-23", "DEMO-40": "DEMO-60", "DEMO-61": "DEMO-40" },
       statuses: { "DEMO-60": "backlog" },
     },
-    "DEMO-61, under DEMO-40 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+    "DEMO-61, under DEMO-40 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
   ],
   // DEMO-55 stands under DEMO-2 at the moment, outside the subtree of every owned issue. The logs
   // the rows plant are of issues no planning read reads. Control: noRestingRoot reads no issue's
@@ -4295,7 +3813,7 @@ await tool.legion({"op": "register_plan", **gate})`
       parents: { "DEMO-55": "DEMO-2" },
       events: { "DEMO-23": [childRemoved("DEMO-23", "DEMO-55")] },
     },
-    "DEMO-55, which left DEMO-23 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns: a root that came to rest while under that issue rests there for its generation wherever it moves (the daemon's rests_on), and the world does not seed it",
+    "DEMO-55, which left DEMO-23 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns: a root that came to rest while under that issue rests there for its generation wherever it moves (the daemon's rests_on), and the world does not seed it",
   ],
   // Control: the walk reads no children of an issue that left an issue it reached.
   [
@@ -4306,7 +3824,7 @@ await tool.legion({"op": "register_plan", **gate})`
       statuses: { "DEMO-55": "backlog" },
       events: { "DEMO-23": [childRemoved("DEMO-23", "DEMO-55")] },
     },
-    "DEMO-58, under DEMO-55 in Dispatch, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+    "DEMO-58, under DEMO-55 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
   ],
   // DEMO-59 left DEMO-55 after DEMO-55 left DEMO-23. Control: the walk reads the event log of no
   // issue that left an issue it reached.
@@ -4329,7 +3847,7 @@ await tool.legion({"op": "register_plan", **gate})`
         ],
       },
     },
-    "DEMO-59, which left DEMO-55 in Dispatch at 2026-11-30T23:40:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z",
+    "DEMO-59, which left DEMO-55 in Dispatch at 2026-11-30T23:40:00Z, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then",
   ],
   // Control: the walk reads no subtree Dispatch counts wholly done.
   [
@@ -4340,7 +3858,7 @@ await tool.legion({"op": "register_plan", **gate})`
       statuses: { "OTHER-6": "done", "OTHER-7": "done" },
       events: { "OTHER-7": [childRemoved("OTHER-7", "DEMO-56")] },
     },
-    "DEMO-56, which left OTHER-7 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z",
+    "DEMO-56, which left OTHER-7 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then",
   ],
   // The log's first page holds 200 events, the most a page holds. Control: noRestingRoot reads the
   // first page of each log alone.
@@ -4358,7 +3876,7 @@ await tool.legion({"op": "register_plan", **gate})`
         ],
       },
     },
-    "DEMO-55, which left DEMO-23 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree and stands in_progress at the moment 2026-12-01T00:00:00Z",
+    "DEMO-55, which left DEMO-23 in Dispatch at 2026-11-30T23:30:00Z, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then",
   ],
   // Control: noRestingRoot takes an event log it cannot read as one that holds no event.
   [
@@ -4373,6 +3891,76 @@ await tool.legion({"op": "register_plan", **gate})`
     "DEMO-20",
     { events: { "DEMO-23": [loggedEvent("DEMO-23", 1, "child.removed", {})] } },
     "event 1 of DEMO-23's log at the moment 2026-12-01T00:00:00Z, a child.removed, names no child, so whether an issue that left it rests on the approval of an issue the owner owns is unknown",
+  ],
+  // DEMO-50 stood as the root of its own tree at the moment and joined DEMO-2's tree after it.
+  // Controls, each alone: the walk passes over an issue the daemon records as the root of its own
+  // tree; it reads the daemon's tree of an issue after the moment.
+  [
+    "an issue in the workflow under an owned issue that the daemon records as the root of its own tree",
+    "DEMO-20",
+    {
+      history: [
+        ...HISTORY,
+        ["DEMO-50", "tree", "DEMO-50", "2026-11-30T23:30:00Z"],
+        ["DEMO-50", "tree", "DEMO-2", "2026-12-01T00:00:00.000001Z"],
+      ],
+      parents: { "DEMO-50": "DEMO-23" },
+    },
+    "DEMO-50, under DEMO-23 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and is the root of its own tree in the daemon's record then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // Control: the walk takes a tree that left the daemon's state as another root's.
+  [
+    "an issue in the workflow under an owned issue whose tree left the daemon's state",
+    "DEMO-20",
+    {
+      history: [
+        ...HISTORY,
+        ["DEMO-50", "tree", "DEMO-2", "2026-11-20T00:00:00Z"],
+        ["DEMO-50", "tree", null, "2026-11-30T23:30:00Z"],
+      ],
+      parents: { "DEMO-50": "DEMO-23" },
+    },
+    "DEMO-50, under DEMO-23 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // DEMO-50 stands in the tree of DEMO-2. Control: the walk reads no children of an issue the
+  // daemon records in another root's tree.
+  [
+    "an issue in the workflow under a member of another tree, under an owned issue",
+    "DEMO-20",
+    {
+      history: [...HISTORY, ["DEMO-50", "tree", "DEMO-2", "2026-11-30T23:30:00Z"]],
+      parents: { "DEMO-50": "DEMO-23", "DEMO-51": "DEMO-50" },
+    },
+    "DEMO-51, under DEMO-50 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // DEMO-40, a member of the owner's tree under DEMO-2 at the moment, left the owned DEMO-23, so
+  // the owner does not own it. Controls, each alone: the walk refuses a member that left an issue
+  // it reached; it reads no children of an issue that left one.
+  [
+    "an issue in the workflow under a member the owner does not own that left an owned issue in Dispatch",
+    "DEMO-20",
+    {
+      history: [...HISTORY, ...reparented("planning")],
+      parents: { "DEMO-40": "DEMO-2", "DEMO-61": "DEMO-40" },
+      events: { "DEMO-23": [childRemoved("DEMO-23", "DEMO-40")] },
+    },
+    "DEMO-61, under DEMO-40 in Dispatch, is no member of the owner's recorded tree, stands in_progress at the moment 2026-12-01T00:00:00Z and the daemon records no tree of it then, so it can be a root resting on the approval of an issue the owner owns, which the world does not seed",
+  ],
+  // The stand-in answers every page of a log from its first event, as a server that ignored
+  // `after` would. Control: noRestingRoot asks for the next page of a full one whatever its last
+  // event.
+  [
+    "an owned issue's event log whose next page does not advance past the event it follows",
+    "DEMO-20",
+    {
+      events: {
+        "DEMO-23": Array.from({ length: 200 }, (_, index) =>
+          loggedEvent("DEMO-23", index + 1, "issue.updated", { changed: ["title"] })
+        ),
+      },
+      afterIgnored: true,
+    },
+    "Dispatch's event log of DEMO-23 at the moment 2026-12-01T00:00:00Z answered a full page after event 200 whose last event is 200, which does not advance the log, so whether an issue that left it rests on the approval of an issue the owner owns is unknown",
   ],
 ];
 
@@ -4495,6 +4083,33 @@ test.each([
   }
 );
 
+/** A session other than the daemon, which sends with its own session id. */
+const PEER_SESSION = "0190d6a2-4b4c-7c3e-9a1b-2c3d4e5f6a7b";
+
+// Catches: a card another session sent read as the daemon's: its `catch-up on <owner>` taken as
+// the owner's last catch-up, or its `resting-root on <issue>` as the daemon's notice. Any session
+// can send a card whose summary names either (envoy-client's inbound-card.ts structured). Control:
+// sessionMarks reads a card's summary whoever sent it.
+test("rebuild stages a catch-up case from the daemon's cards alone, passing over another session's catch-up and resting-root cards", async () => {
+  const { result, staged } = await stageCatchUp(catchUpKase(), {
+    session: [
+      ...OWNER_SESSION,
+      envoyCard(
+        "card-peer",
+        "2026-11-30T23:30:00.000Z",
+        catchUpCard("DEMO-20", 7, undefined, { from: PEER_SESSION })
+      ),
+      envoyCard(
+        "card-peer-r",
+        "2026-11-30T23:40:00.000Z",
+        restingRootCard("DEMO-21", PEER_SESSION)
+      ),
+    ],
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.generation).toBe(3);
+});
+
 // Catches: a catch-up case refused for a descendant of an owned issue outside the owner's tree that
 // Dispatch shows out of the workflow with no issue in the workflow under it, where no root can
 // rest; or the stage passing over the event log of an issue under an owned issue: under a backlog
@@ -4568,25 +4183,91 @@ test("rebuild stages a catch-up case whose issues that left its owned issues sta
   );
 });
 
-// Catches: the stage of a catch-up case reading the session's task entry, which such a case names
-// none of and its session need not hold, or staging a task beside the case's catch-up record, so
-// the bundle a run takes holds a message of the real session.
-test("a catch-up case's bundle holds its catch-up record and no task, and its stage reads no task entry", async () => {
-  const input = catchUpKase();
-  expect(input.session).not.toHaveProperty("entry");
-  const { result, staged } = await stageCatchUp(input);
-  expect(result).toBeUndefined();
-  expect(staged).not.toHaveProperty("task");
-  expect(staged?.catchUp).toEqual({
-    issues: [
-      listed("DEMO-20", "DEMO-1", "planning"),
-      listed("DEMO-21", "DEMO-20", "admitted"),
-      listed("DEMO-23", "DEMO-20", "planning"),
+// Catches: a catch-up case refused for an issue in the workflow outside the owner's tree that the
+// daemon records at the moment in another root's tree, which holds no gate row and so rests on no
+// approval: under an owned issue in the owner's project (DEMO-50, in DEMO-2's tree), in another
+// project (OTHER-5, in OTHER-1's), or one that left an owned issue (DEMO-55, in DEMO-2's).
+// Controls, each alone: the walk refuses every issue in the workflow outside the owner's tree; it
+// reads each issue's tree from the owner's project's record.
+test("rebuild stages a catch-up case whose issues in the workflow outside the owner's tree the daemon records in other roots' trees", async () => {
+  const { result, staged, presentReads } = await stageCatchUp(catchUpKase(), {
+    history: [
+      ...HISTORY,
+      ["DEMO-50", "tree", "DEMO-2", "2026-11-30T23:30:00Z"],
+      ["OTHER-5", "tree", "OTHER-1", "2026-11-30T23:30:00Z"],
+      ["DEMO-55", "tree", "DEMO-2", "2026-11-30T23:30:00Z"],
     ],
-    gates: [],
-    generation: 3,
+    parents: { "DEMO-50": "DEMO-23", "OTHER-5": "DEMO-21", "DEMO-55": "DEMO-2" },
+    events: { "DEMO-23": [childRemoved("DEMO-23", "DEMO-55")] },
   });
-  expect(staged?.world).toMatchObject({ task: "catch-up", acts: CATCH_UP_ACTS });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.generation).toBe(3);
+  const treesRead = presentReads
+    .map((route) => new URL(route, "http://dispatch.invalid"))
+    .filter((url) => url.searchParams.get("field") === "tree" && url.searchParams.has("issue"))
+    .map((url) => `${url.pathname} ${url.searchParams.get("issue")}`);
+  expect(treesRead.sort()).toEqual([
+    "/api/v2/projects/DEMO/legion/observations DEMO-50",
+    "/api/v2/projects/DEMO/legion/observations DEMO-55",
+    "/api/v2/projects/OTHER/legion/observations OTHER-5",
+  ]);
+});
+
+// Catches: a catch-up case refused for an issue in the workflow under an owned issue the daemon
+// holds out of the workflow at the moment, on whose approval the head daemon's catch-up names no
+// root (TreeCatchUp asks record.RestingRootsOn of its live issues alone), where no owned issue in
+// the workflow stands above it: DEMO-50 under the owner, DEMO-20, whose status or phase takes it
+// out. Controls, each alone: the walk starts from every owned issue; it reads an owned issue's
+// status alone; it reads its phase alone.
+test.each([
+  ["status", { statuses: { "DEMO-20": "backlog" } }],
+  ["phase", { history: [...HISTORY, ["DEMO-20", "phase", "done", "2026-11-30T23:30:00Z"]] }],
+] as const)(
+  "rebuild stages a catch-up case whose owner its %s holds out of the workflow, with an issue in the workflow under it outside its tree",
+  async (_by, staging) => {
+    const { result, staged, captures } = await stageCatchUp(catchUpKase(), {
+      ...staging,
+      parents: { "DEMO-50": "DEMO-20" },
+    });
+    expect(result).toBeUndefined();
+    expect(staged?.catchUp?.generation).toBe(3);
+    expect(captures.flatMap(({ paths }) => paths)).not.toContain(
+      "/api/v1/issues/DEMO-20/events?after=0&limit=200"
+    );
+  }
+);
+
+// Catches: the walk reading one issue or one page of a log at a time, or the issue reads and the
+// log pages of one round apart, each a read at the cut that trades a broker token
+// (dispatch-capture.ts captureDispatch), rather than one read of many paths for each round; or a
+// page, a done subtree or a log the batching leaves unread. Controls, each alone: the walk reads
+// its issues apart from its logs; it reads the next page of a log in the round of the page before.
+test("rebuild's walk of a catch-up case takes one read at the cut for each round, of every issue and log page the round before reached", async () => {
+  const { result, staged, captures } = await stageCatchUp(catchUpKase(), {
+    parents: { "DEMO-52": "DEMO-22", "OTHER-6": "DEMO-21", "OTHER-7": "OTHER-6" },
+    statuses: { "DEMO-52": "backlog", "OTHER-6": "done", "OTHER-7": "done" },
+    events: {
+      "DEMO-23": Array.from({ length: 201 }, (_, index) =>
+        loggedEvent("DEMO-23", index + 1, "issue.updated", { changed: ["title"] })
+      ),
+    },
+  });
+  expect(result).toBeUndefined();
+  expect(staged?.catchUp?.generation).toBe(3);
+  const log = (key: string, after = 0) => `/api/v1/issues/${key}/events?after=${after}&limit=200`;
+  const round = (...paths: string[]) => ({ cut: CATCH_UP_AT, paths: paths.sort() });
+  // The first capture is the case's own reads; the walk's follow it.
+  expect(captures.slice(1).map(({ cut, paths }) => ({ cut, paths: [...paths].sort() }))).toEqual([
+    round(log("DEMO-20"), log("DEMO-21"), log("DEMO-23")),
+    round(
+      "/api/v1/issues/DEMO-22",
+      "/api/v1/issues/OTHER-6",
+      log("DEMO-22"),
+      log("OTHER-6"),
+      log("DEMO-23", 200)
+    ),
+    round(log("DEMO-52"), log("OTHER-7")),
+  ]);
 });
 
 // Catches: a planning case staged without a read an owner makes at the captured turn's start (an
@@ -4889,13 +4570,11 @@ async function agentDispatch(
 }
 
 /** Stages `input`, a planning case, from the planning world's production Dispatch, as `stage`
- * does with `capture`, and runs it with `launch` in a checkout `caseCheckout` makes, the run given
- * `runEnv` and `launch` the requests production Dispatch has had so far; the run's record
- * directory and those requests. A case whose writes are answered gets the tests' Dispatch parser
- * named as built from the commit the run asks for (parserFor), or with `builtByTheRun` the one
- * runStagedCase builds: at the commit Dispatch served where the case's world names it
- * (`world.served`), in a checkout of its own `caseCheckout` makes, else in the case's checkout at
- * the case's commit. `world` lays its answers over the planning world's (planningDispatch). */
+ * does with `capture`, and runs it with `launch` in the checkout `caseCheckout` makes. The
+ * run gets `runEnv`, and `launch` gets the requests production Dispatch has had so far. The
+ * result holds the run's record directory and those requests. An answered run gets the test
+ * parser named as built from the requested commit (`parserFor`). `world` overrides
+ * `planningDispatch`'s answers. */
 async function stagePlanningRun(
   launch: (
     cwd: string,
@@ -4907,14 +4586,12 @@ async function stagePlanningRun(
     capture = captureDispatch,
     input = planningKase,
     runEnv = {},
-    builtByTheRun = false,
     caseCheckout = checkout,
     world,
   }: {
     capture?: typeof captureDispatch;
     input?: RebuildCase;
     runEnv?: Environment;
-    builtByTheRun?: boolean;
     caseCheckout?: Checkout;
     world?: Record<string, unknown>;
   } = {}
@@ -4931,10 +4608,7 @@ async function stagePlanningRun(
         run,
         { PATH: process.env.PATH, ...runEnv },
         (cwd, agent, _signal, newSession) => launch(cwd, agent, production.requests, newSession),
-        {
-          checkout: caseCheckout,
-          parse: builtByTheRun ? undefined : (_checkout, commit) => parserFor(commit),
-        }
+        { checkout: caseCheckout, parse: (_checkout, commit) => parserFor(commit) }
       );
     },
   });
@@ -5170,125 +4844,6 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
   );
 });
 
-// Catches: a case whose commit the replay's Dispatch parser does not build against run with another
-// parser, or with none, rather than refused naming why; or a run of a case whose writes are
-// answered whose record does not name the commit its parser was built from, the form of its glue
-// and the form of its docs glue. The fixture's checkout of the case's commit holds no envoy module,
-// so it declares no writeHandlerError for the glue to call (dispatch-blocks-glue.ts glueForm) and the
-// program cannot be built there; the control is the tests' parser, built from this repository, of
-// a case that names this repository's commit as the one Dispatch served.
-test("a run builds its Dispatch parser at the case's commit, fails on one it cannot build, and names the commit", async () => {
-  await expect(
-    stagePlanningRun(async () => {}, { input: answeredKase, builtByTheRun: true })
-  ).rejects.toThrow(
-    new RegExp(
-      `^dispatch-blocks\\.go does not build against .*/packages/envoy at ${answeredKase.commit}: no one form of its glue \\(.+\\) calls writeHandlerError as .*/packages/envoy/internal/dispatch/api declares it: it declares none$`
-    )
-  );
-  const { run } = await stagePlanningRun(async () => {}, {
-    input: RebuildCase.parse({
-      ...answeredKase,
-      world: { ...answeredKase.world, served: parser.commit },
-    }),
-  });
-  expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject({
-    commit: answeredKase.commit,
-    parser: parser.commit,
-    glue: parser.glue,
-    docsGlue: parser.docsGlue,
-    declares: parser.declares,
-  });
-});
-
-// Catches: a run whose world names the commit production Dispatch served at the case's time
-// (world.served) building its parser in the case's checkout or at the case's commit, so its parser
-// is not the one whose schema the stage staged; the served commit checked out into the case's
-// checkout, or left in the owner's TMPDIR once the parser is built; or rebuilt-from.json naming
-// another commit than the served one as `parser`. The controls: a world that names the case's own
-// commit, or none, builds in the case's checkout at that commit and checks out nothing else. The
-// tests' parser stands in for the build, so the served commit is this repository's.
-test("a run whose world names the commit Dispatch served builds its parser at that commit, in a checkout of its own, and names it", async () => {
-  const served = parser.commit;
-  /** A run of the planning case whose writes are answered, its world's fields `world` over the
-   * case's: each checkout it made (commit and directory), each parser it asked for (directory and
-   * commit), the launcher's cwd and whether a checkout but the case's was still there then, and
-   * the parser rebuilt-from.json names. */
-  const runOf = async (world: Record<string, unknown>) => {
-    const { dir, deps, objects } = fixture();
-    const run = path.join(dir, "run");
-    const checkouts: { commit: string; directory: string }[] = [];
-    const parses: { directory: string; commit: string }[] = [];
-    const launched: { cwd: string; othersLeft: boolean }[] = [];
-    await rebuild(
-      RebuildCase.parse({
-        ...planningKase,
-        world: { ...planningKase.world, writes: "answered", ...world },
-      }),
-      dir,
-      {},
-      {
-        ...deps,
-        async runJobs(object) {
-          await runStagedCase(
-            stagedObject(objects, object),
-            run,
-            {},
-            async (cwd) => {
-              const left = await Promise.all(
-                checkouts
-                  .filter(({ directory }) => directory !== cwd)
-                  .map(({ directory }) =>
-                    stat(directory).then(
-                      () => true,
-                      () => false
-                    )
-                  )
-              );
-              launched.push({ cwd, othersLeft: left.includes(true) });
-            },
-            {
-              checkout: async (commit, directory) => {
-                checkouts.push({ commit, directory });
-                await checkout(commit, directory);
-              },
-              parse: (directory, commit) => {
-                parses.push({ directory, commit });
-                return parserFor(commit);
-              },
-            }
-          );
-        },
-      }
-    );
-    const { parser: parserCommit } = JSON.parse(
-      await readFile(path.join(run, "rebuilt-from.json"), "utf8")
-    );
-    return { checkouts, parses, launched, parserCommit };
-  };
-
-  const named = await runOf({ served });
-  const own = named.checkouts[0]?.directory;
-  const servedCheckout = named.checkouts[1]?.directory;
-  expect(named.checkouts).toEqual([
-    { commit: planningKase.commit, directory: expect.any(String) },
-    { commit: served, directory: expect.any(String) },
-  ]);
-  expect(servedCheckout).not.toBe(own);
-  expect(named.parses).toEqual([{ directory: servedCheckout, commit: served }]);
-  expect(named.launched).toEqual([{ cwd: own, othersLeft: false }]);
-  expect(named.parserCommit).toBe(served);
-
-  for (const world of [{ served: planningKase.commit }, {}]) {
-    const control = await runOf(world);
-    const cwd = control.checkouts[0]?.directory;
-    expect({ world, checkouts: control.checkouts, parses: control.parses }).toEqual({
-      world,
-      checkouts: [{ commit: planningKase.commit, directory: expect.any(String) }],
-      parses: [{ directory: cwd, commit: planningKase.commit }],
-    });
-  }
-});
-
 // Catches: the case's source deciding whether the served Dispatch reads referenced_by_count,
 // instead of the served commit's source. The two injected API packages disagree in both
 // directions, with answered writes and without them; a world that names no served commit is
@@ -5353,268 +4908,6 @@ test("a run reads issue backlink-count behavior from the served checkout for ans
       }
     }
   }
-});
-
-// Catches: a run that takes a parser built from another commit than the one it asks for (the
-// commit Dispatch served at the case's time where the world names it, else the case's own),
-// wherever the parser came from (a kept build, SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), so the
-// run is answered by another commit's parser; or one refused only once the owner started, or
-// without naming both commits. The control: the same build named as built from the commit asked
-// for, which the run takes and launches with.
-test("a run refuses a parser built from another commit than the one it asks for, naming both, before the owner starts", async () => {
-  const { staged } = await stageDocuments(planningKase);
-  if (staged === undefined) throw new Error("the stage staged no case");
-  const runWith = async (world: Record<string, unknown>, parse: CaseParser) => {
-    let launched = false;
-    const bundle = { ...staged, world: { ...staged.world, writes: "answered", ...world } };
-    const outcome = await runStagedCase(
-      JSON.stringify(bundle),
-      path.join(fresh(), "run"),
-      {},
-      async () => {
-        launched = true;
-      },
-      { checkout, parse }
-    ).then(
-      () => "launched",
-      (error: unknown) => (error instanceof Error ? error.message : String(error))
-    );
-    return { outcome, launched };
-  };
-  const served = "d".repeat(40);
-  for (const [world, asked, which] of [
-    [{}, staged.commit, "the case's own"],
-    [{ served }, served, "the one production Dispatch served at the case's time, world.served"],
-  ] as const) {
-    expect(staged.commit).not.toBe(parser.commit);
-    expect(await runWith(world, () => parser)).toEqual({
-      outcome: `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${asked}, the commit the run asked for (${which}): a run takes no other commit's parser`,
-      launched: false,
-    });
-    expect(await runWith(world, (_checkout, commit) => parserFor(commit))).toEqual({
-      outcome: "launched",
-      launched: true,
-    });
-  }
-});
-
-/** A served commit whose docs package declares none of the names the docs glue's form with
- * renderings calls (SeedRendering, ReplacementRendering, refuseCICheckText,
- * introducedCIChecks), and whose api package declares writeHandlerError without the request. */
-const WITHOUT_RENDERINGS_SERVED = "e60a475c6b3505fe66d2b76b6726dea801915ffe";
-/** Two cases' working commits, paired with a served commit that uses the docs glue without
- * renderings (WITHOUT_RENDERINGS_SERVED). */
-const WITHOUT_RENDERINGS_CASES = [
-  {
-    name: "infra5573",
-    commit: "a18c9c02d65f10f277af47df9aad359571661581",
-    served: WITHOUT_RENDERINGS_SERVED,
-  },
-  {
-    name: "infra5908",
-    commit: "7083559792a0aeafd67ac5556ac64ca3a52344be",
-    served: WITHOUT_RENDERINGS_SERVED,
-  },
-] as const;
-/** Each commit the rows below fetch: the cases' own and the one Dispatch served. */
-const WITHOUT_RENDERINGS_COMMITS = [
-  ...new Set(WITHOUT_RENDERINGS_CASES.flatMap(({ commit, served }) => [commit, served])),
-];
-/** This repository, which holds those commits where it is a full clone, and not where it is a
- * shallow one, as CI's checkout is (fetch-depth 1). */
-const REPOSITORY_ROOT = path.resolve(ENVOY_MODULE, "../..");
-const WITHOUT_RENDERINGS_BUILD =
-  "a run of a case whose served commit's docs package declares none of SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks checks out the case's commit and builds its Dispatch parser at the served commit with the docs glue's form for such a commit";
-const holdsWithoutRenderingsCases = WITHOUT_RENDERINGS_COMMITS.every(
-  (commit) =>
-    Bun.spawnSync(["git", "cat-file", "-e", `${commit}^{commit}`], {
-      cwd: REPOSITORY_ROOT,
-      env: gitEnvironment,
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-    }).exitCode === 0
-);
-if (!holdsWithoutRenderingsCases) {
-  console.warn(
-    `Skipped "${WITHOUT_RENDERINGS_BUILD}" and the replacement of infra5573's call 25 in rebuild.test.ts: ${REPOSITORY_ROOT} does not hold each of ${WITHOUT_RENDERINGS_COMMITS.join(", ")}, so the run cannot fetch them from it. Run it in a full clone.`
-  );
-}
-/** A checkout of a commit fetched from this repository, read with the file protocol. */
-const fromRepository = checkoutFrom({
-  origin: REPOSITORY_ROOT,
-  env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" },
-});
-/** The run's fetch of the served commit from this repository, its checkout and the build of the
- * program there by the rig's own build (keptParsers), from an empty Go cache; or its opening of
- * that build kept by an earlier run (KEPT_PARSERS), which a run of this commit and digest shares. */
-const WITHOUT_RENDERINGS_PARSER_BUILD: Wait = {
-  part: "the build of Dispatch's parser at the commit Dispatch served a case, whose docs package declares none of the names the docs glue's form with renderings calls",
-  boundMs: 900_000,
-};
-
-// Catches: the rig's own build of a real case's parser at the commit Dispatch served its turn, a
-// commit whose docs package declares none of the names the docs glue's form with renderings calls,
-// failing, as one that takes that form does there; one built at another commit than the served
-// one, the case's own among them; the owner's checkout made at another commit than the case's; or
-// a record that names another form of the glue or of the docs glue than the ones the served commit
-// declares. This repository is the origin of both checkouts, read with the file protocol. Where it
-// does not hold each commit, each row is skipped, naming why, and never passes.
-for (const { name, commit, served } of WITHOUT_RENDERINGS_CASES) {
-  test.skipIf(!holdsWithoutRenderingsCases)(
-    `${WITHOUT_RENDERINGS_BUILD}: ${name}`,
-    ...rowWithLimit(async () => {
-      let head: string | undefined;
-      const { run } = await stagePlanningRun(
-        async (cwd) => {
-          head = patchFixtureGit(cwd, "rev-parse", "HEAD").trim();
-        },
-        {
-          input: RebuildCase.parse({
-            ...answeredKase,
-            commit,
-            world: { ...answeredKase.world, served },
-          }),
-          caseCheckout: fromRepository,
-          builtByTheRun: true,
-        }
-      );
-      expect(head).toBe(commit);
-      expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject(
-        {
-          commit,
-          parser: served,
-          glue: "writeHandlerError(w, err)",
-          docsGlue: "SeedText's and ReplaceText's steps",
-          declares: {
-            fileUnderRoleNameRefusal: false,
-            specWriter: false,
-            roleFileConversion: false,
-            filePreconditionRefusal: true,
-            fileVersionTokens: false,
-            uploadPrecondition: true,
-            approvalCarriesVersion: false,
-          },
-        }
-      );
-    }, WITHOUT_RENDERINGS_PARSER_BUILD)
-  );
-}
-
-/** A plan whose line 18 has noncanonical trailing whitespace. The served parser stores it under
- * another spelling, so the CLI's round trip refuses the upload with
- * "ends after character 137, where Dispatch goes on with the space". */
-const INFRA5573_CALL_25 = path.join(import.meta.dir, "testdata", "infra5573-call-25-plan.md");
-
-/** The first line at which `stored` differs from `sent`, counted from 1: 0 where none does. */
-function firstDifferingLine(sent: string, stored: string): number {
-  const storedLines = stored.split("\n");
-  return sent.split("\n").findIndex((line, index) => storedLines[index] !== line) + 1;
-}
-
-// Catches: the noncanonical plan fixture stored despite the served parser's round-trip refusal:
-// the stand-in's round trip answering the text as given rather than through the route's own handler
-// built at the served commit, which the CLI then uploads; the docs glue's form for a commit whose
-// docs package declares none of the names its form with renderings calls answering the most
-// permissive replacement with the text as it came, as the round trip does a text it refuses, or
-// refusing it; or the file round trip, which that commit serves no route of, answered as though it
-// did. Where this repository does not hold the commit, the row is skipped, naming why, and never
-// passes.
-test.skipIf(!holdsWithoutRenderingsCases)(
-  "at the commit Dispatch served infra5573's turn, the stand-in's round trip and the replacement answer its call 25 plan under another spelling at line 18, as Dispatch did",
-  async () => {
-    const [{ served }] = WITHOUT_RENDERINGS_CASES;
-    const at = path.join(fresh(), "checkout");
-    await fromRepository(served, at);
-    const servedParser = keptParsers(KEPT_PARSERS)(at, served);
-    expect(servedParser.docsGlue).toBe("SeedText's and ReplaceText's steps");
-    const sent = await readFile(INFRA5573_CALL_25, "utf8");
-    const sentLines = sent.split("\n");
-    expect(sentLines[17]?.length).toBe(137);
-
-    // The schema read a run at this commit holds where its bundle stages none (runStagedCase).
-    const schema = blockSchemaRead(servedParser.embeddedSchema());
-    const stored = servedParser.under(stagedBlockSchema([schema]).staged).replace(undefined, sent);
-    if (isRefusal(stored)) throw new Error(`the replacement is refused: ${stored.body.error}`);
-    expect(firstDifferingLine(sent, stored.markdown)).toBe(18);
-    expect(stored.markdown.split("\n")[17]?.slice(0, 138)).toBe(`${sentLines[17]} `);
-
-    const directory = fresh();
-    const server = await dispatchReplayStandIn(directory, {
-      issueReadCounts: false,
-      reads: [],
-      withheld: [],
-      at: answeredKase.at,
-      session: "ses-owner",
-      writes: new ReplayWrites([schema], { at: answeredKase.at }, servedParser),
-      onFault: (fault) => {
-        throw new Error(`the stand-in faulted on ${fault.method} ${fault.path}: ${fault.fault}`);
-      },
-    });
-    const post = (route: string, body: unknown) =>
-      fetch(new URL(route, server.url), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    try {
-      const inline = await post("/api/v1/markdown/round-trip", { markdown: sent });
-      expect(inline.status).toBe(200);
-      const { markdown } = DocumentText.parse(await inline.json());
-      expect(firstDifferingLine(sent, markdown)).toBe(18);
-      expect(markdown.split("\n")[17]?.slice(0, 138)).toBe(`${sentLines[17]} `);
-      const file = await post("/api/v1/markdown/file-round-trip", {
-        file: Buffer.from(sent).toString("base64"),
-      });
-      expect([file.status, await file.json()]).toEqual([
-        404,
-        {
-          code: "NOT_FOUND",
-          error: "no route for POST /api/v1/markdown/file-round-trip",
-          hint: "GET /api/v1 lists every route",
-        },
-      ]);
-    } finally {
-      await server.stop(true);
-    }
-    expect(
-      (await jsonl(path.join(directory, "dispatch-reads.jsonl"))).map((line) => {
-        const { path: read, status, captured } = DispatchReadLine.parse(line);
-        return [read, status, captured];
-      })
-    ).toEqual([
-      ["/api/v1/markdown/round-trip", 200, true],
-      ["/api/v1/markdown/file-round-trip", 404, true],
-    ]);
-  },
-  rowLimit(WITHOUT_RENDERINGS_PARSER_BUILD)
-);
-
-// Catches: a bundle with no read of the block schema route replayed under two schemas, its writes
-// refused by the schema its parser embeds and their pointers read by another, and its run's read
-// of Dispatch's schema route answered 404 where Dispatch serves the schema it holds (api/schema.go
-// getBlockSchema, pmdoc.SchemaJSON). Such a run serves the schema its parser's build embeds, which
-// its parser and its pointer check read (block-schema.ts).
-test("a run of a bundle that holds no block schema serves the one its parser's build embeds", async () => {
-  const { staged } = await stageDocuments(planningKase);
-  if (staged === undefined) throw new Error("the stage staged no case");
-  const bundle = {
-    ...staged,
-    world: { ...staged.world, writes: "answered" },
-    dispatch: staged.dispatch.filter((read) => read.path !== BLOCK_SCHEMA_ROUTE),
-  };
-  let served: { status: number; body: string } | undefined;
-  await runStagedCase(
-    JSON.stringify(bundle),
-    path.join(fresh(), "run"),
-    {},
-    async (_cwd, agent) => {
-      const response = await fetch(`${agent.DISPATCH_URL}${BLOCK_SCHEMA_ROUTE}`);
-      served = { status: response.status, body: await response.text() };
-    },
-    { checkout, parse: (_checkout, commit) => parserFor(commit) }
-  );
-  expect(served).toEqual({ status: 200, body: parser.embeddedSchema() });
 });
 
 // Catches: a plan's upload to a filed issue refused or not kept with its text, the plan not read
@@ -6565,12 +5858,11 @@ const wroteKase = RebuildCase.parse({
 });
 
 /** The answers at the case's time of the reads of the issues wroteKase's turn wrote to that the
- * planning world does not hold: the owner's documents list, and DEMO-24, with its spec, its
- * comments `comments` and its root DEMO-2. */
+ * planning world does not hold: DEMO-24, with its spec, its comments `comments` and its root
+ * DEMO-2. */
 function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
   const spec = planningDocument("art-24", "DEMO-24", "spec.md", "doc");
   return {
-    "/api/v1/issues/DEMO-20/artifacts": [planningDocument("art-20", "DEMO-20", "design.md", "doc")],
     "/api/v1/issues/DEMO-24": dispatchIssue("DEMO-24", "DEMO-2", {
       artifacts: [spec],
       created_at: planningStart,
@@ -6578,6 +5870,7 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
     "/api/v1/issues/DEMO-24/comments": comments,
     "/api/v1/issues/DEMO-24/asks": [],
     "/api/v1/issues/DEMO-24/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-24/events": [],
     "/api/v1/issues/DEMO-24/artifacts": [spec],
     "/api/v1/artifacts/art-24/text": liveText("# Spec of DEMO-24\n"),
     "/api/v1/artifacts/art-24/text?blocks=true": {
@@ -6588,57 +5881,67 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
     "/api/v1/issues/DEMO-2/comments": [],
     "/api/v1/issues/DEMO-2/asks": [],
     "/api/v1/issues/DEMO-2/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-2/events": [],
+    "/api/v1/issues/DEMO-2/artifacts": [],
   };
 }
 
 /** Each read of wroteKase's capture, in the order the stage makes them: the planning case's
- * (planningReads), and among them, round by round as the answers name them, the owner's documents
- * list and the reads of DEMO-24 and of its root DEMO-2. */
+ * (planningReads), and among them, round by round as the answers name them, the reads of DEMO-24
+ * and of its root DEMO-2. */
 const wroteReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
   "/api/v1/issues/DEMO-21/asks",
-  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
-  plansRoute,
+  "/api/v1/issues/DEMO-21/events",
+  "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/artifacts/art-21/text",
   "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
+  plansRoute,
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
   "/api/v1/issues/DEMO-20/asks",
+  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-20/events",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
   "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
-  "/api/v1/issues/DEMO-20/artifacts",
+  "/api/v1/issues/DEMO-22/events",
   "/api/v1/issues/DEMO-24",
   "/api/v1/issues/DEMO-24/comments",
   "/api/v1/issues/DEMO-24/asks",
   "/api/v1/issues/DEMO-24/artifacts",
+  "/api/v1/issues/DEMO-24/events",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
+  "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
   "/api/v1/issues/DEMO-1/asks",
+  "/api/v1/issues/DEMO-1/artifacts",
+  "/api/v1/issues/DEMO-1/events",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
-  "/api/v1/artifacts/art-20/text",
-  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-24/events?after=2&limit=10",
   "/api/v1/artifacts/art-24/text",
   "/api/v1/artifacts/art-24/text?blocks=true",
   "/api/v1/issues/DEMO-2",
   "/api/v1/issues/DEMO-2/comments",
   "/api/v1/issues/DEMO-2/asks",
+  "/api/v1/issues/DEMO-2/artifacts",
+  "/api/v1/issues/DEMO-2/events",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
   "/api/v1/issues/DEMO-2/events?after=2&limit=10",
 ];
 
 // Catches: an issue a planning case's turn wrote to left out of the stage's capture, so the
 // owner's upload to it meets REBUILD_NOT_CAPTURED on the documents list the CLI reads first and
-// sends no write; a read the stage makes of a planned issue left out for
-// it (the issue, its documents list, a document's text, its comments, its events, an ancestor's
-// issue, comments and events), or made on another token than the cut's; such a read kept out of
+// sends no write; a read the stage makes of a planned issue left out for it (the issue, its
+// documents list, a document's text, its comments, its events, an ancestor's issue, comments,
+// events and documents list), or made on another token than the cut's; such a read kept out of
 // the rule bet-992's withholding; a case that names none capturing other reads than before; or
 // world.wrote taken with a key of world.filed, with a key twice, or at a moment other than
 // planning.

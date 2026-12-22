@@ -14,10 +14,10 @@
 # Each case is delivered twice, in a subtest of its own (telemetrytest.Case.DeliverTwice):
 #   - first, the stream delivers each message again that the reader took and did not
 #     acknowledge: one publish at a time, each durable that reads it waits 1 s for an
-#     acknowledgement while the reader's insert takes 2.5 s. Each message must reach events.bus at
-#     least twice, the stream must hold only what the publish stored, each durable must deliver
-#     more than the messages it holds, and each owner id the publish gives a typed table must
-#     carry exactly the insert times of its copies in events.bus;
+#     acknowledgement while the reader's first insert takes 2.5 s. Redeliveries are not held.
+#     Each message must reach events.bus at least twice, the stream must hold only what the
+#     publish stored, each durable must deliver more than the messages it holds, and each owner
+#     id the publish gives a typed table must carry exactly the insert times of its copies;
 #   - then each publish is sent again through its route: the stream must store what the route
 #     answers, and the case's rows read with FINAL must not change.
 # After each way every check of every case must hold.
@@ -34,7 +34,16 @@
 # stored once, a workflow_job redelivery within the CI stream's 2-minute window stored once and
 # after it twice, an idempotency_key stored once, and a topic no stream captures refused.
 # A test that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of
-# `runs`.
+# `runs`, and so is a test that sends a fixture of its own, such as c-github-use's below.
+#
+# c-github-use's views half: TestGithubUseViewsGiveTheHandCount
+# publishes the fixture of packages/envoy/internal/dispatch/telemetry/testdata/github-use, three
+# programs' github_rate messages over 3 hours on the notification stream, and one on the retired CI
+# subject, through the direct sender and the reader, and compares the views of GitHub API use,
+# read as legion_reader, with the hand count written beside the fixture; each of the
+# verification's six wrong copies of the views, and three more (a refused call counted as an
+# error, a hold's first detail kept, a refused-call row for each row of a caller's calls), must
+# fail that comparison. It reads no TELEMETRY_RIG_EVENTS: its fixture is its own.
 #
 # The controls, each a failure of the run. In each typed table a case reaches: its rows read with
 # FINAL are one for each owner id; keyed on nothing, each owner id is at least two rows; and where
@@ -45,24 +54,34 @@
 # every typed table whose lane the stream captures is reached by some case.
 #
 # It prints each check that failed and each count the tests log, `passed=N failed=K` over the
-# top-level tests it ran, and where go test's whole output is kept, and exits 0 only when every
-# test ran and passed. A test go test reported no run of, a build failure among them, prints
+# top-level tests it ran, and where bazel test's whole output is kept, and exits 0 only when every
+# test ran and passed. A test bazel test reported no run of, a build failure among them, prints
 # UNKNOWN and exits 1 rather than reading an empty run as a pass.
 #
-# With TELEMETRY_CLICKHOUSE_URL, TELEMETRY_CLICKHOUSE_NATIVE and TELEMETRY_NATS_URL set, the tests
-# use the servers they name instead of starting their own, and with TELEMETRY_READER_BIN the
-# reader binary it names instead of the reader's container.
+# Each test runs in the Bazel container target that holds it (`runs` below), so Bazel builds the
+# test, the store image helper (internal/eventstoreimage) and the images the target names, loads
+# the images under the tags the target gives the test, and the script builds nothing itself. The
+# case reaches the test as --test_env=TELEMETRY_RIG_EVENTS, the test is selected with -test.run,
+# and -test.v prints each check the test logs, as plain lines: the run sets GO_TEST_WRAP_TESTV to
+# 0, where `--config=ci` sets 1 for rules_go's test2json framing of those lines, which the count
+# below would not read. With TELEMETRY_CLICKHOUSE_URL,
+# TELEMETRY_CLICKHOUSE_NATIVE and TELEMETRY_NATS_URL set, the tests use the servers they name
+# instead of starting their own, and with TELEMETRY_READER_BIN the reader binary it names instead
+# of the reader's container: each one set reaches the tests as a --test_env of its own.
 #
-# Run it from anywhere in the checkout, with Docker on the machine:
+# It needs Bazel, `bazel` on PATH or the launcher BAZEL names (BAZEL=bazelisk), and Docker, which
+# the container targets need. Run it from anywhere in the checkout:
 #
 #   packages/envoy/scripts/telemetry-rig.sh --events packages/envoy/internal/dispatch/telemetry/testdata/one-record/daemon-state
 set -euo pipefail
 
-# The tests the rig runs, each with the package that holds it, one sender each. A test that sends
-# the cases through a real route is a row here, and telemetry-rig.test.sh records its output.
+# The tests the rig runs, each with the Bazel container target that holds it, one sender each. A
+# test that sends the cases through a real route, or a fixture of its own, is a row here, and
+# telemetry-rig.test.sh records its output.
 runs=(
-  "TestOneRecord ./internal/dispatch/telemetry/"
-  "TestOneRecordThroughTheListener ./cmd/listener/"
+  "TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test"
+  "TestOneRecordThroughTheListener //packages/envoy/cmd/listener:event_store_containers_test"
+  "TestGithubUseViewsGiveTheHandCount //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test"
 )
 
 usage() {
@@ -86,23 +105,32 @@ if [ ! -d "$events_dir" ]; then
   echo "telemetry-rig.sh: $events_dir is not a directory of recorded events" >&2
   exit 2
 fi
-# go test runs in the package's directory, so the case is named by its absolute path.
+# The test runs in Bazel's runfiles tree, so the case is named by its absolute path.
 events_dir="$(cd "$events_dir" && pwd)"
 
-envoy="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+bazel=${BAZEL:-bazel}
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 output="${TELEMETRY_RIG_OUTPUT:-$(mktemp -t telemetry-rig-output.XXXXXX)}"
 : >"$output"
 
-go_exit=0
+# The servers or reader a person gives the tests in place of their containers (header).
+given=()
+for name in TELEMETRY_CLICKHOUSE_URL TELEMETRY_CLICKHOUSE_NATIVE TELEMETRY_NATS_URL TELEMETRY_READER_BIN; do
+  [ -z "${!name:-}" ] || given+=("--test_env=$name")
+done
+
+bazel_exit=0
 tests=()
 for run in "${runs[@]}"; do
-  read -r test package <<<"$run"
+  read -r test target <<<"$run"
   tests+=("$test")
   set +e
-  (cd "$envoy" && TELEMETRY_RIG_EVENTS="$events_dir" go test -v -count=1 -timeout 30m -run "^${test}\$" "$package") >>"$output" 2>&1
+  (cd "$root" && "$bazel" test "$target" "--test_env=TELEMETRY_RIG_EVENTS=$events_dir" ${given[@]+"${given[@]}"} \
+    --test_env=GO_TEST_WRAP_TESTV=0 --test_arg=-test.v "--test_arg=-test.run=^${test}\$" --test_output=all \
+    --nocache_test_results) >>"$output" 2>&1
   code=$?
   set -e
-  [ "$code" -eq 0 ] || go_exit=$code
+  [ "$code" -eq 0 ] || bazel_exit=$code
 done
 
 # Each test's top-level result line; a subtest's line is indented and not counted.
@@ -119,15 +147,15 @@ counts="$(
 read -r passed failed missing <<<"$counts"
 
 # The tests' own lines: each check that failed, with its answer and its want, and each count the
-# tests log. Go's own lines and the build's go away.
+# tests log. Go's own lines and Bazel's go away.
 grep -E '^( |\t)+[a-z_]+\.go:[0-9]+:|^( |\t)+ ' "$output" || true
 
 if [ -n "$missing" ]; then
-  echo "UNKNOWN: go test reported no run of $missing (exit $go_exit); see $output"
+  echo "UNKNOWN: bazel test reported no run of $missing (exit $bazel_exit); see $output"
   exit 1
 fi
 echo "passed=$passed failed=$failed"
 echo "output: $output"
-if [ "$failed" -ne 0 ] || [ "$go_exit" -ne 0 ]; then
+if [ "$failed" -ne 0 ] || [ "$bazel_exit" -ne 0 ]; then
   exit 1
 fi

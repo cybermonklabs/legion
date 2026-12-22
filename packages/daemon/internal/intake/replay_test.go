@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -27,12 +28,12 @@ var replayNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 // replaySpec is consumerSpec at replayNow, for the replay tests that t runs, reading each Dispatch
 // fact back from feed, the fake Dispatch the test stores its events in. Its acknowledgement window
 // is a hang guard, not the subject: it bounds each statement a replay makes, which consumerSpec's
-// 200 ms cuts on a loaded runner and any fixed span lets the machine decide, so it is what is left
-// of the test binary's deadline less 30 s (testwait.Remaining, docs/testing.md).
+// 200 ms cuts on a loaded runner and any fixed span lets the machine decide, so it is
+// testwait.Remaining (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func replaySpec(t *testing.T, logs *lockedBuffer, feed *dispatchFeed) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
-	spec.Now = func() time.Time { return replayNow }
+	spec.Clock = clocktest.New(replayNow)
 	spec.ReadDispatchEvent = feed.read
 	return spec
 }

@@ -1004,17 +1004,21 @@ func TestClientCannotSubmitAnInternalFrameURI(t *testing.T) {
 	sid := c.newSession()
 	wireID := acp.SessionId(sid.String())
 	uri := "legion-frame:" + uuid.NewString() + ":7:0"
-	image := acp.ImageBlock("", "image/png")
-	image.Image.Uri = &uri
-	withData := acp.ImageBlock("AA==", "image/png")
+	validURI := "https://example.org/assets/legion-frame:thumbnail.png"
+	uriOnly := acp.ImageBlock("", "image/png")
+	uriOnly.Image.Uri = &validURI
+	png := pngWithRows(t, 1, 1, 1, []byte{0, 0, 0, 0, 0}, 1)
+	withData := acp.ImageBlock(png, "image/png")
 	withData.Image.Uri = &uri
 	for _, row := range []struct {
-		name  string
-		block acp.ContentBlock
+		name   string
+		block  acp.ContentBlock
+		code   string
+		detail string
 	}{
-		{"image_uri", image},
-		{"image_with_inline_data", withData},
-		{"resource_link", acp.ResourceLinkBlock("frame", "LEGION-FRAME:"+uuid.NewString()+":7:0")},
+		{"image_uri_only", uriOnly, legionacp.ErrInvalidParams, "images must include inline base64 data"},
+		{"image_with_internal_uri_and_inline_data", withData, legionacp.ErrInternalFrameURI, ""},
+		{"resource_link", acp.ResourceLinkBlock("frame", "LEGION-FRAME:"+uuid.NewString()+":7:0"), legionacp.ErrInternalFrameURI, ""},
 	} {
 		for _, surface := range []string{"prompt", "submit"} {
 			t.Run(surface+"/"+row.name, func(t *testing.T) {
@@ -1027,7 +1031,11 @@ func TestClientCannotSubmitAnInternalFrameURI(t *testing.T) {
 				} else {
 					_, err = c.conn.CallExtension(ctx, legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: sid.String(), Prompt: blocks})
 				}
-				requireRefusal(t, err, -32602, "internal_frame_uri", "")
+				requireRefusal(t, err, -32602, row.code, "")
+				_, data := errorData(t, err)
+				if !strings.Contains(data.Detail, row.detail) {
+					t.Errorf("detail = %q; want it to contain %q", data.Detail, row.detail)
+				}
 			})
 		}
 	}
@@ -1036,18 +1044,18 @@ func TestClientCannotSubmitAnInternalFrameURI(t *testing.T) {
 		t.Fatalf("refused frame URIs committed %d events (range error %v); want none", len(got), err)
 	}
 	quiet := false
-	validURI := "https://example.org/assets/legion-frame:thumbnail.png"
-	valid := acp.ImageBlock("", "image/png")
+	valid := acp.ImageBlock(png, "image/png")
 	valid.Image.Uri = &validURI
 	actorExtension[legionacp.SubmitResult](c, legionacp.MethodSubmit, legionacp.SubmitParams{
 		SessionID: sid.String(), Prompt: []acp.ContentBlock{valid}, Wake: &quiet,
 	})
 	got, err = r.log.Range(r.ctx, sid, 1, 100)
 	if err != nil || len(got) != 1 {
-		t.Fatalf("ordinary image URI committed %d events (%v); want one", len(got), err)
+		t.Fatalf("ordinary inline image committed %d events (%v); want one", len(got), err)
 	}
 	in, err := event.Decode[event.Input](got[0].Body)
-	if err != nil || in.Items[0].Content[0].ImageURL != validURI {
-		t.Fatalf("ordinary image URI changed in the log: %+v (%v)", in, err)
+	if err != nil || len(in.Items) != 1 || len(in.Items[0].Content) != 1 ||
+		in.Items[0].Content[0].ImageURL != "data:image/png;base64,"+png {
+		t.Fatalf("ordinary inline image changed in the log: %+v (%v)", in, err)
 	}
 }

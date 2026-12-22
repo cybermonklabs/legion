@@ -64,6 +64,7 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 		if cp.Usage != nil {
 			spent = *cp.Usage
 		}
+		// Only older checkpoints kept failed attempts outside the aggregate usage.
 		for _, a := range cp.Attempts {
 			if a.Outcome == "" && a.Usage != nil {
 				spent = addUsage(spent, *a.Usage)

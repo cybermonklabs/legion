@@ -295,6 +295,14 @@ func failure(a Attempt) string {
 	return fmt.Sprintf("%s: %s", a.Result.Fault, a.Result.Detail)
 }
 
+// RecordedUsage maps provider token counts and cost to the persisted event schema.
+func RecordedUsage(u agentloop.Usage) event.Usage {
+	return event.Usage{
+		Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
+		Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered,
+	}
+}
+
 // ReplyEvent is the model_reply event that records attempt a of a turn's step, whose request held
 // the log up to requestSeq: its items and raw provider output when it answered, and its fault, with
 // no items, when it did not, so no partial reply is saved. Its model is the route's model id, the
@@ -312,12 +320,8 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 		ServedModel: a.ServedModel(),
 		APIVersion:  a.Route.APIVersion,
 		Items:       []event.Item{},
-		Usage: event.Usage{
-			Input: r.Step.Usage.Input, Output: r.Step.Usage.Output, CacheWrite: r.Step.Usage.CacheWrite,
-			CacheRead: r.Step.Usage.CacheRead, Reasoning: r.Step.Usage.Reasoning, CostUSD: r.Step.Usage.CostUSD,
-			Metered: r.Step.Usage.Metered,
-		},
-		Finish: r.Step.Finish,
+		Usage:       RecordedUsage(r.Step.Usage),
+		Finish:      r.Step.Finish,
 	}
 	var raw []byte
 	if a.Answered() {

@@ -177,6 +177,16 @@ var landed = MergeForward{Head: "h1", Base: "main", Landed: "h2"}
 var asked = MergeForward{Head: "h2", Base: "main", Earlier: []LandedMergeForward{{Head: "h1", Landed: "h2"}}}
 
 func attestSequences() []sequence {
+	const staleReadRemedy = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
+		"Then call `legion` with `op: handoff_complete`. " +
+		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
+
 	refusedC := func(code, words string, change func(*State), r Report) sequence {
 		start := with(attesting(), change)
 		return sequence{start: start, steps: []step{{NewReport(200, r), refused(start, 1), []Effect{refuse(1, 409, code, words)}}}}
@@ -316,6 +326,10 @@ func attestSequences() []sequence {
 	leftH1 := reviewerReport()
 	leftH1.Commit = "h1"
 
+	// mergedLanded is fenced(landed) once the pull request merged with its task still at testing, a
+	// merge outside merging: the record keeps the landed merge forward, so rule 14a still fences.
+	mergedLanded := with(fenced(landed), func(s *State) { s.PullRequest.State = PullRequestMerged })
+
 	// needsUnimplemented is attesting with task c also needing d, a running step of no implementation:
 	// d is a direct need c's join reads, and no input c attests.
 	needsUnimplemented := func(s *State) {
@@ -323,11 +337,43 @@ func attestSequences() []sequence {
 		s.Tasks[2].Needs = []string{"a", "b", "d"}
 	}
 
+	// reentered is attesting with c's testing step entered again on the tester's entry 2 at head c1,
+	// the head the pull request stands at (INFRA-9239). The tester's claim can still serve entry 1,
+	// or no entry, while the run its completion is of stands on entry 2; rule 8 takes such a
+	// completion, and the route's read of it names the run's entry.
+	reentered := with(attesting(), func(s *State) {
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true})
+	})
+	servingEntry := func(served, read int64) Report {
+		return cReport(func(r *Report) { r.Entry, r.Read.Entry = served, read })
+	}
+	onEntry2 := func(a Attestation) Attestation {
+		a.Entry = 2
+		return a
+	}
+	takenOnEntry2 := func(r Report) []step {
+		return []step{{NewReport(200, r), with(reentered, func(s *State) {
+			s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+			s.Rows = []Row{cRow(r, 200)}
+			s.MovedAt = 200
+			s.Evidence = []Attestation{onEntry2(evidenceOfC("a", "a1", VerdictPass)), onEntry2(evidenceOfC("b", "b1", VerdictPass))}
+			s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+			s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+			s.LastEffect = 3
+		}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 2}}}}}
+	}
+
 	return []sequence{
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, atH1), spent(fenced(landed), 1, atH1),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
 			"a completion at the head a landed merge forward replaced is refused and spent",
 			"rule 14a removed: the fence passes every completion"),
+		named(sequence{start: mergedLanded, steps: []step{{NewReport(200, atH1), spent(mergedLanded, 1, atH1),
+			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
+			"a completion at the head a landed merge forward replaced is refused once the pull request merged",
+			"rule 14a reads the merge forward of an open pull request alone"),
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, noHead), spent(fenced(landed), 1, noHead),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", "the tester's completion of phase testing of LEG-7 names no head, so it says nothing about which head its work judged, and a merge of main forward landed at head h2. "+
 				"Pull request #12 stands at head h2 now. Read what the merge changed with `git show --remerge-diff h2`, do the phase's work at head h2, "+
@@ -402,7 +448,7 @@ func attestSequences() []sequence {
 			needsUnimplemented, cReport(nil)),
 			"a completion while a direct need that implements nothing runs is refused unspent",
 			"the join's inputs are taken while a need has not passed"),
-		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded",
+		named(refusedC("ATTESTATION_STALE_READ", staleReadRemedy,
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
@@ -410,6 +456,16 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",
 			"a head is taken with no proof that it holds an input"),
+		named(sequence{start: reentered, steps: takenOnEntry2(servingEntry(1, 2))},
+			"a completion from a claim still serving the entry before, at the recorded head, is taken on a read of the run's entry",
+			"the read is held to the entry the claim serves as well as the run's, so no read can pass"),
+		named(sequence{start: reentered, steps: takenOnEntry2(servingEntry(0, 2))},
+			"a completion from a claim that serves no entry is taken on a read of the run's entry",
+			"the read is held to the entry the claim serves as well as the run's, so no read can pass"),
+		named(sequence{start: reentered, steps: []step{{NewReport(200, servingEntry(1, 1)), refused(reentered, 1),
+			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", staleReadRemedy)}}}},
+			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
+			"the read is not held to the run's entry"),
 
 		{
 			name: "an attester's pass keeps its evidence and the heads its read proved joined, and each input it completes is done",

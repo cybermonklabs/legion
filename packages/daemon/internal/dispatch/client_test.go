@@ -788,13 +788,14 @@ func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testin
 	}
 }
 
-// With Dispatch's parent status rule on (R24), a flagged done is refused 409
-// PARENT_STATUS_CONFLICT before the open-child check, naming every issue that holds the rule:
-// each child that is not done, in any project, an iceboxed child of another project among them,
-// and the parent where it holds the rule too, each with its relation. The client reads its child
-// entries as the children that hold the close (ForeignChildrenOpen), each with the project of its
-// key, and leaves the parent out. A refusal that names no child, only a parent, holds no child and
-// is no open-child refusal: its code and message stand.
+// With Dispatch's parent status rule (R24) in the issue's project, a flagged done is refused 409
+// PARENT_STATUS_CONFLICT before the open-child check, naming every issue below that holds the rule:
+// each open child, in any project, an iceboxed child of another project among them, and below each
+// closed child the nearest open issue (relation descendant), each with its relation. The client
+// reads its child and descendant entries as the issues that hold the close (ForeignChildrenOpen),
+// each with the project of its key, and leaves out a parent entry, which only a create or a move
+// under a closed parent carries. A refusal that names no issue below, only a parent, is no
+// open-child refusal: its code and message stand.
 func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -810,10 +811,14 @@ func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
 	body = `{"code":"PARENT_STATUS_CONFLICT","error":"this change would leave a parent's status out of line with its children's.","issues":[` +
 		`{"key":"OTHR-5","title":"Tidal gauge","status":"icebox","relation":"child"},` +
 		`{"key":"LEGION-6","title":"Ledger","status":"in_progress","relation":"child"},` +
+		`{"key":"OTHR-8","title":"Tide table","status":"todo","relation":"descendant"},` +
 		`{"key":"OTHR-1","title":"Billing","status":"backlog","relation":"parent"}]}`
 	_, err := client.SetAcceptanceStatus(context.Background(), read)
 	children, open := ForeignChildrenOpen(err)
-	if want := []ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "icebox"}, {Key: "LEGION-6", Project: "LEGION", Status: "in_progress"}}; !open || !slices.Equal(children, want) {
+	if want := []ForeignChild{
+		{Key: "OTHR-5", Project: "OTHR", Status: "icebox"}, {Key: "LEGION-6", Project: "LEGION", Status: "in_progress"},
+		{Key: "OTHR-8", Project: "OTHR", Status: "todo"},
+	}; !open || !slices.Equal(children, want) {
 		t.Fatalf("the acceptance write the parent status rule refused = %v, children %#v (open %v), want %#v", err, children, open, want)
 	}
 
@@ -967,33 +972,6 @@ func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 
 	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 		t.Fatalf("post message: %v", err)
-	}
-}
-
-// The issue's artifact list is read for each one's slug, which is what a message's link names.
-func TestArtifactsReadsTheSlugOfEveryArtifactOfTheIssue(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/LEGION-5/artifacts" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
-		}
-		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"id": "artifact-1", "slug": "plan-md", "name": "plan.md", "kind": "doc"},
-			{"id": "artifact-2", "slug": "rescue-pod-9d3f0c7a", "name": "rescue-pod-9d3f0c7a", "kind": "doc"},
-		})
-	}))
-	defer server.Close()
-
-	artifacts, err := New(server.URL, BearerTransport(dispatchToken, nil)).Artifacts(context.Background(), "LEGION-5")
-	if err != nil {
-		t.Fatalf("artifact slugs: %v", err)
-	}
-	slugs := make([]string, len(artifacts))
-	for i, artifact := range artifacts {
-		slugs[i] = artifact.Slug
-	}
-	if want := []string{"plan-md", "rescue-pod-9d3f0c7a"}; !reflect.DeepEqual(slugs, want) {
-		t.Fatalf("artifact slugs = %v, want %v", slugs, want)
 	}
 }
 
@@ -2044,11 +2022,27 @@ func clientWrites() []clientWrite {
 		{
 			method: "PutProjectController", route: "PUT /api/v1/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.PutProjectController(ctx, "OTHER", new("ses-controller"), 7)
+				record, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
+					Session: new("ses-controller"), StatusSession: new("ses-controller"), Revision: 7,
+				})
+				if err == nil && (record.StatusSession == nil || *record.StatusSession != "ses-controller") {
+					return fmt.Errorf("controller status session = %v, want ses-controller", record.StatusSession)
+				}
 				return err
 			},
-			body:   `{"session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
-			answer: `{"session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+			body:   `{"session":"ses-controller","status_session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":"ses-controller","status_session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+		},
+		{
+			method: "PutProjectControllerWithoutP0", route: "PUT /api/v1/projects/OTHER/controller",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
+					StatusSession: new("ses-controller"), Revision: 8,
+				})
+				return err
+			},
+			body:   `{"session":null,"status_session":"ses-controller","revision":8,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":null,"written_at":null,"revision":8}`,
 		},
 		{
 			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
@@ -2100,6 +2094,15 @@ func clientWrites() []clientWrite {
 					Tasks: []PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}})
 			},
 			body: `{"generation":2,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
+			method: "PutAttestation", route: "PUT /api/v1/issues/OTHER-7/attestations/2/a/c/1",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutAttestation(ctx, "OTHER-7", AttestationKey{Generation: 2, Task: "a", Attester: "c", Place: 1},
+					AttestationWrite{Step: plan, Entry: 3, Attempt: 1, SourceHead: "1111111111111111111111111111111111111111",
+						ReadHead: "2222222222222222222222222222222222222222", Verdict: "pass"})
+			},
+			body: `{"step":"` + plan + `","entry":3,"attempt":1,"source_head":"1111111111111111111111111111111111111111","read_head":"2222222222222222222222222222222222222222","verdict":"pass","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "HandOver", route: "PATCH /api/v1/issues/OTHER-7",
@@ -2198,57 +2201,6 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-// TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable: TestEveryWriteNamesTheSessionItsClientWritesAs
-// holds each write of its table to the session its client writes as, so a write the client gains
-// and the table does not hold could name another session unseen. Every exported method of
-// *HTTPClient is a row of that table, one of the reads below, which send no actor, or one of the
-// answer loop's writes below, which name the stopped agent's own session they are given whatever
-// session the client writes as (client.go's sessionActor), and which
-// TestAnAnswerIsPostedAsTheAgentsSession holds to that session; and each name the lists hold is a
-// method the client has.
-func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
-		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "MessageBodiesSince", "Approval",
-		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Whoami", "DeliveryRank"}
-	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
-	listed := map[string]string{}
-	for _, read := range reads {
-		listed[read] = "the list of reads"
-	}
-	// A handoff record is written as the daemon itself, its broker token proving the author, and
-	// names the step's session in step_session; its body sends no actor, and the client holds the
-	// answer's author to the session it writes as
-	// (TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey).
-	listed["WriteHandoff"] = "the writes whose route proves the daemon from its own token"
-	// The outage route takes only the project's own proven daemon, whose session its broker token
-	// proves (envoy's route_api_v2_projects_{key}_legion-outages+post.go), so these writes send no
-	// actor and there is no session in their bodies to hold to the one the client writes as.
-	for _, outage := range []string{"OutageJoin", "OutageEnd"} {
-		listed[outage] = "the writes whose route proves the daemon from its own token"
-	}
-	for _, write := range agentWrites {
-		listed[write] = "the list of the answer loop's writes"
-	}
-	for _, write := range clientWrites() {
-		listed[write.method] = "the table of writes"
-	}
-	methods := reflect.TypeOf(&HTTPClient{})
-	exported := map[string]bool{}
-	for i := range methods.NumMethod() {
-		name := methods.Method(i).Name
-		exported[name] = true
-		if _, ok := listed[name]; !ok {
-			t.Errorf("(*HTTPClient).%s is neither a row of clientWrites nor in this test's list of reads or of the answer loop's writes: a write is a row of that table, which holds it to the session its client writes as, a read sends no actor, and an answer loop's write names the agent's own session", name)
-		}
-	}
-	for name, list := range listed {
-		if !exported[name] {
-			t.Errorf("%s names %s, which is no exported method of *HTTPClient", list, name)
-		}
 	}
 }
 

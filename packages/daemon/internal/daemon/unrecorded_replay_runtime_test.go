@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -108,8 +109,9 @@ func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 //
 // Controls: leave a read out only for a hold whose read failed (held.readFailed in applyBoot), and
 // kept-every-attempt fails; do not apply a boot left with no reads, and every-read-held fails.
+//
+//nolint:paralleltest // hooks of #86 would reach every other test's #86.
 func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
-	// Not parallel: hooks of #86 would reach every other test's #86.
 	for _, tc := range []struct {
 		name                 string
 		readFails, everyRead bool
@@ -233,8 +235,7 @@ func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 type boundRig struct {
 	consumers *intake.Consumers
 	log       syncBuffer
-	mu        sync.Mutex
-	now       time.Time
+	clock     *clocktest.Fake
 }
 
 func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.Time) *boundRig {
@@ -247,10 +248,10 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 		t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxAge: maxAge})
-	b := &boundRig{now: now}
+	b := &boundRig{clock: clocktest.New(now)}
 	b.consumers, err = intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: time.Second,
-		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Now: b.clock,
+		Logger: slog.New(slog.NewTextHandler(&b.log, nil)), Clock: b.clock,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the bound test's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the bound test's consumers"),
 	})
@@ -260,17 +261,7 @@ func newBoundRig(t *testing.T, pool *store.Pool, maxAge time.Duration, now time.
 	return b
 }
 
-func (b *boundRig) clock() time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.now
-}
-
-func (b *boundRig) set(at time.Time) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.now = at
-}
+func (b *boundRig) set(at time.Time) { b.clock.Set(at) }
 
 // pass runs one deletion pass at the daemon's clock at, and answers what it deleted.
 func (b *boundRig) pass(t *testing.T, at time.Time) int64 {
@@ -351,8 +342,9 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 //
 // Control: let a fact with no stream position take no pull-request key (applyFactAttempt), and the
 // synchronize applies before the recording: ["synchronize to 3a7c1e5" "link read" "review"].
+//
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
-	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	pool := isolatedOutboxPool(t)
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")

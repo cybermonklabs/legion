@@ -3,6 +3,7 @@
 A running issue pod holds the issue's own working copy and, beside it, one working copy for each task that has a branch of its own.
 Each can hold work that its branch on GitHub lacks: commits no role pushed, and edits not yet in a commit.
 To keep that work when the pod must go (step 2 of [Rolling back the upgrade](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)), copy the clone's objects and each working copy's files out of the pod with `tar`, rebuild each copy's work in a throwaway container, and push each resulting bundle to that copy's branch from a clone of your own.
+No command saves every issue pod's work at once: before a project moves, use this procedure for each pod.
 Run no `git` or `jj` in the pod, and bring no credential into it, for two reasons.
 
 - **The shell can read every role's credentials.**

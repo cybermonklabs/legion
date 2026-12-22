@@ -205,9 +205,7 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
 	var spent event.Usage
 	for _, a := range out.Attempts {
-		u := a.Result.Step.Usage
-		spent = addUsage(spent, event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
-			Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered})
+		spent = addUsage(spent, modelcall.RecordedUsage(a.Result.Step.Usage))
 	}
 	if err != nil {
 		return "", spent, err

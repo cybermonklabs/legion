@@ -24,15 +24,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const legionPackage = "github.com/sjawhar/legion/daemon/cmd/legion"
+
 // The binaries a run starts. A Bazel test names each by its runfile path in the variable;
 // a run outside Bazel builds each once with go build. A control run names a mutant legion here.
 var binaries = map[string]struct{ env, pkg string }{
-	"legion":          {"LEGION_HARNESS_E2E_LEGION", "github.com/sjawhar/legion/daemon/cmd/legion"},
+	"legion":          {"LEGION_HARNESS_E2E_LEGION", legionPackage},
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
 	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
@@ -78,7 +81,13 @@ func binary(t *testing.T, name string) string {
 		builds.dir, builds.paths = dir, map[string]string{}
 	}
 	path := filepath.Join(builds.dir, name)
-	if out, err := exec.Command("go", "build", "-o", path, b.pkg).CombinedOutput(); err != nil {
+	var cmd *exec.Cmd
+	if b.pkg == legionPackage {
+		cmd = exec.Command("go", "build", "-o", path, "-ldflags", leakguardtest.NoNetworkLinked, legionPackage)
+	} else {
+		cmd = exec.Command("go", "build", "-o", path, b.pkg)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", b.pkg, err, out)
 	}
 	builds.paths[name] = path
@@ -155,9 +164,9 @@ type rig struct {
 	sessions []uuid.UUID
 }
 
-func newRig(t *testing.T, m mode) *rig {
+func newRig(t *testing.T, m mode, spans ...testwait.Span) *rig {
 	t.Helper()
-	return newRigWithFixtures(t, m, nil, nil)
+	return newRigWithFixtures(t, m, nil, nil, spans...)
 }
 
 func newRigWithScenario(t *testing.T, m mode, scenario func(*rig) string) *rig {
@@ -165,14 +174,14 @@ func newRigWithScenario(t *testing.T, m mode, scenario func(*rig) string) *rig {
 	return newRigWithFixtures(t, m, scenario, nil)
 }
 
-func newRigWithModel(t *testing.T, m mode, wrap func(string) string) *rig {
+func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...testwait.Span) *rig {
 	t.Helper()
-	return newRigWithFixtures(t, m, nil, wrap)
+	return newRigWithFixtures(t, m, nil, wrap, spans...)
 }
 
-func newRigWithFixtures(t *testing.T, m mode, scenario func(*rig) string, wrap func(string) string) *rig {
+func newRigWithFixtures(t *testing.T, m mode, scenario func(*rig) string, wrap func(string) string, spans ...testwait.Span) *rig {
 	t.Helper()
-	r := &rig{t: t, ctx: testwait.Context(t), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
+	r := &rig{t: t, ctx: testwait.Context(t, spans...), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)

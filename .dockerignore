@@ -35,12 +35,14 @@ skills/AGENTS.md
 # does not read .gitignore, would otherwise copy them into the worker image with packages/envoy.
 **/out
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
+# No image build reads a Go test file or a testdata directory, and an image target's data leave
+# both out (CONTEXT_EXCLUDED in bazel/go/defs.bzl), so a change to only those files reaches no
+# image.
 **/testdata/**
 
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-leaves-out-daemon-test-files-and-testdata
 packages/daemon/**/*_test.go
-# why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+# The worker image builds legion-carry from tools/moves/cmd and tools/moves/internal; only tests
+# import testrepo and splittest.
 tools/**/*_test.go
 tools/moves/internal/testrepo/
 tools/moves/internal/splittest/
@@ -53,9 +55,9 @@ packages/envoy/deploy/
 # context leaves it out. The worker image's target (//packages/daemon:worker_image) still holds it
 # in its data, through //packages/envoy:context_tree. No route selects that target by its data: a
 # test-x86_64 leg of ci.yaml builds it in every merge group whatever the change, so this costs no
-# run. On main, release.yaml's push paths match it (packages/envoy/**), and every release.yaml run
-# on main builds the worker image. The Envoy image, which builds envoy-infra from it, reads
-# packages/envoy/docker/Dockerfile.dockerignore in place of this file; change the two together.
+# run. Every release.yaml run on main builds the worker image. The Envoy image, which builds
+# envoy-infra from this module, reads packages/envoy/docker/Dockerfile.dockerignore in place of
+# this file; change the two together.
 packages/envoy/infra/
 
 # Every package's changelog fragments, which no build reads: a pull request writes its changelog

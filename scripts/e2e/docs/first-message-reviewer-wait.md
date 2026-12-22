@@ -6,7 +6,8 @@ In subtest `event` it reads the logged tries of the waiting launch, each 30 seco
 In subtest `in-keep` it records the pull request within the message's Envoy keep and checks that the reviewer starts and reads that message first, once.
 In subtest `leaves-workflow` a second issue's reviewer waits the same way, and the issue moves to backlog before a pull request is recorded.
 That issue is its tree's root and this rig lingers for no time, so the tree's cleanup retires the waiting claim at once.
-The proof checks that the claim is retired, and that 35 seconds later, past the waiting launch's next try, it is still retired and no process has started.
+The proof looks up the claim by its token because the operator's inventory omits retired claims of closed trees.
+It checks that the claim is retired, and that 35 seconds later, past the waiting launch's next try, it is still retired and no process has started.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

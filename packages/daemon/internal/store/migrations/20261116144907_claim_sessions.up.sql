@@ -58,7 +58,7 @@
 -- under a held suspension, or launching uncertainly, waits until that settles. A claim named only
 -- in the line's `abandoned` needs nothing: a name only an abandoned session records suspends
 -- nothing, since nothing resumes or enrolls an abandoned session, so the boot logs it at Warn alone.
--- docs/kubernetes.md gives the steps whole.
+-- docs/kubernetes/operator-configuration.md gives the steps whole.
 --
 -- A daemon rolled back to a release before this one runs on this table without writing it, so the
 -- claims it registers record names no row holds. This backfill runs once, so the daemon runs its

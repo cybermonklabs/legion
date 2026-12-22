@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 )
 
@@ -52,7 +53,7 @@ func (m handoff) Run(ctx context.Context, in Input) (Result, error) {
 		OutputTokens: handoffOutputTokens,
 		Time:         w.Time,
 	})
-	usage := event.Usage(reply.Step.Usage)
+	usage := modelcall.RecordedUsage(reply.Step.Usage)
 	res := Result{Usage: &usage}
 	switch {
 	case err != nil:

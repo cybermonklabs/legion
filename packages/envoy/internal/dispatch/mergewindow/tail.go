@@ -60,13 +60,20 @@ func TailRemovals(s Snapshot) TailPlan {
 	return plan
 }
 
-// queueDisorder says where the recorded order of queue and the positions GitHub gave its entries
-// disagree, as a read torn across pages would leave them, or "" where they agree. The evaluator
-// then holds the queue as not read (BuildSnapshot), and the tail removal lists nothing.
+// queueDisorder is QueueDisorder of the recorded order of queue. The evaluator then holds the
+// queue as not read (BuildSnapshot), and the tail removal lists nothing.
 func queueDisorder(queue []QueueEntry) string {
+	return QueueDisorder(queue, func(entry QueueEntry) int { return entry.Position })
+}
+
+// QueueDisorder says where an order of a queue's entries and the positions GitHub gave them
+// (position) disagree, as a read torn across pages while the queue moved would leave them, or ""
+// where they agree: the entry at place k, 1 at the front, is at position k. The merge bot holds a
+// queue read to the same rule (mergebot.QueueOrder).
+func QueueDisorder[E any](queue []E, position func(E) int) string {
 	for k, entry := range queue {
-		if entry.Position != k+1 {
-			return fmt.Sprintf("the recorded order and GitHub's positions disagree: the entry at place %d is at position %d", k+1, entry.Position)
+		if at := position(entry); at != k+1 {
+			return fmt.Sprintf("the recorded order and GitHub's positions disagree: the entry at place %d is at position %d", k+1, at)
 		}
 	}
 	return ""

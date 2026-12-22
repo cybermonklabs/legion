@@ -1,0 +1,20 @@
+# proxy-account-node-ids-unbounded: a call naming any number of repositories by node id alone is
+# looked up under the bound App's installations before forwarding, spending the
+# installation's budget, rather than refused GITHUB_ACCOUNT_UNNAMED past eight.
+# must fail: TestManyNodeIDsAreRefusedUnasked
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index 45b94f40ed3..ccc7e448fc4 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -359,7 +359,8 @@
+ 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
+ 	// call that names one account and carries another's object is refused as two accounts.
+ 	nodes := nodeIDNames(graphql)
+-	if len(nodes) > maxNodeRepositories {
++	// MUTANT: any number of node ids is looked up.
++	if false && len(nodes) > maxNodeRepositories {
+ 		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id, more than the broker asks GitHub about for one call; send them in calls of at most %d", maxNodeRepositories, maxNodeRepositories)}
+ 	}
+ 	names = append(names, nodes...)

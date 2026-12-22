@@ -322,7 +322,7 @@ func TestADeliveredAskOfALinkedPullRequestOfAnotherRepositoryRecordsItsLaunchOnT
 		if err != nil {
 			return err
 		}
-		_, err = MergeForwardAskEnded(ctx, engine.store, tx, "LEGION-209", ask, token, true, 3, 3, engine.now())
+		_, err = MergeForwardAskEnded(ctx, engine.store, engine.log, tx, "LEGION-209", ask, token, true, 3, 3, engine.now())
 		return err
 	})
 	if got := storedPullRequest(t, pool, "acme/gadgets", 42); got == nil || got.MergeForward == nil || got.MergeForward.SentLaunch != 3 {
