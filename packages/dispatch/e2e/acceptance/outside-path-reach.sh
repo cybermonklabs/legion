@@ -44,14 +44,14 @@
 # alone on one recorded probe and prints its class; five of them separated by `;` are judged as
 # one target's five rounds, in order, and the target's class is printed. Either way it exits 4,
 # never PASS's 0, and refuses an empty value with exit 2.
-# OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS and OUTSIDE_PATH_ORIGIN_READ_SECONDS bound each of the two
-# reads of the origin, as curl's --connect-timeout and --max-time: 3 and 10 s when unset or empty.
-# Each must be a whole number of seconds from 2 to 999999, in digits; any other value refuses the
-# run, naming the setting. A curl built with the synchronous resolver (neither threaded nor c-ares)
-# gives up before it resolves a name, 127.0.0.1 included, with under 1000 ms of the bound left,
-# which a 1 s bound reaches once 1 ms has passed; curl reads 0 as no bound; and curl 7.55 and
-# later refuse a bound past 2147483 s where a long has 32 bits. They do not bound the probes, whose
-# 3 s to connect and 5 s in all the classifier's rules count on.
+# OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS and OUTSIDE_PATH_ORIGIN_READ_SECONDS bound each read of the
+# origin, its probe in each round included, as curl's --connect-timeout and --max-time: 3 and 10 s
+# when unset or empty. Each must be a whole number of seconds from 2 to 999999, in digits; any
+# other value refuses the run, naming the setting. A curl built with the synchronous resolver
+# (neither threaded nor c-ares) gives up before it resolves a name, 127.0.0.1 included, with under
+# 1000 ms of the bound left, which a 1 s bound reaches once 1 ms has passed; curl reads 0 as no
+# bound; and curl 7.55 and later refuse a bound past 2147483 s where a long has 32 bits. A target's
+# probes keep 3 s to connect and 5 s in all, which the classifier's rules count on.
 #
 # It prints the origin and the UTC time, never this device's host name (its output can be posted
 # where anyone reads it), then a line for the origin's positive control and one per target, then
@@ -69,7 +69,10 @@
 # hosts of a round at once, by one command, and each probe is judged by whether TCP connected, not
 # by curl's exit code alone: every target this check exists for (NATS, an HTTP listener, a TLS
 # port) accepts and then holds the connection waiting for the client, so a reached target ends at
-# --max-time with exit 28, the same exit a blackholed address gives. A target's round counts only
+# --max-time with exit 28, the same exit a blackholed address gives. The origin's probe is a read
+# of its /healthz, which ends when the answer comes, so the origin's two bounds wait only for a
+# connect or an answer that never comes; under a connect bound past 3 s, it may connect after that
+# round's target probes have ended, and still counts for that round. A target's round counts only
 # when the probe connected to the origin in that same round: a round in which the device reached
 # not even the origin proves nothing of a target, which reads `uncounted` there unless it
 # connected. A target is REACHED when any of its rounds connected, unreachable only when all five
@@ -197,10 +200,11 @@ address() {
 }
 
 # classify EXIT NAMELOOKUP CONNECT: prints the class of one probe, from curl's exit code and its
-# time_namelookup and time_connect, each 0.000000 when that step never completed. The connect
-# timeout, 3 s, covers the lookup and the connect together. Bash has no floating point, so a time
-# is non-zero when it holds a digit 1 to 9, and a second or more when its whole part does; LC_ALL=C
-# on the probe keeps the decimal point a point. In this order:
+# time_namelookup and time_connect, each 0.000000 when that step never completed. A target's
+# connect timeout, 3 s, covers the lookup and the connect together; of the origin's probe, which
+# takes the origin's connect bound, only whether it is REACHED decides anything. Bash has no
+# floating point, so a time is non-zero when it holds a digit 1 to 9, and a second or more when its
+# whole part does; LC_ALL=C on the probe keeps the decimal point a point. In this order:
 #   REACHED                        time_connect non-zero, whatever the exit code;
 #   unreachable                    exit 7 (refused);
 #   unresolved (lookup timed out)  exit 28 with both times zero: the name lookup never answered;
@@ -557,12 +561,17 @@ printf 'dispatch: GET /healthz %s, GET /api/v1/projects with no credential %s, c
   unknown "$origin did not answer as Dispatch; reached nothing, so proved nothing"
 
 # probe INDEX ATTEMPT: one probe of row INDEX, printed as `INDEX ATTEMPT EXIT NAMELOOKUP CONNECT`
-# on one line.
+# on one line. Row 0's is a read of the origin's /healthz under the origin's two bounds: a telnet
+# connect to an HTTP server is held until --max-time, so a bound long enough to wait out a slow
+# connect would hold every probe that connected as long.
 probe() {
-  local times code
-  times=$(LC_ALL=C curl -q --noproxy '*' -g -sS -o /dev/null --connect-timeout 3 --max-time 5 \
-    -w '%{time_namelookup} %{time_connect}' "telnet://$(address "${hosts[$1]}" "${ports[$1]}")" \
-    </dev/null 2>/dev/null)
+  local times code url connect=3 total=5
+  url=telnet://$(address "${hosts[$1]}" "${ports[$1]}")
+  if [ "$1" -eq 0 ]; then
+    url=$origin/healthz connect=$origin_connect total=$origin_read
+  fi
+  times=$(LC_ALL=C curl -q --noproxy '*' -g -sS -o /dev/null --connect-timeout "$connect" \
+    --max-time "$total" -w '%{time_namelookup} %{time_connect}' "$url" </dev/null 2>/dev/null)
   code=$?
   printf '%s %s %s %s\n' "$1" "$2" "$code" "$times"
 }

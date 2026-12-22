@@ -93,8 +93,8 @@ export function row(skip: boolean) {
 
 /** The timeout of a row that reaches the probes. It only stops a run that hangs: no row reads how
  *  long a run took. A run takes about 29 s (five rounds 6 s apart, the last up to curl's 5 s), and
- *  the script's own timers, at their defaults, allow it 49 s (two reads of the origin of up to 10 s
- *  each, four sleeps of 6 s and a last probe of 5 s). A hang guard is at least twice the longest
+ *  the script's own timers, at their defaults, allow it 54 s (two reads of the origin of up to 10 s
+ *  each, four sleeps of 6 s, a last probe up to 10 s). A hang guard is at least twice the longest
  *  correct run, read on the machines that run it. In CI's dispatch-ui job on 2026-11-17, the one
  *  run of these rows took 29.7 s for the holding-targets row and at most 33.1 s for any such row (a
  *  TMOUT=3 row), so twice that is 66.2 s, past the package's 60 s; 14 runs of the rows they
@@ -110,13 +110,20 @@ export function probingRow(skip: boolean) {
     test.skipIf(skip)(name, body, probingRowTimeout);
 }
 
-/** The bound every run here gives each of the script's two reads of its origin, to connect and in
- *  all (`OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` and `OUTSIDE_PATH_ORIGIN_READ_SECONDS`): twice the
- *  longest row's timeout. The fake Dispatch answers from a process of its own, which a loaded host
- *  can keep off the CPU past the script's own 3 s and 10 s; under this bound such a read is late,
- *  and only the row's own timeout ends a run whose fake never answers. A row that reads the
- *  script's own defaults sets both empty. */
+/** The bound every run here gives each of the script's reads of its origin, its probe in each
+ *  round included, to connect and in all (`OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` and
+ *  `OUTSIDE_PATH_ORIGIN_READ_SECONDS`): twice the longest row's timeout. The fake Dispatch answers
+ *  from a process of its own, which a loaded host can keep off the CPU past the script's own 3 s
+ *  and 10 s; under this bound such a read is late, and only the row's own timeout ends a run whose
+ *  fake never answers. A row that reads the script's own defaults sets both empty. */
 const originSeconds = String((2 * probingRowTimeout) / 1000);
+
+/** A bash `case` pattern for the script's probe of `origin` (as `OUTSIDE_ORIGIN` names it, with no
+ *  trailing slash), a read of `/healthz`, and for neither of its two reads, which print the status
+ *  where the probe prints its lookup and connect times. */
+export function originProbe(origin: string): string {
+  return `*'%{time_connect} ${origin}/healthz'`;
+}
 
 /** A bash loop that waits until `file` exists, with no limit but this test process's life: once
  *  this process has gone it ends the waiting shell with status 70, so no waiter outlives this test
@@ -424,8 +431,8 @@ export function reachFixtures() {
   /** The environment every run of the script starts with, whether `drive` or `driveEach` starts
    *  it: HOME `home`, PATH the host's with the curl stand-in first unless `path` names another,
    *  TMPDIR this process's, the flag that lets the script take the harness's http origin, and
-   *  `originSeconds` for the two reads of the origin. A change to how a run is started goes here,
-   *  so the two helpers cannot drift apart. */
+   *  `originSeconds` for the reads of the origin. A change to how a run is started goes here, so
+   *  the two helpers cannot drift apart. */
   function runEnvironment(home: string, path: string | undefined): Record<string, string> {
     writeCurlStandIn();
     return {
@@ -628,15 +635,16 @@ export function reachFixtures() {
   }
 
   /** A PATH directory, and the log it writes, for a run whose rounds a row tells apart. `paced`
-   *  names targets, each by the `host:port` its probe's URL ends with. Its `curl` takes each probe
-   *  of a paced target as that target's next round: it sets `$target` to the target's name and
-   *  `$round` to the round, counted from 1, claims the directory `$rounds/<target>-<round>`, and
-   *  logs `probe <target> <round>`. Then it runs `answers` (bash, which may answer and exit) and
-   *  hands the call to the host's curl, as `pathWithCurl`'s does. Its `sleep` waits until each
-   *  paced target's probe of the round before it is logged, then runs the host's sleep and logs
-   *  `slept` and its arguments. The script starts a round only once the sleep before it has
-   *  returned, so a paced target's n-th probe is its probe of round n, and the log reads in the
-   *  order the run went, however late this host runs any of the processes. */
+   *  names hosts, each by its `host:port`: a target's probe is `telnet://host:port`, and the
+   *  origin's is a read of `http://host:port/healthz` (`originProbe`). Its `curl` takes each probe
+   *  of a paced host as that host's next round: it sets `$target` to the host's name and `$round`
+   *  to the round, counted from 1, claims the directory `$rounds/<target>-<round>`, and logs
+   *  `probe <target> <round>`. Then it runs `answers` (bash, which may answer and exit) and hands
+   *  the call to the host's curl, as `pathWithCurl`'s does. Its `sleep` waits until each paced
+   *  host's probe of the round before it is logged, then runs the host's sleep and logs `slept`
+   *  and its arguments. The script starts a round only once the sleep before it has returned, so a
+   *  paced host's n-th probe is its probe of round n, and the log reads in the order the run went,
+   *  however late this host runs any of the processes. */
   function pathRounds(
     paced: Record<string, string>,
     answers: string
@@ -653,7 +661,9 @@ export function reachFixtures() {
       [
         `rounds=${shellQuote(rounds)} log=${shellQuote(log)} target= round=`,
         'case "$*" in',
-        ...Object.entries(paced).map(([name, at]) => `  *telnet://${at}) target=${name} ;;`),
+        ...Object.entries(paced).map(
+          ([name, at]) => `  *telnet://${at} | ${originProbe(`http://${at}`)}) target=${name} ;;`
+        ),
         "esac",
         'if [ -n "$target" ]; then',
         `  ${claim("$target")}`,
