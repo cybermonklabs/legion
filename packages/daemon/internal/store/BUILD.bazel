@@ -48,7 +48,6 @@ go_library(
         "update_asks.go",
         "volume_notices.go",
         "wake.go",
-
         "workspace_release.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/store",
