@@ -34,8 +34,9 @@ const oauthFailedLine = "broker: OAuth request failed"
 //
 // The named revert: log every server error whatever the request's context, and the ended request
 // writes the line.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRequestThatEndedWritesNoFailureLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)
@@ -113,8 +114,9 @@ func TestAnOAuthRequestThatEndedWritesNoFailureLine(t *testing.T) {
 //
 // The named revert: answer every server error whose context ended as one whose caller went away,
 // and this request writes no line and is counted cancelled.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)
@@ -156,8 +158,9 @@ func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 //
 // The named revert: write the line for every exchange whose key set could not be read, whatever
 // the request's context, and the ended exchange writes it and is counted failed.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -265,8 +268,9 @@ func holdAccessTokens(t *testing.T, f *fixture) (pgx.Tx, uint32) {
 //
 // The named revert: log every server error of a revocation whatever the request's context, and the
 // ended revocation writes the line.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)
@@ -339,8 +343,9 @@ func TestAnOAuthRevocationThatEndedWritesNoFailureLine(t *testing.T) {
 //
 // The named revert: answer every server error of a revocation whose context ended as one whose
 // caller went away, and this revocation writes no line and is counted cancelled.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnOAuthRevocationThatPassesTheRequestBoundIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := newFixture(t)

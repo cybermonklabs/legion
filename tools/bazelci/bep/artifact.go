@@ -468,11 +468,6 @@ func (v *validator) check(rel, sha string, size int64, symlink string) error {
 	return nil
 }
 
-func sha256Hex(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
 // FileDigest is the lower-case hex SHA-256 of the file at path, and its length.
 func FileDigest(path string) (string, int64, error) {
 	f, err := os.Open(path)
