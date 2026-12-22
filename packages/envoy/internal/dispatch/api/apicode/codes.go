@@ -310,7 +310,7 @@ func Relayed(name string, status int) Code {
 
 // ByName is the code /api/v2 answers under name, and false where it answers none: of the codes
 // that share a name, which answer at one status (TestAV2NameHasOneStatus) and carry no title of
-// their own, the first declared.
+// their own, the first that All lists.
 func ByName(name string) (Code, bool) {
 	code, found := byName[name]
 	return code, found

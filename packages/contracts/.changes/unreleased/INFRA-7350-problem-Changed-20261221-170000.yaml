@@ -7,7 +7,9 @@ body: |-
   such a keyed operation also lists `Problem`, which `ANSWER_NOT_KEPT` answers at that status. An
   operation that declares `ARTIFACT_DELETED` states its 410 body. The operations of the INFRA-979
   rows and the test hooks keep `ErrorBody` under `application/json`, and their default answer also
-  lists `Problem`, which the router answers at their paths. The `/api/v1` document does not change.
+  lists `Problem`, which the router answers at their paths. In the `/api/v1` document, the
+  descriptions of four operations say that a broker's `NOT_APPROVER` and a GitHub
+  `GITHUB_UNREADABLE` carry Dispatch's own message, not the broker's or GitHub's words.
 time: 2026-12-21T17:00:00Z
 custom:
     Issue: INFRA-7350
