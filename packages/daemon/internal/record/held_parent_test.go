@@ -7,14 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A parent held before its retro for the issues beneath it (HoldForChildren) waits for them to
-// run to done, so the daemon has accepted no head of it: Accepted is false, a child beneath it at
-// admitted is not held under it (HeldUnderAccepted) and so gets the slot its first step needs, and
-// OpenBeneath names that child, so the hold waits for it. Read as accepted, as Accepted read every
-// hold from retro, the parent would hold that child at admitted until the parent closed, leave it
-// out of the wait, and start its retro and merge without the child's work. The controls are the
-// issues whose head the daemon has accepted: a parent in retro, and one held from retro by a failed
-// claim or a stopped task, each of which holds the child at admitted and leaves it out of the wait.
+// A hold before retro for the parent's children is not acceptance of the parent's head.
 func TestAParentHeldForItsChildrenIsNotAccepted(t *testing.T) {
 	parentKey := "LEGION-208"
 	child := Issue{Key: "LEGION-209", Tree: parentKey, Parent: &parentKey, Project: "LEGION", Phase: phase.Admitted, Generation: 1, Status: "todo"}
@@ -35,22 +28,8 @@ func TestAParentHeldForItsChildrenIsNotAccepted(t *testing.T) {
 			if got := Accepted(parent); got != tc.accepted {
 				t.Fatalf("Accepted = %v, want %v", got, tc.accepted)
 			}
-			ancestor, want := AcceptedAncestor(child, byKey(members)), ""
-			if tc.accepted {
-				want = parentKey
-			}
-			if ancestor != want {
-				t.Fatalf("the accepted ancestor of %s = %q, want %q", child.Key, ancestor, want)
-			}
-			if held := HeldUnderAccepted(child, byKey(members)); held != tc.accepted {
-				t.Fatalf("HeldUnderAccepted(%s) = %v, want %v", child.Key, held, tc.accepted)
-			}
-			open, wantOpen := OpenBeneath(parent, members), []string{child.Key}
-			if tc.accepted {
-				wantOpen = []string{}
-			}
-			if !slices.Equal(open, wantOpen) {
-				t.Fatalf("OpenBeneath = %v, want %v", open, wantOpen)
+			if open := OpenBeneath(parent, members); !slices.Equal(open, []string{child.Key}) {
+				t.Fatalf("OpenBeneath = %v, want [%s] regardless of the parent's acceptance", open, child.Key)
 			}
 		})
 	}

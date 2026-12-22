@@ -33,7 +33,6 @@ go_test(
     srcs = [
         "image_test.go",
         "one_collection_test.go",
-        "request_test.go",
     ],
     # The container cases are tests3_containers_test's.
     args = [

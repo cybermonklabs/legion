@@ -607,6 +607,30 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return refused, nil
 }
 
+// RefusedStart is a start the engine refused that the core still owes (refusedStarts), as the owed
+// route reads it: the owed task, its place, the step's role and the entry the start owes.
+type RefusedStart struct {
+	Task  string
+	Place record.TaskPlace
+	Role  claim.Role
+	Entry int64
+}
+
+// RefusedStarts is each start of issue's steps the engine refused that the core still owes, read
+// through records in tx by the core's own read (refusedStarts), so the owed route reads the starts
+// the core's rule 7a reads.
+func RefusedStarts(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]RefusedStart, error) {
+	refused, err := Core{store: records}.refusedStarts(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	starts := make([]RefusedStart, 0, len(refused))
+	for _, r := range refused {
+		starts = append(starts, RefusedStart{Task: r.on.line.task.Task, Place: r.on.place, Role: claim.Role(r.owe.Owe.Role), Entry: r.owe.Owe.Entry})
+	}
+	return starts, nil
+}
+
 // HandBack starts again each start of issue's steps that the engine refused because the
 // deployment no longer defined the step's role or model, and that the core still owes
 // (refusedStarts): the engine's start of the step where its task stands (Engine.StartStep), composed
@@ -715,7 +739,15 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
+	// Save can clear a decision when the review returns to its own step.
+	var pull *record.StepPullRequest
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
+		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
+		task, place := on.line.rowKey(s.Place)
+		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
+		pull = row.Decision.PullRequestAt(s.Commit)
+	}
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	_, err = c.runStarts(ctx, tx)
@@ -830,9 +862,9 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 
 // join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and
 // keeps on the task's row the start the join holds (record.Store.KeepWaitedStart), as the engine's
-// waitForJoin does. The join of a wait a re-admission carried (Join.Carried, the core settle's
-// joinCarried) queues the join alone: the start the task's row keeps from before that re-admission
-// stands as it is, its re-admission, pull selection and task among it.
+// waitForJoin does. A carried join (Join.Carried: the core settle's joinCarried, of a wait a
+// re-admission carried, and its rejoin of a task whose step never started) queues the join alone:
+// the start the task's row keeps stands as it is, its re-admission, pull selection and task among it.
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
@@ -864,6 +896,7 @@ type starts struct {
 	moves           map[string]deferred
 	ready           []passed
 	report          *applied
+	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
 }

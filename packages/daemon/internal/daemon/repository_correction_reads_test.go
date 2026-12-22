@@ -164,7 +164,7 @@ func TestRepositoryCorrectionFollowsAnEventOntoARepositoryBothAppsAreInstalledOn
 	const first, second = "LEGION-1001", "LEGION-1002"
 	recordCorrectionRoot(t, w.pool, w.records, first, first, 0)
 	recordCorrectionRoot(t, w.pool, w.records, second, second, 1)
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
+	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".pr.>"
 
 	deliver(t, w, client, issue(first, strangerRepo, "in_progress", true, "", 2))
 	onStranger(t, w, first, "trunk")

@@ -137,7 +137,7 @@ tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 reader_overlay_sha=
 if [[ -z "$writer" ]]; then
-  go -C "$scratch/previous/packages/envoy" build -o "$scratch/previous-dispatch" ./cmd/dispatch
+  go -C "$scratch/previous/packages/envoy" build -tags testhooks -o "$scratch/previous-dispatch" ./cmd/dispatch
   cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
   reader_overlay_sha=$(sha256sum "$scratch/previous/$reader_overlay" | awk '{print $1}')
   go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch

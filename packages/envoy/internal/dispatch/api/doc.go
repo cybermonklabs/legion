@@ -172,11 +172,13 @@
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
-// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
-// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection. A
-// room of a document of a project that person cannot see answers 404 as a room no document has,
-// and an open socket closes at its next heartbeat once that person can no longer see the project.
+// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It
+// admits the browser's sign-in cookie or, with IAP, the assertion on the upgrade, and an access
+// token the secrets broker issued under DPoP, whose connection is read-only for its whole life; it
+// reads no other Authorization header. During the connection it rechecks only the credential that
+// admitted it. A room of a document of a project that credential cannot see answers 404 as a room
+// no document has, and an open socket closes at its next heartbeat once that credential can no
+// longer see the project.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -409,10 +411,14 @@
 // awareness_clients counts current awareness entries, including tombstones. It is zero without a
 // resident room. docs.maxAwarenessClientsPerRoom sets its limit.
 //
+// flush_released_holds counts the holds of the document's appends that another process's flush
+// query ended before their duration ran out (until_flush below).
+//
 // POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process.
 //
-// The body is {"duration": "<Go duration>"}. Appends wait for that duration from the time of the
-// request.
+// The body is {"duration": "<Go duration>", "until_flush": bool}. Appends wait for that duration
+// from the time of the request. With until_flush they also go once another process's flush query
+// for the document has read their not-yet-stored updates.
 //
 // The route returns 204 after setting the hold or 400 DURATION_INPUT if the duration is invalid or
 // not positive.
