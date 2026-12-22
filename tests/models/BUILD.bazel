@@ -5,7 +5,6 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 # Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
     ":manifest_paths",
-    "//:bazel_pins",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
@@ -26,6 +25,7 @@ filegroup(
     testonly = True,
     srcs = _MANIFEST_READS + [
         "matrix-leg.sh",
+        "//:bazel_pins",
         "//packages/envoy/internal/mergestate:formal_model_go_srcs",
         "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
     ],
