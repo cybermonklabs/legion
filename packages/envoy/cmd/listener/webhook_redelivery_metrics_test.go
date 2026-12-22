@@ -24,7 +24,7 @@ func TestTheListenerRegistersTheSweepsCounterAtZero(t *testing.T) {
 		t.Fatalf("countOn left a counter nil: requests %v, sweeps %v", settings.requests, settings.sweeps)
 	}
 	text := string(met.Text(redeliver.SweepsMetric, redeliver.RequestsMetric))
-	for _, result := range []string{"complete", "cut_short", "failed"} {
+	for _, result := range []string{"complete", "cut_short", "gated", "failed"} {
 		want := redeliver.SweepsMetric + `{result="` + result + `"} 0`
 		if !strings.Contains(text, want) {
 			t.Errorf("the sweeps counter has no series %q; got:\n%s", want, text)

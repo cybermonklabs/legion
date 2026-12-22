@@ -74,9 +74,12 @@ body: |-
   reset after an hour without one; the App budget floor holds there too. The listener counts the
   sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total` by `call` (`list`,
   `redeliver`) and `caller` (`webhook_redelivery`, `webhook_redelivery_late`), and counts each
-  sweep in `envoy_webhook_redelivery_sweeps_total` by `result` (`complete`, `cut_short`,
-  `failed`), all three series from the listener's start, so a sweep that fails every run shows.
-  The summary line drops `would_redeliver`.
+  sweep in `envoy_webhook_redelivery_sweeps_total` by `result` (`complete`, `cut_short`, `gated`,
+  `failed`), all four series from the listener's start, so a sweep that fails every run shows.
+  `gated` is a sweep the gate stopped (below), which sends GitHub nothing, and no sweep after it
+  anything, until a Dispatch of this release holds the gate open; its summary line carries
+  `gated=true` and `gated_since`, the start of the first of the sweeps the gate stopped in a row,
+  and is a WARN once that is more than 5 minutes back. The summary line drops `would_redeliver`.
 
   One sweep reads at most 600 pages of GitHub's listing and leaves the rest to the next, which
   bounds the first listing after a gap in which every delivery failed, the listener down: at 4,500

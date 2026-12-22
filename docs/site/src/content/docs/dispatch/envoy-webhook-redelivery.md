@@ -32,6 +32,7 @@ Set these on the one listener the App's webhook reaches. Leave `ENVOY_WEBHOOK_RE
 | `ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID` | Required with `on`: the GitHub App's client ID, which the App's token names as its issuer. |
 | `ENVOY_WEBHOOK_REDELIVERY_APP_KEY` | Required with `on`: the App's private key, as a PEM or as the base64 of one. A key that does not parse refuses startup, naming the variable and the form the value came in; no line, error or answer of the listener quotes the key. |
 | `ENVOY_WEBHOOK_REDELIVERY_HOOK` | The hook whose state the sweep keeps: 1 to 64 letters, digits, `-` and `_`, and not a first token of the App hook's own keys (`guid`, `pending`, `cursor` and the others). Unset keeps the bucket's unprefixed keys, the App hook's, which legion-envoy's sweep uses. A listener that signs as another App than the one whose sweep ran before takes a hook of its own, so the two sweeps' records stay apart. Any other value refuses startup, naming the variable. |
+| `DISPATCH_REDELIVERY_HOOK` (Dispatch's setting, not the listener's) | The hook whose gate and hold every Dispatch of this release keeps for the sweep (below). It must equal `ENVOY_WEBHOOK_REDELIVERY_HOOK`, both unset for the App hook: a Dispatch that names another hook opens that hook's gate, and the listener's sweep never sends. `envoy-dispatch redelivery-handoff` reads it too. |
 | `ENVOY_WEBHOOK_REDELIVERY_GITHUB_API_BASE` | The GitHub API origin the sweep calls; default `https://api.github.com`. It must be an absolute `http` or `https` URL with a host and no user name, password, query or fragment; any other value refuses startup, naming the variable and quoting no credential. |
 | `ENVOY_NATS_REPLICAS` | The listener's replica count, which also sets the copies of the sweep's bucket, `envoy_webhook_redelivery`: a sweep's open creates the bucket with that many copies, or raises a bucket that has fewer. |
 
@@ -39,6 +40,32 @@ Any of the four `ENVOY_WEBHOOK_REDELIVERY_*` settings set while `ENVOY_WEBHOOK_R
 With the sweep on, the listener logs one INFO line as its background loops start, `ENVOY_WEBHOOK_REDELIVERY=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook`, with `app_client_id`, `interval`, `hook` and `github_api_base`.
 With it off, the line is `ENVOY_WEBHOOK_REDELIVERY unset or off: the listener asks GitHub to redeliver no failed webhook delivery`.
 The listener's NATS user must hold the bucket's KV calls, its create and update among them.
+
+## The gate
+
+A Dispatch before the release that moved the sweep to this listener ran the same sweep itself, so the two must never run at once, in either direction of a rollout.
+The listener's sweep therefore sends GitHub nothing unless a Dispatch of this release holds the gate open for it.
+Each Dispatch process of this release tries every 5 seconds for the lease every earlier Dispatch sweep ran under (`webhook-redelivery`, a Postgres session advisory lock); the one that gets it keeps it for its life, logs `dispatch: webhook redelivery gate: holding the earlier sweep's lease; its passes are fenced`, and sets every `duty_passes` row of that lease to 9999-12-31, so an earlier Dispatch that takes the lease later skips every sweep.
+It then carries the earlier sweep's rate limits into the bucket's `hold` and writes the bucket's `gate` (`<hook>.gate` for a named hook: `until`, `holder` and `epoch`) open for 45 seconds, again every 10 seconds after it has checked that it still holds the lease (`dispatch: webhook redelivery gate open`).
+The sweep reads the gate before every request it sends, and sends only while `until` is more than 25 seconds ahead.
+
+What stops the sweep:
+
+- No Dispatch of this release holds the lease: none is deployed, every one was killed, or each lost its database connection.
+  The sweep stops about 20 seconds after the gate's last renewal, once `until` is 25 seconds or less ahead.
+- A hand-back closes the gate (below).
+- `DISPATCH_REDELIVERY_HOOK` differs from the listener's `ENVOY_WEBHOOK_REDELIVERY_HOOK`: Dispatch then opens another hook's gate, and the listener's stays closed.
+
+Each sweep the gate stops logs `webhook redelivery gate closed: …` at INFO, counts under `result="gated"` in `envoy_webhook_redelivery_sweeps_total`, and its summary line carries `gated=true` and `gated_since`, the start of the first of the sweeps it stopped in a row; once that is more than 5 minutes back the summary line is a WARN, since a rollout of Dispatch closes the gate for about half a minute at most.
+
+At SIGTERM the Dispatch that holds the lease hands it back: it closes the gate, waits 22 seconds for a request the listener sent under it, carries the listener's `hold` into the GitHub rate limits the earlier sweep reads, lowers the fence to the end of that hold or to now, and only then gives the lease back (`dispatch: webhook redelivery gate: handed the earlier sweep back its lease`).
+Another Dispatch of this release takes the lease within about 5 seconds and opens the gate again, so a rollout of Dispatch pauses the sweep for about half a minute; a rollout and a rollback need no order between Dispatch and the listener.
+
+A Dispatch that is killed hands nothing back: the fence stays up, and the sweep stops about 20 seconds after the gate's last renewal.
+While another Dispatch of this release runs, it takes the lease and opens the gate again on its own.
+When none is left, as after a rollback to an earlier Dispatch, no sweep runs at all, neither the listener's (the gate is closed) nor the earlier Dispatch's (its passes are fenced), until `envoy-dispatch redelivery-handoff`, run from this release's image with Dispatch's `DATABASE_URL`, `DISPATCH_REDELIVERY_HOOK` and NATS settings, makes the same hand-back by hand.
+The command waits `--wait` (30 seconds) for the lease and refuses, naming the session, while another one holds it; `--read` prints the lease's holder, the fence, the gate, the listener's hold and the rate limits, and changes nothing.
+A hand-back that fails at SIGTERM leaves the fence up and logs at ERROR `dispatch: webhook redelivery gate: the earlier sweep's lease was not handed back; …`, naming the command.
 
 ## How a sweep decides
 
@@ -73,7 +100,7 @@ The listener's NATS user must hold the bucket's KV calls, its create and update 
   an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
   A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
 
-- Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
+- Every sweep logs an INFO `msg="webhook redelivery sweep"` line, a WARN for a sweep the gate stopped once the sweeps have found it closed for more than 5 minutes ([The gate](#the-gate)):
   `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
   the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned), and one count per outcome, which add up to `deliveries`.
   `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired) whose failed attempt the listing still returns:
@@ -85,8 +112,8 @@ The listener's NATS user must hold the bucket's KV calls, its create and update 
   One sweep also reads at most 600 pages of GitHub's listing and leaves the rest to the next, which bounds the first listing after a gap in which every delivery failed (the listener down): at 4,500 deliveries a minute six hours of it would otherwise be 16,200 requests in one sweep.
   The line also carries `widened`, `late`, `late_caught` and `max_lateness` (below).
   The listener counts the sweep's GitHub requests in `envoy_webhook_redelivery_github_requests_total`, by `call` (`list` for a page of either listing, `redeliver` for a redelivery request) and `caller` (`webhook_redelivery`, or `webhook_redelivery_late` for a delivery the look-back missed); the summary line's `answer_requests` counts the pages of `OK` attempts among its `listing_requests`.
-  It counts each sweep in `envoy_webhook_redelivery_sweeps_total` by `result`: `complete` (the sweep read its whole listing), `cut_short` (a cap, a rate limit or a failed page left it unfinished, and the next sweep takes it up) or `failed` (it stopped at an error, such as NATS not connected or a key GitHub turns down).
-  All three series start at 0 when the listener starts, so a `complete` series that stops rising says the sweep is no longer recovering anything, and GitHub drops a delivery nobody asks for within 72 hours.
+  It counts each sweep in `envoy_webhook_redelivery_sweeps_total` by `result`: `complete` (the sweep read its whole listing), `cut_short` (a cap, a rate limit or a failed page left it unfinished, and the next sweep takes it up), `gated` (the gate stopped it, and no sweep sends anything until a Dispatch of this release holds the gate open; see [The gate](#the-gate)) or `failed` (it stopped at an error, such as NATS not connected or a key GitHub turns down).
+  All four series start at 0 when the listener starts, so a `complete` series that stops rising says the sweep is no longer recovering anything, and GitHub drops a delivery nobody asks for within 72 hours.
 
 - A delivery whose GUID the sweep's bucket cannot key is left out of the sweep:
   a GUID outside the characters a NATS key may hold (letters, digits, `-`, `/`, `_`, `=` and `.`), one holding a space or an empty token, or one so long that its index entry's key passes the bucket's bound for a write (`bus.KeyValue.RefusesWrite`).
