@@ -700,21 +700,21 @@ func (run rigRun) outcome() string {
 // as an Oh My Pi session's shell runs `dispatch` (handoff_records_live_test.go's cliOut).
 func (r *dispatchBrokerRig) command(role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	run := r.dispatchCommand(role, env, args...)
+	run := r.dispatchCommand(nil, role, env, args...)
 	return r.ran(run, run.command.Run())
 }
 
-// commandIntrospecting runs the dispatch command as command does, and reads each broker token
-// that a request from mark on carries back at the broker's introspection while the command runs,
-// as soon as the request reaches the proxy. The broker names no session and no expiry of a token
-// that has expired, and a run longer than a token's life outlives the tokens it presented first,
-// so a reading after the run would find those expired. Introspect fails the test with t.Fatalf,
-// which must run on the test's goroutine, so the reads run here: another goroutine waits for the
-// command, and this one reads at each arrival the proxy signals and once more after the command
-// exits.
-func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []string, args ...string) rigRun {
+// commandIntrospecting runs the dispatch command as command does, under span, which the caller
+// sizes to its run, and reads each broker token that a request from mark on carries back at the
+// broker's introspection while the command runs, as soon as the request reaches the proxy. The
+// broker names no session and no expiry of a token that has expired, and a run longer than a
+// token's life outlives the tokens it presented first, so a reading after the run would find those
+// expired. Introspect fails the test with t.Fatalf, which must run on the test's goroutine, so the
+// reads run here: another goroutine waits for the command, and this one reads at each arrival the
+// proxy signals and once more after the command exits.
+func (r *dispatchBrokerRig) commandIntrospecting(mark int, span testwait.Span, role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	run := r.dispatchCommand(role, env, args...)
+	run := r.dispatchCommand([]testwait.Span{span}, role, env, args...)
 	command := run.command
 	if err := command.Start(); err != nil {
 		return r.ran(run, err)
@@ -759,9 +759,10 @@ type dispatchRun struct {
 	stdout, stderr *bytes.Buffer
 }
 
-// dispatchCommand is the dispatch command with args in env, from the role's home.
-func (r *dispatchBrokerRig) dispatchCommand(role *rigRole, env []string, args ...string) dispatchRun {
-	bound := testwait.Context(r.t)
+// dispatchCommand is the dispatch command with args in env, from the role's home, under
+// testwait.Context of spans.
+func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole, env []string, args ...string) dispatchRun {
+	bound := testwait.Context(r.t, spans...)
 	command := exec.CommandContext(bound, r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
 	command.WaitDelay = time.Second
 	command.Dir = role.home
@@ -3030,7 +3031,8 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 
 	mark := r.proxy.count()
 	start := time.Now()
-	run := r.commandIntrospecting(mark, role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
+	// The client reads for proxyReads, longer than the default span.
+	run := r.commandIntrospecting(mark, testwait.Span(proxyReads+testwait.DefaultSpan), role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
 	wall := time.Since(start)
 	after := r.proxy.since(t, mark)
 
