@@ -152,7 +152,7 @@ jobs:
               --test_size_filters=small,medium,large --build_event_json_file="$BEP_DIR/bep.json"
           fi
 
-      - name: Collect failed test reports
+      - name: Collect test reports
         if: always()
         timeout-minutes: 4
         run: |
@@ -174,10 +174,12 @@ jobs:
           import re
           import shutil
           from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.parse import unquote, urlsplit
 
           dest = Path(os.environ['BEP_DIR'])
           testlogs = Path(os.environ['TESTLOGS']).resolve()
-          reports = ('test.log', 'test.xml')
+          reports = {'test.log', 'test.xml'}
           cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
 
           def copy_cached_report(uri, report):
@@ -192,7 +194,7 @@ jobs:
                   cache.request('GET', f'/cas/{digest}')
                   with cache.getresponse() as response:
                       if response.status != 200:
-                          print(f'::warning::Failed test report {report.name} unavailable: HTTP {response.status}')
+                          print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
                           return False
                       with partial.open('wb') as output:
                           shutil.copyfileobj(response, output)
@@ -207,7 +209,7 @@ jobs:
                   partial.unlink(missing_ok=True)
 
           failed = set()
-          cached = {}
+          attempts = []
           with (dest / 'bep.json').open() as events:
               for line in events:
                   try:
@@ -221,34 +223,47 @@ jobs:
                   if summary and summary.get('overallStatus') != 'PASSED':
                       failed.add(event['id']['testSummary']['label'])
                   result = event.get('testResult')
-                  if result and result.get('status') != 'PASSED':
-                      label = event['id']['testResult']['label']
-                      for output in result.get('testActionOutput', []):
-                          if output.get('name') in reports:
-                              cached.setdefault(label, {})[output['name']] = output.get('uri', '')
+                  if result:
+                      attempts.append((event['id']['testResult'], result))
 
-          # Prefer the reports already on disk. A separate XML generation action can leave only
-          # a bytestream URI, even when the failed test itself ran locally.
-          for label in sorted(failed):
+          def collect(entry):
+              identity, result = entry
+              label = identity['label']
               package, sep, target = label.removeprefix('//').partition(':')
-              if not label.startswith('//') or not sep:
-                  continue
-              logs = (testlogs / package / target).resolve()
+              relative = Path(package) / target
+              if (not label.startswith('//') or not sep or not target
+                  or relative.is_absolute() or '..' in relative.parts):
+                  return
+              logs = (testlogs / relative).resolve()
               if not logs.is_relative_to(testlogs):
-                  continue
-              for name in reports:
-                  found = False
-                  for candidate in logs.rglob(name):
-                      source = candidate.resolve()
-                      if not source.is_relative_to(testlogs) or not source.is_file():
+                  return
+              failed_attempt = label in failed or result.get('status') != 'PASSED'
+              root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+              run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+              if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                  return
+              # Only the first unsharded attempt uses the historical unsuffixed path.
+              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+              for output in result.get('testActionOutput', []):
+                  name = output.get('name')
+                  if name not in reports or (name == 'test.log' and not failed_attempt):
+                      continue
+                  uri = output.get('uri', '')
+                  report = root / relative / suffix / name
+                  parsed = urlsplit(uri)
+                  if parsed.scheme == 'file' and not parsed.netloc:
+                      source = Path(unquote(parsed.path)).resolve()
+                      if source.is_relative_to(logs) and source.is_file():
+                          report.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copyfile(source, report)
                           continue
-                      report = dest / 'failed-tests' / candidate.relative_to(testlogs)
-                      report.parent.mkdir(parents=True, exist_ok=True)
-                      shutil.copyfile(source, report)
-                      found = True
-                  if not found and name in cached.get(label, {}):
-                      report = dest / 'failed-tests' / logs.relative_to(testlogs) / name
-                      copy_cached_report(cached[label][name], report)
+                  if not copy_cached_report(uri, report):
+                      print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+
+          # Fetch independent XML blobs concurrently without downloading passing logs.
+          with ThreadPoolExecutor(max_workers=12) as workers:
+              for _ in workers.map(collect, attempts):
+                  pass
           PY
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
