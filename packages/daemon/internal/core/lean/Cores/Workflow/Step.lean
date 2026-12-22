@@ -1938,25 +1938,63 @@ def signOffJudged (s : State) (task : String) : String × String × Nat :=
           ti)
       else ("", "", ti)
 
-/-- The acceptance's row of `t` signed off at `at_`: the row as the state holds it, completed at `at_` where it holds no
-completion. -/
-def signedOffRow (s : State) (t : Task) (at_ : Core.Time) : Row :=
-  let row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
-  if row.completed == 0 then { row with completed := at_ } else row
+/-- The code of a sign-off whose commit is not the head its acceptance passes (Go's `signOffReadJudged`). -/
+def signOffHeadMismatch : String := "SIGNOFF_HEAD_MISMATCH"
 
-/-- The owner's sign-off of `task` (`EventSignOff`, INFRA-6532 S4; Go's `signOff`, `core/workflow/signoff.go`):
-refused, 409, by its judgement (`signOffJudged`), changing nothing but the effect counter; otherwise the acceptance's
-row completes at the event's time, keeping a completion it holds (the store's `MarkSignedOff` keeps the first moment),
-and the attestation settle runs (`settleAttestations`), each of its rounds beginning with the settle's sign-off pass: one
-rule, with one guard, for the event and the `Settle`. An acceptance that is the task's first step accepts no step's
-report and hands on none (`acceptedReport`). -/
-def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect :=
-  let j := signOffJudged s task
+/-- The SIGNOFF_HEAD_MISMATCH words where the acceptance passes no head (Go's `signOffReadJudged`,
+`core/workflow/signoff.go`). -/
+def signOffNoHeadWords (issue : String) : String :=
+  s!"No commit is recorded for the acceptance of {issue}. Read the task and its evidence before you sign off. Nothing was recorded."
+
+/-- The SIGNOFF_HEAD_MISMATCH words where the acceptance passes `head` and the owner read `commit` (Go's
+`signOffReadJudged`, `core/workflow/signoff.go`). -/
+def signOffMismatchWords (issue head commit : String) : String :=
+  s!"The acceptance of {issue} passes commit {head}, not {commit}. Read the evidence at {head} before you sign off. Nothing was recorded."
+
+/-- The head the owner's sign-off of `t` must name: the head its acceptance passes, `passHead` of its step and that
+step's row (Go's `signOffReadJudged`): the acceptance row's recorded commit, else the accepted step's commit or approved
+head, else the task's pull request's head, else, for a task that implements nothing, its joined head. -/
+def signOffHeadOf (s : State) (t : Task) : String :=
+  passHead s.rows t (stepAt t t.«at»).1 (rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role)
+
+/-- The head check of the owner's sign-off naming the commit `commit` the owner read, after `j`, the judgement of its
+task and its holds: a refusal of `j` stands; else, of the task `j` accepts, the head its acceptance passes
+(`signOffHeadOf`): none refuses SIGNOFF_HEAD_MISMATCH with the no-head words, one that is not `commit` refuses it with
+the mismatch words, and `commit` accepts it. The index is `j`'s in every answer (Go's `signOffReadJudged`). -/
+def signOffHeadJudged (s : State) (commit : String) (j : String × String × Nat) : String × String × Nat :=
+  if j.1 != "" then j
+  else
+    let head := signOffHeadOf s (s.tasks.getD j.2.2 default)
+    if head == "" then (signOffHeadMismatch, signOffNoHeadWords s.issue, j.2.2)
+    else if commit != head then (signOffHeadMismatch, signOffMismatchWords s.issue head commit, j.2.2)
+    else ("", "", j.2.2)
+
+/-- The judgement of the owner's sign-off of `task` naming the commit `commit` the owner read (Go's
+`signOffReadJudged`, `core/workflow/signoff.go`): first the judgement of the task and its holds (`signOffJudged`),
+unchanged; then the head check of the task it accepts (`signOffHeadJudged`). -/
+def signOffReadJudged (s : State) (task commit : String) : String × String × Nat :=
+  signOffHeadJudged s commit (signOffJudged s task)
+
+/-- The acceptance's row of `t` signed off at `at_` naming `commit`: the row as the state holds it, completed at `at_`
+with its commit `commit` where it holds no completion (Go's `signedOffRow`). -/
+def signedOffRow (s : State) (t : Task) (at_ : Core.Time) (commit : String) : Row :=
+  let row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
+  if row.completed == 0 then { row with completed := at_, commit := commit } else row
+
+/-- The owner's sign-off of `task` naming `commit` (`EventSignOff`, INFRA-6532 S4; Go's `signOff`,
+`core/workflow/signoff.go`): refused, 409, by its judgement (`signOffReadJudged`), changing nothing but the effect
+counter; otherwise the acceptance's row completes at the event's time with the commit the owner read, keeping a
+completion it holds (the store's `MarkSignedOff` keeps the first moment), and the attestation settle runs
+(`settleAttestations`), each of its rounds beginning with the settle's sign-off pass: one rule, with one guard, for the
+event and the `Settle`. An acceptance that is the task's first step accepts no step's report and hands on none
+(`acceptedReport`). -/
+def signOff (s : State) (at_ : Core.Time) (task commit : String) : State × List Effect :=
+  let j := signOffReadJudged s task commit
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
     let st := settleAttestations
-      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+      { s := { s with rows := putRow s.rows (signedOffRow s t at_ commit) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
 /-- Go's `Step`. -/
@@ -1971,7 +2009,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask
+  else if e.kind == EventSignOff then signOff s e.«at» e.signOffTask e.signOffCommit
   else if e.kind == EventBackward then backward s e.«at» e.backward
   else if e.kind == EventRetry then retry s e.«at» e.retry
   else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
