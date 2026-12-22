@@ -627,6 +627,8 @@ const linkedImagesCorpus = "linked-images.md"
 // paragraph it appended - and the linked image either kept or read as the image alone. A previous
 // build that reads linked images (the same-build pairing, or any later release) keeps the link,
 // and the row holds every byte.
+//
+//nolint:paralleltest // it runs both builds' processes at once with no slots reserved (dispatchSlots.reserve), as only a test that runs alone may: its second start calls t.Setenv (requireRunsAlone).
 func TestTheReleaseBeforeEditsADocumentHoldingALinkedImage(t *testing.T) {
 	builds := newTwoBuilds(t)
 	builds.startPrevious(t, nil)

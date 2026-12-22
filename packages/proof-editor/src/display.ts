@@ -54,5 +54,5 @@ export type {
   OfferedReference,
   ReferenceCandidate,
   ReferenceTarget,
-} from "./reference-decorations";
+} from "./reference-titles";
 export { isTaskFormCommentParagraph } from "./task-form-comment";

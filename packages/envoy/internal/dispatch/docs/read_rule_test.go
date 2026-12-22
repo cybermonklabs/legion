@@ -257,9 +257,9 @@ func TestTenReadsOfARoomVersionThatKeepsNoRenderingRunOneSpelling(t *testing.T) 
 // bound cut to a fraction of a second) answers the hold path's rendering within the hold path's
 // bound, logs the hold in the line the alert reads with cause=hold-bound, counts it, and that
 // rendering answers the next read of the version, which spells nothing.
+//
+//nolint:paralleltest // it slows every spelling of the process within a place (pmdoc.SlowSpellingsForTest).
 func TestAReadPastTheHoldBoundServesTheHoldPathsRendering(t *testing.T) {
-	// Not parallel: it slows every spelling of the process within a place
-	// (pmdoc.SlowSpellingsForTest).
 	ctx := context.Background()
 	service, artifactID, logs := readRuleService(t)
 	registry := metrics.New()

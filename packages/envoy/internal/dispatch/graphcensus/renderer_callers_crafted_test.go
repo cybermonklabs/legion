@@ -13,7 +13,7 @@ import (
 func TestTheReplayPlacesAVersionHoldingACraftedParagraphAsStored(t *testing.T) {
 	t.Parallel()
 	stored := "Plan.\n\n" + pmdoctest.TitledParagraph + "\n"
-	placed := placeVersion("DOC-1", &stored)
+	placed := placeVersion("DOC-1", &stored, 0)
 	if placed == nil || placed.markdown != stored {
 		t.Fatalf("the replay places the version as %+v, want its rendering as stored, %q", placed, stored)
 	}

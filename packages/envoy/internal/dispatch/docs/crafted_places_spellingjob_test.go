@@ -139,9 +139,9 @@ func requireReadsAsRoomOrItsStop(t *testing.T, service *Service, logs interface{
 // grow by it), and each room's read reads back as its tree, or as the tree its own nearest
 // spelling parses to where the work bound stopped that spelling. Run with
 // -tags spellingjob,spellguard.
+//
+//nolint:paralleltest // it reads and empties the path-wide check's record of every search of the process (pmdoc.SearchViolations), which a search of a test beside it would add to.
 func TestJobRowKeystrokesInCraftedRooms(t *testing.T) {
-	// Not parallel: it reads and empties the path-wide check's record of every search of the process
-	// (pmdoc.SearchViolations), which a search of a test beside it would add to.
 	if !spellguardBuild {
 		t.Fatal("the row reads the path-wide check's record: run it with -tags spellingjob,spellguard")
 	}
@@ -270,9 +270,9 @@ func realShapedRoom(t *testing.T, service *Service, artifactID string) time.Dura
 // answers within the time of one spelling and 1 s, and the room then keeps a rendering. With one
 // place, held, a crafted write waiting for it and then a read of a room that keeps none: the
 // released place goes to the read.
+//
+//nolint:paralleltest // it holds ten reads to one spelling's own time on this machine and 1 s, which the spellings of tests beside it would slow.
 func TestJobRowTenReadsOfARealShapedRoom(t *testing.T) {
-	// Not parallel: it holds ten reads to one spelling's own time on this machine and 1 s, which the
-	// spellings of tests beside it would slow.
 	ctx := context.Background()
 	service, artifactID, _, _ := craftedService(t)
 	spelling := realShapedRoom(t, service, artifactID)
@@ -373,9 +373,9 @@ func TestJobRowTenReadsOfARealShapedRoom(t *testing.T) {
 // that version spells nothing, and a write in that room spells its text before the write within a
 // place: its run holds a place before its first try, and that try finds every search made, so it
 // makes one try, counting no retry and no spelling under the lock.
+//
+//nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 func TestJobRowARealWriteBesideAStreamOfReads(t *testing.T) {
-	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
-	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
 	reference, f := machineFactor(t)
 	waitBound := 2*holdBound + scaledHoldPath(f)

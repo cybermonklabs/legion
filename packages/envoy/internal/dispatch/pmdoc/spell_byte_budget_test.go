@@ -49,6 +49,8 @@ func requireWorkGrowsLinearly(t testing.TB, name string, small, large float64) {
 // are held to the work bound instead, in its own unit: a crafted row the
 // bound stops reaches it by no more than one block's write and reading (requireStoppedAtTheBound),
 // naming each node it leaves lossy with cause=work-bound, and one it does not stop stays within it.
+//
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestGeneratedSpellingsKeepTheirByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_GENERATED_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {
@@ -89,6 +91,7 @@ func TestGeneratedSpellingsKeepTheirByteWorkBudget(t *testing.T) {
 	alonetest.Measured(t, "%d generated trees, %d ordinary/near-bound spells, %d byte visits", len(generated)+len(crafted), attempts, total)
 }
 
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_SPELL_SPLICE_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {
@@ -183,6 +186,8 @@ func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
 // written. The restore brings them back together in one reading, and its halves leave the first
 // one lossy, so the work grows with the paragraph: a restore that read one node at a time would
 // read it once a node.
+//
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_BATCHED_RESTORE_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {
@@ -231,6 +236,8 @@ func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
 // HTML values that read back as two HTML nodes and take their lossy rung untried (oneHTMLConstruct),
 // and code spans that misread at their first choice, where the delimiter row after a paragraph's
 // line of one cell makes a table, and step, every paragraph together.
+//
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestAListOfCandidatesKeepsItsByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_LIST_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {
@@ -297,6 +304,8 @@ func TestAListOfCandidatesKeepsItsByteWorkBudget(t *testing.T) {
 
 // A paragraph of nodes that no faithful rung writes in any place (holdsUnkeptLine) is spelled with
 // no restore trial of theirs, so its work grows with the paragraph, not with its square.
+//
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestUntriedNodesKeepTheirByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_UNTRIED_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {

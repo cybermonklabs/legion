@@ -570,6 +570,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 // one document Parse refuses and the write takes, a code block whose language holds a space: the
 // document is judged by the write's tree, whose rendering spells that space as a reference, and
 // that rendering reads back through the write's parse, which decodes a language as Parse does not.
+//
+//nolint:paralleltest // it changes no process-wide state: its PMDOC_DIFF_ variables reach only the child of the test binary its dump runs in (testwait.RunChild), and it stays serial as this file's other tests are.
 func TestDifferentialDumpReadsAWriteTreeBackAsTheWrite(t *testing.T) {
 	for _, name := range []string{"PMDOC_DIFF_OUT", "PMDOC_DIFF_CORPUS", "PMDOC_DIFF_ENGINE"} {
 		if _, set := os.LookupEnv(name); set {

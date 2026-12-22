@@ -138,6 +138,7 @@ func TestBoundTrialsKeepDocumentContext(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestBoundTrialsKeepTheirByteWorkBudget(t *testing.T) {
 	const child = "PMDOC_BOUND_BYTE_WORK_ALONE"
 	if !alonetest.Child(child) {

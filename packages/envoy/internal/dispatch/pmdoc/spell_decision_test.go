@@ -60,6 +60,8 @@ func TestRestoringCodeSplitsTheHeadersOfLaterCode(t *testing.T) {
 // misreads and the second reads back. That batch is read fewer times than halving it alone reads
 // it. Where a move opens a fence over the paragraphs after it, the reading is not local and the
 // batch is halved.
+//
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestARestoreTakesBackEachTextblockThatReadsBack(t *testing.T) {
 	const child = "PMDOC_RESTORE_TOGETHER_ALONE"
 	if !alonetest.Child(child) {

@@ -45,8 +45,9 @@ func seedPastTheBound() (seed, stored string) {
 // repair's transaction and once more to version the repaired read. A seed whose spelling with no
 // bound passes the bound spells once, within the bound (seedInForm): the base spelled it with no
 // bound first.
+//
+//nolint:paralleltest // it records every spelling the package makes (documentSpellings).
 func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
-	// Not parallel: it records every spelling the package makes (documentSpellings).
 	t.Run("a settlement that repairs its room", func(t *testing.T) {
 		service, artifactID, _ := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
@@ -64,7 +65,7 @@ func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
 		record := recordSpellings(t)
 		var answer string
 		if err := joinedWrite(service, func(ctx context.Context) (err error) {
-			answer, err = service.SeedText(ctx, artifactID, seed, model.Actor{Kind: "user", ID: "alice"})
+			answer, err = markdownOf(service.SeedText(ctx, artifactID, seed, model.Actor{Kind: "user", ID: "alice"}))
 			return err
 		}); err != nil {
 			t.Fatalf("seed: %v", err)

@@ -106,9 +106,9 @@ func loggingJobServer(t *testing.T, settle time.Duration, logger *slog.Logger) (
 // build's judgement of main's bytes. Either way the write logs its stop at the hold bound once,
 // naming the edit, is counted once, retries nothing and logs no loss. Each row prints both builds'
 // status, code and words.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob), slows every spelling of it and plants a refusal of its hold path's readings.
 func TestJobRowAnEditPastTheHoldBoundWithNoReadableRendering(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob), slows
-	// every spelling of it and plants a refusal of its hold path's readings.
 	record := recordJob(t)
 	answers := mainEditAnswers(t)
 	const hold, slowed = 50 * time.Millisecond, 200 * time.Millisecond

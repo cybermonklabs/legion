@@ -23,9 +23,9 @@ import (
 // unspelled spells it once under its lock, slowed past H, so the hold path stores it, and is
 // stored: the judgement of the text it stores reads that held rendering as the hold path stores
 // it, not in the release before's bytes, which a search past H would write every candidate in.
+//
+//nolint:paralleltest // it slows every spelling the package makes within a place (pmdoc.SlowSpellingsForTest).
 func TestAnInsertSpelledUnderItsLockPastTheHoldBoundIsStored(t *testing.T) {
-	// Not parallel: it slows every spelling the package makes within a place
-	// (pmdoc.SlowSpellingsForTest).
 	service, artifactID, _ := roundTripService(t)
 	registry := metrics.New()
 	service.RegisterSpellingEvents(registry)
@@ -60,10 +60,9 @@ func TestAnInsertSpelledUnderItsLockPastTheHoldBoundIsStored(t *testing.T) {
 // the write takes the release before's outcome: where that release takes the write, its bytes are
 // stored, and where it refuses the write, the write is refused as that release refuses it, and its
 // stop is logged and counted once all the same.
+//
+//nolint:paralleltest // it slows every spelling of the process within a place (pmdoc.SlowSpellingsForTest), plants a refusal of its hold path's readings (pmdoc.PlantHoldRefusalForTest) and counts its readings past H.
 func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T) {
-	// Not parallel: it slows every spelling the package makes within a place
-	// (pmdoc.SlowSpellingsForTest), plants a refusal of the hold path's readings
-	// (pmdoc.PlantHoldRefusalForTest) and counts the readings past H of the process.
 	const hold, slowed = 50 * time.Millisecond, 200 * time.Millisecond
 	pastHold := func(t *testing.T) (*Service, string, *storetest.LockedLog, *metrics.Registry) {
 		t.Helper()
@@ -324,9 +323,9 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 // (ErrDocSchema), and stores no version. Either way it searches nothing past H, so it retries
 // nothing and logs no loss that no stop counted, and it logs its stop at the hold bound once and
 // counts it.
+//
+//nolint:paralleltest // it slows every spelling the package makes within a place and plants a refusal of the hold path's readings.
 func TestAnEditPastTheHoldBoundWithNoReadableRenderingTakesTheReleaseBeforesOutcome(t *testing.T) {
-	// Not parallel: it slows every spelling the package makes within a place and plants a
-	// refusal of the hold path's readings.
 	const hold, slowed = 50 * time.Millisecond, 200 * time.Millisecond
 	const planted = "Planted."
 	for _, row := range []struct {

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The refs callers of pmdoc's renderer (docs' rendererCallerTable) each render again a stored
@@ -17,7 +18,7 @@ import (
 func TestAVersionsBlockOffsetsCutACraftedParagraphAsStored(t *testing.T) {
 	t.Parallel()
 	stored := "Plan.\n\n" + pmdoctest.TitledParagraph + "\n"
-	rendered, offsets, read := versionBlockOffsets(stored)
+	rendered, offsets, read := versionBlockOffsets(versions.Stored{Text: stored})
 	if !read || rendered != stored {
 		t.Fatalf("the version renders as %q (read %t), want it as stored, %q", rendered, read, stored)
 	}

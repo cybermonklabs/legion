@@ -397,6 +397,8 @@ func renderedAndParsed(do func()) uint64 {
 // writes and first readings. It is held on the crafted paragraph, the crafted rows and every
 // generated tree, with no room and with the room one byte under the first choice, in a run of its
 // own, since the counters are the process's.
+//
+//nolint:paralleltest // its run alone reads the process's render and parse counters (spellRenderWork, spellParseWork), which a test beside it would add to.
 func TestASpellingCountsEveryByteItRendersAndParses(t *testing.T) {
 	const child = "PMDOC_SPELLING_COUNTS_ALONE"
 	if !alonetest.Child(child) {

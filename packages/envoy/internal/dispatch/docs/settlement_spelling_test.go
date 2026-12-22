@@ -18,8 +18,9 @@ import (
 // room's document records the updates in commit order, the hooks afterSettleRepairCounted and
 // afterSettleRepairChecked let a peer's update land after the count and inside the transaction,
 // and spellingRepairs counts the rounds and the counts they took.
+//
+//nolint:paralleltest // most rows hold a history of a million structs (nearCapHistory).
 func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
-	// Not parallel: most rows hold a history of a million structs (nearCapHistory).
 	// peerParagraph adds a paragraph of text with a block id of its own, as a browser's editor adds
 	// one.
 	peerParagraph := func(text string) func(*pmdoc.Node) *pmdoc.Node {

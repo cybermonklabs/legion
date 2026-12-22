@@ -58,7 +58,7 @@ func heldWithin(t *testing.T, tree *Node, wait time.Duration) (DocumentSpelling,
 // code span's raw second line opens a tilde fence at its first choice, and no block that reads
 // back.
 //
-// Not parallel: SlowSpellingsForTest slows every spelling within a place in the process.
+//nolint:paralleltest // SlowSpellingsForTest slows every spelling within a place in the process.
 func TestASlowedSpellingStoresTheFirstChoiceTheReaderTakes(t *testing.T) {
 	titled := seededParagraph(seededText("see "), seededLink("x", "a\n# b"))
 	fenced := seededParagraph(seededText("x "), seededCodeSpan("a\n~~~"), seededText(" y"))
@@ -97,7 +97,7 @@ func TestASlowedSpellingStoresTheFirstChoiceTheReaderTakes(t *testing.T) {
 // nodes to the last rungs of their ladders, reads the document once more, stores bytes both parses
 // read, and names that paragraph; the paragraph after it reads back.
 //
-// Not parallel: SlowSpellingsForTest slows every spelling within a place in the process.
+//nolint:paralleltest // SlowSpellingsForTest slows every spelling within a place in the process.
 func TestAHeldSpellingTakesARefusedBlockToItsLastRungs(t *testing.T) {
 	tree := craftedDocument()
 	valid, _ := ValidateDocument(tree, "test")
@@ -154,8 +154,7 @@ func heldPastDeadline(t *testing.T, within func(Place) Form, tree *Node) (Docume
 // that release's bytes read back otherwise, and a write in the base's form keeps the tree as
 // written, the link around its image with it.
 //
-// Not parallel: SlowSpellingsForTest slows every spelling within a place in the process, whose
-// readings past the deadline the test counts.
+//nolint:paralleltest // SlowSpellingsForTest slows every spelling within a place in the process, whose readings past the deadline the test counts.
 func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *testing.T) {
 	callout := func() *Node {
 		return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("twice"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: []*Node{seededParagraph(seededText("x"))}}
@@ -269,7 +268,7 @@ func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *te
 // release before's outcome: after both passes where it names the line, and after one pass taking
 // every candidate where it names none. A document without the paragraph is read as it would be.
 //
-// Not parallel: it plants a refusal, and SlowSpellingsForTest slows every spelling, in the process.
+//nolint:paralleltest // it plants a refusal, and SlowSpellingsForTest slows every spelling, in the process.
 func TestAPlantedHoldRefusalForcesThePassesOrTheReleaseBeforesOutcome(t *testing.T) {
 	const planted = "Planted."
 	tree := roundTripDoc(craftedParagraph(), seededParagraph(seededLink("y", "a\nb")), seededParagraph(seededText(planted)))

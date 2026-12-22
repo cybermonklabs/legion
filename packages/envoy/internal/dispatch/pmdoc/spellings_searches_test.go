@@ -308,7 +308,7 @@ func lookupCalls(t *testing.T, before, tree *Node, markdown string) []lookupCall
 // markdown; Fill makes the search within the place it is given, and the call after it answers from
 // the memo as the call through a full Spellings answers, telling its place of no search.
 //
-// Not parallel: it reads the process's work counters (spellWorkSnapshot).
+//nolint:paralleltest // it reads the process's work counters (spellWorkSnapshot).
 func TestALookupOnlyViewSearchesNothingAndFillMakesTheNextCallAHit(t *testing.T) {
 	tree := manyCandidateTrees()[0].tree
 	EnsureBlockIDs(tree)

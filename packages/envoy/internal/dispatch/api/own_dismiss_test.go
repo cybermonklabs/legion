@@ -87,7 +87,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, parentStatusRule: true,
+		envoyURL: listener.URL, parentStatusRuleProjects: []string{"OWND"},
 	})
 	issue := createInteractionIssue(t, handler, "OWND", "Own answers and replies", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")

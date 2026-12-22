@@ -186,6 +186,8 @@ func TestExtractSkipsCodeFences(t *testing.T) {
 // stands inside, which pmdoc reads as the image's own `link` and `linkTitle`, is held where a text
 // link's address and title are (Held), beside the image's own source and title, each of the four
 // once. So the reference rules that judge a text link's address and title judge that link's too.
+//
+//nolint:paralleltest // it changes no process-wide state: it only reads pmdoc's installed manifest, which no test of this package installs; it stays serial as the other tests of this file are.
 func TestExtractHoldsALinkedImagesAddressAndTitles(t *testing.T) {
 	markdown := requirement("badge", "Dispatch shows [![the badge](https://example.com/badge.png \"Image title\")](https://example.com/page \"Link title\").")
 	got, err := ExtractDocument("spec.md", 1, markdown)

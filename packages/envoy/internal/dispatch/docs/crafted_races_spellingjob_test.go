@@ -172,9 +172,9 @@ func timeField(t *testing.T, line string) time.Time {
 // the long pause, with no settlement started until it is stored, types before each of its tries,
 // spells under the lock, is stored, and logs a spelling under 2 s; before the long pause it would
 // version the repaired room itself.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowSteadyEditsForAMinute(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	service, artifactID, logs, registry := craftedService(t)
 	doc := steadyDocument(t, jobSize(914903, 128<<10), jobSize(12, 2))
@@ -507,9 +507,9 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 // ended without settling. The room holds the 300-node document as its upload reads it, whose
 // spelling searches and whose read needs no repair, so the edit does not start the settlement
 // again.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowAnEditLandingWhileASettlementSpells(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	written, err := pmdoc.ParseForWrite(seedlessUpload(t, pmdoctest.CraftedDocument()), nil)
 	if err != nil {
@@ -587,9 +587,9 @@ func underLockCopies() int {
 // spelling, which lasts over 2 s; on a near-bound crafted document slowed past H it holds its owner
 // lock, summed over every hold, at most H and the hold path's bound scaled by the machine factor
 // (machineFactor), timed against the real H.
+//
+//nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
-	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
-	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
 	run := func(t *testing.T, row string, doc *pmdoc.Node, slowed bool, extra ...string) (jobWrite, map[string]int, string) {
 		t.Helper()
@@ -645,9 +645,9 @@ func TestJobRowARequestForcedToSpellUnderItsLock(t *testing.T) {
 // its next run. Its room holds the 300-node document as its upload reads it, whose spelling
 // searches and which an edit can write: an edit of a room holding the crafted tree itself is
 // refused, its markdown reading back otherwise.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowASettlementOutdatedThreeTimesDefers(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	ctx := context.Background()
 	service, artifactID, _, registry := craftedService(t)

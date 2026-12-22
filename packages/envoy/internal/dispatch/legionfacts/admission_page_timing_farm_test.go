@@ -17,8 +17,9 @@ import (
 // The helper header lists the test-only files copied into the base checkout and its
 // explicit LEGIONFACTS_FARM_BASELINE=1 mode (farmBaselineEnv); head never relaxes counts,
 // bounds or the 24 s gate.
+//
+//nolint:paralleltest // logtest.Swap captures pass lines, and timing/restoration share one disposable seed.
 func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
-	// Not parallel: logtest.Swap captures pass lines, and timing/restoration share one disposable seed.
 	m := openFarmMeasurement(t)
 	m.measuredPass(t, "untimed seed settling pass (excluded from the five timings)", 0)
 	settledTables := []string{"issue_facts", "issue_filings"}

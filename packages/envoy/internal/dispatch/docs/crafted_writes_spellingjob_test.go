@@ -326,9 +326,9 @@ func pastTheBound(t *testing.T) *pmdoc.Node {
 // first choice passes the byte bound passes it too, which the upload route refuses as too large
 // before it parses the body, and which the store refused in the issue pod (a rendering of
 // 1,048,631 bytes).
+//
+//nolint:paralleltest // its writes record every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowTheThreeHundredNodeParagraph(t *testing.T) {
-	// Not parallel: its writes record every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	t.Run("no limit", func(t *testing.T) {
 		writeBoth(t, "three-hundred-nodes/no-limit", pmdoctest.CraftedDocument(), anyStop, mustStop)
 	})
@@ -392,9 +392,9 @@ func reachingCount(t *testing.T, build func(crafted int) *pmdoc.Node, start int)
 // The near-bound document holding as many crafted paragraphs as it takes for the work to reach the
 // bound, and the largest document of copies of the paragraph that fits the element bound. At the
 // reduced size the near-bound composition stands at a first choice of 192 KiB and the copies are 8.
+//
+//nolint:paralleltest // its writes record every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowTheNearBoundAndCopiesDocuments(t *testing.T) {
-	// Not parallel: its writes record every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	t.Run("near the bound", func(t *testing.T) {
 		build := func(crafted int) *pmdoc.Node {
 			if jobFull() {
@@ -416,9 +416,9 @@ func TestJobRowTheNearBoundAndCopiesDocuments(t *testing.T) {
 // The synthetic document dominated by parsing: one paragraph of 1,000 titled links among plain
 // paragraphs near the byte bound. Its work stays within the work bound, so neither write may stop
 // at it. It runs at its full size in the pod too.
+//
+//nolint:paralleltest // its writes record every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowTheTitledLinksDocument(t *testing.T) {
-	// Not parallel: its writes record every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	doc := pmdoctest.TitledLinksDocument(t)
 	writeBoth(t, "titled-links", doc, noStop, noStop, fmt.Sprintf("first_choice=%d", len(pmdoctest.FirstChoice(t, doc))))
 }
@@ -444,9 +444,9 @@ func toFirstChoice(t *testing.T, doc *pmdoc.Node, target int) *pmdoc.Node {
 // near-bound rows' assertions (requireCraftedWrite), and the fit makes no search after the stop
 // (pmdoc.FitSearchesAfterStopForTest, which pmdoc's own test holds too). The document is past the
 // byte bound at any size, so the row runs at its full size in the pod too.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowANearBoundDocumentPastTheByteBound(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	at := func(target int) func(int) *pmdoc.Node {
 		return func(crafted int) *pmdoc.Node {

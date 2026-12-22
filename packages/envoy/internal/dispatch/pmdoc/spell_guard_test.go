@@ -32,7 +32,7 @@ func callFromOutsideTheTests(f any, args ...any) {
 // its stack, and records no test's own render, no unsearched render and no spelling within a place
 // that refuses nothing; it records the refusal of a place's hook.
 //
-// Not parallel: SearchViolations is the process's, which a test beside it could add to or read.
+//nolint:paralleltest // SearchViolations is the process's, which a test beside it could add to or read.
 func TestThePathWideCheckRecordsASearchWithNoPlaceFromOutsideTheTests(t *testing.T) {
 	SearchViolations()
 	doc := misreadingTitle()
@@ -65,7 +65,7 @@ func TestThePathWideCheckRecordsASearchWithNoPlaceFromOutsideTheTests(t *testing
 // tests, is recorded as Spell's is, and one within a place is not; a lookup-only view's miss makes
 // none to record.
 //
-// Not parallel: SearchViolations is the process's.
+//nolint:paralleltest // SearchViolations is the process's.
 func TestThePathWideCheckRecordsASpellingsSearchWithNoPlace(t *testing.T) {
 	SearchViolations()
 	doc := misreadingTitle()

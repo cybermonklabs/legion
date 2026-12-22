@@ -233,6 +233,8 @@ func TestATypedBlockTakesSeedsUnderItsOwnIDAlone(t *testing.T) {
 // Seed's counted work per block stays the same at four times the blocks, half of them repeats of
 // one paragraph, which anchor nothing, and it seeds every block a room's edit of one leaves
 // unchanged.
+//
+//nolint:paralleltest // its run alone reads the process's spelling work counters (spellWorkSnapshot), which a test beside it would add to.
 func TestSeedingIsLinearInTheBlocks(t *testing.T) {
 	const child = "PMDOC_SEED_WORK_ALONE"
 	if !alonetest.Child(child) {

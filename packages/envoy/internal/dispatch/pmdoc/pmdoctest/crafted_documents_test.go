@@ -59,7 +59,7 @@ func TestTheCraftedDocumentsStandAtTheirSizes(t *testing.T) {
 // nearest spelling with cause work-bound and those the fit took to their fallback with cause bound,
 // and its tree is the parse of its bytes.
 //
-// Not parallel: pmdoc.FitSearchesAfterStopForTest counts every fit of the process.
+//nolint:paralleltest // pmdoc.FitSearchesAfterStopForTest counts every fit of the process.
 func TestAPastBoundDocumentStopsItsSearchAndItsFitTogether(t *testing.T) {
 	const past = 3 * 1024
 	doc := PastBoundDocument(t, 40, past)

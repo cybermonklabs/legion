@@ -161,7 +161,7 @@ var countedBuild struct {
 
 // TestMain removes the shared build directory after all tests that use it have ended.
 func TestMain(m *testing.M) {
-	code := m.Run()
+	code := testwait.Run(m)
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {
 			fmt.Fprintf(os.Stderr, "remove the counted build: %v\n", err)

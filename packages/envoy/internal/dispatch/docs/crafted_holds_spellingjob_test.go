@@ -35,9 +35,9 @@ import (
 // spelling slowed by 1 s: the write is stored as those rows hold it, and its owner lock, summed over
 // every hold, is held at most 250 ms longer than main holds it for the same write
 // (SPELLINGJOB_MAIN_HOLDS' decode-cap/closed and decode-cap/open), which the row prints beside it.
+//
+//nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 func TestJobRowTheDecodeCapRowsSlowed(t *testing.T) {
-	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
-	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
 	htmlLosses := slices.Repeat([]string{"writer=html shape=not-one-construct"}, nearCapHTML)
 	for _, open := range []bool{false, true} {
@@ -186,9 +186,9 @@ func parseTime(t *testing.T, markdown string) time.Duration {
 // and counted. Through the room, the room keeps the written tree and the document owes no
 // settlement; on the upload path, the answer is the stored bytes and the room holds their parse.
 // Its document holds a blank empty code block.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	t.Run("room", func(t *testing.T) {
 		service, artifactID, logs, registry := craftedService(t)
@@ -259,9 +259,9 @@ func TestJobRowTheHoldPathTakesTheFirstChoice(t *testing.T) {
 // A slowed write whose first choice the reader refuses, the 300-node document's, through the room:
 // within 5 s after H its stored bytes read, and its line names the paragraph whose candidates took
 // their last rungs, after one pass at least.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 func TestJobRowTheHoldPathTakesARefusedBlockToItsLastRungs(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
 	record := recordJob(t)
 	service, artifactID, logs, registry := craftedService(t)
 	doc := pmdoctest.CraftedDocument()
@@ -307,9 +307,9 @@ func plantZeroSizedTask(t *testing.T, service *Service, artifactID string) {
 // A slowed write holding a block that no rendering of the hold path lets the reader take
 // (plantZeroSizedTask): the room's settlement stores what the release before versions for the tree
 // (pmdoc.BaseBytes), names every top-level block held, and is counted.
+//
+//nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 func TestJobRowTheHoldPathAnswersAsTheReleaseBeforeForAnUnreadableBlock(t *testing.T) {
-	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
-	// every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 	record := recordJob(t)
 	service, artifactID, logs, registry := craftedService(t)
 	doc := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
@@ -488,10 +488,9 @@ func withPlantedRefusal(write func() time.Duration, readings int, namesLine bool
 // the room, so the first pass takes the nearest block before it that holds a candidate, the second
 // every candidate, and the third reading stores. The documents are near the byte bound at any
 // size, so the row runs at its full size in the pod too.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob: SpellingsForTest, OwnerLockHoldsForTest) and plants a refusal of its hold path (pmdoc.PlantHoldRefusalForTest).
 func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to, and
-	// plants a refusal of the process's hold path (pmdoc.PlantHoldRefusalForTest).
 	record := recordJob(t)
 	// held runs setUp's write slowed past H, its passes forced where forced says, and holds its work
 	// after H to ratio times reference. before is the write's work before its place.
@@ -575,10 +574,9 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 // own to the same bytes (mainUploadAnswers), from main's build in the same Job, which each line
 // prints beside it. Either way the write names every top-level block held, logs cause=hold-bound
 // once and is counted once.
+//
+//nolint:paralleltest // it records every spelling and owner-lock hold of the process (recordJob), slows every spelling of it, plants a refusal of its hold path (pmdoc.PlantHoldRefusalForTest) and counts its readings past H.
 func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.T) {
-	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), slows every spelling of it, plants a refusal of its
-	// hold path (pmdoc.PlantHoldRefusalForTest) and counts its readings past H.
 	record := recordJob(t)
 	answers := mainUploadAnswers(t)
 	// heldWriteReadings is heldWrite of write with the readings it made past H.

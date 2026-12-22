@@ -28,9 +28,9 @@ import (
 // attributes: four items in the base's form, six in this build's. The near edits take a fifth of
 // the room left: in the base's form four fifths of it, in this build's six fifths. A build that
 // wrote every write in this build's form alone refused both near edits at the cap.
+//
+//nolint:paralleltest // it holds a history of a million items in two documents (TestAnUploadPastTheDecodeCapRebuildsTheDocument measured what one costs).
 func TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testing.T) {
-	// Not parallel: it holds a history of a million items in two documents
-	// (TestAnUploadPastTheDecodeCapRebuildsTheDocument measured what one costs).
 	service, pictures := newTestService(t)
 	service.settle = time.Hour
 	linked := createIssueDocument(t, service.store, 1, "# First")

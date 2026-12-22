@@ -10,6 +10,8 @@ import (
 
 // Offset normalization must not copy every prefix after the first carriage return: the final
 // read-back maps each rendered block into the write reader's line-fed input.
+//
+//nolint:paralleltest // its run alone reads the process's TotalAlloc (runtime.ReadMemStats), which a test beside it would add its allocations to.
 func TestReadBackNormalizesEightThousandBlockOffsetsInLinearSpace(t *testing.T) {
 	const child = "PMDOC_LINE_FEED_RANGES_ALONE"
 	if !alonetest.Child(child) {

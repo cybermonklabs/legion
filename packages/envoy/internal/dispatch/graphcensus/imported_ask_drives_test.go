@@ -529,10 +529,10 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, jsonb_build_array(jsonb_build_object('kind', $3::text, 'id', $4::text)))
-	`, document, written, writer.Kind, writer.ID); err != nil {
+	`, document, written.Markdown, writer.Kind, writer.ID); err != nil {
 		t.Fatalf("write the decisions document's version 1: %v", err)
 	}
-	_, indexed, err := r.documents.IndexDocumentReferences(joined, document, 1, written)
+	_, indexed, err := r.documents.IndexDocumentReferences(joined, document, 1, written.Markdown)
 	if err != nil {
 		t.Fatalf("index the decisions document's version 1: %v", err)
 	}

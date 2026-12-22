@@ -145,8 +145,9 @@ func TestARequestWhoseTreeChangesThreeTimesSpellsOnceUnderItsLock(t *testing.T) 
 // to it (carriedSpelling), so no try lets go and none spells under the lock. It holds whether the
 // document's room is resident in this process or only in another one, whose room the write's
 // fork reads from the store once that process has flushed it.
+//
+//nolint:paralleltest // it records every spelling the package makes (documentSpellings).
 func TestAnEditInsertingOneBlockSpellsOnceBeforeItsLock(t *testing.T) {
-	// Not parallel: it records every spelling the package makes (documentSpellings).
 	check := func(t *testing.T, writer *Service, artifactID string) {
 		t.Helper()
 		registry := metrics.New()
@@ -362,6 +363,11 @@ func documentAnchors(t *testing.T, service *Service, artifactID string) []string
 	return anchors
 }
 
+// markdownOf is the markdown a whole-text write stored, from its answer.
+func markdownOf(stored Stored, err error) (string, error) {
+	return stored.Markdown, err
+}
+
 // uploadRequest runs an upload replacing artifactID's text with markdown as the upload route does
 // (api's storeArtifact): spelled before its lock, then tried until a try finds its tree spelled.
 // It answers the upload's answer, the markdown it stored.
@@ -391,7 +397,7 @@ func uploadAnswer(t *testing.T, service *Service, artifactID, markdown string) (
 			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
-			if answer, err = service.ReplaceText(joined, artifactID, markdown, spellRunAuthor, nil); err != nil {
+			if answer, err = markdownOf(service.ReplaceText(joined, artifactID, markdown, spellRunAuthor, nil)); err != nil {
 				return err
 			}
 			return ledger.Commit(ctx)

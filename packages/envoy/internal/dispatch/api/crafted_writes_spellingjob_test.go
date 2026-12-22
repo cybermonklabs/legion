@@ -321,10 +321,9 @@ func browserTree(t *testing.T, service *docs.Service, artifactID string, tree *p
 // waits is a span in which it holds a place: no moment holds more of those spans than the places.
 // No write is refused, each read of a room that keeps a rendering answers within 1 s, and the read
 // of the room that keeps none reads back as its tree, its time recorded.
+//
+//nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: docs.SpellingsForTest, docs.OwnerLockHoldsForTest).
 func TestJobRowCraftedWritesBesideReads(t *testing.T) {
-	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
-	// every spelling and owner-lock hold of it (recordJob: docs.SpellingsForTest,
-	// docs.OwnerLockHoldsForTest).
 	record := recordJob(t)
 	handler, service, issue := jobServer(t, 300*time.Millisecond)
 	places := placesOf()
@@ -468,10 +467,9 @@ func misreadPeerTree(t *testing.T, peer *syncedPeer) *pmdoc.Node {
 // stored within 2 s, and the crafted write's owner-lock holds, summed, are at most 250 ms longer
 // than main holds its lock for the same write (SPELLINGJOB_MAIN_HOLDS' comment/room and
 // comment/upload), which the row prints beside them.
+//
+//nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: docs.SpellingsForTest, docs.OwnerLockHoldsForTest).
 func TestJobRowACommentWhileACraftedWriteSpells(t *testing.T) {
-	// Not parallel: it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records
-	// every spelling and owner-lock hold of it (recordJob: docs.SpellingsForTest,
-	// docs.OwnerLockHoldsForTest).
 	record := recordJob(t)
 	const slowed = 2500 * time.Millisecond
 	// The comment is posted once the crafted write holds its place, inside the slowed span before its

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The api callers of pmdoc's renderer (docs' rendererCallerTable) each read a stored text holding
@@ -18,11 +19,13 @@ func TestATypedBlocksOwnContentReadsBackAsItsCraftedParagraph(t *testing.T) {
 	t.Parallel()
 	markdown := ":::requirement{#r1}\n" + pmdoctest.TitledParagraph + "\n:::\n"
 	var contents []string
-	if err := visitTypedBlocks("artifact-1", "requirement", markdown, nil, true, func(_ *pmdoc.Node, _ string, tree typedBlockTree) {
-		contents = append(contents, tree.markdown)
-	}); err != nil {
+	tree, err := parseTypedBlocks("artifact-1", "requirement", markdown)
+	if err != nil {
 		t.Fatal(err)
 	}
+	visitTypedBlocks(tree, "requirement", nil, true, func(_ *pmdoc.Node, _ string, tree typedBlockTree) {
+		contents = append(contents, tree.markdown)
+	})
 	if len(contents) != 1 || contents[0] != pmdoctest.TitledParagraph+"\n" {
 		t.Fatalf("the requirement's own content is %q, want the paragraph as stored, %q", contents, pmdoctest.TitledParagraph+"\n")
 	}
@@ -53,7 +56,7 @@ func TestTheFootnotesReadRangesACraftedParagraphInAQuote(t *testing.T) {
 func TestTheChangesReadCutsAVersionHoldingACraftedParagraphAsItIsStored(t *testing.T) {
 	t.Parallel()
 	const kept = "Plan.\n\n" + pmdoctest.TitledParagraph + "\n"
-	cut, err := readCutVersion(kept+"\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n", nil)
+	cut, err := readCutVersion(versions.Stored{Text: kept + "\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -500,7 +500,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			}
 			var answer string
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
-				answer, err = service.ReplaceText(ctx, artifactID, upload, alice, nil)
+				answer, err = markdownOf(service.ReplaceText(ctx, artifactID, upload, alice, nil))
 				return err
 			}); err != nil {
 				t.Fatalf("replace: %v", err)
@@ -552,7 +552,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			}
 			var answer string
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
-				answer, err = service.SeedText(ctx, artifactID, seed, alice)
+				answer, err = markdownOf(service.SeedText(ctx, artifactID, seed, alice))
 				return err
 			}); err != nil {
 				t.Fatalf("seed: %v", err)
@@ -688,7 +688,7 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			seedRoom(t, service, artifactID, "Start.\n", nil)
 			var answer string
 			if err := joinedWrite(service, func(ctx context.Context) (err error) {
-				answer, err = service.ReplaceText(ctx, artifactID, filler+spelled, alice, nil)
+				answer, err = markdownOf(service.ReplaceText(ctx, artifactID, filler+spelled, alice, nil))
 				return err
 			}); err != nil {
 				t.Fatalf("replace: %v", err)

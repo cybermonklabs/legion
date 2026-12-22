@@ -3557,8 +3557,9 @@ func warmWriteRows() []warmWriteRow {
 // room's state the fork's and so takes the write's rendering, after which ygo lands the struct in a
 // commit the note renders (installPageUpdateCheck). Each row's noteReused (NoteReusedForTest)
 // rises by one for each publish that takes a rendering and by none for any other: head only.
+//
+//nolint:paralleltest // countRenders records every document render the process makes, in the package variable documentRenders.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
-	// Not parallel: countRenders records every document render the process makes, in the package variable documentRenders.
 	for _, row := range warmWriteRows() {
 		t.Run(row.name, func(t *testing.T) {
 			fixture := identifiedFixture(t, row.markdown(t))

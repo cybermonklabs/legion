@@ -54,8 +54,9 @@ func holdsText(holds []ownerLockHold) string {
 
 // A try's take of two owners' locks, whose later key another transaction holds, holds the earlier
 // key while it waits for the later one, so the hold its run records starts before that wait ends.
+//
+//nolint:paralleltest // it records every owner-lock hold the package makes (OwnerLockHoldsForTest).
 func TestATakeWaitingForALaterKeyIsHeldFromBeforeItsWait(t *testing.T) {
-	// Not parallel: it records every owner-lock hold the package makes (OwnerLockHoldsForTest).
 	service, artifactID, _ := roundTripService(t)
 	ctx := context.Background()
 	earlier, later := store.ArtifactOwner(artifactID), store.ProjectOwner("WAIT")
@@ -109,8 +110,9 @@ func TestATakeWaitingForALaterKeyIsHeldFromBeforeItsWait(t *testing.T) {
 
 // A rollback to a savepoint begun through store lets go of the owner locks taken under it, so the
 // hold its run records ends there, and a take after it is a hold of its own.
+//
+//nolint:paralleltest // it records every owner-lock hold the package makes (OwnerLockHoldsForTest).
 func TestARollbackToASavepointEndsTheHoldOfTheLocksTakenUnderIt(t *testing.T) {
-	// Not parallel: it records every owner-lock hold the package makes (OwnerLockHoldsForTest).
 	service, artifactID, _ := roundTripService(t)
 	owner := store.ArtifactOwner(artifactID)
 	holds := recordOwnerLockHolds(t)
@@ -152,8 +154,9 @@ func TestARollbackToASavepointEndsTheHoldOfTheLocksTakenUnderIt(t *testing.T) {
 
 // An owner lock that a try takes through store itself, as api's create of an issue takes its
 // project's, is held for the try's request: its run records one hold, from that take on.
+//
+//nolint:paralleltest // it records every owner-lock hold the package makes (OwnerLockHoldsForTest).
 func TestAnOwnerLockATryTakesThroughStoreIsOneHoldOfItsRequest(t *testing.T) {
-	// Not parallel: it records every owner-lock hold the package makes (OwnerLockHoldsForTest).
 	service, artifactID, _ := roundTripService(t)
 	var mu sync.Mutex
 	var starts []time.Time

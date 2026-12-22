@@ -228,8 +228,9 @@ func TestAnEditLandingWhileASettlementSpellsIsVersionedByALaterSettlement(t *tes
 // A settlement whose read holds shapes no markdown spells repairs its room with the spelling it
 // made before its lock: nothing spells from its read on, and so nothing spells inside the room's
 // lock, which the repair's transaction holds.
+//
+//nolint:paralleltest // it records every spelling the package makes (documentSpellings).
 func TestASettlementsRepairSpellsNothingInsideTheRoomsLock(t *testing.T) {
-	// Not parallel: it records every spelling the package makes (documentSpellings).
 	service, artifactID, _ := roundTripService(t)
 	seedRoom(t, service, artifactID, "Start.\n", roundTripLossyRoom())
 	record := recordSpellings(t)
@@ -336,9 +337,9 @@ func TestASettlementThatReconcilesATypedBlockVersionsInTheSameTry(t *testing.T) 
 // a document's stored bytes can, spells that read once before its lock, writes the repair it spelled
 // into its room under the lock and versions the repair's spelling: one try, one spelling and one
 // owner-lock hold, and the version reads back as the repaired room.
+//
+//nolint:paralleltest // it records every spelling and every owner-lock hold the package makes (documentSpellings, OwnerLockHoldsForTest).
 func TestASettlementWhoseReadNeedsASpellingRepairTakesOneTryOneSpellingAndOneHold(t *testing.T) {
-	// Not parallel: it records every spelling and every owner-lock hold the package makes
-	// (documentSpellings, OwnerLockHoldsForTest).
 	service, artifactID, _ := roundTripService(t)
 	registry := metrics.New()
 	service.RegisterSpellingEvents(registry)

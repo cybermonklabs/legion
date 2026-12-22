@@ -22,9 +22,9 @@ import (
 // read-back (pmdoc.BaseBytes), as a settlement does, and is refused nothing. It reads nothing
 // beyond the hold path's readings, not even the losses of those bytes, so it logs no loss, and it
 // logs its stop at the hold bound once, naming every top-level block, and counts it once.
+//
+//nolint:paralleltest // it slows every spelling the package makes within a place (pmdoc.SlowSpellingsForTest).
 func TestAVersionOfARoomTheHoldPathCannotReadStoresTheReleaseBeforesBytes(t *testing.T) {
-	// Not parallel: it slows every spelling the package makes within a place
-	// (pmdoc.SlowSpellingsForTest).
 	const hold, slowed = 50 * time.Millisecond, 200 * time.Millisecond
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, version := range []struct {

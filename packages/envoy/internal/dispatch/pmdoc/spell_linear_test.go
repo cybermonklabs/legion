@@ -9,6 +9,8 @@ import (
 // misread in each of a block's paragraphs, a length check while a blank empty code block holds
 // the document's context, and a run of nodes taken out side by side. The byte counters see none
 // of these loops, since each walks nodes, spans or blocks and not bytes.
+//
+//nolint:paralleltest // runLinearRow calls t.Parallel for it, as for every counted row of linear_test.go.
 func TestSpellIsLinearInTheNodesOfOneBlock(t *testing.T) {
 	runLinearRow(t)
 }
