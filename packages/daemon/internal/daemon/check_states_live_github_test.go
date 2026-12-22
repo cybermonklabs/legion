@@ -107,18 +107,29 @@ type statesRun struct {
 	startedAt, completedAt   time.Time
 }
 
-// statesPull is one pull request GitHub holds, as a read of it answers.
+// statesPull is one pull request GitHub holds, as a read of it answers: open, unless state or
+// closed says GitHub closed it, merged at mergedAt where merged says so. body is its description,
+// where a standalone `Dispatch: <key>` line claims its issue for the merge bot (statesClaim).
 type statesPull struct {
 	number      int
 	repo        string
 	head        string
 	branch      string
 	title       string
+	body        string
 	updatedAt   time.Time
 	state       string
+	closed      bool
 	merged      bool
 	mergedAt    time.Time
 	mergeCommit string
+}
+
+// statesClaim is the body of a pull request that claims issue key, as a Legion pull request's
+// does: the merge bot and its window read an issue's checks only for a pull request that claims
+// the issue by a link or by this line, never by its title.
+func statesClaim(key string) string {
+	return "Dispatch: " + key
 }
 
 func (p statesPull) repository() string {
@@ -535,6 +546,8 @@ func statesRepository(full string) map[string]any {
 	return map[string]any{"full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
 }
 
+// statesPullObject is pull as GitHub's REST answers a read of it: open on main at its head, from a
+// branch of its repository, mergeable and clean, unless pull says GitHub closed or merged it.
 func statesPullObject(pull statesPull) map[string]any {
 	repo := pull.repository()
 	state := pull.state
@@ -542,7 +555,7 @@ func statesPullObject(pull statesPull) map[string]any {
 		state = "open"
 	}
 	object := map[string]any{
-		"number": pull.number, "state": state, "title": pull.title, "body": "",
+		"number": pull.number, "state": state, "title": pull.title, "body": pull.body,
 		"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.number),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 		"mergeable":  true, "mergeable_state": "clean", "merged": pull.merged, "draft": false,
@@ -550,9 +563,17 @@ func statesPullObject(pull statesPull) map[string]any {
 		"base": map[string]any{"ref": "main", "repo": statesRepository(repo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(repo)},
 	}
+	if pull.closed || pull.merged {
+		object["state"], object["closed_at"] = "closed", pull.updatedAt.UTC().Format(time.RFC3339)
+	}
 	if pull.merged {
+		mergeCommit := pull.mergeCommit
+		if mergeCommit == "" {
+			mergeCommit = headCommit(pull.head, "merge")
+		}
 		object["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
-		object["merge_commit_sha"] = pull.mergeCommit
+		object["merge_commit_sha"] = mergeCommit
+		object["merged_by"] = map[string]any{"login": "check-states-author"}
 	}
 	return object
 }
