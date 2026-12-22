@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The whole-daemon tests of the pull requests an issue links in Dispatch (dispatch://INFRA-5910
@@ -86,6 +88,27 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+}
+
+// seedArchitectBeforePullRequestRekey records the unfinished launch the boot must recover.
+// The earlier schema holds claim epochs, but has no takeover kind for AdmitClaim to check.
+func (r *stepRecordsRig) seedArchitectBeforePullRequestRekey() {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	life, err := r.st.OpenTreeLifecycle(ctx, r.project, r.key, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", r.key, err)
+	}
+	architect := r.token(claim.RoleArchitect)
+	if err := r.st.PutClaim(ctx, supervise.Claim{
+		Token: architect, Project: r.project, Tree: r.key, Issue: r.key, Role: claim.RoleArchitect,
+		TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateLaunching,
+		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+	}); err != nil {
+		t.Fatalf("seed the architect's unfinished launch on %s: %v", r.key, err)
+	}
+	writePrompt(t, r.cfg, architect)
 }
 
 // linkInDispatch has a person link the walk's issue to pull request number of acme/deploy, which
@@ -186,7 +209,7 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 			stand := stands[len(before)]
 			linked := r.linkInDispatch(r.linkedNumber(), nil)
 			r.seedAsMain(stand.at, stand.status, created.Rank, linked.LastSeq, spec)
-			r.seedArchitect()
+			r.seedArchitectBeforePullRequestRekey()
 			before[r.key] = r.implementerRow()
 			return true
 		})
