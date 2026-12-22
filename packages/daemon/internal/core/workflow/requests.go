@@ -550,7 +550,7 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 		return restart{kind: restartRehold, ti: ti, start: start, since: since}
 	}
 	run, ran := entryRun(s.Runs, t.ID, t.At, r.Role)
-	if !runsFreeAt(s.Tasks, t.ID, t.At) {
+	if _, free := freeTaskAt(s.Tasks, t.ID, t.At); !free {
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
 	}
 	// An open child that holds the step's phase holds the retried start for the children, as the
@@ -638,7 +638,8 @@ func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
 	t := taskAtIndex(s.Tasks, ti)
 	current, _ := entryRun(s.Runs, run.Task, run.Place, w.Role)
 	step, onLine := stepAt(t, run.Place)
-	if run.Entry == 0 || current.Entry != run.Entry || !runsFreeAt(s.Tasks, run.Task, run.Place) || owes(s.Owed, w.Claim, run) ||
+	_, free := freeTaskAt(s.Tasks, run.Task, run.Place)
+	if run.Entry == 0 || current.Entry != run.Entry || !free || owes(s.Owed, w.Claim, run) ||
 		!onLine || step.Role != w.Role {
 		return restart{kind: restartNothing}
 	}
