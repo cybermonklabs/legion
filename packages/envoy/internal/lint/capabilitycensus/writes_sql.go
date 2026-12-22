@@ -202,9 +202,10 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 				"on any transaction: send SQL the scanner reads, with block comments alone")
 		}
 	case at.onTx:
-		if !read.readOnly && !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor a write a read-only transaction refuses, so the check's transaction runs it, "+
-				"and it can change what the check's later statements read or outlive the check on its connection: send only reads there")
+		if (!read.readOnly || slices.ContainsFunc(read.calls, writingFunctionName)) && !w.admits(statement, at, "", nil) {
+			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor DDL, so the check's read-only transaction can run it: a write reaches "+
+				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives "+
+				"the check on its connection: send only reads there")
 		}
 	case keyedwrite.Writes(text) || slices.ContainsFunc(read.calls, writingFunctionName):
 		table, columns := writeColumns(text)
@@ -221,7 +222,7 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 // sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
 // text calls (calledName), and why the census cannot read those, "" where it can; and whether each
 // statement of the text only reads (reads), and whether a read-only transaction runs each as a
-// read or refuses it (readOnly), as statementReads reads them.
+// read or refuses it whatever it names (readOnly), as statementReads reads them.
 type sqlRead struct {
 	calls           []string
 	unread          string
@@ -279,15 +280,14 @@ func scanSQL(text string) (read sqlRead) {
 		if index < len(tokens) && tokens[index].GetToken() != pg_query.Token_ASCII_59 {
 			continue
 		}
-		reads, readOnly := statementReads(text, tokens[start:index])
+		reads, readOnly := statementReads(tokens[start:index])
 		read.reads, read.readOnly = read.reads && reads, read.readOnly && readOnly
 		start = index + 1
 	}
 	return read
 }
 
-// The first keyword of a statement that only reads, of one that writes a table, and of DDL; a
-// statement that holds a write's keyword anywhere writes.
+// The first keyword of a statement that only reads, of one that writes a table, and of DDL.
 var (
 	readKeywords  = []pg_query.Token{pg_query.Token_SELECT, pg_query.Token_WITH, pg_query.Token_VALUES, pg_query.Token_TABLE}
 	writeKeywords = []pg_query.Token{pg_query.Token_INSERT, pg_query.Token_UPDATE, pg_query.Token_DELETE_P, pg_query.Token_MERGE, pg_query.Token_COPY}
@@ -295,59 +295,33 @@ var (
 		pg_query.Token_TRUNCATE}
 )
 
-// statementReads reads one statement of text, its tokens, past the block comments and the
-// parentheses it starts with: reads is whether it only reads, a select, a with, a values or a
-// table that holds no write; readOnly is whether a read-only transaction runs it as a read or
-// refuses it. Postgres refuses there DDL, and a write of a table that is not temporary: an insert,
-// an update, a delete, a merge, a copy into its table, or such a write within a read. It runs any
-// other statement, such as a set, a prepare or a listen, and a write of a temporary table, whose
-// schema is pg_temp; a Unicode-escaped name, whose escapes the census does not decode, may name
-// that schema.
-func statementReads(text string, tokens []*pg_query.ScanToken) (reads, readOnly bool) {
+// statementReads reads one statement, its tokens, past the block comments and the parentheses it
+// starts with: reads is whether it only reads, a select, a with, a values or a table that holds no
+// write's keyword and no into, with which a select creates the table it names; readOnly is whether
+// a read-only transaction runs it as a read or refuses it whatever it names, as Postgres refuses
+// DDL and a select into there, of a temporary table too. Postgres runs a write there where its
+// table is temporary, which a name with no schema is once the session has made one, so a write is
+// neither, and nor is any other statement, such as a set, a prepare or a listen.
+func statementReads(tokens []*pg_query.ScanToken) (reads, readOnly bool) {
 	first := pg_query.Token_NUL
-	writes, temporary := false, false
+	writes, into := false, false
 	for _, token := range tokens {
 		kind := token.GetToken()
 		if first == pg_query.Token_NUL && kind != pg_query.Token_C_COMMENT && kind != pg_query.Token_ASCII_40 {
 			first = kind
 		}
 		writes = writes || slices.Contains(writeKeywords, kind)
-		temporary = temporary || kind == pg_query.Token_UIDENT || kind == pg_query.Token_IDENT && strings.HasPrefix(tokenName(text, token), "pg_temp")
+		into = into || kind == pg_query.Token_INTO
 	}
 	switch {
 	case first == pg_query.Token_NUL:
 		return true, true
-	case slices.Contains(readKeywords, first):
-		return !writes, !writes || !temporary
-	case slices.Contains(writeKeywords, first):
-		return false, !temporary && (first != pg_query.Token_COPY || copiesIn(tokens))
+	case slices.Contains(readKeywords, first) && !writes:
+		return !into, true
 	case slices.Contains(ddlKeywords, first):
 		return false, true
 	}
 	return false, false
-}
-
-// copiesIn reports whether tokens, a copy's, copy into its table: a from outside parentheses
-// comes before any to.
-func copiesIn(tokens []*pg_query.ScanToken) bool {
-	depth := 0
-	for _, token := range tokens {
-		switch token.GetToken() {
-		case pg_query.Token_ASCII_40:
-			depth++
-		case pg_query.Token_ASCII_41:
-			depth--
-		case pg_query.Token_FROM:
-			if depth == 0 {
-				return true
-			}
-		case pg_query.Token_TO:
-			if depth == 0 {
-				return false
-			}
-		}
-	}
-	return false
 }
 
 // calledName is the name of the function a parenthesis after tokens, tokens of text, calls, as

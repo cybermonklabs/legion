@@ -255,20 +255,53 @@ func copyStepScratch(ctx context.Context, q queryer) error {
 	return err
 }
 
-// The writes a read-only transaction refuses, on the check's transaction: an insert, a delete
-// within a read, a copy into a table, and DDL.
-// corpus: writes/admitted-refused-writes-on-check-transaction
-func refusedStepWrites(ctx context.Context, q queryer, key string) error {
-	if _, err := q.Exec(ctx, `insert into issues (key) values ($1)`, key); err != nil {
+// DDL on the check's transaction, which a read-only transaction refuses whatever it names, a
+// temporary table too: a create, a select into and a create table as.
+// corpus: writes/admitted-ddl-on-check-transaction
+func refusedStepDDL(ctx context.Context, q queryer) error {
+	if _, err := q.Exec(ctx, `create temp table step_scratch (key text)`); err != nil {
 		return err
 	}
-	if _, err := q.Exec(ctx, `with gone as (delete from drafts where key = $1 returning key) select count(*) from gone`, key); err != nil {
+	if _, err := q.Exec(ctx, `select key into temp step_copies from steps`); err != nil {
 		return err
 	}
-	if _, err := q.Exec(ctx, `copy issues (key) from stdin`); err != nil {
-		return err
-	}
-	_, err := q.Exec(ctx, `create index issues_judged on issues (key)`)
+	_, err := q.Exec(ctx, `create table step_archive as select key from steps`)
+	return err
+}
+
+// An insert on the check's transaction into a table named with no schema, which is a temporary
+// table where the session made one of that name.
+// corpus: writes/unqualified-insert-on-check-transaction
+func noteStepIssue(ctx context.Context, q queryer, key string) error {
+	_, err := q.Exec(ctx, `insert into issues (key) values ($1)`, key)
+	return err
+}
+
+// A delete within a read on the check's transaction.
+// corpus: writes/write-within-read-on-check-transaction
+func countGoneDrafts(ctx context.Context, q queryer, key string) error {
+	_, err := q.Exec(ctx, `with gone as (delete from drafts where key = $1 returning key) select count(*) from gone`, key)
+	return err
+}
+
+// A call of a writing SQL function on the check's transaction.
+// corpus: writes/writing-sql-function-on-check-transaction
+func bumpCommentWatermarkOnCheck(ctx context.Context, q queryer, key string) error {
+	_, err := q.Exec(ctx, `select comment_watermark_bump($1)`, key)
+	return err
+}
+
+// A select into on the pool, which creates the table it names.
+// corpus: writes/select-into-off-transaction
+func copyStepKeys(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `select key into step_copies from steps`)
+	return err
+}
+
+// A create table as on the pool.
+// corpus: writes/create-table-as-off-transaction
+func archiveSteps(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `create table step_archive as select key from steps`)
 	return err
 }
 
