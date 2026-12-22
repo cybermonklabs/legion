@@ -287,7 +287,9 @@ func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testi
 // its generation before (releaseTreeSlots), and that release writes the record line of a pass
 // that took slots back: each slot with the re-admission's own reason, the slots left in use after
 // it, and nothing given out, since a paused project promotes nothing. The release still raises no
-// slot-free wake: the project is paused, and its resume tells the controller of the capacity.
+// slot-free wake: the project is paused, and its resume tells the controller of the capacity. The
+// root leaves the workflow by icebox, so its todo re-admits it (a Dispatch backlog would keep the
+// root in the workflow, and its todo would restore the same run).
 func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -297,8 +299,8 @@ func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 	runningTree(t, pool, false)
 	takeSlot(t, pool, rmImplementing)
 	pause := pauseTestProject(t, pool, fixedNow)
-	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
+	apply(t, pool, admission, "root-icebox", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
 	tree := map[string]bool{}
 	for _, slot := range slots(t, pool) {
 		if slot.Issue == rmRoot || slices.Contains(rmMembers, slot.Issue) {
