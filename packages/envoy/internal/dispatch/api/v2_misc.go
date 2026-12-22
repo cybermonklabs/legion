@@ -110,7 +110,7 @@ type sessionAnswersV2 struct {
 	SessionID string     `json:"session_id"`
 	From      time.Time  `json:"from"`
 	To        *time.Time `json:"to"`
-	page[model.SessionAnswer]
+	page[displaymodel.SessionAnswerWithTrees]
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
@@ -140,7 +140,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	viewer, err := s.viewerOf(r.Context(), caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -153,10 +153,16 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: pageOf(items, query.pageQuery)}
+	paged := pageOf(items, query.pageQuery)
 	if query.MaxChars != nil {
-		answer.Items = sessionAnswersWithin(answer.Items, *query.MaxChars)
+		paged.Items = sessionAnswersWithin(paged.Items, *query.MaxChars)
 	}
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[displaymodel.SessionAnswerWithTrees]{
+		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
+	}}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapeSessionAnswers(reader, answer.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 

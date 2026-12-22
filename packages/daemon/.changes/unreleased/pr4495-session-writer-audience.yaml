@@ -19,6 +19,6 @@ body: |-
   member starts only where `kernel.yama.ptrace_scope` reads 1 or more. With the member, the
   controller's pod runs the launcher's roles-dir form for its one role. A pod whose writer audience
   differs from the configuration has drifted. The deployment makes the pool, its provider and the
-  account's `roles/iam.workloadIdentityUser` for the pool's principal (docs/kubernetes.md,
+  account's `roles/iam.workloadIdentityUser` for the pool's principal (docs/kubernetes/selecting-the-store.md,
   "Selecting the store"). The daemon declares API contract 199 for the new launcher flag and the
   start command's `agentExecutable`, so the daemon and the worker image move together.

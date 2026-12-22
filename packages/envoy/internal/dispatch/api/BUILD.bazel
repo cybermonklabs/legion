@@ -1,7 +1,8 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -44,6 +45,7 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -92,6 +94,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/specsource",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/text",
@@ -99,6 +102,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
@@ -128,6 +132,15 @@ go_library(
     ],
 )
 
+# The tests that open no database, run no command and read no checkout, which
+# api_no_database_test runs: one empty file per test in no_database_tests/, named for the test, so
+# two changes that each add a test add two files and edit no common line. A test belongs there
+# only if it passes with no DISPATCH_TEST_DATABASE_URL, none of its subtests skips without one, and
+# neither its body nor a function it reaches runs a command (os/exec) or reads the checkout
+# (testcheckout). Rule 1 of .github/scripts/go_name_lists.py fails a name no test of the package
+# declares.
+NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
+
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
 # publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
@@ -145,13 +158,20 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
+# The two walks of the list of terms count each walk's statements in api_counted_walk_binary
+# (spec_form_terms_counted_test.go). They run in api_norace_counted_test, in the sandbox.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
+]
+
+# The packages whose statements the binary counts. The walks check the profile against
+# countedWalkPackages in spec_form_terms_counted_test.go.
+COUNTED_WALK_PACKAGES = [
+    "github.com/sjawhar/envoy/internal/dispatch/api",
+    "slices",
+    "sort",
+    "maps",
 ]
 
 # The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
@@ -251,10 +271,14 @@ go_test(
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        # TestEveryCredentialKindHasAnAuthLabel reads package identity's source for its Login methods.
+        "//packages/envoy/internal/dispatch/identity:go_files",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # key_cases_test.go reads the shared key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -345,6 +369,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
@@ -388,6 +413,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/openapifiles",
@@ -404,6 +430,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
@@ -416,10 +443,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
@@ -458,8 +487,8 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -562,11 +591,12 @@ go_test_part(
     ],
 )
 
-# The tests that open no database, run no command and read no checkout (NO_DATABASE,
-# test_groups.bzl, whose header names the one that reads /proc/net/tcp), on api_test's race binary
-# (shared), sandboxed with no service: their result is cached until an input changes. Both
-# database variables name a port nothing listens on, so a test that comes to need a database fails
-# instead of skipping. TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
+# The tests that open no database, run no command and read no checkout (NO_DATABASE), on
+# api_test's race binary (shared), sandboxed with no service: their result is cached until an
+# input changes. TestDispatchQueuedPublishesStopWaitingAtExitDeadline also reads /proc/net/tcp, the
+# kernel's table of the test's own sockets, which no input declares. Both database variables name a
+# port nothing listens on, so a test that comes to need a database fails instead of skipping.
+# TestEveryTSGateNameIsDeclared reads each .ts or .tsx file
 # gatenames.TSGateNames names, from the runfiles' root (repositoryRoot): an entry's file goes into
 # api_test's data, which this part inherits (data set here would replace api_test's), and none is
 # named.
@@ -619,10 +649,10 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The rows the race build cannot judge, alone (exclusive) on the plain binary (shared): the
-# issue-list bound, its planted defects and its lock arm, and every xid window row, by its prefix,
-# so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the
-# Postgres server api_test's services start, in the sandbox.
+# The rows the race build cannot judge, alone (exclusive-if-local) on the plain binary (shared):
+# the issue-list bound, its planted defects and its lock arm, and every xid window row, by its
+# prefix, so a row added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on
+# the Postgres server api_test's services start, in the sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -637,7 +667,10 @@ go_test_part(
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
     shared = True,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
@@ -680,10 +713,8 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each builds a counted test binary of this package with the declared go and module proxy
-# (spec_form_terms_counted_test.go) in the tree of the files declared here (source_tree): the
-# sources of the plain test and of every package of this repository it imports (counted_go_srcs).
+# The walks use the prebuilt counted binary and read no checkout files at run time: the store's
+# migrations are embedded. The process tree, including PostgreSQL, measured at most 974 MB.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -692,24 +723,35 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = [":counted_go_srcs"],
+    data = [":api_counted_walk_binary"],
     deadline = 480,
+    env = _API_ENV | {
+        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
+    },
     shared = True,
-    # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
-    tags = ["resources:memory:7500"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    tags = ["resources:memory:1200"],
 )
 
-# What api_norace_counted_test's `go test -c` of this package compiles: the plain test's sources
-# and those of every package of this repository they import (bazel/go/srcs.bzl).
+# The plain test's sources and those of every package it imports in this repository.
 # keep
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
     deps = [":api_norace_test"],
+)
+
+# The counted test binary of the walks of the list of terms (NORACE_COUNTED): this package's test
+# binary with coverage counters in the packages spec_form_terms_counted_test.go's
+# countedWalkPackages names. Bazel builds it in one action from counted_go_srcs and //:go_work.
+# In run 50632657562 the old in-test compile was still linking when the test deadline stopped it.
+go_coverage_test_binary(
+    name = "api_counted_walk_binary",
+    testonly = True,
+    srcs = [
+        ":counted_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = COUNTED_WALK_PACKAGES,
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,
@@ -729,15 +771,16 @@ go_test_part(
     deadline = 2400,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
-# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
-# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other parts.
+# migrations, scripts and seeds as text (moduleRoot, through source_guard_files) and the contracts'
+# approval inventory, and run no go command. Carrying source_guard_files here alone keeps unrelated
+# edits under packages/envoy/ off the other parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -753,13 +796,30 @@ go_test_part(
         ]),
     ],
     data = [
+        ":source_guard_files",
         "//packages/contracts:testdata/approval-readers.json",
-        "//packages/envoy:tree",
     ],
     deadline = 900,
     services = [],
     shared = True,
     tags = [],
+)
+
+# The files of the envoy module the text guards' walks of moduleRoot keep: readModuleText's
+# (moduleTextScanSkipped: .sql, .sh, .py, .ts and .js), sqlFilesSpellingTheRule's (.sql) and
+# writingFunctions' (the store's *.up.sql migrations). A file of another kind is not read, so an
+# edit to it leaves api_source_guards_test's cached result as it was.
+# keep
+tree_files(
+    name = "source_guard_files",
+    srcs = ["//packages/envoy:tree"],
+    name_suffixes = [
+        ".js",
+        ".py",
+        ".sh",
+        ".sql",
+        ".ts",
+    ],
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
@@ -811,20 +871,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/internal/dispatch/api/apicode:all_files",
-        "//packages/envoy/internal/dispatch/api/apitest:all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
-
 # Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
 # mutate this package, each applied to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
@@ -873,6 +919,14 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-no-person.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_other_project",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-other-project.patch",
 )
 
 # keep

@@ -202,7 +202,8 @@ At a former address, at any port:
 
 - `/auth/start` and `/auth/callback` answer `404`.
 
-- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, answers `403` "invalid request origin", whatever its `Origin`.
+- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, other than a browser's CSP report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
+  So does such a `POST` to `/api/v2/rum/forward`, `/auth/github/start` or `/auth/github/complete` that carries an `Authorization` header, since those routes read only a person's identity.
 
 - A document socket (`GET /ws/doc/<id>`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, because it carries edits as the person.
 
@@ -294,7 +295,7 @@ page of another origin is refused, as it is for a session cookie, since a browse
 cookie with it.
 
 A page's live connections, its live socket and each open document's socket, are the one place an
-assertion ages: they re-check the assertion they opened with every 15 seconds, and IAP gives an
+assertion ages: they re-check the assertion they opened with every second, and IAP gives an
 assertion about ten minutes. When it expires, Dispatch closes the socket with a code on which the
 page reopens it at once (`4001` for the live socket, `4412` for a document's), and the reopened
 socket carries IAP's next assertion, which is checked again. So each of an IAP user's sockets
@@ -363,8 +364,9 @@ with Docker, Bun, and Go installed:
    A migration creates each of the three extensions.
    A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
    On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   The server also starts with `-c max_prepared_transactions=10`, since Dispatch's event horizon tests prepare transactions.
    A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
-   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch`, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
+   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch` or reports `max_prepared_transactions` below 10, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
 
 2. Build the web app:
 
@@ -638,19 +640,24 @@ counts.
 It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
-grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
-whose stored copy the stream did not acknowledge - which is the whole of a forward's answer, for
-every holder alike - and `failed` any other failure. A denied publish
-also logs `dispatch outbox: publish event` at ERROR, naming the subject.
+grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
+for a mention whose send did not settle, unsent because of the state of its role's holder,
+`unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
+whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
+publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event,
+`dispatch outbox: publish fallback copy` for a mention's fallback copy, and
+`dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer. A hold is a wait and not a failure - nothing was sent, the
-holder keeps its claim, and the event is retried until the session answers - so it is counted
+session read that did not answer. An event's hold is a wait and not a failure - nothing was sent,
+the holder keeps its claim, and the event is retried until the session answers - so it is counted
 here rather than with the failures above, and its event's back-off is logged at INFO
-(`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
-threshold logs at ERROR however it was held.
+(`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
+counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
+holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
+event that reaches the dead-letter threshold logs at ERROR however it was held.
 
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
@@ -697,6 +704,12 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+`envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
+`header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
+each request and each socket upgrade spends resolving its credential and in the limited-token and
+scope gates, summed over every place it does so without counting handler work between them, with
+buckets `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
+
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
 request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's
@@ -729,7 +742,10 @@ text, so a log store such as Cloud Logging keeps its fields. A reading costs eac
 one REST core call, and one more when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
-- `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
+- `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
+  server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted
+  server keeps its host name and counts its own calls from zero again, so `process` and
+  `process_started_at` together name one run; a `github_rate_conflict` line carries both too.
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
   `installations`, how many installations the list held, suspended ones included. The App's id and
   slug come from the
@@ -767,6 +783,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
+  The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
+  warning with the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
@@ -1063,9 +1081,10 @@ it for each project that has none, and makes it the column's default, which the 
 project created after it takes, whichever release creates the project. It appends one
 `project.updated` to every project, with the project row as every `project.updated` carries it,
 whether or not the project has a Legion setting (`legion_settings`), as Dispatch's system actor
-`delivery-rank-cutover`, and the outbox publishes each under the summary `delivery rank: one board
-order across projects`. It reads the projects under the table lock its default takes, which waits
-for every project create in flight and holds the next one back until the cutover commits, so it
+`delivery-rank-cutover`, and the outbox publishes each under the summary `project updated:
+delivery rank: one board order across projects`. It reads the projects under the table lock its
+default takes, which waits for every project create in flight and holds the next one back until
+the cutover commits, so it
 sees every project created before the cutover, and it takes their owner locks then, before its
 first append. Those events move every project's `last_seq`, the cutover's one write of `projects`,
 so a Legion daemon that read a decision before the cutover discards it once it hears its project's

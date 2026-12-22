@@ -120,6 +120,58 @@ func TestAStartCreatesItsRetentionDurableBeforeItDeletesTheLower(t *testing.T) {
 	}
 }
 
+func TestEventStreamsRetentionUpgradeKeepsBacklogAndTheReaderFloor(t *testing.T) {
+	t.Parallel()
+	cluster, js := startClusterJetStream(t)
+	settings := thisGeneration
+	settings.generation = 6
+	old := lowerRetentionDurable()
+	old.Durable = "keep-to-max-age-g6"
+	const pr = "notifications.github.example.repo.pr.>"
+	const reader = "event-stream-retention-reader"
+	stored := interestStreamOfGeneration(t, js, settings, old, nats.ConsumerConfig{
+		Durable: reader, FilterSubject: pr, AckPolicy: nats.AckExplicitPolicy,
+	})
+	sub, err := js.PullSubscribe(pr, reader, nats.Bind(Stream, reader))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	msgs, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := msgs[0].AckSync(); err != nil {
+		t.Fatal(err)
+	}
+	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)
+	cluster.AwaitMetaApplied(t)
+	info, err := js.ConsumerInfo(Stream, reader)
+	if err != nil || info.AckFloor.Stream != stored[0] {
+		t.Fatalf("reader after migration: %+v, %v; want acknowledged stream sequence %d", info, err, stored[0])
+	}
+	requireStored(t, js, stored)
+	for _, row := range []struct {
+		subject string
+		kept    bool
+	}{
+		{"notifications.github.example.repo.stream.7.read", true},
+		{"notifications.github.example.repo.ci.workflow_job.completed", false},
+	} {
+		ack, err := js.Publish(row.subject, []byte(row.subject))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = js.GetMsg(Stream, ack.Sequence)
+		if row.kept && err != nil || !row.kept && !errors.Is(err, nats.ErrMsgNotFound) {
+			t.Errorf("%s at %d: retained=%t, read error %v; want retained=%t", row.subject, ack.Sequence, err == nil, err, row.kept)
+		}
+	}
+	if _, err := js.ConsumerInfo(Stream, old.Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Errorf("older retention durable read: %v; want not found", err)
+	}
+}
+
 // A start on an interest stream a lower generation stamped creates its retention durable before
 // it writes the stream, so no message on a subject the write adds arrives while no durable covers
 // it. The row reads the order of the start's JetStream requests off the hub, and stores a message
