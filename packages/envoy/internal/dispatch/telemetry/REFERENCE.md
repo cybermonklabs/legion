@@ -1126,7 +1126,7 @@ GitHub's deliveries of each pull request, one row per pull request once merged, 
 
 ### events.timeline_changes
 
-The changes to the issues' timelines, a log in the order of time: one row for each issue an insert gave a new event, at the time of that insert, filled from each insert into `events.issue_facts` (a credit among them, which Dispatch writes on both issues of a move), `events.dispatch_records`, `events.legion_state_events`, `events.legion_worker_events`, `events.pull_request_facts` (a delivery of a pull request credited to the issue, a late one too) and `events.project_default_assignees` (every issue of the project with an ask, whose open ask can move to the new default), and from the reconcile (see "Each issue's timeline"). Its sort key starts with the time, so the refresh reads only its rows from the refresh's mark on. A row is dropped after 30 days. `legion_reader` does not read it.
+The changes to the issues' timelines, a log in the order of time: one row for each issue an insert gave a new event, at the time of that insert, filled from each insert into `events.issue_facts` (a credit among them, which Dispatch writes on both issues of a move), `events.dispatch_records`, `events.legion_state_events`, `events.legion_worker_events`, `events.pull_request_facts` (a delivery of a pull request credited to the issue, a late one too) `events.project_default_assignees` (every issue of the project with an ask, whose open ask can move to the new default) and the history load's rows of an unknown interval in `events.legion_state_events` (`events.timeline_changes_unknown_mv`: every issue of the interval's project that has a Dispatch event), and from the reconcile (see "Each issue's timeline"). Its sort key starts with the time, so the refresh reads only its rows from the refresh's mark on. A row is dropped after 30 days. `legion_reader` does not read it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1176,18 +1176,32 @@ The life of each issue whose events the store holds, one row each (LINUX-2194 R3
 
 ### events.issue_state_spans
 
-Each span of a Legion daemon's state of an issue, from its state lane's `change` events: one row for each value of a field from the change that set it to the next change of the same field (of the same role, for a claim, and step, for a design gate), with no end while it stands. A design gate's span, of any step, also ends at the next `designGate` change that names no step, and at the next move of the phase to `done`, whichever comes first (migration `20261222061856_design_gate_stepless`): a daemon from cybermonklabs/legion#11628 on writes the gate with no step (a `closed` when the owner starts the work before the person's approval, then an `open` at the approval; or one `open` at the work start where the approval came first), so a step's `closed` that an older daemon wrote ends there and does not run on past the issue's done. Changes are ordered by their transaction's commit time, then store, sequence and place in the event. A value of none (a NULL slot, a claim of no state) is no span.
+Each span of a Legion daemon's state of an issue, from its state lane's `change` events: one row for each value of a field from the change that set it to the next change of the same field (of the same role, for a claim, and step, for a design gate), with no end while it stands. A design gate's span, of any step, also ends at the next `designGate` change that names no step, and at the next move of the phase to `done`, whichever comes first (migration `20261222061856_design_gate_stepless`): a daemon from cybermonklabs/legion#11628 on writes the gate with no step (a `closed` when the owner starts the work before the person's approval, then an `open` at the approval; or one `open` at the work start where the approval came first), so a step's `closed` that an older daemon wrote ends there and does not run on past the issue's done. Changes are ordered by their transaction's commit time, then store, sequence and place in the event. A value of none (a NULL slot, a claim of no state) is no span. Each span is cut at each unknown interval of the issue's project (`events.state_unknown_intervals`, migration `20261222065026_state_unknown_intervals`): its parts outside keep its value, and its part inside is a span of value `unknown`, a phase's with no role and a claim's with its role, so no value runs through an interval no source holds as if it had not changed; the part inside a none span is `unknown` too. A field no span of the issue has before the interval has no part in it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The issue's project. |
 | `issue_key` | `String` | The issue. |
 | `field` | `String` | `phase`, `slot`, `claim`, `designGate` or `waitingOn`. |
-| `role` | `String` | For a phase, the role that works it: `admitted` and `accepting` the architect, `planning` the planner, `implementing` and `retro` the implementer, `testing` the tester, `reviewing` the reviewer, `merging` the merger, `step` its `stepRole`; empty for a phase no role works. For a claim, the claim's role. |
+| `role` | `String` | For a phase, the role that works it: `admitted` and `accepting` the architect, `planning` the planner, `implementing` and `retro` the implementer, `testing` the tester, `reviewing` the reviewer, `merging` the merger, `step` its `stepRole`; empty for a phase no role works and for a phase's `unknown` part. For a claim, the claim's role. |
 | `step` | `String` | A design gate's step (`spec`, `criteria`), empty for a `designGate` change that names no step; empty for every other field. |
-| `value` | `String` | The phase; `held` for a slot; the claim's state; the gate's answer (`open`, `closed`); the kind of a person's wait (`ask`, `gate`). |
+| `value` | `String` | The phase; `held` for a slot; the claim's state; the gate's answer (`open`, `closed`); the kind of a person's wait (`ask`, `gate`); `unknown` for a span's part inside an unknown interval. |
 | `started_at` | `DateTime64(3, 'UTC')` | The commit time of the change that set it. |
 | `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | The commit time of the next change of the field, or for a design gate the first of the ends above; NULL while it stands. |
+
+### events.state_unknown_intervals
+
+The intervals of a project whose daemon state no source holds, one row each, filled by `events.state_unknown_intervals_mv` from the history load's rows of kind `unknown` in `events.legion_state_events` (deployment `fill`, no issue; INFRA-979 plan row 17, LINUX-2194 plan `e4-fill-observations`), and read with `FINAL`, which folds a row the load wrote again. A read of one issue's spans joins this table of a few rows, not the state lane's. A hole runs from the project's last state message before a whole read of its daemon to that read; the boundary (`cut`) runs from the project's newest row loaded from `legion_observations` to the commit time of the oldest state message the store holds for the project. `events.issue_state_spans` and `events.issue_intervals` read each interval as `unknown` for every issue of the project. `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The project. |
+| `state_id` | `String` | `observations`, the load's store. |
+| `run` | `String` | `hole` for a hole found from `legion_reads`, `known` for a hole a record names that the load is given, `cut` for the boundary. |
+| `seq` | `UInt64` | A found hole's whole read (`legion_reads.id`), a known hole's line in the load's input, 1 for the boundary. |
+| `from_at` | `DateTime64(3, 'UTC')` | The interval's start. |
+| `until_at` | `DateTime64(3, 'UTC')` | Its end. |
+| `cause` | `String` | `hole` (found or known) or `cut`. |
 
 ### events.issue_pull_requests
 
@@ -1230,7 +1244,7 @@ Each stretch an open ask of an issue waited on one person, a question or an appr
 
 ### events.stage_visits
 
-Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-stage-visits`; R32's open visits): one visit of one stage, from the issue's records, never a transcript. A visit starts at a `Stage started: <stage> <launch>` comment (ended by the first `Stage ended: <launch>, exit <code>` of that launch), a Legion step run (`step.recorded`, newest write of each record; a merge run is the merger's, a retro run no visit), or a Legion phase a role works (from the moment it first holds a slot in it) where no step record of the issue defines its steps; an issue with step records takes only its `admitted` phase from the phases. A hand-off joins the newest visit of its stage that has started and has not ended by a record of its own, of the hand-off's session where both name one, and the visit ends at the last of its own end and its hand-offs. A hand-off that joins no visit is a visit of its own, which it ends; it starts at the session's launch on the worker lane, else the session's first record on the issue, for the session's first visit, and at the session's first prompt that was not refused after its previous visit for a later one; with none, its start is missing (`start_record` `missing`) and its length NULL, never 0. A `Return <n>: <row>` comment ends no visit: it marks the visit whose record its `Record:` line names, else the newest visit ended before it.
+Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-stage-visits`; R32's open visits): one visit of one stage, from the issue's records, never a transcript. A visit starts at a `Stage started: <stage> <launch>` comment (ended by the first `Stage ended: <launch>, exit <code>` of that launch), a Legion step run (`step.recorded`, newest write of each record; a merge run is the merger's, a retro run no visit), or a Legion phase a role works (from the moment it first holds a slot in it) where no step record of the issue defines its steps; an issue with step records takes only its `admitted` phase from the phases. A hand-off joins the newest visit of its stage that has started and has not ended by a record of its own, of the hand-off's session where both name one, and the visit ends at the last of its own end and its hand-offs. A hand-off that joins no visit is a visit of its own, which it ends; it starts at the session's launch on the worker lane, else the session's first record on the issue, for the session's first visit, and at the session's first prompt that was not refused after its previous visit for a later one; with none, its start is missing (`start_record` `missing`) and its length NULL, never 0. A `Return <n>: <row>` comment ends no visit: it marks the visit whose record its `Record:` line names, else the newest visit ended before it. A phase cut by an unknown interval (`events.issue_state_spans`) is two phase visits, one before the interval and one after it, and the interval is in neither; a claim's time inside the interval counts in none of the three working minutes.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1272,7 +1286,7 @@ Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-st
 
 ### events.issue_intervals
 
-Each issue's open time, from its filing to its last move to done or to now, cut into consecutive segments of its work with no overlap: the timeline that fills the issue's open hours (LINUX-2194 R16, R26). A moment takes the first of these that covers it: (1) a stage visit with a start (`stage`); (2) an open ask (`on a person`, with the person); (3) a Legion phase no role works (`on a person` for `awaiting_person` with no ask, such as a spec version a person has not reviewed; `awaiting_children`, `held`, `verifying`); (4) a closed design gate (`design gate`); (5) the status `triage`, `icebox` or `backlog` (`not ready`), or done before a reopen (`done`); (6) a non-empty `blocked_by` (`blocked by another issue`); (7) a worked phase holding a slot before its visit starts (`new session`); (8) a worked phase with no slot (`slot`; `waiting to start` where the state lane gives no slot); (9) a credited pull request in the merge queue (`merge queue`); (10) its wait for the code owner's approval (`code owner approval`). A moment none covers is a gap: `before first stage`, `handover`, `merge` (a gap in which a credited pull request merged), `to done`, `after last stage` (an open issue after its last visit) or `no stage` (an issue with no visit). Neighbouring moments of one label are one row.
+Each issue's open time, from its filing to its last move to done or to now, cut into consecutive segments of its work with no overlap: the timeline that fills the issue's open hours (LINUX-2194 R16, R26). A moment takes the first of these that covers it: (1) a stage visit with a start (`stage`); (2) an open ask (`on a person`, with the person); (3) a Legion phase no role works (`on a person` for `awaiting_person` with no ask, such as a spec version a person has not reviewed; `awaiting_children`, `held`, `verifying`); (4) a closed design gate (`design gate`); (5) the status `triage`, `icebox` or `backlog` (`not ready`), or done before a reopen (`done`); (6) a non-empty `blocked_by` (`blocked by another issue`); (7) a worked phase holding a slot before its visit starts (`new session`); (8) a worked phase with no slot (`slot`; `waiting to start` where the state lane gives no slot); (9) a credited pull request in the merge queue (`merge queue`); (10) its wait for the code owner's approval (`code owner approval`). A moment of an unknown interval of the issue's project (`events.state_unknown_intervals`) takes kind and segment `unknown`, ranked with (3), where the state lane's first claim ranks: the daemon's state is not known there, so no claim of it (3, 4, 7, 8) covers it, and a stage visit's state there reads `unknown`. A moment none covers is a gap: `before first stage`, `handover`, `merge` (a gap in which a credited pull request merged), `to done`, `after last stage` (an open issue after its last visit) or `no stage` (an issue with no visit). Neighbouring moments of one label are one row.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1283,12 +1297,12 @@ Each issue's open time, from its filing to its last move to done or to now, cut 
 | `from_at` | `DateTime64(3, 'UTC')` | Its start. |
 | `to_at` | `DateTime64(3, 'UTC')` | Its end: the next segment's start, the issue's last move to done, or now. |
 | `minutes` | `Float64` | Its length. |
-| `kind` | `String` | `stage` or `wait`. |
+| `kind` | `String` | `stage`, `wait`, or `unknown` for an unknown interval. |
 | `segment` | `String` | The stage, or the wait or gap named above. |
 | `state` | `String` | In a stage, the role's claim state then where the state lane gives one; empty otherwise. |
 | `person` | `String` | In an ask's wait, the person it waits on. |
-| `detail` | `String` | The visit number of a stage, the status, the blocking issues, a gate's step (empty for a gate of no step), an ask's kind, or a worked phase's role. |
-| `ref` | `String` | The record: a visit's `vid`, `ask/<id>`, `phase/<phase>`, `gate/<step>` (`gate` for a gate of no step), `status`, `blocked_by` or `pr/<repo>#<number>`; empty for a gap. |
+| `detail` | `String` | The visit number of a stage, the status, the blocking issues, a gate's step (empty for a gate of no step), an ask's kind, a worked phase's role, or an unknown interval's cause (`hole`, `cut`). |
+| `ref` | `String` | The record: a visit's `vid`, `ask/<id>`, `phase/<phase>`, `gate/<step>` (`gate` for a gate of no step), `status`, `blocked_by`, `pr/<repo>#<number>` or `unknown/<cause>`; empty for a gap. |
 | `open` | `UInt8` | 1 for the segment that runs to now while the issue is open. |
 
 ### events.issue_timeline
@@ -1354,7 +1368,7 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows (`events.
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The project. |
 | `issue_type` | `String` | As `events.issue_lives`. |
-| `kind` | `String` | `stage` or `wait`. |
+| `kind` | `String` | `stage`, `wait`, or `unknown` for an unknown interval. |
 | `segment` | `String` | As `events.issue_intervals`. |
 | `ended` | `UInt64` | For a stage, its visits that ended in the window (`events.stage_visits`); for a wait, its segments that ended in the window. |
 | `p50_minutes` | `Nullable(Float64)` | The median whole length of those, linear between the two nearest; NULL where none ended. |

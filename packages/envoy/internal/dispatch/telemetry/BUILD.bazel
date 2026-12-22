@@ -46,6 +46,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
+    "telemetry_containers_timeline_unknown_test": [
+        "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
+    ],
     "telemetry_containers_1_test": [
         "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
@@ -129,6 +132,7 @@ go_test(
         "timeline_fixture_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
+        "timeline_unknown_test.go",
         "timeline_volume_test.go",
     ],
     # The container cases are the telemetry_containers_*_test parts'.
