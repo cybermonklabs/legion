@@ -4,7 +4,7 @@ This proof boots the daemon over PostgreSQL and JetStream. It stores issue chang
 
 | Step | What the proof requires |
 | :--- | :--- |
-| `link-does-not-take-a-live-trees-member` | A committed link changes the parent shown by Dispatch, but it does not transfer execution from another live tree. |
+| `a-live-trees-member-joins-once-no-run-of-it-is-open` | A committed link moves a live tree's member into the new tree. A done member joins at its link, at its generation. A member at work stays while a run of it is open in its old tree, and joins once that run closes. |
 | `queued-root-joins-on-parent-link` | A labelled root waits while admission is full. A committed link to a live parent puts it in that tree. When capacity is available, it starts on a slot with its own architect. |
 | `parked-subtree-joins-without-starting` | A member and its descendant join the new tree at their original generations. The sibling stays in the old tree. Neither moved issue launches a worker. |
 

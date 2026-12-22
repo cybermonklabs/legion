@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -29,7 +31,7 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r := &busRig{liveProof: proof, rt: fake.NewRuntime(), built: &built{}, logs: &syncBuffer{}, nextID: 7000}
 	r.rt.InPod = true
 	target, running, parked := r.key(1), r.key(2), r.key(3)
-	queued, activeMember, member, beneath, sibling := r.key(4), r.key(5), r.key(6), r.key(7), r.key(8)
+	queued, activeMember, member, beneath, sibling, working := r.key(4), r.key(5), r.key(6), r.key(7), r.key(8), r.key(9)
 	const design = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
 	approved := 1
 	r.board.approve(design, approved, 1)
@@ -50,6 +52,12 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 		r.board.place(row.key, issue.Status, row.parent, issue.HandedOver)
 		putOutboxIssue(t, r.st.Pool(), r.records, issue)
 	}
+	// A member of the live tree at work, whose implementer's step the seed opens a run of.
+	at := r.rootAt(working, phase.Implementing)
+	at.Tree, at.Parent, at.HandedOver = running, record.ParentOf(running), false
+	r.board.place(working, at.Status, running, false)
+	putOutboxIssue(t, r.st.Pool(), r.records, at)
+	r.architectClaim(running)
 	r.boot()
 	deliver := func(e busEvent) {
 		t.Helper()
@@ -57,12 +65,35 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 		r.handled(r.publish(e))
 		r.waitProcessed(e.ID)
 	}
-	r.step("link-does-not-take-a-live-trees-member", func() {
+	r.step("a-live-trees-member-joins-once-no-run-of-it-is-open", func() {
 		deliver(parentLinkEvent(r, activeMember, target, "done", "user", "operator"))
-		if got := r.recorded(activeMember); got.Tree != running || got.Generation != 1 || got.Status != "done" {
-			t.Fatalf("the link took live tree %s's execution of %s: %+v", running, activeMember, got)
+		if got := r.recorded(activeMember); got.Tree != target || got.Generation != 1 || got.Status != "done" {
+			t.Fatalf("the link did not take live tree %s's done member %s into %s at its generation: %+v", running, activeMember, target, got)
 		}
-		r.note("%s kept its placement in the live tree %s", activeMember, running)
+		deliver(parentLinkEvent(r, working, target, "in_progress", "user", "operator"))
+		if got := r.recorded(working); got.Tree != running {
+			t.Fatalf("the link took %s into %s while a run of it is open in live tree %s: %+v", working, target, running, got)
+		}
+		// The run closes at the stop_task of the architect of the tree it runs in.
+		architect := r.registerArchitect(running)
+		status, answer := r.d.request(http.MethodPost, "/legion/v1/grants",
+			api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: running, Issue: running}, false)
+		if status != http.StatusOK {
+			t.Fatalf("the grant of %s's architect = %d %s, want 200", running, status, answer)
+		}
+		var granted api.GrantResponse
+		if err := json.Unmarshal(answer, &granted); err != nil {
+			t.Fatalf("decode the grant: %v", err)
+		}
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
+			api.TaskStopRequest{GrantID: granted.GrantID, Issue: working, Task: stepplan.DefaultTask}, false); status != http.StatusOK {
+			t.Fatalf("stop_task of %s's task %s = %d %s, want 200", working, stepplan.DefaultTask, status, body)
+		}
+		if got := r.recorded(working); got.Tree != target || got.Generation != 1 {
+			t.Fatalf("%s once its run closed = %+v, want it in %s at its generation 1", working, got, target)
+		}
+		r.note("%s, done, joined %s at its link; %s stayed in %s while its run was open and joined %s once the run closed",
+			activeMember, target, working, running, target)
 	})
 	r.step("queued-root-joins-on-parent-link", func() {
 		r.board.place(queued, "todo", "", true)
