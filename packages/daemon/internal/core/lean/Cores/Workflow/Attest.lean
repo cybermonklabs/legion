@@ -131,14 +131,6 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-def lastImplementation (t : Task) : Int64 := Id.run do
-  let mut p := Int64.ofNat t.line.length
-  for step in t.line.reverse do
-    if step.implements then
-      return p
-    p := p - 1
-  return 0
-
 def attestationStep (step : LineStep) : Bool :=
   step.attests && step.role != "acceptance" && !step.owner
 
@@ -1100,8 +1092,25 @@ def finishRounds : Nat → Stepping → Stepping
     let st := finishPass st
     if doneTasks st.s.tasks == doneTasks round.tasks then st else finishRounds fuel st
 
+/-- A witness gained outside the merge place is not a completed take. -/
+def tookMergeAtMergePlace (t : Task) : Bool :=
+  let (step, found) := stepAt t t.«at»
+  isDone t && found && step.phase == Merging && takenOwnMerge t
+
+/-- Once all tasks are done, a previous take can move the issue without taking another merge.
+The runner writes the issue's own state when it applies the effect. -/
+def issueFinalDecision (st : Stepping) : Stepping :=
+  let s := st.s
+  let over := s.tasks.foldl (fun last t => if tookMergeAtMergePlace t then some t.id else last) none
+  if s.ownState != "" || aTaskVerifies s.tasks || over.isNone || !s.tasks.all isDone then st else
+  let effect : Effect := if s.closeHeld then { (default : Effect) with kind := EffectMergeWaiting } else
+    { (default : Effect) with
+      kind := EffectEnterVerifying, step := { (default : StepRecord) with task := over.getD "" } }
+  (emit st effect).2
+
 def finishAttested (st : Stepping) : Stepping :=
-  finishRounds (st.s.tasks.length + 1) st
+  let after := finishRounds (st.s.tasks.length + 1) st
+  if doneTasks after.s.tasks > doneTasks st.s.tasks then issueFinalDecision after else after
 
 /-- Go's `WaitsAtMergeGate`: `t` waits for attestation at its merge's gate: its line merges, its place is its last step
 with a place of its line after it, and its step waits for attestation. -/

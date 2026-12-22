@@ -86,7 +86,7 @@ def MergeEntryPull.mergedToMain (p : MergeEntryPull) : Bool :=
   p.key.named && p.state == PullRequestMerged && !p.mergedIntoIssueBase
 
 def lastToFinish (tasks : List Task) (task : String) : Bool :=
-  !(tasks.any fun u => u.id != task && !stepsPassed u)
+  !(tasks.any fun u => u.id != task && !isDone u)
 
 /-- A close hold blocks only the take that would begin verification. -/
 def takesMergeAtMove (s : State) (t : Task) : Bool :=
@@ -1193,19 +1193,9 @@ def mergeObserved (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
       return (s, [])
   return earlyOwnMerge s «at» p
 
-/-- A witness gained outside the merge place is not a completed take. -/
-def tookMergeAtMergePlace (t : Task) : Bool :=
-  let (step, found) := stepAt t t.«at»
-  isDone t && found && step.phase == Merging && takenOwnMerge t
-
-/-- Where no merge candidate remains, a finished issue can enter verifying without a new take.
-The runner, not this decision, writes the issue's own state. -/
+/-- Where no merge candidate remains, a finished issue can enter verifying without a new take. -/
 def issueFinal (s : State) («at» : Core.Time) : State × List Effect :=
-  let over := s.tasks.foldl (fun last t => if tookMergeAtMergePlace t then some t.id else last) none
-  if s.ownState != "" || over.isNone || !s.tasks.all stepsPassed then (s, []) else
-  let effect : Effect := if s.closeHeld then { (default : Effect) with kind := EffectMergeWaiting } else
-    { (default : Effect) with kind := EffectEnterVerifying, step := { (default : StepRecord) with task := over.getD "" } }
-  let st := (emit { s, effects := [], «at» } effect).2
+  let st := issueFinalDecision { s, effects := [], «at» }
   (st.s, st.effects)
 
 def mergeRecheck (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
