@@ -424,7 +424,7 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 		"internal/daemon run calls store.OpenGated":                            1,
 		"internal/store Open calls store.OpenGated":                            1,
 		"internal/store OpenGated calls pg.Open":                               1,
-		mergeHistoryReader + " calls store.OpenGated":                          1,
+		"cmd/legion openMergeHistoryStore calls store.OpenGated":               1,
 		mergeHistoryReader + " calls store.TransactWith READ ONLY":             1,
 	})
 }
