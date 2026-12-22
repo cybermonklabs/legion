@@ -114,10 +114,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		// exporter's own transaction, is pinned on a pool of one connection
 		// (inbox.TestReadIsTwoStatementsOverOneSnapshot). The shared agent token holds no person
 		// scope, so the subtest reads as the page does, by the cookie.
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
-		meInboxCookieCounts:          4,
-		meInboxCookieCountsNoTrees:   4,
+		meInboxCookieList:          10,
+		meInboxCookieListNoTrees:   10,
+		meInboxCookieCounts:        4,
+		meInboxCookieCountsNoTrees: 4,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
