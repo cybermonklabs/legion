@@ -356,7 +356,8 @@ func attestSequences() []sequence {
 			Session: "s-impl-a", Completed: 50}}
 	})
 	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
-	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}
+	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+		Record: "rec-c"}
 
 	// late is task c reviewing a's work, waiting for attestation: the reviewer's request for
 	// changes at c1 failed a, whose work went back to its implementer on entry 2.
@@ -723,7 +724,8 @@ func attestSequences() []sequence {
 				s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "m", Place: 3, Role: Implementer, Entry: 2}}
 				s.LastEffect = 4
 			}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "m", Place: 3, Phase: Retro, Entry: 2,
-				Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "m1", Verdict: VerdictPass, Summary: "tests pass", Body: testBody}}},
+				Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "m1", Verdict: VerdictPass, Summary: "tests pass", Body: testBody,
+					Record: "rec-m"}}},
 				openStep(2, "LEG-7/m/3/implementer/2", 1), finished(3, "m", 2, Tester, Testing, "tests pass", VerdictPass),
 				stepEnd(4, StepRecord{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-m", Commit: "m1"})}}},
 		},
@@ -793,7 +795,8 @@ func attestSequences() []sequence {
 			start:   late,
 			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
-				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody},
+				Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody,
+					Record: "rec-c-review"},
 				ReviewHead: "c1", ReviewBody: "fix a"}},
 				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},

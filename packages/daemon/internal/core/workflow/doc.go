@@ -52,9 +52,10 @@
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
 //     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
 //     Head, Repo, Number and Branch, and the Task whose pull request it is; MergedIntoIssueBase,
-//     whether it merged into another issue's branch (merged_into_issue_base), which is no merge of
-//     the issue; WorkingCopy, the working copy a jj command of a remedy names for Branch (workflow's
-//     Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the record's ask that a role
+//     whether it merged into another issue's branch or a join branch (merged_into_issue_base),
+//     which is no merge of the issue; WorkingCopy, the working copy a jj command of a remedy names
+//     for Branch (workflow's Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the
+//     record's ask that a role
 //     merge Base forward onto Head (record.PullRequest.MergeForward), which the merge-forward fence
 //     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
@@ -81,8 +82,9 @@
 //     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
-//     pull request merged into another issue's branch, which is no merge of the task's work
-//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge);
+//     pull request merged into another issue's branch or a join branch, which is no merge of the
+//     task's work (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records
+//     the merge);
 //     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
 //     branch, the fact the loader reads with each task. Its work is on main (onMain) by either of
 //     two ways: its own pull request merged to main (PullState merged, not PullMergedIntoIssueBase),
@@ -287,10 +289,10 @@
 //   - owe_task: the next task is owed to Owe.Claim: the Role, Task, Place and Phase of the step,
 //     its new Entry and MovedBack, and the Report the task carries, from the row the report just
 //     completed: Word, the handoff word of the reported phase where r.Role writes its record and ""
-//     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
-//     Body; Reason, the move's reason the task names: a request for changes' Body; and, owed for an
-//     input an attestation returned, Failed: the attesting Task and the Place of its step, the Input
-//     and the Head it failed at, and the review's head and body.
+//     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as
+//     Body and Record; Reason, the move's reason the task names: a request for changes' Body; and,
+//     owed for an input an attestation returned, Failed: the attesting Task and the Place of its
+//     step, the Input and the Head it failed at, and the review's head and body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
@@ -344,8 +346,9 @@
 //     technical review waits for.
 //   - late_review: Late carries the report of a review whose request for changes returned its
 //     inputs before the reviewer completed, to the worker of each input it failed: that input's
-//     Claim, Role and Task, the Reviewed task, the Report the row now holds, and the review's head
-//     and body.
+//     Claim, Role and Task, the Reviewed task, the Report the row holds when the report is taken,
+//     its Record among it, and the review's head and body. The runner tells what Late carries and
+//     reads no row: the same step's settle may join the task again and clear that row.
 //   - read_attestations: Inputs asks the ancestry read of a passed task's head, which its
 //     attestation waits for: the Task, its join Attempt, and the Position and Entry of its step's
 //     latest run.
@@ -735,9 +738,9 @@
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
-// merge. Where T's own pull request merged into another issue's branch (PullMergedIntoIssueBase), a
-// merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
-// its completion,
+// merge. Where T's own pull request merged into another issue's branch or a join branch
+// (PullMergedIntoIssueBase), a merging place starts no merger and takes nothing (the engine's
+// startStandingStep): the row loses its completion,
 // a task still owed there is mooted, T stands running at its merge with no entry raised and no task
 // owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
@@ -842,8 +845,8 @@
 //     as a move tells it, with no phase-finished notice before it. Where none holds it, the task
 //     runs again where it stands, MovedAt is t, and its place is entered as a move enters it, not
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
-//     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
-//     Body, under its phase's handoff word where the step's role writes that record.
+//     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and
+//     Record, under its phase's handoff word where the step's role writes that record.
 //   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.

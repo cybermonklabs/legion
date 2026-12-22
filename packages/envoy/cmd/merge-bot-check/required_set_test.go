@@ -291,6 +291,40 @@ func TestRequiredSetFromFile(t *testing.T) {
 	}
 }
 
+func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
+	t.Parallel()
+	const setting = "require_code_owner_review"
+	for _, state := range []struct {
+		name, fixture string
+	}{
+		{"today", "cutover-base"},
+		{"stage-d-a", "cutover"},
+		{"stage-d-b", "stage-d-b"},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[requiredSetRecord](t, "required-set", state.fixture)
+			pullRequest := rulesetRule(&r, "pull_request")
+			for _, tc := range []struct {
+				fixtureCase
+				raw func(map[string]any)
+			}{
+				{fixtureCase{"enabled", 0, ""}, nil},
+				{fixtureCase{"disabled", 1, "ruleset 12331919's pull_request rule requires require_code_owner_review to be true"}, func(m map[string]any) {
+					rules := m["ruleset"].(map[string]any)["rules"].([]any)
+					rules[pullRequest].(map[string]any)["parameters"].(map[string]any)[setting] = false
+				}},
+				{fixtureCase{"absent", 3, "ruleset 12331919's pull_request rule records no require_code_owner_review"}, withoutParameter("pull_request", setting)},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					code, text := runRequiredSet(t, r, tc.raw)
+					checkResult(t, tc.fixtureCase, code, text)
+				})
+			}
+		})
+	}
+}
+
 // TestRequiredSetReadsAnAbsentKeyAsUnknown holds records that lack a key: an absent key must read
 // UNKNOWN as null does, never as a default that passes.
 func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
