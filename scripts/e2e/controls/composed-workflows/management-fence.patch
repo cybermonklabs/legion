@@ -1,9 +1,45 @@
-diff --git a/packages/daemon/internal/record/store.go b/packages/daemon/internal/record/store.go
---- a/packages/daemon/internal/record/store.go
-+++ b/packages/daemon/internal/record/store.go
-@@ -194,4 +194,4 @@
--	`coalesce(manager_tree, '') as managing, coalesce(manager_managed_away, false) as managed_away`)
-+	`issues.tree as managing, coalesce(manager_managed_away, false) as managed_away`)
- 
- // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
- // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
+diff --git a/packages/daemon/internal/record/record_claims.go b/packages/daemon/internal/record/record_claims.go
+--- a/packages/daemon/internal/record/record_claims.go
++++ b/packages/daemon/internal/record/record_claims.go
+@@ -372,20 +372,23 @@
+ func ReadArchitectAuthority(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue *Issue) (ArchitectAuthority, error) {
+-	key, err := architectKey(architect, issue)
+-	if err != nil || key == "" {
+-		return ArchitectAuthority{}, err
+-	}
+-	a := ArchitectAuthority{key: key, tree: issue.ManagingTree()}
+-	if key != a.tree {
+-		return a, nil
+-	}
+-	if key == issue.Key {
+-		a.ownsRoot = isManagingArchitect(*issue, a.tree)
+-		return a, nil
+-	}
+-	root, err := store.Issue(ctx, tx, key)
+-	if err != nil {
+-		return ArchitectAuthority{}, err
+-	}
+-	a.ownsRoot = root == nil || isManagingArchitect(*root, a.tree)
+-	return a, nil
++	key, err := architectKey(architect, issue)
++	if err != nil || key == "" {
++		return ArchitectAuthority{}, err
++	}
++	if key == issue.Key && key == issue.Tree && key != issue.ManagingTree() {
++		return ArchitectAuthority{key: key, tree: key, ownsRoot: true}, nil
++	}
++	a := ArchitectAuthority{key: key, tree: issue.ManagingTree()}
++	if key != a.tree {
++		return a, nil
++	}
++	if key == issue.Key {
++		a.ownsRoot = isManagingArchitect(*issue, a.tree)
++		return a, nil
++	}
++	root, err := store.Issue(ctx, tx, key)
++	if err != nil {
++		return ArchitectAuthority{}, err
++	}
++	a.ownsRoot = root == nil || isManagingArchitect(*root, a.tree)
++	return a, nil
+ }

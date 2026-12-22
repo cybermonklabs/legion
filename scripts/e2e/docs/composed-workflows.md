@@ -95,8 +95,9 @@ It creates its issues, plans and question through the CLI, and registers and com
 
 The proof compares task positions, Git branch heads, step attempts, verdicts and open questions across the transfer.
 It reads the recorded defects before and after and compares the Dispatch issue reads except for parent, sequence, update time and `approval_gate[*].step`.
-The latter labels approval entries by the current tree's gate and can change without a change to the approvals or the recorded design gates.
+The latter labels approval entries by their place in the current tree's gate.
 For the reparented issue, the proof expects an explicit repository and one increment of `rank_revision`.
+Its original design document stays attached, with the same approval, but no longer holds the receiving tree's gate.
 The rank itself must not change.
 It requires one managing owner and no new branch, run, pod launch, claim or check pass from the transfer.
 The daemon keeps a temporary management row while the live workflow has open steps.

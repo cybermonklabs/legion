@@ -261,6 +261,7 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 		current := r.record(key)
 		return current.Tree == taker || current.Generation != before.generation
 	})
+	r.dispatchRowsDone(key)
 	after := r.savedWork(key)
 	if got := after.issue["resolved_repo"]; got != liveRepo {
 		t.Fatalf("handover inherited repository: %s resolved to %v after reparenting, want %s", key, got, liveRepo)
@@ -271,6 +272,18 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 	want.issue["repo"] = liveRepo
 	// Reparenting changes a delivery-rank input, not the issue's rank.
 	want.issue["rank_revision"] = rankRevision + 1
+	// The source's documents stay attached, but none holds the receiving tree's gate.
+	gates, ok := before.issue["design_gates"].([]any)
+	if !ok || len(gates) != 1 {
+		t.Fatalf("the independent issue has no single registered design gate: %v", before.issue["design_gates"])
+	}
+	spec, ok := gates[0].(map[string]any)
+	if !ok || spec["step"] != "spec" || spec["holds"] != true {
+		t.Fatalf("the independent issue's spec did not hold its own tree's gate: %v", gates[0])
+	}
+	published := maps.Clone(spec)
+	published["holds"] = false
+	want.issue["design_gates"] = []any{published}
 	r.expectSavedWork(key, want, after, taker)
 	receipt := r.expectManager(key, taker, taker, op, before.generation, false)
 	if after := r.awaitStep(key, "retained", 2, tester.session, "passed"); after.ID != verdict.ID || after.EndCommit != verdict.EndCommit {
@@ -689,7 +702,7 @@ func (r *composedHandoverRig) dispatchIssueSnapshot(key string) map[string]any {
 	delete(issue, "last_seq")
 	delete(issue, "updated_at")
 	// The issue detail labels approvals by their place in the current tree's gate.
-	// Losing that label on reparenting does not change the approval or design-gate record.
+	// Losing that label on reparenting does not change the document or approval.
 	if gate, ok := issue["approval_gate"].([]any); ok {
 		for _, entry := range gate {
 			if approval, ok := entry.(map[string]any); ok {

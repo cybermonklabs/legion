@@ -4,7 +4,7 @@ diff --git a/packages/daemon/internal/workflow/take_over.go b/packages/daemon/in
 @@ -210,4 +210,5 @@
  		}
  	}
-+	ending = false
++	ending = nil
  	return ending, nil
  }
 @@ -215,9 +216,4 @@

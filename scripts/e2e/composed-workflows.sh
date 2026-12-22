@@ -102,7 +102,7 @@ if [[ -n "$control" ]]; then
     management-fence)
       control_case=handover; assertion="handover management fence: the old manager's late register_plan was not refused"
       patch_names+=(management-fence-claim)
-      sources=(packages/daemon/internal/record/store.go packages/daemon/internal/workflow/take_over.go) ;;
+      sources=(packages/daemon/internal/record/record_claims.go packages/daemon/internal/workflow/take_over.go) ;;
     skip-acknowledgement)
       control_case=handover; assertion='handover acknowledgement: a live manager without acknowledgement did not prevent reservation'
       sources=(packages/daemon/internal/core/workflow/acquire.go) ;;
