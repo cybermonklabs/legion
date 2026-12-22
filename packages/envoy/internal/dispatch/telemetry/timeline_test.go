@@ -475,8 +475,8 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 }
 
 const (
-	treeFactsVersion = 20261221195937
-	treeFactsSchema  = "schema/20261221195937_tree_facts.up.sql"
+	treeFactsVersion = 20261222012450
+	treeFactsSchema  = "schema/20261222012450_tree_facts.up.sql"
 )
 
 func rootsQuery(view, issues, at string) string {
