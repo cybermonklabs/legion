@@ -50,8 +50,6 @@ type stagingReads struct {
 	builder   *stagingBuilder
 	jobs      map[int64][]mergebot.RunJob
 	failures  map[int64]mergebot.RunFailures
-	executed  map[int64][]mergebot.ExecutedTarget
-	started   map[int64]time.Time
 	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
 	noRuns    bool                  // the run listing shows no run
 	keepHeads bool
@@ -164,20 +162,6 @@ func (g *stagingReads) Changes(_ context.Context, _ string, n int, _ string) (me
 	}
 	return mergebot.MemberChange{Number: n, Files: []string{p}}, nil
 }
-func (g *stagingReads) ExecutedTargets(_ context.Context, _ string, run int64) ([]mergebot.ExecutedTarget, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.executed[run], nil
-}
-func (g *stagingReads) AttemptStarted(_ context.Context, _ string, run int64, attempt int) (time.Time, error) {
-	if attempt != 1 {
-		return time.Time{}, errors.New("not attempt 1")
-	}
-	if at, ok := g.started[run]; ok {
-		return at, nil
-	}
-	return time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC), nil
-}
 func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot.PullRequestState, error) {
 	return g.pull[n], g.pullErr
 }
@@ -269,7 +253,7 @@ func newStagingRig(t *testing.T) *stagingRig {
 	p := storetest.Open(t).Pool
 	s := mergebotstore.New(p)
 	builder := &stagingBuilder{}
-	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
+	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}
 	d := &stagingPushRuns{}
 	builder.runs = d

@@ -374,15 +374,9 @@ The checker may show a failed target also observed in a prior main CI push.
 This does not prove identical inputs or authorize a merge.
 Setup and cancellation recovery use the job listing; they do not need a target artifact.
 
-A retry preserves the staging commit, tree and members. [admitRetry](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
-accepts its pass only when the entire run is green and every retry pair has a complete
-executed-target record at the same input key. A first retry needs an actually executed
-non-cache-hit spawn; a pass at another key, a first retry's cached pass or incomplete execution
-evidence does not erase the original failure. Recovery pushes preserve the pairs still owed.
-On a `runs_again` or `outside_cancel` restart, a `PASSED` cache hit at the pair's exact key is
-accepted only with `PassedRun` from an earlier push of that same staging; without that provenance
-it ends `retry_unproven`, with no pass authority, departure, blame or hold, and the group is
-eligible to stage again immediately.
+The live bot does not start or continue keyed retries. A staging with a stored retry ends
+`retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
+start another merge. The staging report keeps the original records for historical inspection.
 
 Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,

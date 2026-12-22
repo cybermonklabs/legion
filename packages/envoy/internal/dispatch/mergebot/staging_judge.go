@@ -57,25 +57,6 @@ func judgeRun(jobs []RunJob, head string) RunState {
 	return RunGreen
 }
 
-func admitRetry(staging Staging, push StagingPush, run RunState, retryCause Cause, executed []ExecutedTarget) (bool, Cause) {
-	merged := retryCause
-	if run == RunGreen {
-		merged = Cause{Complete: true}
-	} else {
-		merged.Targets = slices.Clone(retryCause.Targets)
-	}
-	all := true
-	for _, pair := range push.Retry {
-		passed := retryTargetPassed(pair, executed, earlierRetryPass(staging, push, pair))
-		if passed {
-			continue
-		}
-		all = false
-		merged.Targets = append(merged.Targets, CauseTarget{Label: pair.Target, Status: "FAILED", Members: slices.Clone(pair.Members), Keys: []string{pair.Key}})
-	}
-	return run == RunGreen && all, merged
-}
-
 type causeCache struct {
 	failures map[runKey]RunFailures
 	changes  map[headKey]MemberChange

@@ -205,15 +205,6 @@ type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
 }
 
-// FailureContext is the staging's first red run, stored once and kept across retries.
-// StartedAt is GitHub's start of that attempt, or its created_at when no start is given.
-// merge_bot_stagings.first_failure stores it under these exact keys; a renamed field must keep them.
-type FailureContext struct {
-	Run       int64     `json:"Run"`
-	Attempt   int       `json:"Attempt"`
-	StartedAt time.Time `json:"StartedAt"`
-}
-
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
 type evaluated struct {
 	at         time.Time

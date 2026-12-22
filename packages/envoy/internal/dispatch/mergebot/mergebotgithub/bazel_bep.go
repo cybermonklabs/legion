@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -33,43 +31,7 @@ func (r Reads) visitBEP(ctx context.Context, owner, repo string, run int64, atte
 	return nil
 }
 
-func soleBEP(artifacts []delivery.FetchedArtifact) delivery.FetchedArtifact {
-	var only delivery.FetchedArtifact
-	found := false
-	for _, artifact := range artifacts {
-		if artifact.Name != mergebot.BazelBEPArtifact {
-			continue
-		}
-		if found {
-			return delivery.FetchedArtifact{}
-		}
-		only, found = artifact, true
-	}
-	return only
-}
-
 func unusableArtifact(err error) bool {
 	return errors.Is(err, mergebot.ErrIncompleteBazelBEP) || errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
 		errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) || errors.Is(err, delivery.ErrRunRefused)
-}
-
-func (r Reads) bepTargets(ctx context.Context, owner, repo string, run int64, attempt int, a delivery.FetchedArtifact) ([]mergebot.ExecutedTarget, error) {
-	var result mergebot.BazelRun
-	err := r.visitBEP(ctx, owner, repo, run, attempt, a, func(input io.Reader) error {
-		var err error
-		result, err = mergebot.ReadBazelBEP(input)
-		return err
-	})
-	if unusableArtifact(err) {
-		return nil, nil
-	}
-	if err != nil || result.Command != "test" {
-		return nil, err
-	}
-	targets := make([]mergebot.ExecutedTarget, 0, len(result.Summaries))
-	for _, label := range slices.Sorted(maps.Keys(result.Summaries)) {
-		// The outcome alone does not identify an input key or an uncached execution.
-		targets = append(targets, mergebot.ExecutedTarget{Label: label, Status: result.Summaries[label]})
-	}
-	return targets, nil
 }

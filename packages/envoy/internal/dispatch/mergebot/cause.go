@@ -33,10 +33,8 @@ import (
 // runs again (CauseRunsAgain) rather than landing. A cancelled job in a run where no job failed is
 // an unexplained failure, a nil entry, and the group splits.
 const (
-	FailedTargetsArtifactPrefix   = "bazel-failed-"
-	FailedTargetsName             = "failed-targets.json"
-	ExecutedTargetsArtifactPrefix = "bazel-executed-"
-	ExecutedTargetsName           = "executed-targets.json"
+	FailedTargetsArtifactPrefix = "bazel-failed-"
+	FailedTargetsName           = "failed-targets.json"
 	// FailedTargetsStep identifies the verdict step a failed-target file may explain.
 	FailedTargetsStep = "Judge this leg"
 	// FailedTargetsVersion is the version of the file's format. A change to what a field means
