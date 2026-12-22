@@ -337,6 +337,34 @@ theorem gate_moved_pass_precedes_notice :
   repeat' apply And.intro
   all_goals decide +kernel
 
+def movedWorkGateTask : Task :=
+  { movedGateTask with joinBlocked := true,
+    joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }] }
+
+def stableWorkGateTask : Task :=
+  { partialGateTask with joinBlocked := true,
+    joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }] }
+
+def movedWorkGateState : State :=
+  { movedGateState with tasks := [wTask, { vTask with line := [testV, testV] }, movedWorkGateTask] }
+
+def stableWorkGateState : State :=
+  { stableGateState with tasks := [wTask, { vTask with line := [testV, testV] }, stableWorkGateTask] }
+
+/-- A moved pass rejoins without a work-stall notice; an unchanged blocked join is told. -/
+theorem gate_moved_blocked_work_precedes_notice :
+    gateSnapshotSame movedWorkGateState movedWorkGateTask = true ∧
+      readStands movedWorkGateState movedWorkGateTask = true ∧
+      joinedCurrent movedWorkGateState.tasks movedWorkGateTask = false ∧
+      passMoved movedWorkGateState movedWorkGateTask = true ∧
+      (step movedWorkGateState (NewSettle 300)).2.any (fun e => e.kind == EffectJoin && e.join.task == "t") = true ∧
+      (step movedWorkGateState (NewSettle 300)).2.any (fun e => e.kind == EffectNotice && e.notice.task == "t") = false ∧
+      passMoved stableWorkGateState stableWorkGateTask = false ∧
+      (step stableWorkGateState (NewSettle 300)).2.any (fun e => e.kind == EffectNotice && e.notice.task == "t") = true ∧
+      (step stableWorkGateState (NewSettle 300)).2.any (fun e => e.kind == EffectJoin && e.join.task == "t") = false := by
+  repeat' apply And.intro
+  all_goals decide +kernel
+
 /-! ## Controls -/
 
 def passedReadState : State := readOf r1 answer

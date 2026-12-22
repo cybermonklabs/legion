@@ -8388,6 +8388,11 @@
       "test": "TestLean_Witnesses_ReachMergeMissing_gate_moved_pass_precedes_notice"
     },
     {
+      "name": "Workflow.Witnesses.ReachMergeMissing.gate_moved_blocked_work_precedes_notice",
+      "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "test": "TestLean_Witnesses_ReachMergeMissing_gate_moved_blocked_work_precedes_notice"
+    },
+    {
       "name": "Workflow.Witnesses.ReachMergeMissing.gate_rejoins_with_passed_need",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_gate_rejoins_with_passed_need"

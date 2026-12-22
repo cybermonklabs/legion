@@ -158,6 +158,9 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+      if aTaskVerifies st.s.tasks then
+        st := rejoinAttester st ti false
+        continue
       if !rejected && !unreported row && gateSnapshotSame settled t then
         if !readStands settled t then
           if inputsDone settled.tasks t then
@@ -168,7 +171,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
           if t.joinBlocked then
             st := tellGateStalled st t
             continue
-        else if t.joinBlocked then
+        else if t.joinBlocked && !passMoved settled t then
           st := tellGateWorkStalled st t
           continue
       st := rejoinAttester st ti

@@ -1233,6 +1233,7 @@ func (st *stepping) settlePass() {
 				st.rejoinAttester(ti, false)
 				continue
 			}
+			// A moved pass rejoins even if the last join is blocked.
 			if !rejected && !unreported(row) && gateSnapshotSame(settled, t) {
 				if !readStands(settled, t) {
 					if inputsDone(settled.Tasks, t) && st.queueAttestationReadAtRun(settled, t) {
@@ -1242,7 +1243,7 @@ func (st *stepping) settlePass() {
 						st.tellGateStalled(t)
 						continue
 					}
-				} else if t.JoinBlocked {
+				} else if t.JoinBlocked && !passMoved(settled, t) {
 					st.tellGateWorkStalled(t)
 					continue
 				}

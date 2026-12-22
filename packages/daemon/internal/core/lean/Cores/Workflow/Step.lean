@@ -625,7 +625,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
           if t.joinBlocked then
             st := tellGateStalled st t
             continue
-        else if t.joinBlocked then
+        else if t.joinBlocked && !passMoved settled t then
           st := tellGateWorkStalled st t
           continue
       st := rejoinAttester st ti false
@@ -1156,13 +1156,6 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         task := t.id, attempt := t.joinAttempt, role := step.role, place := t.«at», phase := step.phase,
         carried := true, snapshot } }).2
   return st
-
-/-- Go's `passMoved` (`settle.go`): `t`'s pass went stale: `t` passed or waits at its merge's gate
-(`waitsAtMergeGate`), a read of its own joined head, the head of its last own pass, stands (`readStands`), and a commit
-that is no merge of main moved its own pull request off that head (`movedFrom`), so no read of that head makes it
-current (`passedHeadCurrent`) and its steps run again. -/
-def passMoved (s : State) (t : Task) : Bool :=
-  (t.state == TaskPassed || waitsAtMergeGate t) && readStands s t && movedFrom t t.joinedHead
 
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
 `t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's

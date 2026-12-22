@@ -1671,6 +1671,7 @@ MODULES = {
         "Cores.Workflow.ProofsSettle",
     ],
     "Cores.Workflow.SettleStill": [
+        "Cores.Workflow.GateNotice",
         "Cores.Workflow.SettleFinished",
     ],
     "Cores.Workflow.SettleWaits": [

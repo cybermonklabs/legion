@@ -969,7 +969,7 @@ theorem finished_close {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S)
 longer current, and that the settle does not rejoin (`RejoinsWaiting`), has its read queued (`QueuesRead`) or its stall
 told (`TellsUnreadStalled`, `TellsWorkStalled`): its work is reported and not rejected, its join is no longer current,
 the snapshot its last join carried is the one its gate reads now, and either its read does not stand and can be asked,
-or its join is blocked (`settlePass` in Step.lean). -/
+or its join is blocked and its pass has not moved (`settlePass` in Step.lean). -/
 theorem queues_or_tells {s : State} {t : Task} (hi : implements t = false) (hw : SettleAttest.WaitsSettled s t)
     (hr : SettleAttest.WorkRejected s t ∨ SettleAttest.WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
     (hn : ¬ SettleAttest.RejoinsWaiting s t) :
@@ -986,16 +986,18 @@ theorem queues_or_tells {s : State} {t : Task} (hi : implements t = false) (hw :
   · cases hrs : readStands s t
     · cases hd : inputsDone (SettleAttest.finishedTasks s) t
       · cases hb : t.joinBlocked
-        · exact absurd ⟨hi, hw, Or.inr (Or.inr ⟨hst, Or.inr ⟨hb, Or.inr (Or.inl hd)⟩⟩)⟩ hn
+        · exact absurd ⟨hi, hw, Or.inr (Or.inr ⟨hst, Or.inr ⟨Or.inl hb, Or.inr (Or.inl hd)⟩⟩)⟩ hn
         · exact Or.inr (Or.inl ⟨hi, hw, hrj, hun, hst, hg, hrs, Or.inl hd, hb⟩)
       · cases hrun : (latestRunAt s.runs t.id t.«at»).2
         · cases hb : t.joinBlocked
-          · exact absurd ⟨hi, hw, Or.inr (Or.inr ⟨hst, Or.inr ⟨hb, Or.inr (Or.inr hrun)⟩⟩)⟩ hn
+          · exact absurd ⟨hi, hw, Or.inr (Or.inr ⟨hst, Or.inr ⟨Or.inl hb, Or.inr (Or.inr hrun)⟩⟩)⟩ hn
           · exact Or.inr (Or.inl ⟨hi, hw, hrj, hun, hst, hg, hrs, Or.inr hrun, hb⟩)
         · exact Or.inl ⟨hi, hw, hrj, hun, hst, hg, hrs, hd, hrun⟩
     · cases hb : t.joinBlocked
-      · exact absurd ⟨hi, hw, Or.inr (Or.inr ⟨hst, Or.inr ⟨hb, Or.inl hrs⟩⟩)⟩ hn
-      · exact Or.inr (Or.inr ⟨hi, hw, hrj, hun, hst, hg, hrs, hb⟩)
+      · exact absurd ⟨hi, hw, Or.inr (Or.inr ⟨hst, Or.inr ⟨Or.inl hb, Or.inl hrs⟩⟩)⟩ hn
+      · cases hm : passMoved s t
+        · exact Or.inr (Or.inr ⟨hi, hw, hrj, hun, hst, hg, hrs, hb, hm⟩)
+        · exact absurd ⟨hi, hw, Or.inr (Or.inr ⟨hst, Or.inr ⟨Or.inr hm, Or.inl hrs⟩⟩)⟩ hn
 
 /-- **The settle's outcome on `Z`, read on `S`**, for an attesting task of `S` whose join is ready on `S` and that the
 settle neither rejoins nor moves on (`settlePass` in Step.lean): a read it queues is due on `S` (the needs read
@@ -1019,6 +1021,9 @@ theorem settle_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {x
   have hjc : joinedCurrent Z.s.tasks x = joinedCurrent S.tasks x :=
     joinedCurrent_congr (hF.workInputs_eq hI hx ((joinInputs_snd S.tasks x).symm.trans hready))
   have hrs : readStands Z.s x = readStands S x := hF.readStands_eq hI hx hready
+  have hpm : passMoved Z.s x = passMoved S x := by
+    unfold passMoved
+    rw [hrs]
   have hgs : gateSnapshotSame Z.s x = gateSnapshotSame S x := hF.gateSnapshotSame_eq hI hx hready
   have hws : SettleAttest.WaitsSettled Z.s x → SettleAttest.WaitsSettled S x := by
     rintro ⟨h1, h2, -, h4, h5⟩
@@ -1038,7 +1043,7 @@ theorem settle_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {x
   have hgsS : gateSnapshotSame Z.s x = true → gateSnapshotSame S x = true := fun h => by rw [← hgs]; exact h
   have hrsS : ∀ b, readStands Z.s x = b → readStands S x = b := fun b h => by rw [← hrs]; exact h
   rcases h with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ | ⟨h1, h2, h3, h4, h5, h6, h7, -, h9⟩ |
-      ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
+      ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
   · -- the read the settle queues is due on `S`
     exact Or.inl ⟨by rw [← hdZ]; exact h8, hrsS _ h7, hF.runs _ _ h9⟩
   · -- the stall of a read the settle cannot ask is told on `S`, unless the read is due there
@@ -1047,7 +1052,7 @@ theorem settle_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {x
     · cases hd : inputsDone (SettleAttest.finishedTasks S) x
       · exact Or.inr (Or.inl ⟨h1, hws h2, hrej h3, hunr h4, hjcS h5, hgsS h6, hrsS _ h7, Or.inl hd, h9⟩)
       · exact Or.inl ⟨by rw [← hdS]; exact hd, hrsS _ h7, hrun⟩
-  · exact Or.inr (Or.inr ⟨h1, hws h2, hrej h3, hunr h4, hjcS h5, hgsS h6, hrsS _ h7, h8⟩)
+  · exact Or.inr (Or.inr ⟨h1, hws h2, hrej h3, hunr h4, hjcS h5, hgsS h6, hrsS _ h7, h8, hpm ▸ h9⟩)
 
 /-- Where every task of `S` but `t`, the task that merges, is done, every task of `Z` but `t` is done: the close moves
 no task to done, and keeps a passed task that does not merge. -/

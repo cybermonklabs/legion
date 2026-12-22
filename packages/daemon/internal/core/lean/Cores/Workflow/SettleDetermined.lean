@@ -51,10 +51,12 @@ gate reads now is no longer rejoined in three cases, none of which moves a task:
   (`QueuesRead`): the settle asks that read on the state the rounds leave (`step_queue`);
 - no read of its head stands, none can be queued, and its join is blocked (`TellsUnreadStalled`): the settle tells the
   architect the stall (`tellGateStalled`, `step_unread`);
-- a read of its head stands and its join is blocked (`TellsWorkStalled`): the settle tells the architect the work its
-  head lacks (`tellGateWorkStalled`, `step_stall`).
+- a read of its head stands, its join is blocked, and its pass did not go stale (`TellsWorkStalled`, `passMoved`): the
+  settle tells the architect the work its head lacks (`tellGateWorkStalled`, `step_stall`).
 
-Where the join is not blocked and no read is queued, the task still rejoins (`RejoinsWaiting`).
+Where the join is not blocked and no read is queued, or a read of its head stands and its pass went stale (`passMoved`:
+a commit that is no merge of main moved its own pull request off its joined head), the task still rejoins
+(`RejoinsWaiting`).
 Both relations hold a task for a verifier at its turn. Without a verifier, the old rule
 rejoins each of these three cases (`OldRejoinsWaiting`), or leaves it where the line has no attesting
 place (`oldStep_queue`, `oldStep_unread`, `oldStep_stall`). The new rule does not rejoin in these cases.
@@ -282,16 +284,18 @@ theorem oldWaiting_iff {s : State} {t : Task} :
           · cases hs : readStands s t
             · cases hd : inputsDone (finishedTasks s) t
               · cases hb : t.joinBlocked
-                · exact Or.inl ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨hb, Or.inr (Or.inl hd)⟩⟩)⟩
+                · exact Or.inl ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨Or.inl hb, Or.inr (Or.inl hd)⟩⟩)⟩
                 · exact Or.inr (Or.inr (Or.inl ⟨hi, hw, hr, hu, hj, hg, hs, Or.inl hd, hb⟩))
               · cases hn : (latestRunAt s.runs t.id t.«at»).2
                 · cases hb : t.joinBlocked
-                  · exact Or.inl ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨hb, Or.inr (Or.inr hn)⟩⟩)⟩
+                  · exact Or.inl ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨Or.inl hb, Or.inr (Or.inr hn)⟩⟩)⟩
                   · exact Or.inr (Or.inr (Or.inl ⟨hi, hw, hr, hu, hj, hg, hs, Or.inr hn, hb⟩))
                 · exact Or.inr (Or.inl ⟨hi, hw, hr, hu, hj, hg, hs, hd, hn⟩)
             · cases hb : t.joinBlocked
-              · exact Or.inl ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨hb, Or.inl hs⟩⟩)⟩
-              · exact Or.inr (Or.inr (Or.inr ⟨hi, hw, hr, hu, hj, hg, hs, hb⟩))
+              · exact Or.inl ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨Or.inl hb, Or.inl hs⟩⟩)⟩
+              · cases hm : passMoved s t
+                · exact Or.inr (Or.inr (Or.inr ⟨hi, hw, hr, hu, hj, hg, hs, hb, hm⟩))
+                · exact Or.inl ⟨hi, hw, Or.inr (Or.inr ⟨hj, Or.inr ⟨Or.inr hm, Or.inl hs⟩⟩)⟩
   · rintro (h | h | h | h)
     · exact waiting_old h
     · exact queues_old h
@@ -322,23 +326,27 @@ theorem queues_not_waiting {s : State} {t : Task} (h : QueuesRead s t) : ¬ Rejo
   · exact Bool.false_ne_true (hn.symm.trans hn')
 
 /-- A task whose stall is told where no read can be queued does not rejoin waiting: its work stands, the snapshot its
-last join carried is the one its gate reads now, and its join is blocked. -/
+last join carried is the one its gate reads now, its join is blocked, and no read of its head stands, so its pass did
+not go stale (`passMoved` needs that read). -/
 theorem unread_not_waiting {s : State} {t : Task} (h : TellsUnreadStalled s t) : ¬ RejoinsWaiting s t := by
-  obtain ⟨-, -, hr', hu', -, hg', -, -, hb'⟩ := h
-  rintro ⟨-, -, hr | hu | ⟨-, hg | ⟨hb, -⟩⟩⟩
+  obtain ⟨-, -, hr', hu', -, hg', hs', -, hb'⟩ := h
+  rintro ⟨-, -, hr | hu | ⟨-, hg | ⟨hb | hm, -⟩⟩⟩
   · exact hr' hr
   · exact hu' hu
   · exact Bool.false_ne_true (hg.symm.trans hg')
   · exact Bool.false_ne_true (hb.symm.trans hb')
+  · exact Bool.false_ne_true (hs'.symm.trans (readStands_of_passMoved hm))
 
-/-- Nor does a task whose blocked work is told, for the same causes. -/
+/-- Nor does a task whose blocked work is told: its work stands, the snapshot its last join carried is the one its gate
+reads now, its join is blocked, and its pass did not go stale (`passMoved`). -/
 theorem stalls_not_waiting {s : State} {t : Task} (h : TellsWorkStalled s t) : ¬ RejoinsWaiting s t := by
-  obtain ⟨-, -, hr', hu', -, hg', -, hb'⟩ := h
-  rintro ⟨-, -, hr | hu | ⟨-, hg | ⟨hb, -⟩⟩⟩
+  obtain ⟨-, -, hr', hu', -, hg', -, hb', hm'⟩ := h
+  rintro ⟨-, -, hr | hu | ⟨-, hg | ⟨hb | hm, -⟩⟩⟩
   · exact hr' hr
   · exact hu' hu
   · exact Bool.false_ne_true (hg.symm.trans hg')
   · exact Bool.false_ne_true (hb.symm.trans hb')
+  · exact Bool.false_ne_true (hm'.symm.trans hm)
 
 theorem queues_not_rejoins {s : State} {t : Task} (h : QueuesRead s t) : ¬ Rejoins s t := by
   rintro (hi | hw | hu)

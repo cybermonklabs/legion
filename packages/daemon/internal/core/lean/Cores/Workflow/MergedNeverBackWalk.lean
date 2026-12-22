@@ -1412,7 +1412,8 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before 
 join can take a carried rejoin. If a task verifies, a stale wait takes the rejoin's verification hold before
 checking the gate snapshot. Otherwise, for a reported, non-rejected stale join with the same snapshot, ask for
 the ancestry read if the inputs are done and a run exists. If no read can be asked, rejoin if unblocked or tell
-the architect of the stall. If the read stands and the join is blocked, tell the architect what work is missing. -/
+the architect of the stall. If the read stands and the join is blocked, tell the architect what work is missing,
+unless the task's pass went stale (`passMoved`): that task rejoins, as an unblocked one does. -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -1440,7 +1441,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
             return .yield next
         if t.joinBlocked then
           return .yield (tellGateStalled st t)
-      else if t.joinBlocked then
+      else if t.joinBlocked && !passMoved settled t then
         return .yield (tellGateWorkStalled st t)
     return .yield (rejoinAttester st ti false)
   if step.phase == Reviewing && !onMain t &&
