@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // senderLimitEnv is an environment holding values and nothing else, as os.Getenv reads one.
@@ -1405,7 +1406,7 @@ func TestSenderLimitCost(t *testing.T) {
 	// (startRoleForward). The server stops answering as the first forward goes out, after the send
 	// resolved its holder live, so no acknowledgement arrives, and the next resolution waits on the
 	// frozen server until the send's window ends, which the request's end stands in for.
-	t.Run("role send whose receipt times out (504) costs one", func(t *testing.T) {
+	t.Run("role send whose receipt times out answers 503 maybe_stored and costs one", func(t *testing.T) {
 		// The listener client's own timers, its bound on an acknowledgement and the routes are held
 		// to the give-up (heldToTheGiveUp): the freeze cuts no connection, the 504 is the send's
 		// window's end, which the request's end stands in for, and the sender's next message after
@@ -1434,7 +1435,9 @@ func TestSenderLimitCost(t *testing.T) {
 		})
 		before := len(frozen.harness.logs.String())
 		// The request's end stands in for the send's window (publishDeliveryWindow, on the routes'
-		// clock, here held to the give-up): the same 504 wherever it lands after the first forward.
+		// clock, here held to the give-up): the same answer wherever it lands after the first
+		// forward. That forward went out and was never acknowledged, so the stream may hold it: the
+		// 503 maybe_stored, never a 504, which would tell the sender nothing was stored.
 		ctx, end := endableRequest(t)
 		pending := frozen.start(frozen.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil).WithContext(ctx))
 		const forwarded = "the role send's first forward, made into the frozen server"
@@ -1451,8 +1454,12 @@ func TestSenderLimitCost(t *testing.T) {
 		end()
 		timedOut := pending.answer(t)
 		thaw()
-		timedOut.requireStatus(t, "the role send whose window ended", http.StatusGatewayTimeout)
-		timedOut.requireOutcome(t, "the role send whose window ended", outcomeDeliveryFailed)
+		timedOut.requireStatus(t, "the role send whose window ended", http.StatusServiceUnavailable)
+		timedOut.requireOutcome(t, "the role send whose window ended", outcomeBusUnavailable)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(timedOut.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the role send whose window ended answered %s (%v), want code %q", timedOut.raw, err, listenerwire.CodeMaybeStored)
+		}
 		timedOut.requireNamed(t, "the role send whose window ended", sender)
 		requireRoleSendLinesNameNoSender(t, frozen.harness.logs.String()[before:])
 		frozen.requireCount(t, sender, false)
