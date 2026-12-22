@@ -114,6 +114,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
 		},
+		"record Postgres.ForgetKeptDecisions": func(ctx context.Context, tx pgx.Tx) error {
+			return records.ForgetKeptDecisions(ctx, tx, "TEST-1", KeptDecisions{Decisions: []DecisionMark{{Ref: "ref-1"}}}, 1)
+		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ReleaseHeldDecisions(ctx, tx, "legion-test-test-1-implementer", "delivery-1", []DecisionMark{{Ref: "ref-1"}})
 			return err
@@ -379,7 +382,6 @@ var silentEmpty = []string{
 	"record Postgres.DispatchIssuesOf",
 	"record Postgres.EntryRuns",
 	"record Postgres.FillTold",
-	"record Postgres.ForgetKeptDecisions",
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",

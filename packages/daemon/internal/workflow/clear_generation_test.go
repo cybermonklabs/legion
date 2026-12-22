@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // clearedIssue is the issue these cases record and clear the generation of, in implementing.
@@ -338,4 +339,17 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAClaimedDecisionReleaseReadsOnlyWithTheExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := seedAdmittedTree(t, pool, 1)
+	records := record.NewStore()
+	// Even if the delivery no longer has a matching decision, settling it must not
+	// search other trees until the exclusive barrier is held.
+	kept := record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-1/spec"}}}
+	checkRestingScope(t, pool, treelock.ForIssues(root.Key), []bool{true, false}, func(ctx context.Context, tx pgx.Tx) error {
+		return records.ForgetKeptDecisions(ctx, tx, root.Tree, kept, 1)
+	})
 }
