@@ -261,6 +261,9 @@ def _test_invocation_impl(_target, ctx):
         ctx.expand_location(arg, targets = attr.data).replace("$$", "$")
         for arg in attr.args
     ]
+    if kind == "service_test" and args[:1] == ["--shard"]:
+        # A mutation runs its named witness regardless of which public shard owns it.
+        args = args[3:]
     if kind == "sh_test":
         wrapped = ["bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"]
         paths = [file.short_path for src in attr.srcs for file in src[DefaultInfo].files.to_list()]

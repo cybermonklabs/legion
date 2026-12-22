@@ -3,6 +3,7 @@
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
 load("//bazel/tools:defs.bzl", "image_attributes")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
+load("//packages/daemon/cmd/legion:cli-test-env.bzl", "LEGION_TEST_ENV")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -39,7 +40,7 @@ _TESTS = {
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
-    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": _TOOLWRAP_ENV}),
+    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
     "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
 }
