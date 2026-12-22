@@ -75,7 +75,7 @@ def wrapper_contract_tests():
     _declaration_test(name = "declaration_test", size = "small")
     go_test(
         name = "pipeline_test",
-        size = "small",
+        size = "medium",
         srcs = ["pipeline_test.go"],
         args = _run("TestTools"),
         check = ":check",
@@ -96,7 +96,7 @@ def wrapper_contract_tests():
     for name, deadline in [("fixed_plain_test", None), ("fixed_wrapped_test", 65)]:
         go_test(
             name = name,
-            size = "small",
+            size = "small" if deadline == None else "medium",
             srcs = ["pipeline_test.go"],
             args = _run("TestFixedServiceVariables"),
             deadline = deadline,
@@ -106,7 +106,7 @@ def wrapper_contract_tests():
 
     go_test(
         name = "service_pipeline_test",
-        size = "small",
+        size = "medium",
         srcs = ["pipeline_test.go"],
         args = _run("TestServicesTools"),
         check = ":check",
@@ -120,7 +120,7 @@ def wrapper_contract_tests():
     go_test_part(name = "no_service_part_test", of = "service_pipeline_test", args = _run("TestNoServices"), tags = ["no-test-services"])
     go_test(
         name = "tagged_service_test",
-        size = "small",
+        size = "medium",
         srcs = ["pipeline_test.go", "service_tagged_test.go"],
         check = ":check",
         deadline = 65,
@@ -139,7 +139,7 @@ def _memory_cap_tests():
     for name, services in [("capped_test", []), ("capped_service_test", ["postgres"])]:
         go_test(
             name = name,
-            size = "small",
+            size = "medium",
             srcs = ["pipeline_test.go"],
             args = _run("TestMemoryCap"),
             deadline = 65,
@@ -156,7 +156,7 @@ def _docker_tests():
     docker_env = dict(_USER_ENV, WRAPPER_DOCKER_IMAGE = IMAGE_TAGS[_DOCKER_IMAGE])
     go_test(
         name = "docker_test",
-        size = "small",
+        size = "medium",
         srcs = ["pipeline_test.go"],
         args = _run("TestDocker"),
         env = docker_env,
@@ -168,7 +168,7 @@ def _docker_tests():
     go_test_part(name = "docker_no_images_part_test", of = "docker_test", args = _run("TestNoTools"), env = _USER_ENV, images = [])
     go_test(
         name = "docker_service_test",
-        size = "small",
+        size = "medium",
         srcs = ["pipeline_test.go"],
         args = _run("TestServicesDocker"),
         deadline = 65,
@@ -180,7 +180,7 @@ def _docker_tests():
     )
     go_test(
         name = "docker_shared_service_base_test",
-        size = "small",
+        size = "medium",
         srcs = ["pipeline_test.go"],
         args = _run("TestNoTools"),
         deadline = 65,
@@ -207,7 +207,7 @@ def _shared_tests():
     ]:
         go_test(
             name = base,
-            size = "small",
+            size = "medium",
             srcs = ["pipeline_test.go"],
             args = _run("TestNoTools"),
             deadline = 65,
@@ -220,7 +220,7 @@ def _shared_tests():
     go_test_part(name = "shared_part_check_test", of = "shared_pipeline_test", args = _run("TestTools"), check = ":check", shared = True, tools = ["go"])
     go_test(
         name = "inherited_tool_base_test",
-        size = "small",
+        size = "medium",
         srcs = ["pipeline_test.go"],
         args = _run("TestNoTools"),
         deadline = 65,

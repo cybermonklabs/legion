@@ -15,7 +15,7 @@ go_srcs(
 
 harness_test(
     name = "service_deadline_test",
-    size = "small",
+    size = "medium",
     src = "service.test.sh",
     args = [
         "timed",
@@ -28,7 +28,7 @@ harness_test(
 
 harness_test(
     name = "no_exit_service_test",
-    size = "small",
+    size = "medium",
     src = "service.test.sh",
     args = [
         "untimed",
