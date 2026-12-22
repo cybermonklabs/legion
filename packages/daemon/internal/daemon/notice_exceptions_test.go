@@ -662,9 +662,14 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 			holdSlot(t, pool, root)
 			openTree(t, pool, "LEGION", root)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				// The architect has already received its entry; the slot repair owes it no start.
+				var raised time.Time
+				if err := tx.QueryRow(ctx, `select applied_at - interval '1 second'
+					from schema_version where version = 20261221215755`).Scan(&raised); err != nil {
+					return err
+				}
+				// The architect received its entry before entries asked for a design report.
 				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: root, Role: claim.RoleArchitect, Claim: token,
-					Entry: 1, EntryTask: "Design the change.", EntryRaisedAt: clock}); err != nil {
+					Entry: 1, EntryTask: "Design the change.", EntryRaisedAt: raised}); err != nil {
 					return err
 				}
 				return records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "spec-1", LatestVersion: 1, ApprovedVersion: new(1)})
