@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -335,6 +338,78 @@ func TestARootWithNoChildrenStartsPlanningAtWorkStart(t *testing.T) {
 	}
 }
 
+func setWorkStartUpgradeTime(t *testing.T, pool *pgxpool.Pool, at time.Time) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `update schema_version set applied_at = $1 where version = $2`, at, workStartMigrationVersion)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date the work-start migration: %v, %d rows; want one", err, tag.RowsAffected())
+	}
+}
+
+func TestAFreshRootArchitectGetsNoDesignReportReminder(t *testing.T) {
+	t.Parallel()
+	for _, gate := range []config.DesignGate{config.DesignGateRootIssues, config.DesignGateOff} {
+		t.Run(string(gate), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmissionWithGate(t, 1, gate, nil)
+			setWorkStartUpgradeTime(t, pool, fixedNow.Add(-time.Hour))
+			seedWaiting(t, pool, cfRoot, "A")
+			tick(t, pool, admission, "admit")
+			starts := startsOf(t, pool, cfRoot)
+			if len(starts) != 1 || starts[0].role != claim.RoleArchitect || starts[0].task == "" {
+				t.Fatalf("initial starts = %+v, want one architect with a task", starts)
+			}
+			owner := putWorkerClaim(t, pool, cfRoot, cfRoot, claim.RoleArchitect, 1, supervise.StateReady, "")
+			markGivenEntry(t, pool, owner, 1)
+
+			tick(t, pool, admission, "ready-architect")
+
+			if notices := gateNotices(t, pool, cfRoot, record.DesignReportNeededNotice); len(notices) != 0 {
+				t.Fatalf("fresh root's architect received another design request: %+v", notices)
+			}
+		})
+	}
+}
+
+func TestTheDesignReminderReadsCandidateArchitectsTogether(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	setWorkStartUpgradeTime(t, pool, fixedNow.Add(-time.Hour))
+	keys := []string{cfRoot, cfSecond}
+	for _, key := range keys {
+		seedSlotted(t, pool, key, key)
+		seedArchitectSession(t, pool, key, "ses-"+key)
+	}
+	counter := &statementCounter{}
+	inTx(t, countedPool(t, pool, counter), func(tx pgx.Tx) {
+		var issues []record.Issue
+		for _, key := range keys {
+			root, err := record.NewStore().Issue(t.Context(), tx, key)
+			if root == nil || err != nil {
+				t.Fatalf("read candidate %s: %v (%v)", key, root, err)
+			}
+			issues = append(issues, *root)
+		}
+		lifecycles, err := record.NewStore().TreeLifecycles(t.Context(), tx, "legion", keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range keys {
+			if life := lifecycles[key]; life.Authority != treelifecycle.AuthorityWorkflow {
+				t.Fatalf("%s lacks a workflow tree: %+v", key, life)
+			}
+		}
+		counter.sent.Store(0)
+		if err := admission.tellDesignReportNeeded(t.Context(), tx, issues, record.LineFacts{Lifecycles: lifecycles}); err != nil {
+			t.Fatal(err)
+		}
+		if got := counter.sent.Load(); got != 1 {
+			t.Fatalf("checking %d ready architects sent %d statements, want one read", len(keys), got)
+		}
+	})
+}
+
 func TestTheRootArchitectIsAskedForItsDesignReportOnce(t *testing.T) {
 	t.Parallel()
 	const noticeKind = record.DesignReportNeededNotice
@@ -342,12 +417,16 @@ func TestTheRootArchitectIsAskedForItsDesignReportOnce(t *testing.T) {
 		t.Run(string(gate), func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmissionWithGate(t, 2, gate, nil)
+			setWorkStartUpgradeTime(t, pool, fixedNow.Add(-time.Hour))
 			const reported, queued = "LEGION-4", "LEGION-5"
 			seedSlotted(t, pool, cfRoot, cfRoot)
 			seedSlotted(t, pool, reported, reported)
 			seedWaiting(t, pool, queued, queued)
 			for _, key := range []string{cfRoot, reported, queued} {
 				seedArchitectSession(t, pool, key, "ses-"+key)
+			}
+			if _, err := pool.Exec(t.Context(), `update phases set entry_raised_at = $1 where role = 'architect'`, fixedNow.Add(-2*time.Hour)); err != nil {
+				t.Fatalf("date the architect entries before the upgrade: %v", err)
 			}
 			completeDesignBeforePass(t, pool, admission, reported)
 
@@ -383,6 +462,15 @@ func TestTheRootArchitectIsAskedForItsDesignReportOnce(t *testing.T) {
 			tick(t, pool, admission, "pass-after-delivery")
 			if notices := gateNotices(t, pool, cfRoot, noticeKind); len(notices) != 0 {
 				t.Errorf("another notice arrived after delivery: %+v", notices)
+			}
+			if _, err := pool.Exec(t.Context(), `update claims set generation = 2 where token = $1`, string(architectToken(t, cfRoot))); err != nil {
+				t.Fatalf("record the architect's next launch: %v", err)
+			}
+			tick(t, pool, admission, "next-launch")
+			tick(t, pool, admission, "same-launch")
+			if notices := gateNotices(t, pool, cfRoot, noticeKind); len(notices) != 1 ||
+				notices[0].DesignReportLaunch != 2 || notices[0].DesignReportSession != "ses-"+cfRoot {
+				t.Fatalf("notices after the next launch = %+v, want one for launch 2 in the same session", notices)
 			}
 
 			completion := designCompletion(t, testProject, cfRoot, 1)

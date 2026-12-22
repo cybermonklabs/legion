@@ -668,6 +668,34 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 	return pending, nil
 }
 
+const ImplementationApprovalWaitPrefix = "Implementation approval: "
+
+var implementationApprovalWaitsSQL = builtSQL(`select distinct on (outbox.issue) outbox.issue, outbox.last_error
+	from outbox where project = $1 and ($2 = '' or issue = $2)
+		and kind = 'supervise' and payload->>'op' = 'start' and starts_with(last_error, $3)
+		and ` + queuedStartStandsSQL("outbox") + ` order by outbox.issue, id`)
+
+// ImplementationApprovalWaits returns the oldest current approval wait per issue.
+// A stale start can stay queued after the task or generation it named ended.
+func (s *Postgres) ImplementationApprovalWaits(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]string, error) {
+	rows, err := tx.Query(ctx, string(implementationApprovalWaitsSQL), project, issue, ImplementationApprovalWaitPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("read implementation approval waits of %s: %w", project, err)
+	}
+	var waits map[string]string
+	var key, reason string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &reason}, func() error {
+		if waits == nil {
+			waits = make(map[string]string)
+		}
+		waits[key] = reason
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read implementation approval waits of %s: %w", project, err)
+	}
+	return waits, nil
+}
+
 // scanOutbox reads one row of outboxColumns, then extra: the destinations of any columns the
 // statement selects after them. The three state columns are null on every row but a committed
 // state row's, and read as zero there (OutboxRow.StateSeq).

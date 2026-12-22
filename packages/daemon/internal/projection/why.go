@@ -45,6 +45,8 @@ import (
 // issue of `admission.active` reads `waiting` instead where its next change's start waits for the
 // head of the merge the change's branch starts from (nextChangeStartWaitReason): no role of it
 // starts while no place has given that head, so its slot holds no work.
+// A start waiting for approval also reads `waiting`, with the reason the outbox recorded for
+// that task, unless admission, a blocker or a stopped tree already explains the wait.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three
@@ -64,7 +66,7 @@ import (
 // membership, and what a member of the line a link holds waits on where the links half names
 // nothing for it, the one fallback in this file (the waiting arm below).
 func whyStates(state *api.State, own []record.Issue, running map[string]struct{}, stranded []supervise.Claim,
-	rows map[string]blockers.Row, facts record.LineFacts,
+	rows map[string]blockers.Row, facts record.LineFacts, approvalWaits map[string]string,
 ) {
 	// The stranded claim each issue's answer names. The set reports two kinds of claim and no
 	// others (workflow.Stranded) — the worker of the issue's phase, and the tree's architect —
@@ -132,6 +134,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		stopped, stoppedClaim := stoppedAt[issue.Key]
 		_, waiting := inLine[issue.Key]
 		_, held := blocked[issue.Key]
+		approvalWait := approvalWaits[issue.Key]
 		var why *api.WhyView
 		switch {
 		case stoppedClaim:
@@ -174,6 +177,8 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// the whole of them.
 			links := blockers.Holds(rows, issue)
 			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
+		case approvalWait != "" && !treeStopped(causes[issue.Key].Reason) && issue.Phase != phase.Held:
+			why = &api.WhyView{State: api.WhyWaiting, Reason: approvalWait}
 		default:
 			// Neither the line nor `blocked` names it, so this arm reads out the kinds that
 			// are working now before it names the rest, and reads the close of a merged issue

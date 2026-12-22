@@ -46,14 +46,18 @@ func TestImplementationApprovalUsesOnlyTheValidatedAncestorScope(t *testing.T) {
 					record.DesignStepCriteria: {ArtifactID: child.VerificationArtifactID, ApprovedVersion: new(11), Basis: criteria},
 				}}
 			ctx := t.Context()
-			ancestorMissing, err := read.approvalMissing(ctx, implementationScope{Issue: startsRoot, Version: 2, Blocks: []string{"r1"}})
+			root, included, err := read.ancestor(ctx, startsRoot)
+			if err != nil || !included {
+				t.Fatalf("resolve the cited ancestor: included=%t, err=%v", included, err)
+			}
+			ancestorMissing, err := read.approvalMissing(ctx, root, implementationScope{Issue: startsRoot, Version: 2, Blocks: []string{"r1"}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if ancestorMissing != "" {
 				t.Fatalf("the ancestor citation waits for %s", ancestorMissing)
 			}
-			missing, err := read.approvalMissing(ctx, implementationScope{Issue: child.Key})
+			missing, err := read.approvalMissing(ctx, child, implementationScope{Issue: child.Key})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -11,8 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/designreview"
-	core "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/designreview"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -81,10 +80,10 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 	}
 	view, err := r.dispatch.IssueRow(ctx, issue.Key)
 	if err != nil {
-		return wait.Errorf("read the design documents of %s: %w", issue.Key, err)
+		return approvalReadWait("read the design documents of %s: %w", issue.Key, err)
 	}
 	if view.Key != issue.Key {
-		return wait.Errorf("read the design documents of %s: Dispatch answered for %s", issue.Key, view.Key)
+		return approvalReadWait("read the design documents of %s: Dispatch answered for %s", issue.Key, view.Key)
 	}
 	if refs == nil && document != "" {
 		refs, err = r.readLegacyTaskCitations(ctx, view, task, document, version)
@@ -95,24 +94,22 @@ func (r *outbox) waitForImplementationApproval(ctx context.Context, issue record
 	read := implementationDesign{runner: r, owner: view, issues: map[string]dispatch.Issue{view.Key: view}}
 	scopes, err := read.implementationScopes(ctx, refs)
 	if err != nil {
-		return wait.Errorf("implementation of task %s of %s waits for its Dispatch ancestry: %w", task, issue.Key, err)
+		return approvalReadWait("implementation of task %s of %s waits for its Dispatch ancestry: %w", task, issue.Key, err)
 	}
 	for _, scope := range scopes {
+		subject := read.issues[scope.Issue]
 		if scope.Issue == issue.Key && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			var open *bool
-			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				open, err = record.ReadDesignOpening(ctx, tx, issue.Project, issue.Tree)
-				return err
-			}); err != nil {
-				return fmt.Errorf("read design opening of %s for task %s of %s: %w", issue.Tree, task, issue.Key, err)
+			scope = implementationScope{Issue: issue.Tree}
+			root, included, err := read.ancestor(ctx, issue.Tree)
+			if err != nil {
+				return approvalReadWait("read tree root %s in the Dispatch ancestry of %s: %w", issue.Tree, issue.Key, err)
 			}
-			if open == nil || !*open {
-				return r.implementationApprovalWait(task, issue.Key, scope, fmt.Sprintf("the design gate of tree root %s to open", issue.Tree))
+			if !included {
+				return approvalReadWait("tree root %s is not in the live Dispatch ancestry of %s", issue.Tree, issue.Key)
 			}
-			continue
+			subject = root
 		}
-		missing, err := read.approvalMissing(ctx, scope)
+		missing, err := read.approvalMissing(ctx, subject, scope)
 		if err != nil {
 			return fmt.Errorf("read implementation approval for task %s of %s: %w", task, issue.Key, err)
 		}
@@ -127,7 +124,11 @@ func (r *outbox) implementationApprovalWait(task, issue string, scope implementa
 	ref := dispatch.DocumentRef(scope.Issue, scope.Slug == "", scope.Slug) + scope.pin()
 	// An approval can arrive while the start is leased; the wake skips leased starts.
 	return routineWaiting{err: wait.Until(r.now().Add(10*time.Minute),
-		fmt.Sprintf("implementation of task %s of %s waits for %s (scope %s)", task, issue, missing, ref))}
+		fmt.Sprintf("%stask %s of %s waits for %s (scope %s)", record.ImplementationApprovalWaitPrefix, task, issue, missing, ref))}
+}
+
+func approvalReadWait(format string, args ...any) error {
+	return routineWaiting{err: wait.Errorf(format, args...)}
 }
 
 func (r *outbox) readLegacyTaskCitations(ctx context.Context, issue dispatch.Issue, task, artifact string, version int) ([]stepplan.RequirementRef, error) {
@@ -266,7 +267,7 @@ func (d *implementationDesign) history(ctx context.Context, document string) ([]
 	}
 	reviews, err := d.runner.dispatch.Reviews(ctx, document)
 	if err != nil {
-		return nil, fmt.Errorf("read trusted reviews of %s: %w", document, err)
+		return nil, approvalReadWait("read trusted reviews of %s: %w", document, err)
 	}
 	history := make([]designreview.Review, 0, len(reviews))
 	for _, row := range reviews {
@@ -282,19 +283,12 @@ func (d *implementationDesign) history(ctx context.Context, document string) ([]
 	return history, nil
 }
 
-func (d *implementationDesign) approvalMissing(ctx context.Context, scope implementationScope) (string, error) {
-	issue, included, err := d.ancestor(ctx, scope.Issue)
-	if err != nil {
-		return "", err
-	}
-	if !included {
-		return "a cited scope on this issue or an ancestor", nil
-	}
+func (d *implementationDesign) approvalMissing(ctx context.Context, issue dispatch.Issue, scope implementationScope) (string, error) {
 	spec := issue.PrimaryArtifactID
 	if scope.Slug != "" {
 		artifacts, err := d.runner.dispatch.Artifacts(ctx, issue.Key)
 		if err != nil {
-			return "", err
+			return "", approvalReadWait("read design artifacts of %s: %w", issue.Key, err)
 		}
 		spec = ""
 		for _, artifact := range artifacts {
@@ -335,7 +329,7 @@ func (d *implementationDesign) approvalMissing(ctx context.Context, scope implem
 		if err != nil {
 			return "", err
 		}
-		if !core.VerificationCovers(scope.Blocks, specVersion, verificationTargets(doc.Blocks, scope)) {
+		if !designreview.VerificationCovers(scope.Blocks, specVersion, verificationTargets(doc.Blocks, scope)) {
 			return "the latest approved Verification to cover the cited requirements", nil
 		}
 	}
@@ -368,23 +362,23 @@ func (d *implementationDesign) approvedVersion(ctx context.Context, document str
 func (d *implementationDesign) document(ctx context.Context, issue, artifact string, version int) (dispatch.DocumentVersion, error) {
 	doc, err := d.runner.dispatch.PlanDocument(ctx, artifact, version)
 	if err != nil {
-		return dispatch.DocumentVersion{}, err
+		return dispatch.DocumentVersion{}, approvalReadWait("read document %s of %s at version %d: %w", artifact, issue, version, err)
 	}
 	if doc.ArtifactID != artifact || doc.Version != version || doc.IssueKey != issue {
-		return dispatch.DocumentVersion{}, fmt.Errorf("Dispatch did not return document %s of %s at version %d", artifact, issue, version)
+		return dispatch.DocumentVersion{}, approvalReadWait("Dispatch did not return document %s of %s at version %d", artifact, issue, version)
 	}
 	return doc, nil
 }
 
-func verificationTargets(blocks []dispatch.DocumentBlock, scope implementationScope) iter.Seq[core.VerificationTarget] {
-	return func(yield func(core.VerificationTarget) bool) {
+func verificationTargets(blocks []dispatch.DocumentBlock, scope implementationScope) iter.Seq[designreview.VerificationTarget] {
+	return func(yield func(designreview.VerificationTarget) bool) {
 		for _, block := range blocks {
 			if block.Type != record.CheckBlockType {
 				continue
 			}
 			for word := range strings.FieldsSeq(block.Attributes["serves"]) {
 				ref, ok := stepplan.ParseRequirementRef(word)
-				if !yield(core.VerificationTarget{Block: ref.Block, Version: ref.Version, Matches: ok && ref.Issue == scope.Issue && ref.Slug == scope.Slug}) {
+				if !yield(designreview.VerificationTarget{Block: ref.Block, Version: ref.Version, Matches: ok && ref.Issue == scope.Issue && ref.Slug == scope.Slug}) {
 					return
 				}
 			}
@@ -424,12 +418,15 @@ func (d *implementationDesign) basisVersion(ctx context.Context, step record.Des
 		}
 	}
 	ancestor, included, err := d.ancestor(ctx, basis.Issue)
+	if err != nil {
+		return 0, approvalReadWait("read Dispatch ancestry for approval basis %s: %w", basis.Issue, err)
+	}
 	ancestorDocument := ancestor.PrimaryArtifactID
 	if step == record.DesignStepCriteria {
 		ancestorDocument = ancestor.VerificationArtifactID
 	}
-	if err != nil || !included || ancestor.Key == d.owner.Key || ancestorDocument != basis.ArtifactID {
-		return 0, err
+	if !included || ancestor.Key == d.owner.Key || ancestorDocument != basis.ArtifactID {
+		return 0, nil
 	}
 	history, err := d.history(ctx, basis.ArtifactID)
 	if err != nil {
@@ -440,7 +437,7 @@ func (d *implementationDesign) basisVersion(ctx context.Context, step record.Des
 	}
 	standing, err := d.runner.dispatch.Approval(ctx, basis.ArtifactID)
 	if err != nil {
-		return 0, err
+		return 0, approvalReadWait("read approval of %s for %s: %w", basis.ArtifactID, basis.Issue, err)
 	}
 	if standing.IssueKey == ancestor.Key && standing.LatestVersion == basis.Version &&
 		standing.Version != nil && *standing.Version > 0 && *standing.Version <= standing.LatestVersion &&

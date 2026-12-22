@@ -69,27 +69,72 @@ func approvalTime(mark EventMark) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: mark.At, Valid: !mark.At.IsZero()}
 }
 
+type DesignVerdictUpdate struct {
+	ApprovalStands bool
+	BecameApproved bool
+}
+
+const upsertDesignVerdict = `insert into design_review_verdicts as held (issue, document, step, version, approved, review_seq, review_at)
+	values ($1, $2, $3, $4, $5, $6, $7)
+	on conflict (issue, document, version) do update
+	set approved = excluded.approved, review_seq = excluded.review_seq, review_at = excluded.review_at
+	where held.step = excluded.step and (excluded.review_seq > held.review_seq or (
+		excluded.review_seq = 0 and held.review_seq = 0 and excluded.review_at is not null
+		and (held.review_at is null or excluded.review_at > held.review_at)
+	))`
+
+// The CTE's table reads see the verdict before the write; RETURNING sees what it wrote.
+const applyApprovedDesignVerdict = `with written as (` + upsertDesignVerdict + ` returning approved),
+	prior as (
+		select exists (select 1 from (` + standingDesignApprovals + `) standing
+			where issue = $1 and document = $2 and step = $3 and version = $4) as approved
+	)
+	select coalesce((select approved from written), prior.approved),
+		not prior.approved and exists (select 1 from written)
+	from prior`
+
 // A snapshot's issue sequence fences its verdicts; it is not an approval event mark.
-func RecordDesignVerdicts(ctx context.Context, tx pgx.Tx, key, document string, step DesignStep, seq int64, verdicts []dispatch.DesignReviewVerdict) error {
-	if len(verdicts) == 0 {
-		return nil
+func RecordDesignVerdicts(ctx context.Context, tx pgx.Tx, key, document string, step DesignStep, seq int64, verdicts []dispatch.DesignReviewVerdict, approvalVersion int) (DesignVerdictUpdate, error) {
+	var update DesignVerdictUpdate
+	if len(verdicts) == 0 && approvalVersion <= 0 {
+		return update, nil
 	}
 	var batch pgx.Batch
+	var readApproval bool
 	for _, verdict := range verdicts {
-		batch.Queue(`insert into design_review_verdicts as held (issue, document, step, version, approved, review_seq, review_at)
-			values ($1, $2, $3, $4, $5, $6, $7)
-			on conflict (issue, document, version) do update
-			set approved = excluded.approved, review_seq = excluded.review_seq, review_at = excluded.review_at
-			where held.step = excluded.step and (excluded.review_seq > held.review_seq or (
-				excluded.review_seq = 0 and held.review_seq = 0 and excluded.review_at is not null
-				and (held.review_at is null or excluded.review_at > held.review_at)
-			))`, key, document, step, verdict.Version, verdict.Approved, seq,
+		query := upsertDesignVerdict
+		if verdict.Approved {
+			query = applyApprovedDesignVerdict
+		}
+		queued := batch.Queue(query, key, document, step, verdict.Version, verdict.Approved, seq,
 			pgtype.Timestamptz{Time: verdict.At, Valid: !verdict.At.IsZero()})
+		if verdict.Approved {
+			selected := verdict.Version == approvalVersion
+			readApproval = readApproval || selected
+			queued.QueryRow(func(row pgx.Row) error {
+				var stands, becameApproved bool
+				if err := row.Scan(&stands, &becameApproved); err != nil {
+					return err
+				}
+				if selected {
+					update.ApprovalStands = stands
+				}
+				update.BecameApproved = update.BecameApproved || becameApproved
+				return nil
+			})
+		}
+	}
+	if approvalVersion > 0 && !readApproval {
+		batch.Queue(`select not exists (select 1 from design_review_verdicts
+			where issue = $1 and document = $2 and step = $3 and version = $4 and not approved)`,
+			key, document, step, approvalVersion).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&update.ApprovalStands)
+		})
 	}
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-		return fmt.Errorf("record review verdicts of %s for %s: %w", document, key, err)
+		return DesignVerdictUpdate{}, fmt.Errorf("record review verdicts of %s for %s: %w", document, key, err)
 	}
-	return nil
+	return update, nil
 }
 
 func (s *Postgres) SupersedingDesignApproval(ctx context.Context, tx pgx.Tx, key, document string, step DesignStep, version int, mark EventMark) (int, error) {
@@ -108,16 +153,19 @@ func (s *Postgres) SupersedingDesignApproval(ctx context.Context, tx pgx.Tx, key
 	return approved, nil
 }
 
+const standingDesignApprovals = `
+	select issue, step, document, version from design_review_verdicts where approved
+	union all
+	select a.issue, a.step, a.document, a.version from design_approvals a
+	where not exists (
+		select 1 from design_review_verdicts v
+		where (v.issue, v.document, v.version) = (a.issue, a.document, a.version) and v.step = a.step
+	)`
+
 func (s *Postgres) DesignApproved(ctx context.Context, tx pgx.Tx, key, spec, verification string) (specApproved, verificationApproved bool, err error) {
 	err = tx.QueryRow(ctx, `with standing as (
-		select step, document from design_review_verdicts
-		where issue = $1 and document in ($2, $3) and approved
-		union all
-		select a.step, a.document from design_approvals a
-		where a.issue = $1 and a.document in ($2, $3) and not exists (
-			select 1 from design_review_verdicts v
-			where (v.issue, v.document, v.version) = (a.issue, a.document, a.version) and v.step = a.step
-		)
+		select step, document from (`+standingDesignApprovals+`) approvals
+		where issue = $1 and document in ($2, $3)
 	)
 	select exists (select 1 from standing where step = 'spec' and document = $2),
 		exists (select 1 from standing where step = 'criteria' and document = $3)`, key, spec, verification).Scan(&specApproved, &verificationApproved)

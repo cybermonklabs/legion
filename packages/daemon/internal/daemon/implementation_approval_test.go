@@ -278,7 +278,7 @@ func (d *implementationApprovalDispatch) PlanDocument(_ context.Context, artifac
 		}
 	case startsChild + "-plan":
 		doc.IssueKey = startsChild
-		doc.Blocks = []dispatch.DocumentBlock{{ID: "wrong-scope", Type: "plan_task", Attributes: map[string]string{"serves": "dispatch://LEGION-721/spec#b-r1@v2"}}}
+		doc.Blocks = []dispatch.DocumentBlock{{ID: "wrong-scope", Type: "plan_task", Attributes: map[string]string{"serves": "dispatch://LEGION-720/spec#b-r2@v2"}}}
 	case startsRoot + "-spec", startsChild + "-spec":
 		doc.IssueKey = artifact[:len(artifact)-len("-spec")]
 		doc.Blocks = []dispatch.DocumentBlock{{ID: "r1", Type: "requirement"}}

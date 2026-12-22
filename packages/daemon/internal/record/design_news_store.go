@@ -71,9 +71,12 @@ type ToldAgent struct {
 
 func newsApprovalRows(root, cited string) string {
 	return `select approval.issue, step, document, max(version) as version,
-		case when approval.issue = ` + root + ` and bool_or(legacy_news_key)
-			then step else step || ':' || document end as credit
-		from design_approvals approval join issues i on i.key = approval.issue
+		case when approval.issue = ` + root + ` and exists (
+			select 1 from design_approvals a
+			where (a.issue, a.step, a.document) = (approval.issue, approval.step, approval.document)
+				and a.legacy_news_key
+		) then step else step || ':' || document end as credit
+		from (` + standingDesignApprovals + `) approval join issues i on i.key = approval.issue
 		where i.tree = ` + root + cited + ` group by approval.issue, step, document`
 }
 
@@ -434,11 +437,12 @@ func TreesCitingDesign(ctx context.Context, tx pgx.Tx, project, sourceIssue stri
 }
 
 func ApprovedNewsTrees(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select i.tree from issues i
-		where i.project = $1 and i.tree <> '' and (exists (select 1 from design_approvals a where a.issue = i.key)
+	rows, err := tx.Query(ctx, `with standing as not materialized (`+standingDesignApprovals+`)
+		select i.tree from issues i
+		where i.project = $1 and i.tree <> '' and (exists (select 1 from standing a where a.issue = i.key)
 			or exists (select 1 from design_news_told t where t.issue = i.key and t.opening_owed))
 		union select tree from (`+citingNewsRuns+`) cited
-		where exists (select 1 from design_approvals a where a.issue = cited.source)
+		where exists (select 1 from standing a where a.issue = cited.source)
 		order by tree`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read trees with approved design news: %w", err)

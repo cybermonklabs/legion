@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/core/designreview"
+	"github.com/sjawhar/legion/daemon/internal/designreview"
 )
 
 type DesignStartBasis struct {

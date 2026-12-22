@@ -348,9 +348,6 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 		if err := r.records.RecordWorkStart(ctx, tx, r.key, 1, record.WorkStart{At: time.Now().UTC()}); err != nil {
 			return err
 		}
-		if _, err := r.records.MarkDesignOpen(ctx, tx, record.Issue{Key: r.key, Generation: 1}); err != nil {
-			return err
-		}
 		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(r.key, r.number))
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)

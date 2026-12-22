@@ -3,19 +3,25 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const ancestorApprovalTask = "carried"
@@ -27,6 +33,7 @@ type ancestorScopeDispatch struct {
 	rootUnapproved      bool
 	dropRootRequirement bool
 	ancestorUnreadable  bool
+	rootVerification    []dispatch.Review
 }
 
 func (d *ancestorScopeDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
@@ -61,6 +68,9 @@ func (d *ancestorScopeDispatch) Artifacts(_ context.Context, issue string) ([]di
 func (d *ancestorScopeDispatch) Reviews(ctx context.Context, artifact string) ([]dispatch.Review, error) {
 	if artifact == startsChild+"-details" || (d.rootUnapproved && artifact == startsRoot+"-spec") {
 		return nil, nil
+	}
+	if artifact == startsRoot+"-verification" && d.rootVerification != nil {
+		return d.rootVerification, nil
 	}
 	return d.implementationApprovalDispatch.Reviews(ctx, artifact)
 }
@@ -98,13 +108,13 @@ func TestImplementationStartUsesOnlyItsCitedAncestorApproval(t *testing.T) {
 	}
 }
 
-func TestImplementationChildOwnScopeWaitsForTheRootOpeningMark(t *testing.T) {
+func TestImplementationChildUsesRootApprovalsWhilePublicationIsClosed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, citation string
 		outside        bool
 	}{
-		{name: "child's own spec", citation: "dispatch://LEGION-721/spec#b-r1@v2"},
+		{name: "child's own pinned spec", citation: "dispatch://LEGION-721/spec#b-r1@v17"},
 		{name: "child's own artifact", citation: "dispatch://LEGION-721/artifact/details#b-r1@v2"},
 		{name: "no citations"},
 		{name: "outside issue", citation: "dispatch://LEGION-999/spec#b-r1@v2", outside: true},
@@ -112,30 +122,26 @@ func TestImplementationChildOwnScopeWaitsForTheRootOpeningMark(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil)
-			d := &ancestorScopeDispatch{planIssue: startsChild, citation: tc.citation}
+			d := &ancestorScopeDispatch{planIssue: startsChild, citation: tc.citation, rootUnapproved: true}
 			r.runner.dispatch = d
 			start := implementationStart(startsRoot, ancestorApprovalTask, claim.RoleImplementer, phase.Implementing)
 			seedImplementationStarts(t, r, startsChild, start)
 			if err := r.execute(startsChild, start); !errors.Is(err, wait.ErrWaiting) || r.spawns() != 0 {
-				t.Fatalf("child start before the root's opening: %v, spawns=%d; want a wait and no spawn", err, r.spawns())
+				t.Fatalf("child start before the root's approval: %v, spawns=%d; want a wait and no spawn", err, r.spawns())
 			}
 			enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, startsChild, start, r.clock))
 			if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 0 {
-				t.Fatalf("queued child start before the root's opening: %v, spawns=%d; want no spawn", err, r.spawns())
+				t.Fatalf("queued child start before the root's approval: %v, spawns=%d; want no spawn", err, r.spawns())
 			}
-			root := readIssue(t, r.pool, startsRoot)
-			if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				marked, err := r.records.MarkDesignOpen(ctx, tx, *root)
-				if err != nil {
-					return err
-				}
-				if !marked {
-					t.Fatal("the root already had an opening mark")
-				}
-				return record.WakeImplementationStarts(ctx, r.records, tx, startsRoot, r.clock)
-			}); err != nil {
+			var retryAt time.Time
+			if err := r.pool.QueryRow(t.Context(), `select next_at from outbox where issue = $1 and kind = 'supervise'`, startsChild).Scan(&retryAt); err != nil {
 				t.Fatal(err)
 			}
+			if !retryAt.After(r.clock) {
+				t.Fatalf("the held child start is due at %v, want it to need an approval wake", retryAt)
+			}
+			d.rootUnapproved = false
+			applyImplementationReview(t, r, d, startsRoot+"-spec", 2, 1, intake.DispatchArtifactApproved)
 			if tc.outside {
 				d.ancestorUnreadable = true
 				err := r.execute(startsChild, start)
@@ -144,10 +150,109 @@ func TestImplementationChildOwnScopeWaitsForTheRootOpeningMark(t *testing.T) {
 				}
 				d.ancestorUnreadable = false
 			}
-			if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 1 {
-				t.Fatalf("child start after the root's opening: %v, spawns=%d; want one spawn", err, r.spawns())
+			if drained, _ := r.runner.drain(t.Context(), startsChild, []record.OutboxKind{record.OutboxKindSupervise}); !drained || r.spawns() != 1 {
+				t.Fatalf("child start after the root's approval event, with its opening still unmarked: drained=%t, spawns=%d; want one spawn", drained, r.spawns())
 			}
 		})
+	}
+}
+
+func applyImplementationReview(t *testing.T, r *startsRig, d *ancestorScopeDispatch, document string, version int, seq int64, kind intake.DispatchArtifactKind) {
+	t.Helper()
+	issue, err := d.IssueRow(t.Context(), startsRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue.Status = "in_progress"
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: r.runner.gatedSteps, Clock: r.runner.now}, quietLogger(), workflowtest.Core)
+	fact := intake.DispatchArtifact{Key: startsRoot, Issue: &issue, ArtifactID: document, Kind: kind, Version: version,
+		Mark: record.EventMark{Seq: seq, At: r.clock}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}
+	if kind == intake.DispatchArtifactChangesRequested {
+		fact.Reason = "Check the rollback."
+	}
+	result, err := intake.ApplyFact(t.Context(), r.pool, "dispatch", document+":"+strconv.FormatInt(seq, 10), fact, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the root's review of %s: %+v (%v)", document, result, err)
+	}
+}
+
+func TestImplementationChildWaitsForWithdrawnRootVerificationDespiteOpenPublication(t *testing.T) {
+	t.Parallel()
+	r := newStartsRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil)
+	person := dispatch.Actor{Kind: "user", ID: "alice"}
+	d := &ancestorScopeDispatch{
+		planIssue: startsChild,
+		citation:  "dispatch://LEGION-721/spec#b-r1@v2",
+		rootVerification: []dispatch.Review{
+			{Version: 7, State: "changes_requested", Actor: person},
+			{Version: 7, State: "approved", Actor: person},
+		},
+	}
+	r.runner.dispatch = d
+	applyImplementationReview(t, r, d, startsRoot+"-verification", 7, 1, intake.DispatchArtifactApproved)
+	applyImplementationReview(t, r, d, startsRoot+"-verification", 7, 2, intake.DispatchArtifactChangesRequested)
+	markRootPublication(t, r)
+	start := implementationStart(startsRoot, ancestorApprovalTask, claim.RoleImplementer, phase.Implementing)
+	seedImplementationStarts(t, r, startsChild, start)
+	err := r.execute(startsChild, start)
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "Verification approval") ||
+		!strings.Contains(err.Error(), "dispatch://"+startsRoot+"/spec") || r.spawns() != 0 {
+		t.Fatalf("child start with withdrawn root Verification: %v, spawns=%d; want a wait naming the root's missing Verification approval and no spawn", err, r.spawns())
+	}
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, startsChild, start, r.clock))
+	if drained, _ := r.runner.drain(t.Context(), startsChild, []record.OutboxKind{record.OutboxKindSupervise}); !drained || r.spawns() != 0 {
+		t.Fatalf("queued start without root Verification approval: drained=%t, spawns=%d; want a wait and no spawn", drained, r.spawns())
+	}
+	state, readErr := store.ReadOnly(t.Context(), r.pool, "project the issue's record", func(ctx context.Context, tx pgx.Tx) (api.State, error) {
+		return projection.Project(ctx, projection.Inputs{Tx: tx, Store: r.records, Project: "LEGION", Issue: startsChild, Cap: 2, Now: r.clock})
+	})
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if why, want := state.Issues[startsChild].Why, (api.WhyView{State: api.WhyWaiting, Reason: err.Error()}); why == nil || *why != want {
+		t.Fatalf("served why of %s = %+v, want %+v", startsChild, why, want)
+	}
+	d.rootVerification = []dispatch.Review{{Version: 7, State: "approved", Actor: person}}
+	applyImplementationReview(t, r, d, startsRoot+"-verification", 7, 3, intake.DispatchArtifactApproved)
+	if drained, _ := r.runner.drain(t.Context(), startsChild, []record.OutboxKind{record.OutboxKindSupervise}); !drained || r.spawns() != 1 {
+		t.Fatalf("child start after the root's Verification reapproval event: drained=%t, spawns=%d; want one spawn", drained, r.spawns())
+	}
+}
+
+func TestImplementationChildIsNotReleasedByPublicationAlone(t *testing.T) {
+	t.Parallel()
+	r := newStartsRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil)
+	r.runner.dispatch = &ancestorScopeDispatch{planIssue: startsChild, rootUnapproved: true, rootVerification: []dispatch.Review{}}
+	start := implementationStart(startsRoot, ancestorApprovalTask, claim.RoleImplementer, phase.Implementing)
+	seedImplementationStarts(t, r, startsChild, start)
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, startsChild, start, r.clock))
+	if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 0 {
+		t.Fatalf("child start before the publication: %v, spawns=%d; want no spawn", err, r.spawns())
+	}
+	markRootPublication(t, r)
+	if err := r.pool.QueryRow(t.Context(), `select next_at from outbox where issue = $1 and kind = 'supervise'`, startsChild).Scan(&r.clock); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 0 {
+		t.Fatalf("child start after publishing without approvals: %v, spawns=%d; want no spawn", err, r.spawns())
+	}
+	if rows := outboxRowsOfKind(t, r.pool, startsChild, record.OutboxKindSupervise); rows != 1 {
+		t.Fatalf("publication left %d starts, want the original start still waiting", rows)
+	}
+}
+
+func markRootPublication(t *testing.T, r *startsRig) {
+	t.Helper()
+	root := readIssue(t, r.pool, startsRoot)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		marked, err := r.records.MarkDesignOpen(ctx, tx, *root)
+		if err == nil && !marked {
+			t.Fatal("the root already had an opening mark")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -271,13 +376,15 @@ func TestImplementationApprovalWaitIsRoutineAndWakesOnApproval(t *testing.T) {
 		}
 	}
 	d.approvedSpec = 3
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.WakeImplementationStarts(ctx, r.records, tx, startsRoot, r.clock)
-	}); err != nil {
-		t.Fatal(err)
+	d.unreadableVerification = true
+	if err := r.execute(startsRoot, start); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) ||
+		!strings.Contains(err.Error(), startsRoot+"-verification") || r.spawns() != 0 {
+		t.Fatalf("start during a failed Verification history read: %v, spawns=%d; want a routine wait naming the read and no spawn", err, r.spawns())
 	}
-	if err := r.runner.RunOnce(t.Context()); err != nil || r.spawns() != 1 {
-		t.Fatalf("approval did not wake its original start: %v, spawns=%d; want one spawn", err, r.spawns())
+	d.unreadableVerification = false
+	applyImplementationReview(t, r, d, startsRoot+"-spec", 3, 1, intake.DispatchArtifactApproved)
+	if drained, _ := r.runner.drain(t.Context(), startsRoot, []record.OutboxKind{record.OutboxKindSupervise}); !drained || r.spawns() != 1 {
+		t.Fatalf("approval event did not wake its original start: drained=%t, spawns=%d; want one spawn", drained, r.spawns())
 	}
 }
 

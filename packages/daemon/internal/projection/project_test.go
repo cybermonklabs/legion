@@ -38,6 +38,7 @@ type projectionStore struct {
 	// waitingForPod is each issue's starts that wait for its pod, each by its role and the claim it
 	// acts on (record.Store.StartsWaitingForPodSince).
 	waitingForPod map[string][]record.WaitingStart
+	approvalWaits map[string]string
 	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
 	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
 	// of the keys asked for and of what they wait on, as the real store does.
@@ -128,6 +129,9 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 }
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
+}
+func (s projectionStore) ImplementationApprovalWaits(context.Context, pgx.Tx, string, string) (map[string]string, error) {
+	return s.approvalWaits, nil
 }
 func (s projectionStore) StartsWaitingForPodSince(context.Context, pgx.Tx, string) (map[string][]record.WaitingStart, error) {
 	return s.waitingForPod, nil

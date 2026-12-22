@@ -277,6 +277,15 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 			}
 			slices.Reverse(r.world.ancestors)
 		}
+		root := r.world.ancestors[0]
+		person := l.dispatchPerson()
+		t.Logf("The scratch rig supplies a person's Verification approval for tree root %s.", root.Key)
+		approveRigVerification(t, func(method, path string, body any, want int, into any) {
+			if err := person.call(method, path, body, into, want); err != nil {
+				t.Fatal(err)
+			}
+		}, root.Key)
+		r.world.ancestors[0] = l.dispatchIssue(root.Key)
 	}
 	if world.Child != nil {
 		r.world.child = l.dispatchIssue(world.Child.Issue)

@@ -196,30 +196,37 @@ func (r *ownerStepsRig) document(name, markdown string) string {
 // documentOf uploads markdown as the document name onto issue, as a person through Dispatch's
 // route, and answers its id. Dispatch stores it at version 1.
 func (r *ownerStepsRig) documentOf(issue, name, markdown string) string {
-	r.t.Helper()
+	return rigDocumentOf(r.t, r.person, issue, name, markdown)
+}
+
+func rigDocumentOf(t *testing.T, person func(string, string, any, int, any), issue, name, markdown string) string {
+	t.Helper()
 	var created struct {
 		Artifact struct {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": name, "content": markdown}, http.StatusCreated, &created)
+	person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": name, "content": markdown}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
-		r.t.Fatalf("Dispatch answered the upload of %s on %s with no artifact id", name, issue)
+		t.Fatalf("Dispatch answered the upload of %s on %s with no artifact id", name, issue)
 	}
 	return created.Artifact.ID
 }
 
 func (r *stepRecordsRig) approveVerification(key string) {
-	r.t.Helper()
+	approveRigVerification(r.t, r.person, key)
+}
+
+func approveRigVerification(t *testing.T, person func(string, string, any, int, any), key string) {
+	t.Helper()
 	var issue struct {
 		Verification string `json:"verification_artifact_id"`
 	}
-	r.person(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK, &issue)
+	person(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK, &issue)
 	if issue.Verification == "" {
-		owner := &ownerStepsRig{stepRecordsRig: r}
-		issue.Verification = owner.documentOf(key, "verification.md", "# Verification\n\nReview the behavior this issue exercises.\n")
+		issue.Verification = rigDocumentOf(t, person, key, "verification.md", "# Verification\n\nReview the behavior this issue exercises.\n")
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+issue.Verification+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	person(http.MethodPost, "/api/v1/artifacts/"+issue.Verification+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 }
 
 // registerPlan is the architect of the walk's issue giving Legion version of the document artifact

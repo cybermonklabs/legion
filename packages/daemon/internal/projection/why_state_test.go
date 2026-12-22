@@ -291,6 +291,25 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 	}
 }
 
+func TestWhyStateNamesTheImplementationApprovalWait(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-100"
+	const reason = "Implementation approval: task default of LEGION-100 waits for a person's Verification approval (scope dispatch://LEGION-100/spec)"
+	fixture := projectionStore{
+		issues:        []record.Issue{lineIssue(key, key, "in_progress", phase.Implementing, "A")},
+		slots:         []record.Slot{{Issue: key, Index: 0, AdmittedAt: projectedAt}},
+		lifecycles:    []string{key},
+		approvalWaits: map[string]string{key: reason},
+	}
+	state, err := Project(t.Context(), Inputs{Store: fixture, Project: "LEGION", Cap: 1, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := state.Issues[key].Why, (api.WhyView{State: api.WhyWaiting, Reason: reason}); got == nil || *got != want {
+		t.Fatalf("%s why = %+v, want %+v", key, got, want)
+	}
+}
+
 // The claim_stopped answer names the stranded claim as the state names a claim elsewhere. Two
 // claims of one issue can hold one role: LEGION-801's stranded worker is a
 // second agent of the implementer role, `implementer-2`, and its answer names that claim by its

@@ -28,13 +28,12 @@ func (e *Engine) designStarted(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if approved.document == "" {
 			continue
 		}
-		if err := record.RecordDesignVerdicts(ctx, tx, issue.Key, approved.document, approved.step, basis.ReviewedThrough, approved.verdicts); err != nil {
+		verdict, err := record.RecordDesignVerdicts(ctx, tx, issue.Key, approved.document, approved.step, basis.ReviewedThrough, approved.verdicts, approved.version)
+		if err != nil {
 			return err
 		}
-		if approved.version > 0 {
-			if err := e.takeDesignApproval(ctx, tx, issue, approved.step, approved.document, approved.version, record.EventMark{At: approved.at}); err != nil {
-				return err
-			}
+		if err := e.takeDesignApproval(ctx, tx, issue, approved.step, approved.document, approved.version, record.EventMark{At: approved.at}, verdict); err != nil {
+			return err
 		}
 	}
 	return e.decideDesignOpening(ctx, tx, issue, basis.Spec, basis.Verification)
@@ -58,23 +57,36 @@ func (e *Engine) recordDesignReview(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || issue == nil {
 		return err
 	}
-	if err := record.RecordDesignVerdicts(ctx, tx, issue.Key, fact.ArtifactID, step, fact.Mark.Seq,
-		[]dispatch.DesignReviewVerdict{{Version: fact.Version, Approved: approved, At: fact.Mark.At}}); err != nil || !approved {
+	var approvalVersion int
+	if approved {
+		approvalVersion = fact.Version
+	}
+	verdict, err := record.RecordDesignVerdicts(ctx, tx, issue.Key, fact.ArtifactID, step, fact.Mark.Seq,
+		[]dispatch.DesignReviewVerdict{{Version: fact.Version, Approved: approved, At: fact.Mark.At}}, approvalVersion)
+	if err != nil || !verdict.ApprovalStands {
 		return err
 	}
-	if err := e.takeDesignApproval(ctx, tx, *issue, step, fact.ArtifactID, fact.Version, fact.Mark); err != nil {
+	if err := e.takeDesignApproval(ctx, tx, *issue, step, fact.ArtifactID, fact.Version, fact.Mark, verdict); err != nil {
 		return err
 	}
 	return e.decideDesignOpening(ctx, tx, *issue, fact.Issue.PrimaryArtifactID, fact.Issue.VerificationArtifactID)
 }
 
-func (e *Engine) takeDesignApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.DesignStep, doc string, version int, mark record.EventMark) error {
-	added, err := e.store.RecordDesignApproval(ctx, tx, issue.Key, doc, step, version, mark)
-	if err != nil || !added || record.OutOfWorkflow(issue.Status) {
-		return err
+func (e *Engine) takeDesignApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.DesignStep, doc string, version int, mark record.EventMark, verdict record.DesignVerdictUpdate) error {
+	var added bool
+	if verdict.ApprovalStands {
+		var err error
+		added, err = e.store.RecordDesignApproval(ctx, tx, issue.Key, doc, step, version, mark)
+		if err != nil {
+			return err
+		}
+	}
+	// A restored root approval can release waiting children without adding an approval receipt.
+	if record.OutOfWorkflow(issue.Status) || !(added || (verdict.BecameApproved && claim.IsTreeRoot(issue.Key, issue.Tree))) {
+		return nil
 	}
 	now := e.now()
-	if err := record.WakeImplementationStarts(ctx, e.store, tx, issue.Key, now); err != nil {
+	if err := record.WakeImplementationStarts(ctx, e.store, tx, issue.Key, now); err != nil || !added {
 		return err
 	}
 	if err := record.QueueDesignNews(ctx, e.store, tx, issue.Tree, now); err != nil {

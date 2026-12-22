@@ -31,6 +31,46 @@ func seedTrustedNews(t *testing.T, ctx context.Context, tx pgx.Tx, issue, docume
 	must(t, err)
 }
 
+func TestDesignNewsUsesStandingVerdictsInsteadOfApprovalHistory(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	root, withdrawn := issueFixture("LEGION-300"), issueFixture("LEGION-301")
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, root, root.Phase)
+		seedAt(t, tx, withdrawn, withdrawn.Phase)
+		_, err := records.RecordDesignApproval(ctx, tx, root.Key, "doc-spec", DesignStepSpec, 4, EventMark{})
+		must(t, err)
+		seedTrustedNews(t, ctx, tx, root.Key, "doc-spec", DesignStepSpec, 5)
+		seedTrustedNews(t, ctx, tx, withdrawn.Key, "withdrawn-spec", DesignStepSpec, 5)
+		_, err = tx.Exec(ctx, `insert into design_review_verdicts (issue, document, step, version, approved, review_seq)
+			values ($1, 'doc-spec', 'spec', 5, false, 12),
+				   ($1, 'doc-verification', 'criteria', 2, true, 12),
+				   ($2, 'withdrawn-spec', 'spec', 5, false, 13)`, root.Key, withdrawn.Key)
+		must(t, err)
+		facts, err := TreeNewsFacts(ctx, records, tx, nil, root.Key)
+		must(t, err)
+		want := map[DesignStep]NewsApproval{
+			DesignStepSpec:              {Issue: root.Key, Step: DesignStepSpec, Artifact: "doc-spec", Version: 4},
+			"criteria:doc-verification": {Issue: root.Key, Step: DesignStepCriteria, Artifact: "doc-verification", Version: 2},
+		}
+		if !reflect.DeepEqual(facts.Approvals, want) {
+			t.Errorf("approved news = %+v, want %+v", facts.Approvals, want)
+		}
+		must(t, records.BaselineTold(ctx, tx, root.Key, root.Key, time.Unix(10, 0).UTC()))
+		told, err := records.TreeTold(ctx, tx, root.Key)
+		must(t, err)
+		if len(told) != 1 || !reflect.DeepEqual(told[0].Versions, map[DesignStep]int{DesignStepSpec: 4, "criteria:doc-verification": 2}) {
+			t.Errorf("news baseline = %+v, want v4 requirements and v2 Verification", told)
+		}
+		trees, err := ApprovedNewsTrees(ctx, tx, root.Project)
+		must(t, err)
+		if !reflect.DeepEqual(trees, []string{root.Key}) {
+			t.Errorf("trees with standing approval news = %v, want only %s", trees, root.Key)
+		}
+	})
+}
+
 // A holder takes a baseline once. It comes from authoritative approval rows, not a draft,
 // carried approval or legacy gate verdict.
 // versions, and owing it to an issue with no row writes one that knows no version. What clears it

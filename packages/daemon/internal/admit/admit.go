@@ -4057,12 +4057,46 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 	return nil
 }
 
+const workStartMigrationVersion = 20261221215755
+
 func (a *Admission) tellDesignReportNeeded(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) error {
+	var candidates []string
+	for i := range issues {
+		root := &issues[i]
+		if root.AwaitsRootDesignReport() && root.HandedOver && record.TreeRuns(*root, facts.Lifecycles[root.Key]) {
+			candidates = append(candidates, root.Key)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	// An architect entry raised before the work-start migration did not ask for a design report.
+	rows, err := tx.Query(ctx, `select p.issue from phases p
+		join schema_version v on v.version = $2 and p.entry_raised_at < v.applied_at
+		where p.issue = any($1) and p.role = 'architect' and p.step_task = '' and p.step_place = 0 and p.entry > 0`,
+		candidates, workStartMigrationVersion)
+	if err != nil {
+		return fmt.Errorf("read architect entries from before work start: %w", err)
+	}
+	var key string
+	var older map[string]struct{}
+	if _, err := pgx.ForEachRow(rows, []any{&key}, func() error {
+		if older == nil {
+			older = make(map[string]struct{})
+		}
+		older[key] = struct{}{}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read architect entries from before work start: %w", err)
+	}
+	if len(older) == 0 {
+		return nil
+	}
 	var roots []*record.Issue
 	var tokens []claim.Token
 	for i := range issues {
 		root := &issues[i]
-		if !root.AwaitsRootDesignReport() || !root.HandedOver || !record.TreeRuns(*root, facts.Lifecycles[root.Key]) {
+		if _, eligible := older[root.Key]; !eligible {
 			continue
 		}
 		project, err := claim.ProjectToken(root.Project)

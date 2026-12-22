@@ -97,6 +97,11 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) createdIssue {
 		parent := create(file.Parent, "Deliver the widgets CLI", defaultSpec, root, "in_progress", true)
 		r.world.ancestors = append(r.world.ancestors, parent)
 	}
+	if len(r.world.ancestors) != 0 {
+		root := r.world.ancestors[0]
+		r.approveVerification(root.Key)
+		r.person(http.MethodGet, "/api/v1/issues/"+root.Key, nil, http.StatusOK, root)
+	}
 	issue := create(r.key, r.title, defaultSpec, file.Parent, "in_progress", true)
 	if file.Child != nil {
 		r.world.child = create(file.Child.Issue, file.Child.Title, "", r.key, "backlog", false)

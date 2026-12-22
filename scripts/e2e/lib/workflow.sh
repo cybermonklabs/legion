@@ -107,7 +107,7 @@ phase_seconds=600
 # says: a phase whose worker runs its whole loop (a correction round, the retro) takes longer.
 wait_for_phase() { until_true "${3:-$phase_seconds}" "$1 to reach $2" issue_phase "$1" "$2"; }
 wait_for_worker() {
-  until_true 300 "$2 worker on $1 to register" issue_worker_live "$1" "$2"
+  until_true 300 "$2 worker on $1 to come up live" issue_worker_live "$1" "$2"
   assert_claim_endpoints "$1" "$2"
 }
 # A targeted human Dispatch message is the proof operator's only instruction surface for an agent.
@@ -123,7 +123,7 @@ send_agent() {
 # The root can wait on a person while its architect is not live: check the claim itself.
 architect_is_live() { issue_worker_live "$1" architect; }
 wait_for_architect() {
-  until_true 300 "live architect on $1 to register" architect_is_live "$1"
+  until_true 300 "architect on $1 to come up live" architect_is_live "$1"
   assert_claim_endpoints "$1" architect
 }
 

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -202,6 +203,142 @@ func TestDesignCompletionWaitsForAStandingApprovalBeforeOpening(t *testing.T) {
 	check(true, false)
 	review("spec-reapproved", gateDoc, intake.DispatchArtifactApproved, 10, stepClock.Add(-time.Minute))
 	check(true, true)
+}
+
+func TestDelayedApprovalOfAWithdrawnVersionProducesNoDesignNews(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := seedAdmittedTree(t, pool, 1)
+	const child, document = "LEGION-2", "artifact-child-spec"
+	engine := stepsEngine(twoSteps(), nil)
+	apply := applyFacts(t, pool, engine)
+	ctx := t.Context()
+	at := stepClock
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, child)
+		if err != nil {
+			return err
+		}
+		return engine.designStarted(ctx, tx, *issue, dispatch.DesignStartBasis{Spec: document,
+			ReviewedThrough: 12, SpecApproved: 4, SpecApprovedAt: at,
+			SpecVerdicts: []dispatch.DesignReviewVerdict{{Version: 4, Approved: true, At: at}}})
+	}); err != nil {
+		t.Fatalf("record v4 review snapshot: %v", err)
+	}
+	review := func(id string, kind intake.DispatchArtifactKind, version int, mark record.EventMark) {
+		t.Helper()
+		fact := stepApproval(child, document, version, mark)
+		fact.Kind = kind
+		fact.Issue = &dispatch.Issue{Key: child, PrimaryArtifactID: document}
+		if result := apply(id, fact); result.Refusal != nil || result.Unspent || result.Duplicate {
+			t.Fatalf("apply %s: %+v", id, result)
+		}
+	}
+	sequence := func(want int64) {
+		t.Helper()
+		var seq int64
+		err := pool.QueryRow(ctx, `select approval_seq from design_approvals
+			where issue = $1 and document = $2 and version = 4`, child, document).Scan(&seq)
+		if err != nil || seq != want {
+			t.Fatalf("approval v4 sequence = %d, %v; want %d", seq, err, want)
+		}
+	}
+	sequence(0)
+	review("approved-v4-event", intake.DispatchArtifactApproved, 4, record.EventMark{Seq: 8, At: at})
+	sequence(8)
+	if got := noticesOfKind(t, pool, child, "design-approved"); len(got) != 1 {
+		t.Fatalf("snapshot and matching event yielded %d approval notices, want one", len(got))
+	}
+	if result, err := pool.Exec(ctx, `delete from outbox where issue = $1 and kind = $2`, root.Key, string(record.OutboxKindDesignChanges)); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("consume the v4 news reconcile: %v (%d rows), want one row", err, result.RowsAffected())
+	}
+
+	review("v5-withdrawn", intake.DispatchArtifactChangesRequested, 5, record.EventMark{Seq: 14, At: at.Add(-time.Minute)})
+	review("late-v5-approval", intake.DispatchArtifactApproved, 5, record.EventMark{Seq: 13, At: at})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		facts, err := record.TreeNewsFacts(ctx, engine.store, tx, engine.cfg.Steps, root.Key)
+		if err != nil {
+			return err
+		}
+		if got := facts.Approvals[record.DesignStepSpec+":"+document].Version; got != 4 {
+			t.Errorf("approved news version = %d, want v4 after the delayed v5 approval", got)
+		}
+		return nil
+	})
+	if got := noticesOfKind(t, pool, child, "design-approved"); len(got) != 1 {
+		t.Errorf("approval notices after stale replay = %+v, want only the v4 notice", got)
+	}
+	var recorded bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from design_approvals
+		where issue = $1 and document = $2 and version = 5)`, child, document).Scan(&recorded); err != nil || recorded {
+		t.Errorf("v5 approval evidence = %t, %v; want the stale replay not recorded", recorded, err)
+	}
+	assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
+}
+
+func TestRestoredRootApprovalWakesAWaitingChildImplementation(t *testing.T) {
+	t.Parallel()
+	for _, restore := range []string{"event", "snapshot"} {
+		t.Run(restore, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := migratedPool(t)
+			root := record.Issue{Key: gatedRoot, Tree: gatedRoot, Project: "LEGION", Repo: "sjawhar/legion",
+				GitHubRepo: "sjawhar/legion", DefaultBranch: "main", Title: "Root", Rank: "U",
+				Phase: phase.Admitted, Generation: 1, Status: "in_progress"}
+			const child = "LEGION-2"
+			member := root
+			member.Key, member.Parent, member.Title = child, record.ParentOf(root.Key), "Child"
+			seedIssue(t, pool, root)
+			seedIssue(t, pool, member)
+			engine := stepsEngine(twoSteps(), nil)
+			apply := applyFacts(t, pool, engine)
+			now, later := engine.now(), engine.now().Add(10*time.Minute)
+			applyReview := func(id, doc string, kind intake.DispatchArtifactKind, version int, seq int64) {
+				t.Helper()
+				fact := stepApproval(root.Key, doc, version, record.EventMark{Seq: seq, At: now})
+				fact.Kind = kind
+				fact.Issue = &dispatch.Issue{Key: root.Key, PrimaryArtifactID: gateDoc, VerificationArtifactID: criteriaDoc}
+				if result := apply(id, fact); result.Refusal != nil || result.Unspent || result.Duplicate {
+					t.Fatalf("apply %s: %+v", id, result)
+				}
+			}
+			applyReview("verification-approved", criteriaDoc, intake.DispatchArtifactApproved, 2, 8)
+			row, err := record.NewOutboxRow(child, record.SuperviseRequest{Op: "start", Tree: root.Key,
+				Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: "Implement the plan."}, later)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error { return engine.store.Enqueue(ctx, tx, row) })
+			dueAt := func(reason string, want time.Time) {
+				t.Helper()
+				var got time.Time
+				err := pool.QueryRow(ctx, `select next_at from outbox where issue = $1 and kind = 'supervise'`, child).Scan(&got)
+				if err != nil || !got.Equal(want) {
+					t.Fatalf("%s: child implementation due at %s, %v; want %s", reason, got, err, want)
+				}
+			}
+			dueAt("before approving", later)
+			applyReview("v5-approved", gateDoc, intake.DispatchArtifactApproved, 5, 9)
+			dueAt("first approval", now)
+			applyReview("v5-withdrawn", gateDoc, intake.DispatchArtifactChangesRequested, 5, 10)
+			result, err := pool.Exec(ctx, `update outbox set next_at = $1 where issue = $2 and kind = 'supervise'`, later, child)
+			if err != nil || result.RowsAffected() != 1 {
+				t.Fatalf("defer the child while the approval is withdrawn: %v (%d rows)", err, result.RowsAffected())
+			}
+			dueAt("after the child waits again", later)
+			if restore == "event" {
+				applyReview("v5-reapproved", gateDoc, intake.DispatchArtifactApproved, 5, 11)
+			} else if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
+				return engine.designStarted(ctx, tx, root, dispatch.DesignStartBasis{Spec: gateDoc, Verification: criteriaDoc,
+					ReviewedThrough: 11, SpecApproved: 5, SpecApprovedAt: now,
+					SpecVerdicts: []dispatch.DesignReviewVerdict{{Version: 5, Approved: true, At: now}}})
+			}); err != nil {
+				t.Fatalf("restore the approval from a snapshot: %v", err)
+			}
+			dueAt("re-approval of the same version", now)
+		})
+	}
 }
 
 func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder(t *testing.T) {

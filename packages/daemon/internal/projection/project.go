@@ -179,6 +179,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
+	approvalWaits, err := in.Store.ImplementationApprovalWaits(ctx, in.Tx, in.Project, in.Issue)
+	if err != nil {
+		return api.State{}, err
+	}
 	// The starts that wait because their issue's pod was built without the slot their claim runs in
 	// or the role of their step, or, for a start on a task's own branch, by a daemon whose shim
 	// cannot adopt that branch, by issue, each by its role and the claim it acts on
@@ -737,7 +741,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// give the live trees of the block (record.LiveRoots). Live is wider than running, and a
 	// parked root's tree is neither.
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, in.Stranded, rows, facts, approvalWaits)
 	// Every root of this project's own records carries whether its tree runs (`treeRuns`), read
 	// from the same running roots, so the state serves the daemon's own rule (record.TreeRuns)
 	// rather than leaving a reader to rebuild it from the fields beside it, which decide it in no
