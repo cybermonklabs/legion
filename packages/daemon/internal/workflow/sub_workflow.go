@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -138,7 +137,6 @@ type stagedSubWorkflowVersion struct {
 	Replacements []string
 	Changed      []string
 	TextOnly     []string
-	Warned       []plan.Refusal
 	PassedOver   bool
 	Bindings     []record.SubWorkflow
 	Children     []intake.SubWorkflowChild
@@ -198,7 +196,7 @@ func (e *Engine) stageSubWorkflow(ctx context.Context, tx pgx.Tx, f intake.PlanG
 		return false, refused, err
 	}
 	v := stagedSubWorkflowVersion{Fact: f, Version: g.version, Tasks: g.tasks, Steps: g.steps,
-		Changed: g.changed, TextOnly: g.textOnly, Warned: g.warned, PassedOver: g.passedOver != nil,
+		Changed: g.changed, TextOnly: g.textOnly, PassedOver: g.passedOver != nil,
 		Bindings: bindings, Children: children}
 	if g.stored != nil {
 		for _, task := range g.stored.Tasks {
@@ -303,7 +301,7 @@ func (e *Engine) SettleSubWorkflow(ctx context.Context, tx pgx.Tx, take record.T
 	given := givenVersion{issue: parent, recorded: staged.Generation != 0, stored: prior, changed: v.Changed,
 		textOnly: v.TextOnly, stagedRemovals: v.Removals, stagedReplacements: v.Replacements,
 		source: v.Version.Source, version: v.Version, tasks: v.Tasks,
-		steps: v.Steps, warned: v.Warned, partsOnly: v.Version.PartsOnly}
+		steps: v.Steps, partsOnly: v.Version.PartsOnly}
 	if v.PassedOver && prior != nil && prior.Version.Version == staged.ExpectedVersion {
 		given.passedOver, given.stored = &prior.Version, nil
 	}
