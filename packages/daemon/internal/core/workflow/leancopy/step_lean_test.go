@@ -3180,7 +3180,7 @@ func TestSharedReturnAgreesWithLean(t *testing.T) {
 				}
 				want := workflow.LateReview{Claim: claim, Role: workflow.Implementer, Task: "a", Reviewed: "c",
 					Report: workflow.Handoff{Word: "test", Version: r.Version, Role: r.Role, Session: r.Session,
-						Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body},
+						Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body, Record: r.Record},
 					ReworkHead: "a1", ReworkPlace: 1}
 				if got := effects[shareIndex].Late; got != want {
 					t.Fatalf("shared return = %+v, want %+v", got, want)
@@ -3235,7 +3235,7 @@ func TestLateSharedReturnAgreesWithLean(t *testing.T) {
 				wantKinds(t, c.name, effects, workflow.EffectLateReview, workflow.EffectReportStep)
 				want := workflow.LateReview{Claim: "LEG-7/impl-a", Role: workflow.Implementer, Task: "a", Reviewed: "c",
 					Report: workflow.Handoff{Word: "review", Version: c.version, Role: r.Role, Session: r.Session,
-						Head: r.Commit, Summary: r.Summary, Body: r.Body},
+						Head: r.Commit, Summary: r.Summary, Body: r.Body, Record: r.Record},
 					ReviewHead: "c1", ReviewBody: "fix a", ReworkHead: c.reworkHead, ReworkPlace: c.reworkPlace}
 				if got := effects[0].Late; got != want {
 					t.Fatalf("late shared return = %+v, want %+v", got, want)
@@ -3371,7 +3371,7 @@ func TestSharedReturnReviewRoundAgreesWithLean(t *testing.T) {
 			}
 			wantShare := workflow.LateReview{Claim: tc.claim, Role: workflow.Implementer, Task: "a", Reviewed: "c",
 				Report: workflow.Handoff{Word: "test", Version: r.Version, Role: r.Role, Session: r.Session,
-					Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body},
+					Head: r.Commit, Verdict: r.Verdict, Summary: r.Summary, Body: r.Body, Record: r.Record},
 				ReworkHead: "a1", ReworkPlace: tc.place}
 			if got := effects[0].Late; got != wantShare {
 				t.Fatalf("shared return = %+v, want %+v", got, wantShare)
