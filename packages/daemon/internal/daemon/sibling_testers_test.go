@@ -221,7 +221,7 @@ func TestAnImplementerKeepsTheAttestationHeadFence(t *testing.T) {
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"w", "x", "v", "d", "m"},
 		needs: map[string][]string{"v": {"w", "x"}, "d": {"w"}, "m": {"d", "v"}},
-		steps: map[string]string{"w": "implementer", "x": "implementer", "v": "tester", "d": "implementer", "m": "implementer reviewer"}})
+		steps: map[string]string{"w": "implementer", "x": "implementer", "v": "tester", "d": "implementer reviewer", "m": "implementer reviewer"}})
 	r.openGate(phase.Implementing)
 	var dFirst string
 	for steps := 0; !r.done; steps++ {
