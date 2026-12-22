@@ -27,10 +27,12 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
+  isGithubCIKindSubject,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
+  legacyTwin,
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
@@ -39,6 +41,8 @@ import {
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
+  topicForms,
+  topicNamesGithubCIKind,
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -53,6 +57,7 @@ import {
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
+  FOLLOW_CLOCK_ALLOWANCE_MS,
   gapNoticeText,
   type RefusalClass,
 } from "@legion/envoy-client/consumer-delivery";
@@ -165,10 +170,12 @@ import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
   namedShortRegistryRemovals,
+  reachesPrivateStreamSubject,
   registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
   shortKeysForRetry,
+  subjectsOverlap,
   warningsForNamedTopics,
 } from "@legion/envoy-client/stream-topics";
 import { readTmuxPlace } from "@legion/envoy-client/tmux-place";
@@ -293,7 +300,13 @@ import {
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
-import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
+import {
+  recordEnvoySession,
+  resolveEnvoySession,
+  resolveSubagentTopicRelay,
+  type SubagentTopicRelay,
+  type SubagentTopicTarget,
+} from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
 import {
@@ -1374,6 +1387,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
+    if (previousSessionID !== sessionID) {
+      clearSubagentTopics();
+      hasRelayedSubagentTopics = false;
+      parentFollowSince.clear();
+    }
     // A host event can already have started a turn under the new id before the heartbeat
     // notices the move. Keep that turn. An explicit session start resets even the same id.
     const resetTurn =
@@ -1389,6 +1407,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       sessionID,
       hostRoster: hostAgentRoster,
       owner: recordOwner,
+      topicRelay: makeSubagentTopicRelay(sessionID),
     });
     activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(sessionID);
@@ -3718,6 +3737,39 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // registration its connection holds exactly its relay subject and its agent-stream control
   // subject.
   const followed = new Set<string>();
+  const subagentTargets = new Set<SubagentTopicTarget>();
+  let hasRelayedSubagentTopics = false;
+  const parentFollowSince = new Map<string, number>();
+  const pendingSubagentRemovals = new Set<string>();
+  const childRemovalsOnWire = new Map<string, Promise<void>>();
+  const childTopicHeld = (topic: string): boolean => {
+    const interest = legacyTwin(topic) ?? topic;
+    for (const target of subagentTargets) {
+      for (const candidate of target.topics.keys()) {
+        if ((legacyTwin(candidate) ?? candidate) === interest) return true;
+      }
+    }
+    return false;
+  };
+  const parentTopicHeld = (topic: string, topics: Iterable<string> = followed): boolean => {
+    if (topics === followed && followed.has(topic)) return true;
+    const interest = legacyTwin(topic) ?? topic;
+    for (const candidate of topics) {
+      if ((legacyTwin(candidate) ?? candidate) === interest) return true;
+    }
+    return false;
+  };
+  function* registrationFollows(): Iterable<string> {
+    yield* followed;
+    for (const target of subagentTargets) {
+      if (target.open()) yield* target.topics.keys();
+    }
+  }
+  const clearSubagentTopics = (): void => {
+    for (const target of subagentTargets) target.topics.clear();
+    subagentTargets.clear();
+    pendingSubagentRemovals.clear();
+  };
   let shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
   const shortRegistryKeysFor = (id: string) =>
     shortRegistry?.sessionID === id ? shortRegistry.keys : undefined;
@@ -3730,23 +3782,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const subject of expandSubscriptionTopics([topic])) {
       if (followed.has(subject)) continue;
       followed.add(subject);
+      if (hasRelayedSubagentTopics) parentFollowSince.set(subject, Date.now());
       added.push(subject);
     }
     return added;
   };
   const follow = (topic: string): boolean => followNew(topic).length > 0;
+  const dropFollow = (subject: string): boolean => {
+    parentFollowSince.delete(subject);
+    return followed.delete(subject);
+  };
 
   // Whether taking `subjects` out of the registry takes a subject the session still follows with
   // them: the client's unsubscribe expands a closed `X.>` to `X` too (`expandSubscriptionTopics` in
   // `transport.ts`), and `X` can be the session's own, which then needs registering again.
   const takesFollowedBase = (subjects: readonly string[]): boolean =>
-    expandSubscriptionTopics(subjects).some((subject) => followed.has(subject));
+    expandSubscriptionTopics(subjects).some(
+      (subject) => followed.has(subject) || childTopicHeld(subject)
+    );
 
   // Stops following `topic`; false when the session did not follow it, so nothing closed.
   const unfollow = (topic: string): boolean => {
     let dropped = false;
     for (const subject of expandSubscriptionTopics([topic])) {
-      if (followed.delete(subject)) dropped = true;
+      if (dropFollow(subject)) dropped = true;
     }
     return dropped;
   };
@@ -3896,25 +3955,54 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // session was away never closes a topic followed again since. Registered again without them,
   // the session's consumer stops relaying them at once.
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
+    const id = sessionID;
     const closed = await closeReplayedRemoval(frame, {
       sessionID,
-      relay: relay?.sessionID === sessionID ? relay.delivery : undefined,
+      relay:
+        relay?.sessionID === sessionID
+          ? {
+              followedBefore: (topic, storedAtMs) => {
+                const since = parentFollowSince.get(topic);
+                return since === undefined
+                  ? (relay?.delivery.followedBefore(topic, storedAtMs) ?? false)
+                  : storedAtMs >= since - FOLLOW_CLOCK_ALLOWANCE_MS;
+              },
+            }
+          : undefined,
       close: unfollow,
-      unregister: async (topics) => {
-        await active?.client
-          .unsubscribe({ sessionID, topics, shortRegistryKeys: shortRegistryKeysFor(sessionID) })
-          .then(
-            () => ledger?.released(topics),
-            (error: unknown) =>
-              logger.warn(
-                isBusUnanswered(error)
-                  ? busUnansweredRemoval("the topics of a subscription removal")
-                  : "envoy: a subscription removal was not taken out of the registry",
-                { topics, error: messageFor(error) }
-              )
-          );
+      // A removal names the parent, not the children using its relay.
+      unregister: (topics) => {
+        const expanded = expandSubscriptionTopics(topics);
+        return inTopicTurns(
+          expanded,
+          async () => {
+            if (shuttingDown || !sessionOpen(id)) return;
+            const removed = expanded.filter(
+              (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
+            );
+            if (removed.length === 0) return;
+            await active?.client
+              .unsubscribe({
+                sessionID: id,
+                topics: removed,
+                exactTopics: true,
+                shortRegistryKeys: shortRegistryKeysFor(id),
+              })
+              .then(
+                () => (sessionOpen(id) ? ledger?.released(removed) : undefined),
+                (error: unknown) =>
+                  logger.warn(
+                    isBusUnanswered(error)
+                      ? busUnansweredRemoval("the topics of a subscription removal")
+                      : "envoy: a subscription removal was not taken out of the registry",
+                    { topics: removed, error: messageFor(error) }
+                  )
+              );
+          },
+          sharedInterestTurns
+        );
       },
-      followedChanged: ledgerFollowedChanged,
+      followedChanged: (topics) => ledgerFollowedChanged(expandSubscriptionTopics(topics)),
     });
     if (closed.length === 0) return;
     void Promise.resolve()
@@ -3999,8 +4087,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unfollowed?: readonly string[],
     exactShortKeys?: readonly string[]
   ): Promise<void> => {
-    if (ledger !== undefined && ledgerOpen())
+    if (ledger === undefined || !ledgerOpen()) return;
+    if (subagentTargets.size === 0) {
       await ledger.followedChanged(unfollowed, exactShortKeys);
+      return;
+    }
+    // The listener merges registrations into its row. If this process dies before a child
+    // closes its topics, the parent must release those interests, not adopt them on resume.
+    const pending = new Set(unfollowed);
+    for (const target of subagentTargets) {
+      for (const topic of target.topics.keys()) {
+        // An equivalent spelling keeps the listener's logical interest alive, but the child's
+        // exact spelling must not become the parent's own when it restores its subscriptions.
+        if (!followed.has(topic)) pending.add(topic);
+      }
+    }
+    await ledger.followedChanged([...pending], exactShortKeys);
   };
 
   // Consumer delivery (`@legion/envoy-client/consumer-delivery`). While a pass holds the
@@ -4052,7 +4154,75 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // every answer to it names that session, whatever the host does while it is delivered. The
     // session is held from here, in the same run as that check, until the delivery and the work
     // it hands off end (`underWay`).
-    await underWay(owner.sessionID, () => deliver(owner, frame));
+    await underWay(owner.sessionID, async () => {
+      if (hasRelayedSubagentTopics) {
+        const forms = topicForms(frame.subject);
+        const ci = forms.some(isGithubCIKindSubject);
+        const sinceLimit = frame.storedAtMs + FOLLOW_CLOCK_ALLOWANCE_MS;
+        const reaches = (topic: string): boolean =>
+          (!ci || topicNamesGithubCIKind(topic)) &&
+          topicForms(topic).some((pattern) =>
+            forms.some((subject) => subjectsOverlap(pattern, subject))
+          );
+        let forParent = forms.includes(legacyAgentSubject(owner.sessionID));
+        if (!forParent) {
+          for (const topic of followed) {
+            if ((parentFollowSince.get(topic) ?? 0) <= sinceLimit && reaches(topic)) {
+              forParent = true;
+              break;
+            }
+          }
+        }
+        let pending: Promise<void>[] | undefined;
+        if (!reachesPrivateStreamSubject("", frame.subject)) {
+          for (const target of subagentTargets) {
+            if (!target.open()) continue;
+            for (const [topic, since] of target.topics) {
+              if (since > sinceLimit || !reaches(topic)) continue;
+              const writing = target.deliver(frame);
+              if (writing !== undefined) {
+                pending ??= [];
+                pending.push(writing);
+              }
+              break;
+            }
+          }
+        }
+        const childrenSettled = pending === undefined ? undefined : Promise.allSettled(pending);
+        if (!forParent) {
+          if (childrenSettled !== undefined) {
+            frame.release();
+            await childrenSettled;
+          }
+          frame.done();
+          owner.delivery.persist();
+          return;
+        }
+        if (childrenSettled !== undefined) {
+          // Child failures never change the parent's outcome. Do not answer the relay
+          // while a sibling is still writing, even if the parent failed first.
+          try {
+            await deliver(owner, {
+              ...frame,
+              done: () => {
+                void childrenSettled.then(() => {
+                  frame.done();
+                  if (relayOpen(owner)) owner.delivery.persist();
+                });
+              },
+              nak: (refusal) => {
+                void childrenSettled.then(() => frame.nak(refusal));
+              },
+            });
+          } catch (error) {
+            await childrenSettled;
+            throw error;
+          }
+          return;
+        }
+      }
+      await deliver(owner, frame);
+    });
   };
   // The relay of session `id`, its snapshot restored from `entries` (before any `setFollowed`),
   // and every later change of it appended to the transcript of the session it is for
@@ -4067,6 +4237,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ledger: {
         liveFailed: ledger.liveFailed,
         delivered: (identity) => {
+          if (subagentTargets.size > 0) return false;
           if (!ledger.delivered(identity)) return false;
           if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
           // A live BTW records its event just before the side turn. If closure won while that
@@ -5481,6 +5652,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const { message } = event;
     if (!shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
+    if (
+      subagentID === host &&
+      typeof message === "object" &&
+      message !== null &&
+      "role" in message &&
+      message.role === "custom" &&
+      "customType" in message &&
+      message.customType === "envoy-message" &&
+      "details" in message &&
+      typeof message.details === "object" &&
+      message.details !== null &&
+      "subagentDelivery" in message.details &&
+      typeof message.details.subagentDelivery === "string"
+    ) {
+      subagentWrites.get(message.details.subagentDelivery)?.();
+    }
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =
       userTurn === undefined ||
@@ -5732,39 +5919,51 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     closeSubjects: (held, subjects) => {
       // Each closed subject exactly: `unfollow` would expand a closed `X.>` back to `X` as well,
       // and `X` can be the session's own subject, which the role's end leaves followed.
-      for (const subject of subjects) followed.delete(subject);
+      for (const subject of subjects) dropFollow(subject);
       const id = held === "" ? sessionID : held;
       if (subjects.length === 0 || id === "") return;
-      // A base the session still follows leaves the row with a closed `X.>` (`takesFollowedBase`),
-      // so the session registers again, which puts back every subject it follows, as
-      // `envoy_unsubscribe` does. Each step warns in its own words.
-      const keptBase = takesFollowedBase(subjects) && id === sessionID;
-      void active?.client
-        .unsubscribe({
-          sessionID: id,
-          topics: subjects,
-          shortRegistryKeys: shortRegistryKeysFor(id),
-        })
-        .then(
-          () =>
-            keptBase
-              ? registerSession().then(
-                  () => undefined,
-                  (error: unknown) =>
-                    logger.warn(
-                      "envoy: a followed subject was not registered again; the next heartbeat does it",
-                      { sessionID: id, error: messageFor(error) }
+      void inTopicTurns(
+        expandSubscriptionTopics(subjects),
+        async () => {
+          const removed =
+            id === sessionID
+              ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
+              : subjects;
+          if (removed.length === 0) return;
+          // A base the session still follows leaves the row with a closed `X.>` (`takesFollowedBase`),
+          // so the session registers again, which puts back every subject it follows, as
+          // `envoy_unsubscribe` does. Each step warns in its own words.
+          const keptBase = takesFollowedBase(removed) && id === sessionID;
+          await active?.client
+            .unsubscribe({
+              sessionID: id,
+              topics: removed,
+              exactTopics: hasRelayedSubagentTopics && id === sessionID,
+              shortRegistryKeys: shortRegistryKeysFor(id),
+            })
+            .then(
+              () =>
+                keptBase
+                  ? registerSession().then(
+                      () => undefined,
+                      (error: unknown) =>
+                        logger.warn(
+                          "envoy: a followed subject was not registered again; the next heartbeat does it",
+                          { sessionID: id, error: messageFor(error) }
+                        )
                     )
+                  : undefined,
+              (error: unknown) =>
+                logger.warn(
+                  isBusUnanswered(error)
+                    ? busUnansweredRemoval("a role's notice subjects or topics")
+                    : "envoy: a role's notice subjects or topics were not taken out of the registry",
+                  { topics: removed, sessionID: id, error: messageFor(error) }
                 )
-              : undefined,
-          (error: unknown) =>
-            logger.warn(
-              isBusUnanswered(error)
-                ? busUnansweredRemoval("a role's notice subjects or topics")
-                : "envoy: a role's notice subjects or topics were not taken out of the registry",
-              { topics: subjects, sessionID: id, error: messageFor(error) }
-            )
-        );
+            );
+        },
+        sharedInterestTurns
+      );
     },
     roleTopics: roleTopicFollows,
   });
@@ -5783,9 +5982,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  through here: a pass's, through its handle, and the one outside any queue. */
   const trackRegistration = <T>(id: string, registering: Promise<T>): Promise<T> => {
     if (id === "") return registering;
-    // Recorded settled either way (`recordLatest`), so a deregistration waits for the call to
-    // leave the wire without taking on its rejection.
-    recordLatest(registrationsInFlight, id, registering);
+    const previous = registrationsInFlight.get(id);
+    // Removals must wait for every registration already on the wire, not only the newest
+    // one: an older registration can finish last and put a removed topic back.
+    recordLatest(
+      registrationsInFlight,
+      id,
+      previous === undefined ? registering : Promise.allSettled([previous, registering])
+    );
     return registering;
   };
 
@@ -5896,7 +6100,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // sent again (`stopping`): a project refusal answered after that drops no topic, and the
   // session is not told of it. The pass that sent it ends once it settles, accepted or not, with
   // no role move (`reconcileNow`).
-  const sendRegistration = (
+  const sendRegistrationNow = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     relayMissing?: string,
     dropped?: string[]
@@ -5924,7 +6128,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               ? passFailure.text
               : undefined),
       ownAgentSubject: legacyAgentSubject(registeringFor),
-      followed: () => followed,
+      followed: registrationFollows,
       roles: role === undefined ? [] : [role],
       outage: inboundOutage,
       send: (topics, delivery) =>
@@ -5932,6 +6136,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           sessionID: registeringFor,
           directory: sessionDirectory,
           topics,
+          exactTopics: hasRelayedSubagentTopics,
           port: 0,
           // Read at every registration: the heartbeat re-registers, which picks up
           // titles assigned after session_start and later renames.
@@ -5966,7 +6171,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       drop: (topics, reason) => {
         dropped?.push(...topics);
         if (sessionID !== registeringFor) return;
-        const stillFollowed = topics.filter((topic) => followed.delete(topic));
+        const stillFollowed = topics.filter(dropFollow);
+        for (const target of subagentTargets) {
+          for (const topic of topics) target.topics.delete(topic);
+        }
         // A role's topic the edge refused leaves the role's and is not followed again for it
         // until the role ends, so `envoy_role_set` no longer names it and no heartbeat sends it.
         roleTopicFollows.refuse(topics);
@@ -5988,6 +6196,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => shuttingDown,
+    });
+  };
+
+  // A registration may open a topic during a child's outstanding removal, through the
+  // model, the role bridge, or a reconcile pass. Post the registration after the removal
+  // so the listener cannot apply the older removal after acknowledging the new interest.
+  const sendRegistration = (
+    send: (input: RegistrationInput) => Promise<SubscribeResult>,
+    relayMissing?: string,
+    dropped?: string[]
+  ): Promise<SubscribeResult> => {
+    const id = sessionID;
+    const removing = childRemovalsOnWire.get(id);
+    if (removing === undefined) return sendRegistrationNow(send, relayMissing, dropped);
+    return removing.then(() => {
+      if (shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
+      return sendRegistrationNow(send, relayMissing, dropped);
     });
   };
 
@@ -6158,24 +6383,41 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         retryArmed = false;
       };
       void reconcile(context, { heartbeat: true, afterOutage })
-        .then(settled, (error: unknown) => {
-          // NATS is down but the registration and the role went through: the session's start or
-          // its session event warned of the outage, and every tick tries the agent subject again.
-          if (error instanceof InboundError) return settled(error.decided);
-          // The pass, or the role move inside it, was abandoned at its deadline. That is an
-          // outage like a failed registration: the listener reaps a role claim whose holder left
-          // the session registry after one record lifetime, so the next healthy tick re-asserts
-          // the role and fires the regain hook (`"reregistered"`), which makes a Legion worker
-          // known to its daemon again. One notification per episode, so it stops here rather
-          // than becoming a second `registry heartbeat failed` line.
-          if (taskWasAbandoned(error)) {
-            registrationFailed = true;
-            noteStall(messageFor(error));
-            return;
+        .then(
+          async (decided) => {
+            settled(decided);
+            if (pendingSubagentRemovals.size === 0) return;
+            const parentID = sessionID;
+            const topics = [...pendingSubagentRemovals];
+            await inTopicTurns(
+              topics,
+              () => releaseSubagentInterests(parentID, topics),
+              sharedInterestTurns
+            ).catch((error: unknown) =>
+              logger.warn("envoy: could not release stopped subagent interests", {
+                error: messageFor(error),
+              })
+            );
+          },
+          (error: unknown) => {
+            // NATS is down but the registration and the role went through: the session's start or
+            // its session event warned of the outage, and every tick tries the agent subject again.
+            if (error instanceof InboundError) return settled(error.decided);
+            // The pass, or the role move inside it, was abandoned at its deadline. That is an
+            // outage like a failed registration: the listener reaps a role claim whose holder left
+            // the session registry after one record lifetime, so the next healthy tick re-asserts
+            // the role and fires the regain hook (`"reregistered"`), which makes a Legion worker
+            // known to its daemon again. One notification per episode, so it stops here rather
+            // than becoming a second `registry heartbeat failed` line.
+            if (taskWasAbandoned(error)) {
+              registrationFailed = true;
+              noteStall(messageFor(error));
+              return;
+            }
+            if (error instanceof RegistrationError) registrationFailed = true;
+            throw error instanceof RegistrationError ? error.cause : error;
           }
-          if (error instanceof RegistrationError) registrationFailed = true;
-          throw error instanceof RegistrationError ? error.cause : error;
-        })
+        )
         .catch((error) => {
           // A tick that fails once the stop has begun is no outage: no heartbeat follows it, and
           // the DELETE does, so the line would promise a retry that never comes. Nothing is
@@ -6287,16 +6529,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
-    const retired = registered.filter((topic) => fates.get(topic) === "retired");
+    const retired = registered.filter(
+      (topic) => fates.get(topic) === "retired" && !childTopicHeld(topic)
+    );
     // A step of this pass, so a pass the host left behind unregisters nothing: the listener keeps
     // the retired topics until the pass the move queued reads the registry itself. The failure is
     // this branch's to name: the step warns under the sentences it is handed, one for a bus that
     // did not answer and one for any other failure.
-    if (retired.length > 0)
-      await handle.unregisterTopics(sessionID, retired, {
-        failed: "envoy: could not unregister a resumed controller's stale topics",
-        busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
-      });
+    if (retired.length > 0) {
+      const id = sessionID;
+      await inTopicTurns(
+        expandSubscriptionTopics(retired),
+        async () => {
+          const removal = expandSubscriptionTopics(retired).filter(
+            (topic) =>
+              !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
+          );
+          if (removal.length === 0) return;
+          await handle.unregisterTopics(
+            id,
+            removal,
+            {
+              failed: "envoy: could not unregister a resumed controller's stale topics",
+              busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
+            },
+            { exactTopics: true, shortRegistryKeys: shortKeys }
+          );
+        },
+        sharedInterestTurns
+      );
+    }
     // The person's unfollows the entry still holds (`releasedOnResume`), released as a step of
     // this pass too. A release that lands forgets their records; one that fails keeps them, so
     // the next resume releases them, and they are not followed here either way.
@@ -6306,35 +6568,57 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ...(shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])),
       ],
       state,
-      followed
+      registrationFollows()
+    ).filter(
+      (topic) => !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
     );
     const pendingShortKeys = registry.known ? state?.unreleasedShortKeys : undefined;
-    const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
-    const needsRelease = released.length > 0 || exactShortKeys.length > 0;
-    const settled =
-      !needsRelease ||
-      (await handle.unregisterTopics(
-        sessionID,
-        released,
-        {
-          failed:
-            "envoy: could not release the topics this session unfollowed; the next resume releases them",
-          busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
+    if (released.length > 0 || (pendingShortKeys?.length ?? 0) > 0) {
+      const id = sessionID;
+      const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
+      await inTopicTurns(
+        [...released, ...exactShortKeys.map(normalizeSubscriptionTopic)],
+        async () => {
+          const removal = released.filter(
+            (topic) =>
+              !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
+          );
+          // Raw keys are not followed. Retrying an exact key leaves its canonical follow alone.
+          const needsRelease = removal.length > 0 || exactShortKeys.length > 0;
+          if (
+            needsRelease &&
+            !(await handle.unregisterTopics(
+              id,
+              removal,
+              {
+                failed:
+                  "envoy: could not release the topics this session unfollowed; the next resume releases them",
+                busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
+              },
+              { exactTopics: true, shortRegistryKeys: shortKeys, exactShortKeys }
+            ))
+          ) {
+            return;
+          }
+          handle.check();
+          for (const topic of removal) shortKeys?.delete(topic);
+          for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
+          if (needsRelease || (pendingShortKeys?.length ?? 0) > 0)
+            await ledger?.released(removal, pendingShortKeys);
         },
-        { shortRegistryKeys: shortKeys, exactShortKeys }
-      ));
-    if (settled && (needsRelease || (pendingShortKeys?.length ?? 0) > 0)) {
-      handle.check();
-      for (const topic of released) shortKeys?.delete(topic);
-      for (const key of exactShortKeys) shortKeys?.delete(normalizeSubscriptionTopic(key));
-      await ledger?.released(released, pendingShortKeys);
+        sharedInterestTurns
+      );
     }
     // A topic followed as the session's own is its own even where a role's claims are already in
     // place (a host move with no hold, or a pass whose move decided nothing): `follow` adds
     // nothing for a subject a role already follows, so it is claimed as the session's here, or
     // the role's end would drop it and the ledger would not record it.
+    const notRememberedAsOwn = new Set(state?.unfollowed);
     for (const [topic, decided] of fates) {
       if (decided !== "follow" || released.includes(topic)) continue;
+      if (notRememberedAsOwn.has(topic) && !own.has(topic)) continue;
+      if (childTopicHeld(topic) && !parentTopicHeld(topic, own) && !parentTopicHeld(topic))
+        continue;
       await handle.subscribe(topic);
       roleTopicFollows.claimOwn(topic);
     }
@@ -6387,13 +6671,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     host: string,
     subjects: readonly string[]
   ): Promise<boolean> => {
-    for (const subject of subjects) followed.delete(subject);
-    if (subjects.length === 0) return false;
-    await handle.unregisterTopics(host, subjects, {
-      failed: "envoy: could not unregister the role topics of a role this session does not hold",
-      busUnanswered: busUnansweredRemoval("the role topics of a role this session does not hold"),
-    });
-    return takesFollowedBase(subjects);
+    for (const subject of subjects) dropFollow(subject);
+    return await inTopicTurns(
+      expandSubscriptionTopics(subjects),
+      async () => {
+        const removed =
+          host === sessionID
+            ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
+            : subjects;
+        if (removed.length === 0) return false;
+        await handle.unregisterTopics(
+          host,
+          removed,
+          {
+            failed:
+              "envoy: could not unregister the role topics of a role this session does not hold",
+            busUnanswered: busUnansweredRemoval(
+              "the role topics of a role this session does not hold"
+            ),
+          },
+          {
+            exactTopics: hasRelayedSubagentTopics && host === sessionID,
+            shortRegistryKeys: shortRegistryKeysFor(host),
+          }
+        );
+        return takesFollowedBase(removed);
+      },
+      sharedInterestTurns
+    );
   };
 
   // After a pass settles the role. The topics opened for a role no hold landed for are closed
@@ -7169,7 +7474,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // started yet (`inTopicTurns`), so none of them followed what this takes back. A role that
       // ended meanwhile already dropped these marks, and a newer subscription may hold them now.
       if (registrationState.roleEndCount() === endsBefore) {
-        for (const subject of followedHere) followed.delete(subject);
+        for (const subject of followedHere) dropFollow(subject);
         registrationState.unmarkRoleBoundSubjects(marked);
       }
       refuseClaimWhileStopping(whileHolding);
@@ -7180,6 +7485,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The last subscription asked for each topic, a plugin's through the bridge (`subscribeNotice`)
   // or the model's `envoy_subscribe`, settled either way, until it has ended (`recordLatest`).
   const subscriptionTurns = new Map<string, Promise<void>>();
+  // Parent unsubscriptions can finish during a parent registration. Only operations that
+  // add or release a child's share wait for that unsubscription to settle.
+  const sharedInterestTurns = new Map<string, Promise<void>>();
 
   // Subscriptions of one topic run one after the other, whether a plugin asked for them through
   // the bridge or the model through `envoy_subscribe`: each starts once every one asked before it
@@ -7188,13 +7496,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // subscription of that topic followed, and a later one follows the topic again after an earlier
   // one's failure dropped it. Subscriptions of different topics do not wait for each other, and one
   // asked while none of its topics runs starts at once.
-  const inTopicTurns = <T>(topics: readonly string[], subscribe: () => Promise<T>): Promise<T> => {
+  const inTopicTurns = <T>(
+    topics: readonly string[],
+    subscribe: () => Promise<T>,
+    turns = subscriptionTurns
+  ): Promise<T> => {
+    topics = [...new Set(topics.map((topic) => legacyTwin(topic) ?? topic))];
     const before = topics.flatMap((topic) => {
-      const turn = subscriptionTurns.get(topic);
+      const turn = turns.get(topic);
       return turn === undefined ? [] : [turn];
     });
     const subscribing = before.length === 0 ? subscribe() : Promise.all(before).then(subscribe);
-    for (const topic of topics) recordLatest(subscriptionTurns, topic, subscribing);
+    for (const topic of topics) recordLatest(turns, topic, subscribing);
     return subscribing;
   };
 
@@ -7227,6 +7540,165 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // only where the roster gives no opinion.
   const isSubagent = subagentSessionCheck();
 
+  const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    subscribe: (target, topics) =>
+      inTopicTurns(
+        topics,
+        async () => {
+          if (topics.length === 0) throw new Error("no topics were given");
+          if (!target.open() || !ledgerOpen() || !sessionOpen(parentID)) {
+            throw new Error("the parent session has no open Envoy relay");
+          }
+          if (
+            topics.some(
+              (topic) =>
+                topic.startsWith(ROLE_TOPIC_PREFIX) || reachesPrivateStreamSubject("", topic)
+            )
+          ) {
+            throw new Error("a task subagent cannot subscribe to a private Envoy topic");
+          }
+          const added = topics.filter((topic) => !target.topics.has(topic));
+          const already = topics.filter((topic) => target.topics.has(topic));
+          const now = Date.now();
+          for (const topic of added) target.topics.set(topic, now);
+          subagentTargets.add(target);
+          hasRelayedSubagentTopics = true;
+          try {
+            await ledgerFollowedChanged();
+            if (!target.open() || !sessionOpen(parentID))
+              throw new Error("the subscribing session closed");
+            const answer = await registerSession();
+            if (!target.open() || !sessionOpen(parentID))
+              throw new Error("the subscribing session closed");
+            return {
+              answer,
+              added: added.filter((topic) => target.topics.has(topic)),
+              already: already.filter((topic) => target.topics.has(topic)),
+              refused: topics.filter((topic) => !target.topics.has(topic)),
+            };
+          } catch (error) {
+            await removeSubagentTopics(target, added).catch((failure: unknown) => {
+              logger.warn("envoy: could not release a failed subagent subscription", {
+                error: messageFor(failure),
+              });
+            });
+            throw error;
+          }
+        },
+        sharedInterestTurns
+      ),
+    unsubscribe: (target, topics) =>
+      inTopicTurns(
+        expandSubscriptionTopics(topics),
+        () => removeSubagentTopics(target, topics),
+        sharedInterestTurns
+      ),
+  });
+
+  const removeSubagentTopics = async (
+    target: SubagentTopicTarget,
+    topics: readonly string[]
+  ): Promise<string[]> => {
+    if (!subagentTargets.has(target)) return [];
+    const parentID = sessionID;
+    const removed = topics.filter((topic) => target.topics.delete(topic));
+    if (target.topics.size === 0) subagentTargets.delete(target);
+    if (removed.length === 0 || shuttingDown || !sessionOpen(parentID)) return removed;
+    for (const topic of removed) pendingSubagentRemovals.add(topic);
+    await releaseSubagentInterests(parentID, removed);
+    return removed;
+  };
+
+  const releaseSubagentInterests = async (
+    parentID: string,
+    topics: readonly string[]
+  ): Promise<void> => {
+    // Registrations merge their topics into the listener's row. A registration already
+    // on the wire must finish before a removal, or it could put a removed topic back.
+    await registrationsInFlight.get(parentID);
+    if (shuttingDown || !sessionOpen(parentID) || active === undefined) return;
+    const release = topics.filter(
+      (topic) =>
+        pendingSubagentRemovals.has(topic) && !parentTopicHeld(topic) && !childTopicHeld(topic)
+    );
+    if (release.length > 0) {
+      const previous = childRemovalsOnWire.get(parentID);
+      const removing = active.client.unsubscribe({
+        sessionID: parentID,
+        topics: release,
+        exactTopics: true,
+        shortRegistryKeys: shortRegistryKeysFor(parentID),
+      });
+      recordLatest(
+        childRemovalsOnWire,
+        parentID,
+        previous === undefined ? removing : Promise.allSettled([previous, removing])
+      );
+      await removing;
+    }
+    if (shuttingDown || !sessionOpen(parentID)) return;
+    for (const topic of topics) pendingSubagentRemovals.delete(topic);
+    if (release.length > 0) {
+      relay?.delivery.unfollow(release);
+      await ledger?.released(release);
+    }
+  };
+
+  let parentTopicRelay: SubagentTopicRelay | undefined;
+  const subagentWrites = new Map<string, () => void>();
+  const subagentTopicTarget: SubagentTopicTarget = {
+    topics: new Map(),
+    open: () => !shuttingDown,
+    deliver: (frame) => {
+      const rendered = renderInbound(frame.data, subagentID, frame.subject);
+      if (rendered.skip || rendered.delivery !== undefined) return;
+      const identity = ClaimIdentitySchema.safeParse(rendered.envelope);
+      const claim = delivered.claim(
+        identity.success ? identity.data : { event_id: `${frame.streamID}:${frame.streamSeq}` }
+      );
+      if (claim === undefined) return;
+      const subagentDelivery = `${frame.streamID}:${frame.streamSeq}`;
+      const written = Promise.withResolvers<void>();
+      subagentWrites.set(subagentDelivery, written.resolve);
+      // The send promise can run until the end of the next model turn. Wait for the card's
+      // message_end instead, without holding up other conversations on the same relay.
+      try {
+        const sending = pi.sendMessage(
+          {
+            customType: "envoy-message",
+            content: rendered.content,
+            display: true,
+            details: { subagentDelivery },
+          },
+          { deliverAs: "aside", triggerTurn: true }
+        );
+        if (sending === undefined) written.resolve();
+        else void sending.catch(written.reject);
+      } catch (error) {
+        written.reject(error);
+      }
+      return written.promise
+        .then(
+          () => {
+            claim.settle();
+            if (rendered.envelope !== undefined && !shuttingDown) noteInbox(rendered.envelope);
+          },
+          (error: unknown) => {
+            claim.settle();
+            if (!shuttingDown) {
+              logger.warn("envoy: a topic event could not be written to its subagent", {
+                sessionID: subagentID,
+                subject: frame.subject,
+                error: messageFor(error),
+              });
+            }
+          }
+        )
+        .finally(() => subagentWrites.delete(subagentDelivery));
+    },
+  };
+  let subagentID = "";
+
   /**
    * The Envoy address a reply to this instance reaches, and the source session its sends carry.
    *
@@ -7255,7 +7727,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   pi.on("session_start", async (_event, context) => {
-    if (await isSubagent(context)) return;
+    if (await isSubagent(context)) {
+      subagentID = context.sessionManager.getSessionId();
+      parentTopicRelay = resolveSubagentTopicRelay(
+        context.sessionManager.getSessionFile(),
+        subagentID
+      );
+      return;
+    }
     // The host's exit stops this session as its `session_shutdown` does (`stopSession`): in RPC
     // mode a SIGTERM emits no `session_shutdown`. Once per instance, and never for a subagent's,
     // which registers nothing. `exitOnly` keeps a cleanup pass the process lives on from it.
@@ -7481,6 +7960,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    clearSubagentTopics();
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has
@@ -7565,6 +8045,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       connection = undefined;
       activeSessionContext = undefined;
       followed.clear();
+      parentFollowSince.clear();
       unanswered.clear();
       agentStreamControl = undefined;
       agentStreamControlSession = "";
@@ -7588,7 +8069,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  pi.on("session_shutdown", async (_event, context) => stopSession(context));
+  pi.on("session_shutdown", async (_event, context) => {
+    const stopped = stopSession(context);
+    // A card still queued when this child closes no longer has a recipient.
+    for (const written of subagentWrites.values()) written();
+    const parent = parentTopicRelay;
+    parentTopicRelay = undefined;
+    if (parent !== undefined) {
+      await parent
+        .unsubscribe(subagentTopicTarget, [...subagentTopicTarget.topics.keys()])
+        .catch((error: unknown) =>
+          scrubbedHostLogger.warn("envoy: could not unregister a stopped subagent's topics", {
+            error: messageFor(error),
+          })
+        );
+    }
+    await stopped;
+  });
 
   // An Envoy that is off registers no tool and no `/whoami`: there is no listener to reach. Every
   // tool validates its own arguments inside execute (one refusal naming every problem); the host's
@@ -8181,6 +8678,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           requireInbound();
           const named = namedTopicsFor(parameters) ?? [];
           const requested = expandSubscriptionTopics(named);
+          if (sessionID === "" && (await isSubagent(context))) {
+            parentTopicRelay ??= resolveSubagentTopicRelay(
+              context.sessionManager.getSessionFile(),
+              context.sessionManager.getSessionId()
+            );
+            if (parentTopicRelay === undefined) throw new Error("no parent Envoy relay was found");
+            const { answer, added, already, refused } = await parentTopicRelay.subscribe(
+              subagentTopicTarget,
+              requested
+            );
+            return subscribedTopics(added, already, refused, warningsForNamedTopics(answer, named));
+          }
           // Every topic named here is followed, and the registration carries each one but a
           // private stream subject that is not this session's (`registrationTopics`), a topic
           // no stream subject this build was compiled with captures included: the listener
@@ -8195,7 +8704,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // through the bridge or an earlier call of this tool, and is then the last asked of each
           // (`inTopicTurns`): so a bridge subscription that fails takes back no topic this call
           // reports followed.
-          return await inTopicTurns(requested, async () => {
+          const subscribe = async () => {
             const added: string[] = [];
             const already: string[] = [];
             // A subject only the held role wanted is the session's own too from here on, so the
@@ -8226,29 +8735,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
             );
             const kept = added.filter((topic) => !refused.includes(topic));
-            const lines = [`Subscribed: ${kept.join(", ") || "(none new)"}`];
-            if (refused.length > 0) {
-              lines.push(
-                `Refused by the listener for this session's projects: ${refused.join(", ")}`
-              );
-            }
-            if (warnings.length > 0) {
-              lines.push(`Warnings: ${warnings.join("; ")}`);
-            }
-            return toolSuccess(lines.join("\n"), {
-              added: kept,
-              already,
-              ...(refused.length === 0 ? {} : { refused }),
-              ...(warnings.length === 0 ? {} : { warnings }),
-              ...(registrationError === undefined ? {} : { registrationError }),
-            });
-          });
+            return subscribedTopics(kept, already, refused, warnings, registrationError);
+          };
+          return await inTopicTurns(requested, subscribe);
         }
         case EnvoyToolOperation.unsubscribe: {
           // A stopping session drops no topic: the stop deletes
           // the session's record next, so the tool is refused before it changes anything, as the
           // client would refuse the removal and the ledger would take no write.
           if (shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
+          if (sessionID === "" && (await isSubagent(context))) {
+            if (parentTopicRelay === undefined) throw new Error("no parent Envoy relay was found");
+            const removed = await parentTopicRelay.unsubscribe(
+              subagentTopicTarget,
+              topicsFor(parameters, [...subagentTopicTarget.topics.keys()])
+            );
+            return toolSuccess(`Unsubscribed: ${removed.join(", ") || "(none)"}`, { removed });
+          }
           // The session's own inbox is not a subscription the tool manages.
           // A role topic is followed through the independently-held role claim: drop the local
           // follow without unregistering that interest.
@@ -8259,86 +8762,99 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const candidates = (
             named === undefined ? [...followed] : expandSubscriptionTopics(named)
           ).filter((subject) => subject !== inbox);
-          // A subject the role this session holds wants lasts as long as the role does: a notice
-          // subject a plugin marked for it, or one of the topics the deployment names for it
-          // (`ENVOY_ROLE_TOPICS`), which the session may have followed itself too. The tool keeps
-          // it and says so rather than leave the session deaf to it; for a role topic it drops only
-          // the session's own claim (`releaseOwn`), so the role's end closes it. Each candidate is
-          // dropped on its own: `unfollow` would expand a named `X.>` back to `X` as well, and `X`
-          // can be the role's own subject, kept here.
-          const notices = new Set(registrationState.pluginRoleSubjects());
-          const keeps = (subject: string): boolean =>
-            notices.has(subject) || roleTopicFollows.has(subject);
-          const kept = candidates.filter(keeps);
-          // A role topic the session also wanted itself is now only the role's, so the ledger
-          // stops recording it as the session's own.
-          const released = kept.filter((subject) => roleTopicFollows.releaseOwn(subject));
-          const removed = candidates
-            .filter((subject) => !keeps(subject))
-            .filter((subject) => followed.delete(subject));
-          const registryRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
-          const observed = shortRegistryKeysFor(target);
-          const registryOnly = namedShortRegistryRemovals(
-            named === undefined ? undefined : candidates.filter((subject) => !keeps(subject)),
-            removed,
-            observed
-          );
-          const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
-          // Persisted at once, so the topic stays unfollowed across a restart, with the person's
-          // unfollow of each topic the listener is sent: a resume releases one whose release below
-          // failed rather than follow it again from the listener's entry (`releasedOnResume` in
-          // `@legion/envoy-client/delivery-ledger`), and a release that lands forgets the record. A
-          // role topic now only the role's (`released`) is persisted too, as no longer the
-          // session's own.
-          if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
-            await ledgerFollowedChanged(registryRemoved, exactShortKeys);
-          let registrationError: string | undefined;
-          if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
-            try {
+          return await inTopicTurns(
+            candidates,
+            async () => {
+              if (shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
               if (target !== sessionID)
                 throw new LoggableError("the session changed before unsubscribing");
-              await client.unsubscribe({
-                sessionID: target,
-                topics: registryRemoved,
-                shortRegistryKeys: observed,
-                exactShortKeys,
-              });
-              if (observed !== undefined) {
-                for (const topic of expandSubscriptionTopics(registryRemoved))
-                  observed.delete(topic);
-                for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
+              // Role claims keep their own interests after the session gives up its claim.
+              const notices = new Set(registrationState.pluginRoleSubjects());
+              const keeps = (subject: string): boolean =>
+                notices.has(subject) || roleTopicFollows.has(subject);
+              const kept = candidates.filter(keeps);
+              const released = kept.filter((subject) => roleTopicFollows.releaseOwn(subject));
+              const removed = candidates.filter((subject) => !keeps(subject)).filter(dropFollow);
+              const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
+              const registryRemoved = publicRemoved.filter((topic) => !childTopicHeld(topic));
+              const observed = shortRegistryKeysFor(target);
+              const registryOnly = namedShortRegistryRemovals(
+                named === undefined
+                  ? undefined
+                  : candidates.filter((subject) => !keeps(subject) && !childTopicHeld(subject)),
+                removed,
+                observed
+              );
+              const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
+              // Record the unfollow before sending it, so a failed release survives resume.
+              if (removed.length > 0 || released.length > 0 || registryOnly !== undefined)
+                await ledgerFollowedChanged(publicRemoved, exactShortKeys);
+              let registrationError: string | undefined;
+              if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
+                try {
+                  if (target !== sessionID)
+                    throw new LoggableError("the session changed before unsubscribing");
+                  await client.unsubscribe({
+                    sessionID: target,
+                    topics: registryRemoved,
+                    exactTopics: hasRelayedSubagentTopics,
+                    shortRegistryKeys: observed,
+                    exactShortKeys,
+                  });
+                  if (observed !== undefined) {
+                    for (const topic of hasRelayedSubagentTopics
+                      ? registryRemoved
+                      : expandSubscriptionTopics(registryRemoved))
+                      observed.delete(topic);
+                    for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
+                  }
+                  if (registryOnly !== undefined) removed.push(...registryOnly.keys());
+                  if (target === sessionID) {
+                    await ledger?.released(registryRemoved, exactShortKeys);
+                    if (registryRemoved.length > 0) await registerSession();
+                  }
+                } catch (error) {
+                  registrationError = messageFor(error);
+                }
               }
-              if (registryOnly !== undefined) removed.push(...registryOnly.keys());
-              if (target === sessionID) {
-                await ledger?.released(registryRemoved, exactShortKeys);
-                if (registryRemoved.length > 0) await registerSession();
-              }
-            } catch (error) {
-              registrationError = messageFor(error);
-            }
-          }
-          const unsubscribed = `Unsubscribed: ${removed.join(", ") || "(none)"}`;
-          // The role these last for: the one held, or, before the claim lands, the one a resumed
-          // session opened its topics for and is claiming.
-          const held = registrationState.heldRole();
-          const lastsFor =
-            held !== undefined
-              ? `holds role ${held}`
-              : `claims role ${roleTopicFollows.role()?.role}`;
-          return toolSuccess(
-            kept.length === 0
-              ? unsubscribed
-              : `${unsubscribed}\nKept (they last while this session ${lastsFor}): ${kept.join(", ")}`,
-            {
-              removed,
-              ...(kept.length === 0 ? {} : { kept }),
-              ...(registrationError === undefined ? {} : { registrationError }),
-            }
+              const unsubscribed = `Unsubscribed: ${removed.join(", ") || "(none)"}`;
+              const held = registrationState.heldRole();
+              const lastsFor =
+                held !== undefined
+                  ? `holds role ${held}`
+                  : `claims role ${roleTopicFollows.role()?.role}`;
+              return toolSuccess(
+                kept.length === 0
+                  ? unsubscribed
+                  : `${unsubscribed}\nKept (they last while this session ${lastsFor}): ${kept.join(", ")}`,
+                {
+                  removed,
+                  ...(kept.length === 0 ? {} : { kept }),
+                  ...(registrationError === undefined ? {} : { registrationError }),
+                }
+              );
+            },
+            sharedInterestTurns
           );
         }
         case EnvoyToolOperation.listInterests: {
+          if (sessionID === "" && (await isSubagent(context))) {
+            const topics = [...subagentTopicTarget.topics.keys()];
+            return toolSuccess(JSON.stringify({ topics }, null, 2), {
+              interests: topics.map((topic) => ({ topic, source: "live" })),
+            });
+          }
           const registry = await client.getInterest(sessionID);
-          const interests = mergeInterestSources(registry.topics, [...followed]);
+          const interests = mergeInterestSources(
+            hasRelayedSubagentTopics
+              ? registry.topics.filter(
+                  (topic) =>
+                    parentTopicHeld(topic) ||
+                    (!childTopicHeld(topic) && !parentTopicHeld(topic, pendingSubagentRemovals))
+                )
+              : registry.topics,
+            [...followed]
+          );
           return toolSuccess(
             JSON.stringify({ ...registry, topics: [...interests.keys()] }, null, 2),
             {
@@ -8525,7 +9041,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             ),
             {
               sessionID: address,
-              topics: [...followed],
+              topics: inSubagent ? [...subagentTopicTarget.topics.keys()] : [...followed],
               ...(subagent === undefined ? {} : { subagent }),
             }
           );
@@ -8603,4 +9119,37 @@ function namedTopicsFor(parameters: Record<string, unknown>): readonly string[] 
   if (value === undefined) return undefined;
   if (!isStringArray(value)) throw new TypeError("topics must be strings");
   return value;
+}
+
+function topicsFor(
+  parameters: Record<string, unknown>,
+  fallback: readonly string[]
+): readonly string[] {
+  const named = namedTopicsFor(parameters);
+  return named === undefined ? fallback : expandSubscriptionTopics(named);
+}
+
+function subscribedTopics(
+  added: string[],
+  already: string[],
+  refused: string[],
+  warnings: readonly string[],
+  registrationError?: string
+): ToolResult {
+  const lines = [
+    registrationError === undefined
+      ? `Subscribed: ${added.join(", ") || "(none new)"}`
+      : `Could not register subscriptions: ${registrationError}`,
+  ];
+  if (refused.length > 0) {
+    lines.push(`Refused by the listener for this session's projects: ${refused.join(", ")}`);
+  }
+  if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);
+  return toolSuccess(lines.join("\n"), {
+    added,
+    already,
+    ...(refused.length === 0 ? {} : { refused }),
+    ...(warnings.length === 0 ? {} : { warnings }),
+    ...(registrationError === undefined ? {} : { registrationError }),
+  });
 }
