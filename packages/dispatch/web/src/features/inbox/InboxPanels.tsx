@@ -261,23 +261,27 @@ function ViewField({
 }): ReactNode {
   const container = useContext(InboxPanelContainer);
   const triggerId = useId();
-  const returnToTrigger = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const selected = useRef<HTMLElement>(null);
   const current = section.options.find((option) => option.value === section.value);
+  function returnFocus() {
+    // Wait until the menu removes its focusable items and the chosen setting updates the list.
+    requestAnimationFrame(() => {
+      const button = trigger.current;
+      if (button?.isConnected) button.focus({ preventScroll: true });
+    });
+  }
   return (
     <Menu
       modal={false}
       onOpenChange={(next, details) => {
-        returnToTrigger.current =
-          !next && (details.reason === "escape-key" || details.reason === "item-press");
+        if (!next && details.reason === "escape-key") returnFocus();
         onOpenChange(next);
       }}
       onOpenChangeComplete={(open) => {
         if (open) selected.current?.focus();
       }}
       open={active}
-      restoreFocusTo={() => (returnToTrigger.current ? trigger.current : false)}
       triggerId={triggerId}
     >
       <MenuTrigger
@@ -304,7 +308,13 @@ function ViewField({
         container={container}
         role="group"
       >
-        <MenuRadioGroup onValueChange={section.onChange} value={section.value}>
+        <MenuRadioGroup
+          onValueChange={(value) => {
+            section.onChange(value);
+            returnFocus();
+          }}
+          value={section.value}
+        >
           {section.options.map((option) => {
             const checked = option.value === section.value;
             return (

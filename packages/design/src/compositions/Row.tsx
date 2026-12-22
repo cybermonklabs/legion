@@ -249,7 +249,7 @@ function CompactContent({
       >
         <span className="relative flex w-5 shrink-0 items-center lg:w-9 lg:translate-y-2.5 lg:any-pointer-coarse:w-15 lg:any-pointer-coarse:gap-2">
           <span
-            className={`relative z-10 flex size-4 shrink-0 items-center [&>[data-checkbox]>label]:ps-4 [&>[data-checkbox]>label]:text-[0px] max-lg:[&>[data-checkbox]>button]:before:left-auto! max-lg:[&>[data-checkbox]>button]:before:-end-2 max-lg:[&>[data-checkbox]>button]:before:translate-x-0! lg:absolute lg:start-2.5 lg:opacity-0 lg:any-pointer-coarse:static ${REVEAL_CHECK}`}
+            className={`relative z-10 flex size-4 shrink-0 items-center [&>[data-checkbox]>label]:ps-4 [&>[data-checkbox]>label]:text-[0px] [&>[data-checkbox]>button]:before:absolute [&>[data-checkbox]>button]:before:top-1/2 [&>[data-checkbox]>button]:before:left-1/2 [&>[data-checkbox]>button]:before:size-11 [&>[data-checkbox]>button]:before:-translate-1/2 max-lg:[&>[data-checkbox]>button]:before:left-auto! max-lg:[&>[data-checkbox]>button]:before:-end-2 max-lg:[&>[data-checkbox]>button]:before:translate-x-0! lg:absolute lg:start-2.5 lg:opacity-0 lg:any-pointer-coarse:static ${REVEAL_CHECK}`}
             data-row-part="selection"
           >
             {selection !== undefined && (
