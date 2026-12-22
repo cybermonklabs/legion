@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -136,28 +138,34 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 }
 
 // TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress: the head is at generation 1, and two
-// addresses, a and b, each have a live process of it in policy_replicas, as envoy-broker and
-// cipherd do. a's replacement at generation 2 has beaten its row, and the commit of generation 2
-// answers policyrev.ErrActivationWaiting naming b alone, leaving the head where it was, as
-// ActivationWaiting does. Each row then opens the commit by giving b no live process of a lower
-// generation without one of the candidate's, or keeps it waiting:
+// addresses, a and b, each have a process of it in policy_replicas, as envoy-broker and cipherd do,
+// which records both in policy_addresses. a's replacement at generation 2 has beaten its row, and
+// the commit of generation 2 answers policyrev.ErrActivationWaiting naming b alone, leaving the
+// head where it was, as ActivationWaiting does. Each row then opens the commit, or keeps it
+// waiting at b:
 //
-//   - b_replacement: b's replacement, of the candidate's generation, file and configuration, beats.
-//   - b_stopped: b's process deletes its row as it stops (EndPolicyReplica).
-//   - b_aged: b's process stops beating and its row ages past its live_for.
-//   - b_other_file: a process at b of generation 2 and another profile file beats, which no head
-//     of the candidate's admits, and the commit still waits at b.
+//   - b_replacement opens it: b's replacement, of the candidate's generation, file and
+//     configuration, beats.
+//   - b_retired opens it: an operator retires b (RetirePolicyAddress).
+//   - b_stopped waits: b's old process deletes its row as it stops (EndPolicyReplica), which
+//     takes no address off the list.
+//   - b_aged waits: b's old process stops beating and its row ages past its live_for, though it
+//     may still be serving.
+//   - b_other_file waits: a process at b of generation 2 and another profile file beats, which
+//     no head of the candidate's admits.
+//   - b_replacement_aged waits: b's replacement beats and then its row ages out.
 //
 // Once the head is at generation 2, ActivationWaiting answers no address for a commit of
-// generation 2 even beside a live process of generation 1 at a third address, c, and still names c
-// for one of generation 3. A beat deletes another row aged an hour past its live_for, which a
-// process that died leaves, and writes its own process's row again however long it aged.
+// generation 2 and names every address for one of generation 3. A beat deletes another row aged an
+// hour past its live_for, which a process that died leaves, and writes its own process's row again
+// however long it aged.
 func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 	t.Parallel()
 	replica := func(process, serves string, generation int64, file string) store.PolicyReplica {
 		return store.PolicyReplica{Process: process, Serves: serves, ProfileGeneration: generation, ProfileFileDigest: file, ConfigurationDigest: "configuration", LiveFor: time.Minute}
 	}
-	for _, row := range []string{"b_replacement", "b_stopped", "b_aged", "b_other_file"} {
+	opens := map[string]bool{"b_replacement": true, "b_retired": true, "b_stopped": false, "b_aged": false, "b_other_file": false, "b_replacement_aged": false}
+	for _, row := range slices.Sorted(maps.Keys(opens)) {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			st := storetest.Open(t)
@@ -197,34 +205,40 @@ func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 			switch row {
 			case "b_replacement":
 				err = st.BeatPolicyReplica(ctx, replica("b-new", "https://b", 2, "two"))
+			case "b_retired":
+				var retired bool
+				if retired, err = st.RetirePolicyAddress(ctx, "https://b"); err == nil && !retired {
+					t.Fatal("RetirePolicyAddress found no address https://b")
+				}
 			case "b_stopped":
 				err = st.EndPolicyReplica(ctx, "b-old")
 			case "b_aged":
 				_, err = st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '1 second' where process = 'b-old'`)
 			case "b_other_file":
 				err = st.BeatPolicyReplica(ctx, replica("b-other", "https://b", 2, "other"))
+			case "b_replacement_aged":
+				if err = st.BeatPolicyReplica(ctx, replica("b-new", "https://b", 2, "two")); err == nil {
+					_, err = st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '1 second' where process = 'b-new'`)
+				}
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			committed, err := commit()
-			if row == "b_other_file" {
-				if !errors.Is(err, policyrev.ErrActivationWaiting) {
-					t.Fatalf("commit with b's generation-2 process of another file = %v; want %v", err, policyrev.ErrActivationWaiting)
+			if !opens[row] {
+				if !errors.Is(err, policyrev.ErrActivationWaiting) || !strings.Contains(err.Error(), "https://b") {
+					t.Fatalf("commit of generation 2 = %v; want %v naming b", err, policyrev.ErrActivationWaiting)
 				}
 				return
 			}
 			if err != nil || committed.ProfileGeneration != 2 || committed.Revision == first.Revision {
-				t.Fatalf("commit once b has no process behind without one of generation 2 = %+v, %v; want generation 2 committed", committed, err)
-			}
-			if err := st.BeatPolicyReplica(ctx, replica("c-old", "https://c", 1, "one")); err != nil {
-				t.Fatal(err)
+				t.Fatalf("commit of generation 2 = %+v, %v; want generation 2 committed", committed, err)
 			}
 			if waiting, err := st.ActivationWaiting(ctx, 2, "two", "configuration"); err != nil || len(waiting) != 0 {
 				t.Fatalf("ActivationWaiting for generation 2 with the head at it = %v, %v; want no address", waiting, err)
 			}
-			if waiting, err := st.ActivationWaiting(ctx, 3, "three", "configuration"); err != nil || !slices.Contains(waiting, "https://c") {
-				t.Fatalf("ActivationWaiting for generation 3 with c at generation 1 alone = %v, %v; want it naming c", waiting, err)
+			if waiting, err := st.ActivationWaiting(ctx, 3, "three", "configuration"); err != nil || !slices.Contains(waiting, "https://a") {
+				t.Fatalf("ActivationWaiting for generation 3 with no process of it = %v, %v; want it naming a", waiting, err)
 			}
 
 			if _, err := st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '61 minutes' where process in ('a-old', 'a-new')`); err != nil {
@@ -239,6 +253,62 @@ func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 				t.Fatalf("after a beat of a-new, with a-old and a-new aged an hour past their live_for: %d a-old rows and %d live a-new rows, %v; want 0 and 1", pruned, own, err)
 			}
 		})
+	}
+}
+
+// TestPolicyAddressesListsEveryAddressWithItsLiveProcesses: two addresses, one with two live
+// processes and one whose only row aged out. PolicyAddresses lists both, in order, each with its
+// live processes alone, by generation. Retiring an address takes it and its rows off, and a beat
+// of a process there records it again.
+func TestPolicyAddressesListsEveryAddressWithItsLiveProcesses(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	ctx := t.Context()
+	for _, r := range []store.PolicyReplica{
+		{Process: "b-new", Serves: "https://b", ProfileGeneration: 2, ProfileFileDigest: "two", ConfigurationDigest: "configuration", LiveFor: time.Minute},
+		{Process: "b-old", Serves: "https://b", ProfileGeneration: 1, ProfileFileDigest: "one", ConfigurationDigest: "configuration", LiveFor: time.Minute},
+		{Process: "a-gone", Serves: "https://a", ProfileGeneration: 1, ProfileFileDigest: "one", ConfigurationDigest: "configuration", LiveFor: time.Minute},
+	} {
+		if err := st.BeatPolicyReplica(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '1 second' where process = 'a-gone'`); err != nil {
+		t.Fatal(err)
+	}
+	addresses, err := st.PolicyAddresses(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range addresses {
+		processes := make([]string, len(a.Processes))
+		for i, p := range a.Processes {
+			processes[i] = fmt.Sprintf("%s@%d", p.Process, p.ProfileGeneration)
+		}
+		got = append(got, a.Serves+" "+strings.Join(processes, ","))
+	}
+	if want := []string{"https://a ", "https://b b-old@1,b-new@2"}; !slices.Equal(got, want) {
+		t.Fatalf("PolicyAddresses = %q; want %q", got, want)
+	}
+	if retired, err := st.RetirePolicyAddress(ctx, "https://b"); err != nil || !retired {
+		t.Fatalf("RetirePolicyAddress(https://b) = %t, %v; want true", retired, err)
+	}
+	if retired, err := st.RetirePolicyAddress(ctx, "https://b"); err != nil || retired {
+		t.Fatalf("a second RetirePolicyAddress(https://b) = %t, %v; want false", retired, err)
+	}
+	var rows int
+	if err := st.Pool.QueryRow(ctx, `select count(*) from policy_replicas where serves = 'https://b'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("b's rows after it was retired: %d, %v; want none", rows, err)
+	}
+	if err := st.BeatPolicyReplica(ctx, store.PolicyReplica{Process: "b-new", Serves: "https://b", ProfileGeneration: 2, ProfileFileDigest: "two", ConfigurationDigest: "configuration", LiveFor: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if waiting, err := st.ActivationWaiting(ctx, 0, "", ""); err != nil || len(waiting) != 0 {
+		t.Fatalf("ActivationWaiting with no head = %v, %v; want no address", waiting, err)
+	}
+	if addresses, err := st.PolicyAddresses(ctx); err != nil || len(addresses) != 2 || addresses[1].Serves != "https://b" || len(addresses[1].Processes) != 1 {
+		t.Fatalf("PolicyAddresses after b-new beat again = %+v, %v; want b recorded again with b-new", addresses, err)
 	}
 }
 

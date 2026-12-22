@@ -193,6 +193,14 @@ type Deps struct {
 	// Deps, so an unready pod serves no route to anyone. Nil is a broker with no proxy, and every
 	// rig that wires none.
 	ProxyReady func() error
+	// PolicyReady reports whether this process can still decide under the committed policy head:
+	// nil while it can, and an error once the head is of a profile generation, profile file or
+	// configuration its own cannot reach, after which it refuses every decision 503 POLICY_STALE.
+	// While it errs GET /healthz answers 503 POLICY_STALE, so readiness takes such a pod out of
+	// its Services, the edge's included, and a caller reaches a pod that can decide instead. It is
+	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
+	// last beat read. Nil is a broker that never falls behind a head of that kind.
+	PolicyReady func() error
 	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
 	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
 	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
@@ -1134,7 +1142,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 type stateResponse = wire.StateResponse
 
 // healthResponse is GET /healthz's answer while the broker is not draining, its proxy holds an
-// intermediate and it can reach Postgres. No refusal has a type of its own: each is the ordinary
+// intermediate, it can reach Postgres and the committed policy head is one it can reach. No
+// refusal has a type of its own: each is the ordinary
 // broker error object writeError writes, so this stays the route's one named response type.
 type healthResponse struct {
 	// "ok".
@@ -1167,6 +1176,15 @@ func (s *server) healthz(w http.ResponseWriter, r *http.Request) {
 		}
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "ping Postgres", err)
 		return
+	}
+	// Last, a process the committed head has left behind for good: one of a lower profile
+	// generation, or of another profile file or configuration. It answers only after the ping,
+	// since what it reports is read from the database.
+	if s.deps.PolicyReady != nil {
+		if err := s.deps.PolicyReady(); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", err.Error())
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }

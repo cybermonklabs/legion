@@ -135,7 +135,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 				return err
 			}
 			if len(waiting) != 0 {
-				return fmt.Errorf("%w: generation %d over the head's %d waits at %s, which a process of a lower generation still serves and none of this one",
+				return fmt.Errorf("%w: generation %d over the head's %d waits at %s, which has no live process of it that can serve",
 					policyrev.ErrActivationWaiting, candidate.ProfileGeneration, head.ProfileGeneration, strings.Join(waiting, ", "))
 			}
 		}
@@ -181,9 +181,9 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 }
 
 // PolicyReplica is one broker process's row of policy_replicas (migration 0068): Process, the id
-// it drew at its start; Serves, the address callers reach it at (BROKER_PUBLIC_URL); the profile
-// generation, profile-file digest and configuration digest of its immutable profile file and
-// configuration; and LiveFor, how long after a beat its row still counts.
+// it drew at its start; Serves, the address callers reach it at, the origin of its
+// BROKER_PUBLIC_URL; the profile generation, profile-file digest and configuration digest of its
+// immutable profile file and configuration; and LiveFor, how long after a beat its row still counts.
 type PolicyReplica struct {
 	Process             string
 	Serves              string
@@ -193,12 +193,16 @@ type PolicyReplica struct {
 	LiveFor             time.Duration
 }
 
-// BeatPolicyReplica writes r's row as of now, by the database's clock, never moving seen_at
-// backward, and deletes every other row an hour past its own live_for, which a process that died
-// leaves. r's own row is left out of that delete, which one statement could not both update and
-// delete with a defined outcome, so a beat after a long run of failed ones writes the row again.
+// BeatPolicyReplica records r.Serves in policy_addresses where it is not there yet, writes r's row
+// as of now, by the database's clock, never moving seen_at backward, and deletes every other row an
+// hour past its own live_for, which a process that died leaves. r's own row is left out of that
+// delete, which one statement could not both update and delete with a defined outcome, so a beat
+// after a long run of failed ones writes the row again.
 func (s *Store) BeatPolicyReplica(ctx context.Context, r PolicyReplica) error {
-	_, err := s.Pool.Exec(ctx, `with beat as (
+	_, err := s.Pool.Exec(ctx, `with address as (
+			insert into policy_addresses (serves, registered_at) values ($2, clock_timestamp())
+			on conflict (serves) do nothing),
+		beat as (
 			insert into policy_replicas (process, serves, profile_generation, profile_file_digest, configuration_digest, seen_at, live_for)
 			values ($1, $2, $3, $4, $5, clock_timestamp(), $6::interval)
 			on conflict (process) do update set
@@ -210,9 +214,57 @@ func (s *Store) BeatPolicyReplica(ctx context.Context, r PolicyReplica) error {
 }
 
 // EndPolicyReplica deletes process's row: a process that stops counts at its address no longer.
+// Its address stays in policy_addresses.
 func (s *Store) EndPolicyReplica(ctx context.Context, process string) error {
 	_, err := s.Pool.Exec(ctx, `delete from policy_replicas where process = $1`, process)
 	return err
+}
+
+// PolicyAddress is one address of policy_addresses and the live processes at it, as
+// PolicyAddresses reads them: Processes holds each live row's process, generation and digests,
+// with no LiveFor.
+type PolicyAddress struct {
+	Serves    string
+	Processes []PolicyReplica
+}
+
+// PolicyAddresses reads every address of policy_addresses, in order, with its live rows, ordered by
+// generation and then process.
+func (s *Store) PolicyAddresses(ctx context.Context) ([]PolicyAddress, error) {
+	rows, err := s.Pool.Query(ctx, `select a.serves, r.process, r.profile_generation, r.profile_file_digest, r.configuration_digest
+		from policy_addresses a
+		left join policy_replicas r on r.serves = a.serves and r.seen_at + r.live_for >= clock_timestamp()
+		order by a.serves, r.profile_generation, r.process`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var addresses []PolicyAddress
+	for rows.Next() {
+		var serves string
+		var process, file, configuration *string
+		var generation *int64
+		if err := rows.Scan(&serves, &process, &generation, &file, &configuration); err != nil {
+			return nil, err
+		}
+		if len(addresses) == 0 || addresses[len(addresses)-1].Serves != serves {
+			addresses = append(addresses, PolicyAddress{Serves: serves})
+		}
+		if process != nil {
+			last := &addresses[len(addresses)-1]
+			last.Processes = append(last.Processes, PolicyReplica{Process: *process, Serves: serves, ProfileGeneration: *generation,
+				ProfileFileDigest: *file, ConfigurationDigest: *configuration})
+		}
+	}
+	return addresses, rows.Err()
+}
+
+// RetirePolicyAddress deletes serves from policy_addresses, and its rows with it, so a commit of a
+// higher generation waits there no longer, and reports whether there was such an address. An
+// address whose process still beats is recorded again at its next beat.
+func (s *Store) RetirePolicyAddress(ctx context.Context, serves string) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `delete from policy_addresses where serves = $1`, serves)
+	return tag.RowsAffected() == 1, err
 }
 
 // ActivationWaiting answers the addresses a commit of generation, file and configuration would
@@ -230,21 +282,20 @@ func (s *Store) ActivationWaiting(ctx context.Context, generation int64, file, c
 	return activationWaiting(ctx, s.Pool, generation, file, configuration)
 }
 
-// activationWaiting answers, in order, each address with a live policy_replicas row of a lower
-// generation than generation and no live row of generation, file and configuration. A process
-// there may still be serving, and a head of generation would leave it able to decide nothing while
-// no process of the address had announced one able to reach that head. A row is live while
-// seen_at + live_for is not past, by the database's clock. An address of rows of other generations
-// alone, or of none, is not waited at.
+// activationWaiting answers, in order, each address of policy_addresses with no live
+// policy_replicas row of generation, file and configuration: a head of generation would leave
+// every process still serving there unable to decide, with no process there able to take over. A
+// row is live while seen_at + live_for is not past, by the database's clock. Whether the address
+// still has a live process of a lower generation does not matter: a process whose row aged out
+// may still be serving.
 func activationWaiting(ctx context.Context, q PolicyQueryer, generation int64, file, configuration string) ([]string, error) {
 	var waiting []string
-	err := q.QueryRow(ctx, `select coalesce(array_agg(distinct behind.serves order by behind.serves), '{}')
-		from policy_replicas behind
-		where behind.profile_generation < $1 and behind.seen_at + behind.live_for >= clock_timestamp()
-			and not exists (select from policy_replicas ahead
-				where ahead.serves = behind.serves and ahead.profile_generation = $1
-					and ahead.profile_file_digest = $2 and ahead.configuration_digest = $3
-					and ahead.seen_at + ahead.live_for >= clock_timestamp())`,
+	err := q.QueryRow(ctx, `select coalesce(array_agg(a.serves order by a.serves), '{}')
+		from policy_addresses a
+		where not exists (select from policy_replicas r
+			where r.serves = a.serves and r.profile_generation = $1
+				and r.profile_file_digest = $2 and r.configuration_digest = $3
+				and r.seen_at + r.live_for >= clock_timestamp())`,
 		generation, file, configuration).Scan(&waiting)
 	return waiting, err
 }

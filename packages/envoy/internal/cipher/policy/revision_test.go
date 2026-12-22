@@ -1873,17 +1873,18 @@ func (a *storeActivation) Wait(ctx context.Context) error {
 	}
 }
 
-// TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress: a process at address a and one at
-// address b serve profile generation 1, and a's replacement starts at generation 2. Its first load
-// announces it at a before its commit, which answers policyrev.ErrActivationWaiting, and waits,
-// with the head left at generation 1 and only b waited at. Once b's own process of generation 2 is
-// in policy_replicas the wait answers, the load runs again, and the replacement publishes the head
-// it committed at generation 2 (released). A Wait that refuses fails NewCurrent with its own error
-// (refused). A Loader with no Activation announces nothing, so its commit waits at a as well as
-// at b, and NewCurrent fails with that error (no_activation).
-func TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress(t *testing.T) {
+// TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne: a process at address a and one at
+// address b serve profile generation 1, each announced by its Activate. a's replacement starts at
+// generation 2: its first load commits nothing and leaves it staged, its Get a set of no revision,
+// its Refresh refused, the head at generation 1. Its Activate announces it at a and waits, with b
+// alone waited at. Once b's own process of generation 2 is in policy_replicas, the wait answers,
+// the load commits generation 2, and the replacement publishes that head and is no longer staged
+// (released). A signal during the wait ends Activate with ErrActivationStopped, the head left as it
+// was (stopped). A Loader with no Activation is never staged: NewCurrent fails with the commit's
+// error, which waits at a and at b alike, since nothing announced the replacement (no_activation).
+func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) {
 	t.Parallel()
-	for _, row := range []string{"released", "refused", "no_activation"} {
+	for _, row := range []string{"released", "stopped", "no_activation"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newRevisionRig(t)
@@ -1899,7 +1900,14 @@ func TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress(t *testing.T) {
 			for _, process := range []*storeActivation{at("a-old", "https://a"), at("b-old", "https://b")} {
 				old := r.loader
 				old.Profiles, old.Activation = one, process
-				if _, err := r.start(old); err != nil {
+				current, err := r.start(old)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if current.Staged() {
+					t.Fatalf("a process of the head's generation is staged")
+				}
+				if err := current.Activate(t.Context(), t.Context()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1908,41 +1916,42 @@ func TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress(t *testing.T) {
 			replacement := at("a-new", "https://a")
 			loader := r.loader
 			loader.Profiles, loader.Activation = two, replacement
-			refused := errors.New("signalled while waiting")
-			switch row {
-			case "refused":
-				replacement.release <- refused
-			case "no_activation":
-				loader.Activation = nil
-			}
-			type started struct {
-				current *policy.Current
-				err     error
-			}
-			done := make(chan started, 1)
-			go func() {
-				current, err := r.start(loader)
-				done <- started{current, err}
-			}()
 			if row == "no_activation" {
-				got := testwait.Receive(t, "NewCurrent's answer with no Activation", done).err
-				if !errors.Is(got, policyrev.ErrActivationWaiting) || !strings.Contains(got.Error(), "https://a") || !strings.Contains(got.Error(), "https://b") {
-					t.Fatalf("NewCurrent with no Activation = %v; want %v naming a and b", got, policyrev.ErrActivationWaiting)
+				loader.Activation = nil
+				_, err := r.start(loader)
+				if !errors.Is(err, policyrev.ErrActivationWaiting) || !strings.Contains(err.Error(), "https://a") || !strings.Contains(err.Error(), "https://b") {
+					t.Fatalf("NewCurrent with no Activation = %v; want %v naming a and b", err, policyrev.ErrActivationWaiting)
 				}
 				return
 			}
-			testwait.UntilBeforeAnswer(t, "the replacement's first load to wait", "NewCurrent", done, func() (struct{}, bool) {
+			current, err := r.start(loader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !current.Staged() || current.Get().Head.Revision != 0 || !errors.Is(current.Refresh(t.Context()), policy.ErrPolicyStale) {
+				t.Fatalf("the replacement's NewCurrent left staged %t, publishing revision %d; want it staged, publishing no revision, its Refresh refused", current.Staged(), current.Get().Head.Revision)
+			}
+			if head := r.head(); head.Revision != booted.Revision || head.ProfileGeneration != 1 {
+				t.Fatalf("the replacement's NewCurrent left the head at revision %d, generation %d; want revision %d at generation 1", head.Revision, head.ProfileGeneration, booted.Revision)
+			}
+
+			until, signal := context.WithCancel(t.Context())
+			defer signal()
+			done := make(chan error, 1)
+			go func() { done <- current.Activate(t.Context(), until) }()
+			testwait.UntilBeforeAnswer(t, "the replacement's Activate to wait", "Activate", done, func() (struct{}, bool) {
 				return struct{}{}, len(replacement.entered) > 0
 			})
 			if waiting, err := r.st.ActivationWaiting(t.Context(), 2, two.FileDigest(), configuration); err != nil || !slices.Equal(waiting, []string{"https://b"}) {
 				t.Fatalf("the replacement waits at %v, %v; want b alone, a having its announced replacement", waiting, err)
 			}
-			if head := r.head(); head.Revision != booted.Revision || head.ProfileGeneration != 1 {
-				t.Fatalf("the head is revision %d at generation %d while the replacement waits; want revision %d at generation 1", head.Revision, head.ProfileGeneration, booted.Revision)
-			}
-			if row == "refused" {
-				if got := testwait.Receive(t, "NewCurrent's answer", done).err; !errors.Is(got, refused) {
-					t.Fatalf("NewCurrent whose wait refused = %v; want %v", got, refused)
+			if row == "stopped" {
+				signal()
+				if err := testwait.Receive(t, "Activate's answer", done); !errors.Is(err, policy.ErrActivationStopped) {
+					t.Fatalf("Activate signalled while it waited = %v; want %v", err, policy.ErrActivationStopped)
+				}
+				if head := r.head(); head.Revision != booted.Revision {
+					t.Fatalf("a stopped activation left the head at revision %d; want %d", head.Revision, booted.Revision)
 				}
 				return
 			}
@@ -1950,12 +1959,11 @@ func TestAFirstLoadWaitsToActivateItsGenerationAtEveryAddress(t *testing.T) {
 				t.Fatal(err)
 			}
 			replacement.release <- nil
-			got := testwait.Receive(t, "NewCurrent's answer once b runs generation 2", done)
-			if got.err != nil {
-				t.Fatalf("NewCurrent once b runs generation 2 = %v", got.err)
+			if err := testwait.Receive(t, "Activate's answer once b runs generation 2", done); err != nil {
+				t.Fatalf("Activate once b runs generation 2 = %v", err)
 			}
-			if head := r.head(); head.ProfileGeneration != 2 || got.current.Get().Head.Revision != head.Revision {
-				t.Fatalf("the replacement publishes revision %d and the head is revision %d at generation %d; want it publishing the head at generation 2", got.current.Get().Head.Revision, head.Revision, head.ProfileGeneration)
+			if head := r.head(); head.ProfileGeneration != 2 || current.Get().Head.Revision != head.Revision || current.Staged() {
+				t.Fatalf("the replacement publishes revision %d (staged %t) and the head is revision %d at generation %d; want it publishing the head at generation 2", current.Get().Head.Revision, current.Staged(), head.Revision, head.ProfileGeneration)
 			}
 		})
 	}

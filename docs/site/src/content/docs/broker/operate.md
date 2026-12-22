@@ -3154,23 +3154,26 @@ committed a new one, they take the one catch-up load, which validates it where t
 hold its List, and refuse only if the head is still unvalidated or moved again after that load. A
 request's creation, a reuse and a denial take no part in that bound and keep every other check.
 
-A pod of an older profile generation stays healthy on `GET /healthz` but answers `POLICY_STALE`
-to every operation the fence covers once the head is at a greater generation. Each pod records in
-`policy_replicas` its `BROKER_PUBLIC_URL` and its generation, profile-file digest and configuration
-digest once its first complete load has built a set, and beats that row every five seconds; the
-row is live for fifteen seconds after its last beat. A commit of a greater generation waits while an
-address, envoy-broker's or cipherd's, has a live row of a lower generation and no live row of the
-candidate's generation and both digests: the new pod's first load logs
-`broker: the first policy load waits to activate this process's profile generation` naming those
-addresses, binds nothing, serves nobody and asks again every five seconds. The older pods go on
-serving until then. The row that opens an address is a new pod's announcement, not its readiness,
-so once the head moves an older pod still serving there answers `POLICY_STALE` until the new pods
-pass their readiness, typically seconds, which the clients' retry covers. A Deployment rolled alone
-completes only once the other rolls too, and a new pod that waits longer than its startup probe
-allows is restarted and waits again. This needs every serving pod on a release that records its
-row: roll such a release with the profiles file and the configuration unchanged before a change
-that takes a greater generation, since a pod of an earlier release, or one whose row has aged out,
-counts at no address. Roll the fence out in two steps: first the build that carries it,
+A pod of an older profile generation answers `POLICY_STALE` to every operation the fence covers
+once the head is at a greater generation, and within five seconds its `GET /healthz` answers
+`503 POLICY_STALE` too, so readiness takes it out of its Services. So a greater generation
+activates only once every address the database records, envoy-broker's and cipherd's, has a pod
+of it that can serve. `policy_addresses` records the scheme and host of each `BROKER_PUBLIC_URL` a
+pod has served at, until `envoy-broker policy-addresses --retire <address>` takes it off: retire an
+address whose Deployment is gone for good, or every later activation waits for it. A pod records
+its row in `policy_replicas`, with its generation and both digests, as the last step before it
+serves, after everything of its start that can fail and its binds, beats it every five seconds,
+and deletes it when it stops; the row is live for fifteen seconds after its last beat. A new pod
+whose commit would wait is staged: it binds its listeners, records its row, logs
+`broker: waiting to activate this process's profile generation until every serving address has a process of it`
+naming the addresses it waits at, serves nobody on its API port, answers its liveness and startup
+probes on its metrics port, and asks again every five seconds. The older pods serve until the last
+address has a pod of the new generation; then one of the new pods commits it, the others adopt it,
+and they serve while the older pods drop out of readiness. A Deployment rolled alone completes
+only once the other rolls too. `envoy-broker policy-addresses` prints each address with its live
+pods. This needs every serving pod on a release that records its row: roll such a release with the
+profiles file and the configuration unchanged before a change that takes a greater generation,
+since a pod of an earlier release records nothing. Roll the fence out in two steps: first the build that carries it,
 with the profiles file unchanged at generation 0, on every pod; only once no older image runs, a
 profiles file at generation 1. A new pod checks its generation and its first complete load against
 the head before it serves, and an equal generation with other bytes fails its start; recover by
@@ -3298,7 +3301,11 @@ pool outage longer than the 2 days a pod renews ahead, a lost `privateca` IAM gr
 whose every answer the pods refuse takes down the whole broker once each pod's intermediate ends,
 releases of names no kind binds included. Alert on the `proxy intermediate request failed`
 log line, which a pod writes for each failed request from the first one, well before its
-intermediate ends. From the signal that stops it, it answers `503 SHUTTING_DOWN` instead, for the
+intermediate ends. A pod answers `503 POLICY_STALE` once a beat of its `policy_replicas` row, at
+most five seconds apart, has read a committed head of a profile generation, profile file or
+configuration its own cannot reach: it would refuse every decision, so its readiness takes it out
+of its Services while the pods of the new head serve. From the signal that stops it, it answers
+`503 SHUTTING_DOWN` instead, for the
 whole drain, while every other route goes on being served exactly as before. Use it as a
 readiness probe and never as a liveness probe: a liveness probe reads a draining pod as a dead
 one, so the kubelet would kill the container in the middle of the drain and drop the requests the

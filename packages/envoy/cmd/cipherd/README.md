@@ -52,8 +52,9 @@ Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' i
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
 `envoy-broker` with no argument serves.
-It takes seven subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file".
+It takes eight subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` is
+with the policy head below.
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -245,28 +246,43 @@ The head binds each profile generation to the exact profile-file and configurati
 a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
 Only a successful complete full load may activate a greater generation, including a rollback.
 Three first loads whose starting head moves all refuse startup with the moved-head reason.
-Each process records in `policy_replicas` the address callers reach it at (`BROKER_PUBLIC_URL`)
-and its generation, profile-file digest and configuration digest once its first complete load has
-built a set and before that load commits, and beats that row every five seconds; a row is live for
-fifteen seconds after its last beat, and a process that stops deletes it.
-A commit of a greater generation waits while an address has a live row of a lower generation and no
-live row of the candidate's generation, profile-file digest and configuration digest, since every
-process there that still serves would refuse each decision under the new head.
-The new process's first load then logs `broker: the first policy load waits to activate this
-process's profile generation` with `generation` and `addresses`, again whenever the addresses
-change, binds nothing and serves nobody; it asks again every five seconds, loads again once no
-address waits or the head is at its generation or later, and its first signal ends the wait.
+A greater generation activates only once every address the database records has a process of it
+that can serve.
+`policy_addresses` records each address a process has served the database at: the scheme and host
+of its `BROKER_PUBLIC_URL`, lowercased, and nothing else.
+An address stays until `envoy-broker policy-addresses --retire <address>` takes it off; a process
+that stops, or whose row ages out, takes no address off.
+Each process records its row in `policy_replicas`, its address with its generation, profile-file
+digest and configuration digest, as the last step before it serves, once everything of its start
+that can fail has succeeded and its listeners are bound; it beats the row every five seconds, the
+row is live for fifteen seconds after its last beat, and a process that stops deletes it.
+A commit of a greater generation waits while a recorded address has no live row of the candidate's
+generation and both digests.
+A process whose first load would commit such a generation is staged instead: it commits and
+publishes nothing of that load, binds its listeners, records its row, and logs `broker: waiting to
+activate this process's profile generation until every serving address has a process of it` with
+`generation` and `addresses`, again whenever the addresses change.
+It serves nobody and answers no health check on its API port; its metrics port answers, so its
+liveness and startup probes pass.
+It asks again every five seconds and, once no address waits or the head is at its generation or
+later, loads, commits or adopts the head, and serves; its first signal ends the wait, and it exits
+having served nobody, its row deleted.
 Until then the old processes go on deciding under the head they reach.
-The row that opens an address is a new process's announcement, not its readiness: once the head
-moves, an old process still serving there answers `503 POLICY_STALE` until the new processes at its
-address pass their readiness, typically seconds, which the clients' retry of `POLICY_STALE` covers.
-An old process whose row has aged out while it still serves counts at no address.
+Once the head moves, an old process answers each decision `503 POLICY_STALE`, and within a beat its
+`GET /healthz` answers `503 POLICY_STALE` too, which takes it out of its Services while the new
+processes serve.
 A Deployment rolled alone, with the other still at the lower generation, completes only once the
-other rolls too; a new pod that waits longer than its startup probe allows is restarted and waits
-again.
+other rolls too.
 This holds once every serving process runs a release that records its row: a process of an earlier
-release counts at no address, so roll such a release with the profiles file and the configuration
+release records no address, so roll such a release with the profiles file and the configuration
 unchanged before a change that takes a greater generation.
+`envoy-broker policy-addresses` prints each recorded address, `live=<n>` beside it, and an indented
+line for each of its live processes (`generation`, `profile_file`, `configuration`); with
+`--retire <address>` it takes that address and its rows off, exits 0, or exits 1 when the
+database holds no such address.
+An address whose process still beats is recorded again at its next beat.
+It reads `BROKER_DATABASE_URL` alone, binds nothing and migrates nothing; a usage error exits 2
+and a database error 3.
 Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
 nine-member identity string; a later validation of that same revision writes no new adoption line.
 `broker_policy_revision` is the exact integer revision this process adopted.

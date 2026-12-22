@@ -67,6 +67,15 @@ type Current struct {
 	now                 func() time.Time
 	descriptor          []byte
 	configurationDigest string
+	// staged is what Get answers while this process has yet to activate its profile generation
+	// (Activate): a set of no secret and no committed revision, which every fenced operation
+	// refuses. Nil for a Current whose first load committed or adopted the head, and once Activate
+	// has published one that did.
+	staged atomic.Pointer[Set]
+	// every and clk are the reload's period and clock, which Activate starts the reload on for a
+	// Current that waited.
+	every time.Duration
+	clk   clock.Clock
 }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
@@ -123,9 +132,11 @@ type valueOutcome struct {
 // line, at its first failure, and the reload that ends it one LoadRecoveredMessage line, as
 // enroll.ServingClock.Run does for its beats, so an outage of any length is two lines and not one
 // for each interval. A reload that fails once ctx has ended, the broker shutting down, is no
-// failed load and writes nothing. A first load whose commit would activate this process's profile
-// generation while an address still needs a process of it waits on Loader.Activation and then
-// loads again, so a process that activates a generation serves only once the head is its own.
+// failed load and writes nothing. A first load whose commit of this process's profile generation
+// waits (policyrev.ErrActivationWaiting), with a Loader.Activation to wait on, leaves the Current
+// staged instead: it publishes nothing of that load, reads no value and does not reload until
+// Activate has committed or adopted a head of its generation, which the caller runs once the rest
+// of its start has succeeded.
 func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Current, error) {
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
@@ -138,7 +149,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now}
+	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now, every: every, clk: clk}
 	if loader.Revisions != nil {
 		var err error
 		c.descriptor, c.configurationDigest, err = loader.Configuration.Descriptor()
@@ -150,26 +161,33 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 	// so the two never answer differently. Load and LoadOne run under the writer lock, which SetNow
 	// holds while it changes the clock.
 	c.loader.now = func() time.Time { return c.now() }
-	// A first load whose commit waits to activate this process's generation loads again once
-	// Activation.Wait answers; only a moved head counts toward the three loads that refuse a start.
+	// A first load whose commit waits to activate this process's generation leaves the Current
+	// staged (Activate); only a moved head counts toward the three loads that refuse a start.
 	for moved := 0; ; {
 		err := c.Refresh(ctx)
 		if err == nil {
 			break
 		}
 		if errors.Is(err, policyrev.ErrActivationWaiting) && loader.Activation != nil {
-			if err := loader.Activation.Wait(ctx); err != nil {
-				return nil, err
-			}
-			continue
+			staged := NewSet(map[string]Secret{})
+			staged.groups = loader.Groups
+			c.staged.Store(staged)
+			return c, nil
 		}
 		if !errors.Is(err, policyrev.ErrHeadMoved) || moved == 2 {
 			return nil, err
 		}
 		moved++
 	}
+	c.reloadEvery(ctx)
+	return c, nil
+}
+
+// reloadEvery reloads the policy every c.every on c.clk until ctx ends, each reload given that
+// interval before it fails: NewCurrent's reload.
+func (c *Current) reloadEvery(ctx context.Context) {
 	go func() {
-		ticks := clock.NewTicker(clk, every, false)
+		ticks := clock.NewTicker(c.clk, c.every, false)
 		defer ticks.Stop()
 		failing := false
 		for {
@@ -178,7 +196,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 				return
 			case <-ticks.C():
 				ticks.Took()
-				reload, cancel := clk.WithTimeout(ctx, every)
+				reload, cancel := c.clk.WithTimeout(ctx, c.every)
 				err := c.Refresh(reload)
 				cancel()
 				switch {
@@ -196,7 +214,65 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 			}
 		}
 	}()
-	return c, nil
+}
+
+// ErrActivationStopped is an Activate whose until ended before it finished: the process was told
+// to stop before it served.
+var ErrActivationStopped = errors.New("the activation of this process's profile generation was stopped before it served")
+
+// Staged reports whether this Current has yet to activate its profile generation: its first load
+// built a set of a generation higher than the head's, committed nothing, and Activate has not run.
+func (c *Current) Staged() bool { return c.staged.Load() != nil }
+
+// Activate is the last step before this process serves, run once everything of its start that can
+// fail has succeeded, its listeners bound: it records this process at its address as able to serve
+// its generation, profile file and configuration (Loader.Activation.Announce), so only a process
+// that can serve ever lets the store commit a higher generation. A Current that was not staged has
+// nothing more to do. A staged one then waits (Loader.Activation.Wait) and loads, until its commit
+// no longer waits (policyrev.ErrActivationWaiting): its load commits the generation or adopts the
+// head another process committed, publishes it, and starts the reload on ctx, the serving context.
+// Its load is the catch-up a staged process's boot skipped. Three loads whose head moved refuse,
+// as the first load's do. until is the process's signal: once it ends, the wait and the load end
+// with it and Activate answers ErrActivationStopped wrapping what they answered. A Current with no
+// Loader.Activation activates nothing and is never staged.
+func (c *Current) Activate(ctx, until context.Context) error {
+	if c.loader.Activation == nil {
+		return nil
+	}
+	active, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(until, cancel)()
+	stopped := func(err error) error {
+		if until.Err() != nil {
+			return fmt.Errorf("%w: %w", ErrActivationStopped, err)
+		}
+		return err
+	}
+	if err := c.loader.Activation.Announce(ctx, c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest); err != nil {
+		return stopped(err)
+	}
+	if !c.Staged() {
+		return nil
+	}
+	for moved := 0; ; {
+		if err := c.loader.Activation.Wait(active); err != nil {
+			return stopped(err)
+		}
+		err := c.load(active)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, policyrev.ErrActivationWaiting) {
+			continue
+		}
+		if !errors.Is(err, policyrev.ErrHeadMoved) || moved == 2 {
+			return stopped(err)
+		}
+		moved++
+	}
+	c.staged.Store(nil)
+	c.reloadEvery(ctx)
+	return nil
 }
 
 // lock takes the writer lock, or answers ctx's error, holding nothing, once ctx has ended first.
@@ -229,6 +305,17 @@ func (c *Current) unlock() { <-c.mu }
 // shutting down - fails no refresh either, and the read ctx cut short, and the reads after it,
 // are made again at the next load.
 func (c *Current) Refresh(ctx context.Context) error {
+	if c.Staged() {
+		return errStaged
+	}
+	return c.load(ctx)
+}
+
+// errStaged is a load, reread or catch-up asked of a staged Current: only Activate loads it.
+var errStaged = fmt.Errorf("%w: this process has yet to activate its profile generation", ErrPolicyStale)
+
+// load is Refresh with no staged check, which Activate runs.
+func (c *Current) load(ctx context.Context) error {
 	reads, first, err := c.reload(ctx)
 	if err != nil {
 		return err
@@ -344,11 +431,6 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		set = setOf(c.loader.Profiles, set)
 	}
 	if c.loader.Revisions != nil {
-		if c.base == nil && c.loader.Activation != nil {
-			if err := c.loader.Activation.Announce(ctx, c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest); err != nil {
-				return nil, false, err
-			}
-		}
 		set.Head, err = c.commit(ctx, set, head.Revision, now, answered.fresh())
 		if err != nil {
 			return nil, false, err
@@ -420,6 +502,9 @@ func catchUpBudget(ctx context.Context) *atomic.Bool {
 // LoadFailedMessage line: the operation's refusal reports it. An unbound Current has no head to
 // reach and answers ErrPolicyStale.
 func (c *Current) CatchUp(ctx context.Context) error {
+	if c.Staged() {
+		return errStaged
+	}
 	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
 	}
@@ -568,6 +653,9 @@ func (c *Current) RefreshUnserved(ctx context.Context, name string) (Lookup, err
 
 // refresh is RefreshOne, its Describe asked with opts.
 func (c *Current) refresh(ctx context.Context, name string, opts secretstore.ReadOptions) (Lookup, error) {
+	if c.Staged() {
+		return Lookup{}, errStaged
+	}
 	if err := c.CheckName(name); err != nil {
 		return Lookup{}, err
 	}
@@ -1295,8 +1383,14 @@ func (c *Current) serves(set *Set, id string) bool {
 	return served
 }
 
-// Get answers the live policy.
-func (c *Current) Get() *Set { return c.set.Load() }
+// Get answers the live policy, or, while this Current has yet to activate its generation
+// (Staged), its staged set, which serves nothing and decides nothing.
+func (c *Current) Get() *Set {
+	if set := c.set.Load(); set != nil {
+		return set
+	}
+	return c.staged.Load()
+}
 
 // Namespaces is the namespaces the profiles file declares (Profiles.Namespaces): the deployment's
 // own, every other namespace of a dotted name being the person's whose email's local part it is

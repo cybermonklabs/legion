@@ -1,23 +1,35 @@
 -- packages/envoy/internal/cipher/store/migrations/0068_policy_replicas.up.sql
--- policy_replicas holds one row per broker process: the address callers reach it at (serves, its
--- BROKER_PUBLIC_URL) and the profile generation, profile-file digest and configuration digest of
--- its immutable profile file and configuration. A commit of a higher profile generation than the
--- head's waits while an address has a live row of a lower generation and none of the candidate's
--- (store CommitPolicyRevision), so a roll that changes the profiles or the configuration never
--- leaves an address whose every process is behind a head it cannot reach. Two Deployments in two
--- clusters share this database at two addresses, and each rolls on its own schedule.
+-- A commit of a higher profile generation than the head's moves every process still at a lower
+-- one behind a head it cannot reach, and such a process refuses every decision. Two Deployments
+-- in two clusters can share this database at two addresses and roll on their own schedules, so
+-- such a commit waits until every address callers reach has a process of the new generation that
+-- can serve it (store CommitPolicyRevision).
 --
--- A process writes its row once its first complete load has built a set (store
--- BeatPolicyReplica) and beats it from then on; seen_at moves to the database's clock at each beat
--- and never backward, so the processes of two clusters are compared on one clock. A row counts
--- while seen_at + live_for is not past. A process that stops deletes its row, and each beat deletes
--- rows an hour past their own live_for, so a process that died leaves its row that long at most.
+-- policy_addresses holds each address (serves, the origin of a process's BROKER_PUBLIC_URL) a
+-- process has served this database at. An address stays until an operator retires it
+-- (store RetirePolicyAddress, `envoy-broker policy-addresses --retire`): a process that stops, or
+-- whose row ages out, takes no address off the list.
+--
+-- policy_replicas holds one row per process that can serve: written once its startup has done
+-- everything that can fail, just before it serves (store BeatPolicyReplica), with the profile
+-- generation, profile-file digest and configuration digest of its immutable profile file and
+-- configuration. Its process beats it from then on; seen_at moves to the database's clock at each
+-- beat and never backward, so the processes of two clusters are compared on one clock, and a row
+-- is live while seen_at + live_for is not past. A process that stops deletes its row, and each beat
+-- deletes other rows an hour past their own live_for, so a process that died leaves its row that
+-- long at most.
+create table policy_addresses (
+  serves text primary key check (serves <> ''),
+  registered_at timestamptz not null
+);
+
 create table policy_replicas (
   process text primary key check (process <> ''),
-  serves text not null,
+  serves text not null references policy_addresses (serves) on delete cascade,
   profile_generation bigint not null check (profile_generation >= 0),
   profile_file_digest text not null,
   configuration_digest text not null,
   seen_at timestamptz not null,
   live_for interval not null
 );
+create index policy_replicas_serves on policy_replicas (serves);

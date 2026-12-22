@@ -1,18 +1,22 @@
 kind: Fixed
 body: |-
-  `envoy-broker` commits a higher profile generation only while no address that serves the policy
-  database has live processes of a lower generation alone. Each process records its address
-  (`BROKER_PUBLIC_URL`), profile generation, profile-file digest and configuration digest in
-  `policy_replicas` (migration `0068_policy_replicas`) once its first complete load has built a set,
-  beats that row every five seconds and deletes it when it stops. A commit of a higher generation
-  waits while an address has a live row of a lower generation and none of the candidate's
-  generation and both digests: the new process's first load logs `broker: the first policy load
-  waits to activate this process's profile generation` naming those addresses, binds nothing and
-  serves nobody, and loads again once no address waits. Before this, a new process at one address
-  committed the new generation at once, and every process at another address refused each decision
-  `503 POLICY_STALE` until its own new process started. Once the head moves, an old process still
-  serving answers `POLICY_STALE` until the new processes at its address are ready. Every serving
-  process must run this release before a roll that changes the profiles or the configuration.
+  `envoy-broker` commits a higher profile generation only once every address that serves the policy
+  database has a process of it that can serve. `policy_addresses` (migration `0068_policy_replicas`)
+  records the scheme and host of each `BROKER_PUBLIC_URL` a process has served at, until the new
+  `envoy-broker policy-addresses --retire <address>` takes it off; `envoy-broker policy-addresses`
+  lists each address with its live processes. Each process records its row in `policy_replicas`, with
+  its profile generation, profile-file digest and configuration digest, as the last step before it
+  serves, once everything of its start that can fail has succeeded, beats it every five seconds and
+  deletes it when it stops. A process whose commit of a higher generation would leave an address with
+  no such process is staged: it binds its listeners, serves nobody, answers its liveness on the
+  metrics port, logs `broker: waiting to activate this process's profile generation until every
+  serving address has a process of it` naming those addresses, and commits once none is left, while
+  the old processes go on deciding. Before this, a new process at one address committed the new
+  generation at once, and every process at another address refused each decision `503 POLICY_STALE`
+  until its own new process started. `GET /healthz` now answers `503 POLICY_STALE` once a process
+  finds the committed head beyond its own generation, profile file or configuration, so readiness
+  takes it out of its Services. Every serving process must run this release before a roll that
+  changes the profiles or the configuration.
 time: 2026-12-22T17:56:32Z
 custom:
     Issue: INFRA-8232

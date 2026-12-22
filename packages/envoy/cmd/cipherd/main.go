@@ -459,8 +459,12 @@ func main() {
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
 	// This process's row of policy_replicas at the address its callers reach, and the wait of a
-	// first load whose commit of a higher profile generation waits (policyReplica).
-	replica := newPolicyReplica(ctx, st, cfg.PublicURL)
+	// process whose commit of a higher profile generation waits (policyReplica). The address is
+	// the configured BROKER_PUBLIC_URL's, before a port-0 address is resolved below, so every
+	// process of one setting records one address.
+	address, err := servingAddress(cfg.PublicURL)
+	fatal(err)
+	replica := newPolicyReplica(st, address)
 	loader.Activation = replica
 	if persons != nil {
 		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
@@ -502,9 +506,7 @@ func main() {
 		// caller, so there is no request to answer and nothing to drain by ending it sooner; what
 		// does end it is a second signal, which the watchdog goroutine at the top of main reads
 		// from `again` and answers with os.Exit(1) (measured: gone within 30 ms of that signal),
-		// or the kubelet's SIGKILL at the end of the grace period. The one exception is a first
-		// load that waits to activate its profile generation (policyReplica.Wait): that wait has
-		// no end of its own, so the first signal ends it.
+		// or the kubelet's SIGKILL at the end of the grace period.
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
 			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
 		},
@@ -537,16 +539,15 @@ func main() {
 		// The metrics port, bound by the same boot after the others, on every deployment.
 		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
 		ListenWait:    rereadListenWait,
-		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
-		Log:           slog.Default(),
+		// A staged process skips the catch-up: Activate's load, after the LISTEN, is its catch-up.
+		Catchup: func(serving context.Context, current *policy.Current) error {
+			if current.Staged() {
+				return nil
+			}
+			return current.Refresh(serving)
+		},
+		Log: slog.Default(),
 	})
-	// A boot that refused, or that a signal reached before it bound anything, has ended its
-	// serving context, which ends this process's policy_replicas beat: the process waits for the
-	// beat to delete the row before it exits, so a new process that leaves its address with no
-	// process of its generation stops counting there now rather than when its row ages out.
-	if err != nil || started.Serving == nil {
-		replica.Ended()
-	}
 	fatal(err)
 	// A boot signalled before it had bound anything answers no serving context, having logged the
 	// stage it had reached: nothing is bound, nothing is serving and no caller is waiting, so
@@ -572,7 +573,8 @@ func main() {
 			cfg.AirlockProxyURL = "http://" + started.AirlockListener.Addr().String()
 		}
 	}
-	slog.Info("broker listening", "addr", listener.Addr().String())
+	// "broker listening" is logged once the API serves (below), since a staged process binds its
+	// listener long before it may serve on it.
 	if started.AirlockListener != nil {
 		slog.Info("airlock proxy listening", "addr", started.AirlockListener.Addr().String())
 	}
@@ -769,8 +771,7 @@ func main() {
 		}
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
-	go sweeper.Run(ctx)
-	// The client check, beside the sweeper and on the same context: at boot and every hour
+	// The client check, on the context the sweeper (started below) runs on: at boot and every hour
 	// after, one token request asking the sign-in provider whether it still accepts the
 	// broker's own client, written into the row GET /signin/status answers. It never refuses a
 	// boot and never stops the process - a provider that is down stops nobody signing in later,
@@ -847,6 +848,8 @@ func main() {
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
+	// A pod behind a head it cannot reach is not ready either: it would refuse every decision.
+	deps.PolicyReady = replica.Ready
 	api.Register(mux, deps)
 	// The answer recorder wraps the mux itself, inside the request deadline, which writes no
 	// answer, so it sees every answer a handler of this port writes, whichever writer wrote it:
@@ -944,6 +947,41 @@ func main() {
 		WriteTimeout:      srv.WriteTimeout,
 		IdleTimeout:       srv.IdleTimeout,
 	}
+	// The metrics port serves from here, before the activation below: a staged process that waits
+	// there is alive, and answers its liveness and startup probes, while it serves no caller.
+	go func() {
+		if err := metricsServer.Serve(started.MetricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("broker: metrics serve", "error", err)
+			stopNotify()
+		}
+	}()
+	// The last step before this process serves, once everything above that can fail has
+	// succeeded and its listeners are bound: it records this process at its address as able to
+	// serve, so only such a process ever lets the store commit a higher profile generation, and a
+	// staged process waits there until every address has one, then commits or adopts the head
+	// (policy.Current.Activate). The first signal ends that wait, and a process stopped there
+	// leaves having served nobody, its row deleted. Any other failure refuses the start, its row
+	// deleted first, so it lets no other process activate on its account.
+	staged := current.Staged()
+	if err := current.Activate(serving, ctx); err != nil {
+		started.EndServing()
+		replica.Ended()
+		if errors.Is(err, policy.ErrActivationStopped) {
+			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
+			return
+		}
+		fatal(err)
+	}
+	// A staged process's activation named its groups to the reader only now, so it waits for
+	// those reads here, as loadFirstPolicy does for every other process's first load.
+	if staged {
+		firstReads, cancel := context.WithTimeout(serving, firstGroupReadsWait)
+		groupReader.WaitReads(firstReads)
+		cancel()
+	}
+	// The sweeper decides under the live policy, so it starts once there is one to decide under.
+	go sweeper.Run(ctx)
+	slog.Info("broker listening", "addr", listener.Addr().String())
 	// From here a second signal belongs to the drain below rather than to the watchdog's exit:
 	// the socket is bound and srv.Serve is about to take it, so there are requests to finish and
 	// a drain whose job is finishing them. Closing serveStarted before srv.Serve starts is what
@@ -980,12 +1018,6 @@ func main() {
 			}
 		}()
 	}
-	go func() {
-		if err := metricsServer.Serve(started.MetricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("broker: metrics serve", "error", err)
-			stopNotify()
-		}
-	}()
 	// The NATS auth service starts once the broker serves, so a connection it admits can trade
 	// and introspect against a broker that answers; it answers in the replicas' queue group until
 	// the drain begins. BROKER_NATS_SERVICES alone starts none (config.Load), and the record says
@@ -2397,13 +2429,15 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return runPolicyConfig(args[1:], stdout, stderr)
 	case policyHeadCommand:
 		return runPolicyHead(ctx, args[1:], stdout, stderr)
+	case policyAddressesCommand:
+		return runPolicyAddresses(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, policyAddressesForm)
 	return 2
 }
 
