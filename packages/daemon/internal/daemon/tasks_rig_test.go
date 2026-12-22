@@ -831,7 +831,9 @@ var (
 	taskLinePattern        = regexp.MustCompile(` Task: ([a-z0-9-]+)\.`)
 	stepLinePattern        = regexp.MustCompile(` Step (\d+) of \d+: `)
 	pullBasePattern        = regexp.MustCompile(`Open the pull request of this task against (\S+?): gh pr create --base`)
-	joinRepairPattern      = regexp.MustCompile(` new (\S+)@origin ((?:\S+@origin )+)-m "([^"]+)"`)
+	joinRepairRef          = `'exactly\(remote_bookmarks\(exact:"([^"]+)", exact:"origin"\), 1\)'`
+	joinRepairPattern      = regexp.MustCompile(` new ` + joinRepairRef + ` ((?:` + joinRepairRef + ` )+)-m "([^"]+)"`)
+	joinRepairHeads        = regexp.MustCompile(joinRepairRef)
 )
 
 // taskStepOf reads prompt as a step of a task; ok is false for a prompt that names no working copy,
@@ -1341,11 +1343,11 @@ func (r *tasksRig) repairJoin(step taskStep) {
 		return
 	}
 	r.repair = step.text
-	join, heads, message := told[1], strings.Fields(told[2]), told[3]
+	join, heads, message := told[1], joinRepairHeads.FindAllStringSubmatch(told[2], -1), told[4]
 	r.inPod(step.dir, "checkout", "--quiet", "--detach", "origin/"+join)
 	merge := []string{"merge", "--quiet", "--no-ff", "--no-commit"}
 	for _, head := range heads {
-		merge = append(merge, "origin/"+strings.TrimSuffix(head, "@origin"))
+		merge = append(merge, "origin/"+head[1])
 	}
 	// The merge stops at the conflict, which is what the repair is for.
 	r.pod.mu.Lock()
