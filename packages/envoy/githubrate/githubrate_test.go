@@ -2,6 +2,7 @@ package githubrate
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -868,6 +869,76 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 			}
 			if other := counter.SecondaryUntil("202"); !other.IsZero() {
 				t.Errorf("another installation's SecondaryUntil = %s, want none", other)
+			}
+		})
+	}
+}
+
+func TestCorruptGzipDoesNotStartASecondaryHold(t *testing.T) {
+	t.Parallel()
+	var compressed bytes.Buffer
+	// A stored deflate block exposes the literal wording even without a decoder.
+	writer, err := gzip.NewWriterLevel(&compressed, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const message = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	if _, err := io.WriteString(writer, message); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	valid := compressed.String()
+	compressed.Bytes()[compressed.Len()-8] ^= 1
+	corrupt := compressed.String()
+	for _, row := range []struct {
+		name, retry string
+		automatic   bool
+		wait        time.Duration
+	}{
+		{name: "corrupt body alone"},
+		{name: "real retry header", retry: "120", wait: 2 * time.Minute},
+		{name: "valid gzip decoded by transport", automatic: true, wait: time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := http.Header{"Content-Encoding": {"gzip"}, "X-Ratelimit-Remaining": {"4000"}}
+			if row.retry != "" {
+				header.Set("Retry-After", row.retry)
+			}
+			wire, wantBody := corrupt, corrupt
+			if row.automatic {
+				wire, wantBody = valid, message
+			}
+			url := refusingServer(t, http.StatusForbidden, header, wire)
+			counter := NewCounter()
+			now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
+			counter.now = func() time.Time { return now }
+			counter.Register("ghs_first", "101")
+			client := &http.Client{Transport: counter.Transport(nil)}
+			request, err := http.NewRequest(http.MethodGet, url+"/repos/acme/widgets", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer ghs_first")
+			if !row.automatic {
+				request.Header.Set("Accept-Encoding", "gzip")
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil || string(body) != wantBody {
+				t.Fatalf("caller did not receive the expected body: %v", err)
+			}
+			var want time.Time
+			if row.wait != 0 {
+				want = now.Add(row.wait)
+			}
+			if got := counter.SecondaryUntil("101"); !got.Equal(want) {
+				t.Errorf("SecondaryUntil = %s, want %s", got, want)
 			}
 		})
 	}

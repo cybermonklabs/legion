@@ -579,7 +579,7 @@ type workflowRuntime struct {
 //
 // coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
 // the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -601,6 +601,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		// api.github.com).
 		var counter *githubrate.Counter
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		if quota != nil {
+			quota.observe(counter)
+		}
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)
 		tokens = owned

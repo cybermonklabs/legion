@@ -138,10 +138,12 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 // answers as GitHub's API version 2022-11-28 answers a workflow dispatch: Status and Body where
 // the request's body asks for the run (`"return_run_details": true`), and 204 with no body where
 // it does not.
+// With Prefix set, the reply flushes those bytes before After and writes Body after it.
 type ghRelayReply struct {
 	Status      int
 	Headers     http.Header
 	Body        string
+	Prefix      string
 	Conditional bool
 	Close       bool
 	Delay       time.Duration
@@ -188,7 +190,7 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body 
 		default:
 		}
 	}
-	if reply.After != nil {
+	if reply.After != nil && reply.Prefix == "" {
 		<-reply.After
 	}
 	if reply.Delay > 0 {
@@ -225,6 +227,15 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body 
 		return true
 	}
 	w.WriteHeader(status)
+	if reply.Prefix != "" {
+		_, _ = io.WriteString(w, reply.Prefix)
+		w.(http.Flusher).Flush()
+		select {
+		case <-reply.After:
+		case <-r.Context().Done():
+			return true
+		}
+	}
 	_, _ = io.WriteString(w, reply.Body)
 	return true
 }
@@ -234,11 +245,13 @@ func ghRelayOK() ghRelayReply {
 }
 
 type ghRelayRequest struct {
-	Method  string      `json:"method"`
-	Host    string      `json:"host"`
-	URI     string      `json:"uri"`
-	Headers http.Header `json:"headers,omitempty"`
-	Body    string      `json:"body,omitempty"`
+	Method     string      `json:"method"`
+	Host       string      `json:"host"`
+	URI        string      `json:"uri"`
+	Headers    http.Header `json:"headers,omitempty"`
+	Body       string      `json:"body,omitempty"`
+	PrefixFile string      `json:"prefix_file,omitempty"`
+	PrefixSize int         `json:"prefix_size,omitempty"`
 }
 
 type ghRelayObservation struct {
@@ -528,7 +541,20 @@ func ghRelayStandIn(args []string) int {
 			fmt.Fprintf(os.Stderr, "%s %q: %v\n", request.Method, "https://"+spec.Host+spec.URI, err)
 			return 1
 		}
-		body, err := io.ReadAll(response.Body)
+		var stream io.Reader = response.Body
+		if spec.PrefixSize > 0 {
+			prefix := make([]byte, spec.PrefixSize)
+			if _, err := io.ReadFull(response.Body, prefix); err != nil {
+				_ = response.Body.Close()
+				return fail(err)
+			}
+			if err := os.WriteFile(spec.PrefixFile, prefix, 0o600); err != nil {
+				_ = response.Body.Close()
+				return fail(err)
+			}
+			stream = io.MultiReader(bytes.NewReader(prefix), response.Body)
+		}
+		body, err := io.ReadAll(stream)
 		_ = response.Body.Close()
 		if err != nil {
 			return fail(err)

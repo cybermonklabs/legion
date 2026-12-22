@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -600,6 +601,8 @@ func TestAGraphQLRefusalIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
+	const quotaToken = "ghs_keyed_read_quota_fixture"
+	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", quotaToken, quotaToken)
 	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
 	request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
 	if err != nil {
@@ -616,7 +619,11 @@ func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 
 	// The latest send is 8 s short of the look's bound, so a relay that reads again reads 3 times.
 	ghRelayAgeJournal(t, env, ghKeyedLag-8*time.Second)
-	limited := ghRelayReply{Body: `{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for installation ID 1."}]}`}
+	const requestID = "ABCD:1234:AB12:4567:CAFEBABE"
+	limited := ghRelayReply{
+		Headers: http.Header{"X-Ratelimit-Resource": {"graphql"}, "X-Github-Request-Id": {requestID}},
+		Body:    `{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for installation ID 1."}]}`,
+	}
 	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments", limited, limited, limited)
 	rerun := ghRelayRun(t, env, args...)
 
@@ -635,6 +642,14 @@ func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
 	if rerun.code != 0 || !strings.Contains(rerun.stdout, "issuecomment-43") || !strings.Contains(rerun.stderr, "GitHub refused the read") {
 		t.Fatalf("the re-run = exit %d, stdout %q, stderr %q; want GitHub's answer to the mutation, and the refused read named", rerun.code, rerun.stdout, rerun.stderr)
 	}
+	receipts := ghQuotaFixtureLines(t, rerun)
+	if len(receipts) != 1 {
+		t.Fatalf("got %v, want exactly one receipt for the refused recovery read", receipts)
+	}
+	wantQuotaReceipt(t, receipts[0], map[string]any{
+		"msg": "github_quota_refusal", "source": "response", "installation": "101",
+		"resource": "graphql", "status": float64(200), "class": "primary", "request_id": requestID,
+	})
 }
 
 // A GraphQL read whose error carries no type is GitHub's own timeout, no refusal: the run of the
