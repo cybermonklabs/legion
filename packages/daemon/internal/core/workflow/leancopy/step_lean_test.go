@@ -4214,8 +4214,8 @@ func stepCases() []stepCase {
 			// LEGION's decision with CHECK of 2026-12-18 15:28Z (INFRA-3570), the copy's Faults/FirstStartRejoin.lean
 			// waits: a first start is a start, not a return. a passed with its head ha; d needs a, attests it, and
 			// waits before its first step. The settle's first rejoin clause leaves d (t.At != 0, attest.go:967-969),
-			// so d stays at place 0 for the engine's start (workflow.startReady), at Pass 0, and no join names it.
-			// A Go without the guard (3e5132c7) rejoins d at its testing place with Pass 1.
+			// so d stays at place 0 for its first start (the core's ready selection, readyTasks), at Pass 0,
+			// and no join names it. A Go without the guard (3e5132c7) rejoins d at its testing place with Pass 1.
 			name:   "first_start_not_rejoined",
 			start:  firstStartWaits(),
 			events: []workflow.Event{workflow.NewSettle(100)},

@@ -42,8 +42,8 @@ func (e *Engine) carryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // the issue's generation carries for task from a return (carryReturn). Every other carry names no
 // task (record.Store.CarryDefects), so a start of another task, or of task in another generation,
 // names none of what this generation's returns of task carried. A start of task's first step reads
-// its list from the record (startReady), so a stop or a later version that clears the task's own
-// start text loses none of it.
+// its list from the record (WriteReadyStart's readyReason), so a stop or a later version that
+// clears the task's own start text loses none of it.
 func carriedForTask(open []record.Defect, issue record.Issue, task string) []record.Defect {
 	var carried []record.Defect
 	for _, defect := range open {

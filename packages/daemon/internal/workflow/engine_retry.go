@@ -30,7 +30,7 @@ import (
 // the return out of awaiting_children of a root whose open children hold the retried phase
 // (record.ChildrenWait.Readmission), a step that waits for its agent (record.WaitedStart), and the
 // first step of a stopped task left waiting at no act, which admission or a need's completion
-// starts (waitAtNoAct, startReady).
+// starts (waitAtNoAct, WriteReadyStart).
 //
 // The observation is taken into the value the retry writes (observedIssue), so the one row this
 // transaction writes for the issue carries both: the recorded status kept, which stops
@@ -83,7 +83,8 @@ import (
 // does not end when the verifying would: the close's read and the judge of a next change move no
 // root held so (closeChecksRead and startChangeIfDue read the phase verifying). The other caller of
 // startAtFirstStep, the end of a stop a version makes (afterVersion), returns before it while a task
-// verifies, so every start of a task passes the one guard that startReady holds too.
+// verifies, so every start of a task passes the one guard the core's ready selection holds too
+// (readyHeld).
 //
 // A root whose plan holds several tasks is held where no task runs and one is held or stopped
 // (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names

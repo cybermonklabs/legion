@@ -33,9 +33,9 @@ func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 
 // firstJoin is an attesting plan of two tasks. A implements. X implements nothing, needs A, and its
 // line is a review step, which attests, then the owner's acceptance. A's implementer completes
-// through the engine, so A passes at its head, and startReady starts X: X runs at place 1 and waits
-// for its first join at attempt 1, with no run of its reviewer. X's own pull request stands open at
-// A's head.
+// through the engine, so A passes at its head, and the core's ready selection starts X
+// (WriteReadyStart): X runs at place 1 and waits for its first join at attempt 1, with no run of
+// its reviewer. X's own pull request stands open at A's head.
 //
 // Two writes are seeded, as the copy's state has them, since no path makes them before X's first join:
 // X's joined head is set to joined (newAttestationFixture writes "head-x" for every task, and no path
@@ -210,9 +210,9 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 	})
 }
 
-// keptStartReason is a reason written into the start X's first join keeps, as startReady writes the
-// reason of a first start (the reason kept at no act, the defects carried for the task, the change's
-// reasons).
+// keptStartReason is a reason written into the start X's first join keeps, as WriteReadyStart writes
+// the reason of a first start (readyReason: the reason kept at no act, the defects carried for the
+// task, the change's reasons).
 const keptStartReason = "carried defect D-1 of this task; read it before you review."
 
 // keepStartReason writes keptStartReason into the start X's first join keeps, and answers that start

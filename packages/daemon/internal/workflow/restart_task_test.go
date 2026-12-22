@@ -707,8 +707,8 @@ func TestAFirstStartsGivenWorkKeepsItsResolvedPullRequestThroughChildren(t *test
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 		Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-	// A version taken once the work is under way starts the waiting task through startReady with
-	// no open child, so the first start runs at once.
+	// A version taken once the work is under way starts the waiting task through the core's ready
+	// selection (Engine.ready) with no open child, so the first start runs at once.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the owner gave version 3 of the plan")
 	})
@@ -949,7 +949,7 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 	}
 }
 
-// A task's first step that comes due while an open Dispatch child holds it (startReady,
+// A task's first step that comes due while an open Dispatch child holds it (the core's ReadyHold,
 // holdFirstStep) resolves its row before it composes the held work: the wait keeps text naming
 // no pull request of its own beside known X. Once Y ranks first and the child closes, the return's
 // run records X, starts at X's head and sends the kept bytes. Its control is holdFirstStep
@@ -971,8 +971,9 @@ func TestAFirstStepHeldOnChildrenKeepsThePullRequestItResolved(t *testing.T) {
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
 	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	seedMirrorChild(t, pool, cwChild, "todo", root.Key)
-	// A version taken once the work is under way starts the waiting task through startReady,
-	// whose guard of open children reaches every start but the gate's opening.
+	// A version taken once the work is under way starts the waiting task through the core's ready
+	// selection (Engine.ready), whose guard of open children (readyFirstStart) reaches every start but
+	// the gate's opening.
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return engine.ready(ctx, tx, s.issue, coreworkflow.ReadyVersion, "", "", "", "the owner gave version 3 of the plan")
 	})

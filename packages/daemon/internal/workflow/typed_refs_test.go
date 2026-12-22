@@ -39,7 +39,7 @@ func openRunOfScope(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task 
 
 // A task operation takes the task's stored identity and no run, so each works before the task's
 // first run, and only a start issues a run's reference. Tasks x and y each have one step of the
-// implementer keyed k, and z, a reviewer's, needs both. The gate's opening (startReady) is x's first
+// implementer keyed k, and z, a reviewer's, needs both. The gate's opening (gateOpened) is x's first
 // start: it inserts one run, x's run 1, which the scope of x then holds. y's step waits for k, so y
 // stands at its first step with no run. y is held and released there, in one fact, with no run:
 // held for the escalation and then running again with no hold reason, its step still waiting for

@@ -476,8 +476,8 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// walks (record.RunRetro.RetroBesideMerge), while s's walk and its plan were read before that row
 	// stood, when a run with no row reads as a run whose row holds retro_beside_merge false
 	// (walkOfTask, walkLine): so both take the line the row now records, which the start that
-	// follows the move tells its worker (stepsLine), and a task startReady starts after this one on
-	// the same plan walks too.
+	// follows the move tells its worker (stepsLine). A later first start the core selects reads its
+	// plan again from the record (Core.startReady, WriteReadyStart), which holds that line.
 	if from == phase.Admitted && carries {
 		if err := e.markRunStarted(ctx, tx, *issue); err != nil {
 			return "", record.Issue{}, err

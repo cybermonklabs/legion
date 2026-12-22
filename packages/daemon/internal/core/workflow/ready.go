@@ -32,8 +32,9 @@ const (
 	ReadyGate ReadySource = "gate"
 	// ReadyVersion is a version of the plan taken once the work started, after its stopped tasks.
 	ReadyVersion ReadySource = "version"
-	// ReadyPass is the engine's own move of a task past its last step (its transition), or of a
-	// task to done at a merge that is not the issue's last (its enterVerifying).
+	// ReadyPass is the engine's own move of a task past its last step (its transition), or its own
+	// take of a merge that is not the issue's last (enterVerifying): the core's take_merge selects in
+	// its own step (selectAfter).
 	ReadyPass ReadySource = "pass"
 	// ReadyCompletion is a move of the core's own past a task's last step, or a task's work that
 	// reached main, in the step that made it (selectAfter).

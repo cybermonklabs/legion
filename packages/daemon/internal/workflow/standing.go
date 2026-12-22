@@ -570,7 +570,7 @@ func (e *Engine) savedPull(ctx context.Context, tx pgx.Tx, s TaskScope, saved re
 	return decidedPull(pr), nil
 }
 
-// firstStartPull is the pull request a task's first start hands on (startReady): none named and
+// firstStartPull is the pull request a task's first start hands on (WriteReadyStart): none named and
 // none decided until its actual start (taskPull.first, resolvedFirst).
 var firstStartPull = taskPull{read: true, first: true}
 

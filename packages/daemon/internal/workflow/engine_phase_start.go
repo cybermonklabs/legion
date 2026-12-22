@@ -361,12 +361,13 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // notice here: the architect this would tell is the root's own, which the phase-finished of the
 // move out of admitted already tells (noticeFor).
 //
-// A first step whose role the engine's deployment no longer defines starts nothing: the move into
-// it (startReady) stops the task where it stands, at admitted, and holds the issue where no other
-// task of it runs (stopLostRole), whose owner the task-stopped notice tells. So a held issue is
-// told no start and logs none here, a root as well as a child. The start of a child's own
-// architect, which the gate's opening queues before the move (gateOpened), stays: that architect
-// owns the stopped child, and its next version of the plan starts the task again.
+// A first step whose role the engine's deployment no longer defines starts nothing: the core's
+// selection stops the task instead (ReadyStop, WriteReadyStart) where it stands, at admitted, and
+// holds the issue where no other task of it runs (stopLostRole), whose owner the task-stopped
+// notice tells. So a held issue is told no start and logs none here, a root as well as a child.
+// The start of a child's own architect, which the gate's opening queues before the move
+// (gateOpened), stays: that architect owns the stopped child, and its next version of the plan
+// starts the task again.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
@@ -526,7 +527,7 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 // (verifyingBlocksStop, the rule the owner's stop reads): a stop then holds the issue where nothing
 // moves it, and a task a version added while the issue verifies waits at no act, so the boot's stop
 // would reach it. It meets its lost step at its next start instead, where the start of a ready task
-// stops it after the same verifying guard (startReady, stopLostRole).
+// stops it after the same verifying guard (the core's readyHeld and ReadyStop, stopLostRole).
 //
 // A restart is also where the deployment can take the name of a role the plan in force of an
 // issue defines. That issue keeps its plan's role until a version of its plan changes it

@@ -91,7 +91,7 @@ func (x xStarts) unstarted() bool {
 }
 
 // No task starts while an issue's change verifies, and afterVersion, which starts the tasks a
-// version made ready (startReady), is one caller that must hold it. The child stands in verifying
+// version made ready (ready), is one caller that must hold it. The child stands in verifying
 // after its merge (readyChild): a done at its review, x waiting at no act with its needs done. The
 // owner's version 2 changes only x's text. It is taken and written, and x stays waiting at no act,
 // with no start and no join of it queued; the child stays in verifying. The control: the same plan
@@ -145,14 +145,15 @@ func TestATextOnlyVersionInVerifyingStartsNoWaitingTask(t *testing.T) {
 	})
 }
 
-// No task starts while a task of its issue verifies, whichever caller asks for the ready starts:
-// StartReady, the door the workflow core calls after its move of a task past its last step, runs
-// the same startReady as transition's start after a move to done and the gate's opening, so the
-// guard in startReady holds each of them. The child stands in verifying after its merge
-// (readyChild): a done, x waiting at no act with its needs done. StartReady after a's last step
-// leaves x waiting at no act, with no start and no join of it queued, and the child in verifying.
-// The control: the same plan with the child at its work (implementing), where StartReady starts x
-// at its first step and asks its join.
+// No task starts while a task of its issue verifies, whichever trigger asks for the ready starts:
+// the core's selection after its own move of a task past its last step (selectAfter) and its
+// selection for a trigger the engine hands it (Engine.ready: transition's move to done, the gate's
+// opening) read the one guard (readyHeld), so it holds each of them. The test hands the core the
+// ready event of a's last step as a move of its own names it (Engine.ready with ReadyCompletion).
+// The child stands in verifying after its merge (readyChild): a done, x waiting at no act with its
+// needs done. That event leaves x waiting at no act, with no start and no join of it queued, and
+// the child in verifying. The control: the same plan with the child at its work (implementing),
+// where the same event starts x at its first step and asks its join.
 //
 // The fault it catches is a start that reads no verifying: x running at its first step at the
 // generation whose work merged, its join asked, and the child back in implementing.
@@ -173,17 +174,17 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, after := xStartsOf(t, rig), rig.issue(waitChild)
-			t.Logf("after StartReady in %s: %s in %s; x %s at %+v; starts %d, joins %d", at, waitChild, after.Phase, got.task.State,
+			t.Logf("after the ready event in %s: %s in %s; x %s at %+v; starts %d, joins %d", at, waitChild, after.Phase, got.task.State,
 				got.task.Place, got.starts, got.joins)
 			if at == phase.Verifying {
 				if !got.unstarted() || after.Phase != phase.Verifying {
-					t.Errorf("StartReady over the child in verifying left it in %s and x = %s at %+v with %d starts and %d joins; want the child verifying and x waiting at no act, nothing queued",
+					t.Errorf("the ready event over the child in verifying left it in %s and x = %s at %+v with %d starts and %d joins; want the child verifying and x waiting at no act, nothing queued",
 						after.Phase, got.task.State, got.task.Place, got.starts, got.joins)
 				}
 				return
 			}
 			if got.task.State != record.TaskRunning || got.task.Place != stepPlace(1) || got.joins != 1 {
-				t.Fatalf("control: StartReady over the child at work left x = %s at %+v with %d joins; want x started at its first step, its join asked",
+				t.Fatalf("control: the ready event over the child at work left x = %s at %+v with %d joins; want x started at its first step, its join asked",
 					got.task.State, got.task.Place, got.joins)
 			}
 		})
@@ -411,13 +412,14 @@ func TestAStopWhileATaskVerifiesIsRefused(t *testing.T) {
 // rows such a release left, since this one refuses the stop (TestAStopWhileATaskVerifiesIsRefused).
 // The person's todo leaves the stopped task stopped, the root's own state verifying at its
 // generation, and writes the status the record keeps back over the todo with why. The workflow
-// core's StartReady door, run as a later fact runs it, then starts nothing. The controls, a todo on
-// a root at work that starts its stopped task, are TestAStopWhileATaskVerifiesIsRefused's.
+// core's ready event of a's last step (Engine.ready with ReadyCompletion), run as a later fact runs
+// it, then starts nothing. The controls, a todo on a root at work that starts its stopped task, are
+// TestAStopWhileATaskVerifiesIsRefused's.
 //
 // The faults it catches: the release that restarts t at its first step (startAtFirstStep), which
 // moves the root to implementing at the generation whose work merged; and the release that puts x
 // back into its wait at no act (waitForFirstStep), which writes the root's own state free of
-// verifying, so the door then starts x at that generation.
+// verifying, so that ready event then starts x at that generation.
 func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 	t.Parallel()
 	for _, stopped := range []string{"t", "x"} {
@@ -451,7 +453,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 			after := rig.issue(waitRoot)
 			task := tasksOf(t, rig.pool, rig.engine, waitRoot)[stopped]
 			queued := statusWrites(t, rig.pool, waitRoot)[writes:]
-			t.Logf("after the todo and the door: %s in %s, own state %q, generation %d; %s %s at %+v; starts %d; status writes %+v", waitRoot,
+			t.Logf("after the todo and the ready event: %s in %s, own state %q, generation %d; %s %s at %+v; starts %d; status writes %+v", waitRoot,
 				after.Phase, after.OwnState, after.Generation, stopped, task.State, task.Place, startsOfRootTask(t, rig, stopped)-before, queued)
 			if task.State != record.TaskStopped || after.OwnState != record.IssueVerifying || after.Generation != gen || startsOfRootTask(t, rig, stopped) != before {
 				t.Errorf("a todo on %s held for %s's stop while m verifies left %s %s at %+v, own state %q at generation %d, with %d starts of it; want %s still stopped, verifying at %d, nothing started",

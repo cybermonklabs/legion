@@ -394,10 +394,10 @@ type PlanTask struct {
 // person's re-admission the start names (SuperviseRequest.Readmission, plan_tasks.start_readmission),
 // kept so the start after the wait names it too.
 // StartReason and Readmission also keep the next first start of a task waiting at no act
-// (KeepStartAtNoAct, workflow's waitAtNoAct and startReady): a restart waiting for unfinished needs
-// keeps its reason, and a person's todo on a held root keeps that re-admission; the defects a return
-// carries for the task stay on their own rows (Defect.CarriedTask), which that start reads too.
-// That start reads both before moving the task clears them. Each field is empty, false or nil
+// (KeepStartAtNoAct, workflow's waitAtNoAct and WriteReadyStart): a restart waiting for unfinished
+// needs keeps its reason, and a person's todo on a held root keeps that re-admission; the defects a
+// return carries for the task stay on their own rows (Defect.CarriedTask), which that start reads
+// too. That start reads both before moving the task clears them. Each field is empty, false or nil
 // where the start kept none of it, and the zero WaitedStart is the row of every task that kept no
 // start since its last move. AgentWaitEffect is positive where the workflow core owns this wait for
 // an agent (the id of its await_agent effect): the start writes it to plan_tasks.agent_wait_effect

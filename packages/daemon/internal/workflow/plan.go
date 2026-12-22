@@ -108,10 +108,10 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // newest plan its owner gave, of any generation, including generation 0 for a plan given before
 // the daemon recorded the issue, carried from its start (CarryPlan without carried): each task
 // waits at no act, and the gate's opening starts each task whose needs are done at the first step
-// of its line (startReady). Where the owner gave none, the run takes the project's default steps
-// (defaultRows). Nothing is passed over in silence, and the plan the run takes is the one the
+// of its line (gateOpened's ready). Where the owner gave none, the run takes the project's default
+// steps (defaultRows). Nothing is passed over in silence, and the plan the run takes is the one the
 // telling names (tellPassedOver). Each task takes its branch in the transaction that moves it into
-// its first step (startReady, startTaskCopy), whatever the plan's count of tasks.
+// its first step (WriteReadyStart, startTaskCopy), whatever the plan's count of tasks.
 //
 // An issue whose plan group runs the project's default steps takes the default steps: the owner's
 // plans are passed over too (passOverPlans), and the one notice that tells what it passed over
@@ -346,8 +346,8 @@ func listed(words []string, conjunction string) string {
 
 // WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
 // walk of each task of its plan (walksOf over record.Store.Plan), where the run's work starts: at
-// the run's move out of admitted (startReady at the gate's opening, which queues it on the walks
-// of the plan as the first task it starts left them, after that task's status, writePlanOn; and
+// the run's move out of admitted (WriteReadyStart at the gate's opening's first start, which queues
+// it on the walks of the plan as that start left them, after that task's status, writePlanOn; and
 // transition's TriggerGateOpened for a run with no plan rows), after the first step has settled the
 // plan (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation
 // in the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the

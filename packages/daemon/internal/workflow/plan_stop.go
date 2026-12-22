@@ -28,8 +28,8 @@ import (
 // (record.HoldTaskStopped) from the phase it stands at (TaskScope.standsAt), as a failed claim's
 // hold is written (claimFailed); the issue is written where its tasks then put it (putScope): held
 // for the stop only while no other task runs, so the stop of one task of several holds the tasks
-// that need it, which wait for it (startReady), and each other task goes on. A stop that puts the
-// issue in held records the moment its hold began where the issue was not held already
+// that need it, which wait for it (the core's NeedsDone), and each other task goes on. A stop that
+// puts the issue in held records the moment its hold began where the issue was not held already
 // (holdBegan). The task keeps its place where that phase is its place's (TaskScope.placedAt). Where
 // it is not, as for a parent held from merging for its children, the task moves first to the place
 // of that phase (moveTask), its retro's, where a parent so held stands on a run whose run_retros
@@ -648,8 +648,9 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // waitForFirstStep, and startAtFirstStep for a task a need of which is not done. The task's row
 // keeps reason for its first start and, where a held root's release ends the stop
 // (withReadmission), that person's re-admission (record.Store.KeepStartAtNoAct). Admission or a
-// need's completion makes that start on a later fact (startReady), which reads both before moving
-// the task, and reads the reports a return carries for the task from their own rows (carriedForTask).
+// need's completion makes that start on a later fact (WriteReadyStart), which reads both before
+// moving the task, and reads the reports a return carries for the task from their own rows
+// (carriedForTask).
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope, reason string) (record.Issue, error) {
 	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err

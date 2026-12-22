@@ -940,7 +940,7 @@ func (e *Engine) nameRetroEnd(ctx context.Context, issue record.Issue, key recor
 // left the pod's suspension to this end (beginLinger), and no idle rule stops a claim of a tree
 // that lingers (LeftPodClose), so the claim would stand idle in its pod until the linger ends. A
 // todo and a next change take the issue into a new run, and a later version that moves the merge
-// of a closed issue takes it back into its work in the same fact (afterVersion's startReady), read
+// of a closed issue takes it back into its work in the same fact (afterVersion's ready), read
 // alike here, and any other end that finds the issue in the workflow finds it in one: its claims
 // and its pod are that run's, so none of them stops any of them.
 //

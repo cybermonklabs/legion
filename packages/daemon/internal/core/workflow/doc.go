@@ -92,14 +92,21 @@
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
+//     WaitingForNeeds, that the record holds the task waiting at no act for its needs
+//     (record.TaskWaiting), the one standing the ready selection starts: a place of 0 alone is not
+//     waiting; RecordLeft, that the record holds the task left (record.TaskLeft), read as done, a
+//     need that lets no task start; and FirstStepAvailability, read for a waiting task alone:
+//     FirstStepLost where the deployment can start no role or model of its first step (the engine's
+//     Walk.lostAt at step 1), else "".
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
 //     its task's inputs (record.AttestingStep:
 //     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
-//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
-//     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
-//     model a registered plan uses. ReadCompared, where
+//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). Beside
+//     a waiting task's first step (FirstStepAvailability), the core reads no step as lost: the
+//     daemon refuses to boot with a deployment that loses a role or a model a registered plan uses.
+//     ReadCompared, where
 //     ReadComparedKnown, is the inputs the read of the task's own head compared, in key order: the
 //     loader sets them where the record names them under that read's digest (record.ReadCompared:
 //     read:<task>.compared beside read:<task>, or, for a digest-only read, the inputs its answer
@@ -275,6 +282,20 @@
 //     other than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
 //     for a merge and a close.
+//   - Ready (NewReady): a trigger the core does not step itself made tasks ready: Source, the gate's
+//     opening ("gate"), a version of the plan taken once the work started ("version"), the engine's
+//     own move of a task past its last step or its own take of a merge that is not the issue's last
+//     ("pass"), or an explicit restart that left its task waiting for its needs ("restart"); its
+//     Generation; the task that passed (CompletedTask) and the role of its last step
+//     (CompletedRole), where one did; the engine's journal Trigger and the Cause, which the starts
+//     carry. A move of the core's own past a task's last step selects in its own step (Ready tasks,
+//     below), with Source "completion".
+//   - ReadyFirstStart (NewReadyFirstStart): the first start of Task at Place, its first step, after
+//     the task's branch was given, as the selection's prepare asked it: Origin, an ordinary ready
+//     task ("") or the authorized restart of a stopped task that needs none ("restart"), with the
+//     standing that restart read before it moved anything (StoppedAt, Waiting and Pass); and the
+//     selection's Source, Trigger, CompletedRole, Cause and Opening, which the start writes. The
+//     loader reads the task's own pull request as PullRequest, which only the hold reads.
 //
 // # Effects
 //
@@ -373,6 +394,15 @@
 //     merge writes beside the move into verifying (its merge snapshot, the change it ends, the
 //     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
 //     the checks and the close-waits notice). It opens no wait.
+//   - start_ready: Ready names one operation of a ready task's first start (a ReadyOp): Act stop (a
+//     lost first step: the task stops before it gets a branch, no join or worker), prepare (give the
+//     task its branch, then ask ready_first_start), hold (open children hold the start: Children)
+//     or start (move the task to its first step and start it there, behind the first join of its
+//     needs where it waits for one); the Task, Place, Role and Phase of its first step; the Origin,
+//     Source, Trigger, CompletedTask, CompletedRole and Cause the start writes; Opening, the first
+//     start of the gate's opening, which writes the plan node and the gate's notice; and a
+//     restart's StoppedAt, Waiting and Pass. It opens no wait and the runner keeps no send of it: the
+//     start it leads to is the engine's, handed to the core as every start the core did not owe is.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
@@ -392,7 +422,9 @@
 // order, the withdrawal of the task still owed for that run and the run's end_step, and nothing
 // else. A report whose key the runner spent never reaches Step: the runner answers it
 // HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is refused 409
-// HANDOFF_ALREADY_RECORDED by Step (rule 3), unspent.
+// HANDOFF_ALREADY_RECORDED by Step (rule 3), unspent. A step of any event but the two ready events
+// that made a task passed or done, or put a task's work that merges on main, emits its start_ready
+// effects after every other effect it emits (Ready tasks, below).
 //
 // # Rules of Step
 //
@@ -911,6 +943,38 @@
 // admitted where a task waits, else done; and then awaiting_person over admitted where
 // AwaitingPerson, verifying over admitted or done where OwnState is verifying, done over admitted
 // where OwnState is done.
+//
+// # Ready tasks
+//
+// NeedsDone(s, T) is the one readiness decision of a first start: each need of T stands in the plan
+// and has not left it (RecordLeft), and lets T start. A need that does not merge by itself lets it
+// once done, or once passed where Attests. A need that merges by itself lets a task that attests it
+// (attestedInputs at any place of T) start once it passed its last step, its wait at the merge's
+// gate included, and any other task only once its own work is on main (onMain): a merge into
+// another issue's branch is not. inputDone, which counts work on main as done whether or not it
+// merges, decides the attestation and the completion an input holds, not readiness. The ready
+// tasks are each task WaitingForNeeds whose needs are done, in task key order; a task with no
+// needs qualifies. No first start begins while a task of the issue verifies, nor, for a pass or a
+// completion, on an issue at done (readyHeld).
+//
+// Ready of another generation, or while readyHeld, changes nothing. Otherwise each ready task, in
+// task key order, gets one start_ready: stop where its first step is lost, else prepare; the first
+// prepare of the gate's opening is its Opening. After any other event, the step that made a task
+// passed or done (a move into verifying is neither; a verifying that ends at done is), or put a
+// task's work that merges on main, selects the same way with Source "completion": the first such
+// task in key order is CompletedTask, with the role of the step it left.
+//
+// ReadyFirstStart of another generation, of a task the state does not hold, or at a place off its
+// line changes nothing. An ordinary start needs T still WaitingForNeeds with its needs done and not
+// readyHeld; a restart needs T where the restart read it (at StoppedAt with Pass, waiting or held as
+// Waiting says) and needing no task (RestartWaits: a restart of a task that needs one leaves it
+// waiting at no act, and the selection starts it). Anything else, a replay after T moved among it,
+// starts nothing. Otherwise start_ready starts T at Place, or holds it where the source is not the
+// gate's opening and open children hold the start by the issue's own boundary rule
+// (childwait.HoldsStart on ExplicitPlan, a merge of PullRequest to main, the children wait and the
+// first step's phase): the hold names OpenChildren, and no join or worker starts. Neither ready
+// event spends its key (the adapter's Spent): a task they started waits no more, so a replay starts
+// nothing again.
 //
 // # The review round
 //

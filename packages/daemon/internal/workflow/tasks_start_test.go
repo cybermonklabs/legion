@@ -135,13 +135,13 @@ func block(id, text string, needs ...string) plan.Task {
 }
 
 // A stopped task starts again, when a later version changes it, only where each task it needs is
-// done; else it waits for them, and starts when they are done (startReady). Task a runs, b and d
-// ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
-// version that changes b and d starts b again at its first step, under its agent's claim, its pass
-// raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
-// reason gone. The issue stands in implementing throughout: a runs. b and d each have their own
-// tester, which attests them, so the version's change of their text alone is no change of a task
-// no step attests (plan.UnattestedSince).
+// done; else it waits for them, and starts when they are done (the core's readyTasks). Task a
+// runs, b and d ran and are stopped, d needing a, and c needs a, b and d, so c is the task that
+// merges. A later version that changes b and d starts b again at its first step, under its
+// agent's claim, its pass raised, and d, whose need a is not done, waits at no act with its pass
+// raised and its stop's reason gone. The issue stands in implementing throughout: a runs. b and d
+// each have their own tester, which attests them, so the version's change of their text alone is
+// no change of a task no step attests (plan.UnattestedSince).
 //
 // The fault it catches is a task that starts again before its needs are done (its control:
 // startAtFirstStep starting the stopped task at its first step whatever its needs, which starts d).
@@ -736,10 +736,10 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 // the deployment defines among them: of the plan `critic implementer`, whose critic's step runs as
 // step, the gate's opening moves task a to its step 1 and the issue into step, and starts the
 // critic there once, for task a. The role is read on the task's walk at its first step
-// (startReady, Walk.endingRole), the step's own role.
+// (WriteReadyStart, Walk.endingRole), the step's own role.
 //
 // The fault it catches is a gate's opening that starts no worker where the phase of the first step
-// names no role (its control: startReady reading the role today's line gives the phase alone,
+// names no role (its control: WriteReadyStart reading the role today's line gives the phase alone,
 // recordtest.LineRole(steps[0]), which is none at step, so no critic starts).
 func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T) {
 	t.Parallel()
@@ -825,8 +825,8 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 // so it defines each role of the plan but the checker. A step is lost by its role alone
 // (lostRole), so the names of the plan's agents lose no step.
 //
-// The fault it catches is the start of a role nobody defines (its control: startReady without the
-// check of the lost role, which starts b's checker).
+// The fault it catches is the start of a role nobody defines (its control: the core's selection
+// without the check of the lost role, selectReady's ReadyStop, which starts b's checker).
 func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
