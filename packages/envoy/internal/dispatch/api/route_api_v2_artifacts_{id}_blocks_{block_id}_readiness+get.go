@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -19,9 +20,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"which GET /api/v1/artifacts/{id}/text takes off; ask, the block's entry of that route's asks member, " +
 			"null for a block that is no ask; document, sha256: and the lowercase hex SHA-256 of the JSON of that " +
 			"whole tree, server-owned attributes included, one value for one tree; and admission, what the " +
-			"document socket admits a page presenting schema_version and schema_creatable to now, each read as " +
-			"the socket reads its own query: state writable, read_only (a closed issue, or a page the live " +
-			"server processes or the document's elements do not admit), or refused with code DOCUMENT_RETIRED " +
+			"document socket admits this request's caller with a page presenting schema_version and " +
+			"schema_creatable to now, each read as the socket reads its own query: state writable, read_only " +
+			"(a caller that is no person's sign-in, such as a broker-issued token, whose socket never writes; a " +
+			"closed issue; or a page the live server processes or the document's elements do not admit), or " +
+			"refused with code DOCUMENT_RETIRED " +
 			"for a retired document, whose node is still answered. Only refused carries code and otherwise; " +
 			"otherwise is writable or read_only by the same issue, fleet, page and document rule with " +
 			"retirement lifted. An absent otherwise is unknown, not permission for a question action. The " +
@@ -53,7 +56,9 @@ type blockReadinessV2Query struct {
 // (docs.Service.BlockReadiness) to the callers GET /api/v2/artifacts/{id}/blocks/{block_id}
 // answers, by the same checks.
 func (s *server) getArtifactBlockReadinessV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
@@ -67,7 +72,7 @@ func (s *server) getArtifactBlockReadinessV2(w http.ResponseWriter, r *http.Requ
 	}
 	query := v2Query[blockReadinessV2Query](r)
 	blockID := r.PathValue("block_id")
-	readiness, err := s.deps.Docs.BlockReadiness(r.Context(), artifact.ID, blockID, query.SchemaVersion, query.SchemaCreatable)
+	readiness, err := s.deps.Docs.BlockReadiness(r.Context(), docs.SocketCaller{Actor: caller}, artifact.ID, blockID, query.SchemaVersion, query.SchemaCreatable)
 	if errors.Is(err, pmdoc.ErrTargetNotFound) {
 		s.writeHandlerError(w, r, errorf(apicode.BlockNotFound, "the document holds no block %q", blockID))
 		return

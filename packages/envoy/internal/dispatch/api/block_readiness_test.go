@@ -122,6 +122,29 @@ func TestBlockReadinessRouteAnswersAClosedIssueReadOnly(t *testing.T) {
 	requireReadinessAdmission(t, answer, "read_only", "", "")
 }
 
+// A person's sign-in and a broker-issued token acting as that same person read one block's
+// readiness: the person is answered writable and the token read_only, which is what the document
+// socket admits each (TestADocumentSocketAdmitsABrokerTokenAsItsSession answers a token's socket
+// readonly), since only a person's connection writes.
+//
+// Control: admitsWriting without the caller's kind, the rule before readiness took the caller,
+// answers the token writable, and the row fails on the token's admission.
+func TestBlockReadinessRouteAnswersEachCallerWhatItsSocketAdmits(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	_, artifact := readinessRequirementDocument(t, rig.handler)
+	target := readinessTarget(artifact.ID, readinessRouteBlock)
+	requireReadinessAdmission(t, readinessRequest(t, rig.handler, target), "writable", "", "")
+	caller := newBrokerCaller(t)
+	const token = "a-token-acting-as-its-person"
+	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+	response := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("readiness under a broker token: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+	requireReadinessAdmission(t, decodeBody[readinessAnswer](t, response), "read_only", "", "")
+}
+
 func TestBlockReadinessRouteAnswersARetiredDocumentAsTheSocketsRefusal(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

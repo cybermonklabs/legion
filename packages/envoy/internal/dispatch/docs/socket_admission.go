@@ -693,7 +693,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = key
 	admission.page = page
-	admission.writable = connection.caller.Actor.Kind == "user" && admitsWriting(open, fleet, admission.page, admission.documentSince)
+	admission.writable = admitsWriting(connection.caller, open, fleet, admission.page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
@@ -722,12 +722,13 @@ func sharesPresenceReadOnly(connection *connectionState) bool {
 	return connection != nil && connection.caller.Actor.Kind != "user"
 }
 
-// admitsWriting is the rule of whether a page may write a document, beside who its caller is: its
-// issue open (issueOpenLocked) and the live fleet admitting the page beside the document's own
-// since (schemaFleet.admits). authorize decides each person's socket by it, and BlockReadiness
-// answers it before any socket opens.
-func admitsWriting(issueOpen bool, fleet schemaFleet, page schemaPage, documentSince int) bool {
-	return issueOpen && fleet.admits(page, documentSince)
+// admitsWriting is the rule of whether caller's page may write a document: a person's caller (kind
+// "user", PersonCaller), with the document's issue open (issueOpenLocked) and the live fleet
+// admitting the page beside the document's own since (schemaFleet.admits). Every other caller, a
+// broker-issued token's session among them, is read-only. authorize decides each socket by it, and
+// BlockReadiness answers it for the caller that asks before any socket opens.
+func admitsWriting(caller SocketCaller, issueOpen bool, fleet schemaFleet, page schemaPage, documentSince int) bool {
+	return caller.Actor.Kind == "user" && issueOpen && fleet.admits(page, documentSince)
 }
 
 // issueOpenLocked is whether the issue of a socket admitted on read is open: read's answer, unless

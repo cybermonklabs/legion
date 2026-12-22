@@ -33,7 +33,8 @@ func blockReadinessOf(service *Service, artifactID, blockID string, query url.Va
 	if query.Has("schema_creatable") {
 		creatable = new(query.Get("schema_creatable"))
 	}
-	answer, err := service.BlockReadiness(context.Background(), artifactID, blockID, query.Get("schema_version"), creatable)
+	// The sockets these rows compare with are a person's (mustDialPage), so readiness is read as one.
+	answer, err := service.BlockReadiness(context.Background(), PersonCaller("alice"), artifactID, blockID, query.Get("schema_version"), creatable)
 	if err != nil {
 		return readinessWire{}, err
 	}
