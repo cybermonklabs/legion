@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -82,6 +83,7 @@ var checkKinds = map[string]checkClass{
 	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
 	"check_states.check_states_state_check":                        words("model.PassStandsYes, PassStandsNo and PassStandsUnknown, the answers passStandsOf gives and the check states settler stores (upsertCheckState)", func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),
+	"ci_event_parked.ci_event_parked_reason_check":                 words("cievents.ParkedReasons, the reasons the CI-lane intake parks a message for", goWords(&cievents.ParkedReasons), false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
@@ -184,9 +186,9 @@ var checkKinds = map[string]checkClass{
 	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
 	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
 	"check_results.check_results_role_check": {
-		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
+		kind: predicate, reason: "readIssueActorRole reads the holder's role, which legionclaim.IsRole decides",
 		rows: resultRoleRows, unmirroredClause: "role = ''",
-		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
+		clauseReason: "readIssueActorRole produces an empty role when it cannot take a session's held role",
 	},
 	"issue_role_holders.issue_role_holders_role_check":                 testedBy("legionclaim.IsRole", issueRoleRows),
 	"issue_role_session_holders.issue_role_session_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
@@ -236,6 +238,7 @@ var checkKinds = map[string]checkClass{
 	"broker_revocations.broker_revocations_issuer_check":                              canonicalText,
 	"broker_revocations.broker_revocations_subject_check":                             canonicalText,
 	"check_result_retractions.check_result_retractions_reason_check":                  canonicalText,
+	"check_run_verdicts.check_run_verdicts_conclusion_check":                          onlySQL("CheckPublisher.Publish requires success or failure inline; no standalone Go predicate checks the stored conclusion"),
 	"check_state_serials.check_state_serials_serial_check":                            numericInvariant,
 	"check_state_sets.check_state_sets_head_sha_check":                                onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckStateSet); no Go predicate checks the stored commit"),
 	"check_states.check_states_check_block_id_check":                                  canonicalText,
