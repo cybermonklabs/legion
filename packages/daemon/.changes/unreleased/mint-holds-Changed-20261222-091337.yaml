@@ -6,8 +6,14 @@ body: |-
   with the refusal as its `lastStartFailure`, and the launch is tried again each minute. A launch
   whose mint meets GitHub's own trouble, or a `token_command` that fails without saying why, waits
   with the launch backoff or the wait GitHub's rate limit asked for, whichever is longer, and is
-  charged nothing. An operator's spawn of such a claim answers 201 and keeps its task. A claim no
-  start's work raised fails once it has been held or waiting an hour.
+  charged nothing, a mint made as the pane user included. An operator's spawn of such a claim
+  answers 201 and keeps its task. A launch that carries no start's work (an operator's spawn, the
+  controller, or a relaunch of a claim whose process has started) fails at its first try at or
+  after an hour from its first hold or wait that is still held or waiting, which GitHub's
+  `Retry-After` can put past the hour. A `token_command` answer is no longer read as an App not
+  installed only because the last release of every installation left the owner out: that holds
+  only for the broker's refusal of a target outside the profile. An `agent-secrets` usage error
+  (exit 2) is charged as a denied request (exit 77) is.
 time: 2026-12-22T09:13:37Z
 custom:
   Issue: mint-holds

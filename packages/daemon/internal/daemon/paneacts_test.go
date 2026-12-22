@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,12 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -335,5 +340,47 @@ func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	}
 	if got := len(host.requests()); got != 3 {
 		t.Fatalf("the refused bundle still sent a request: the switch took %d", got)
+	}
+}
+
+// A launch reads the class of a failed mint off its error (appauth.LaunchFailure): GitHub's
+// refusal holds it and GitHub's trouble makes it wait, each charging nothing. An act as the pane
+// user hands its helper the token callback's error as text, so where the helper then answers an
+// error, the act's error, which reads as the helper's answer alone, carries the callback's error
+// too; an ordinary failure of the callback carries neither class.
+func TestAnActAsThePaneUserKeepsTheClassOfItsFailedMint(t *testing.T) {
+	t.Parallel()
+	const answer = "git fetch could not authenticate"
+	helper := `read -r request || exit 3
+printf '%s\n' '{"kind":"token"}'
+read -r reply || exit 4
+case "$reply" in *'"error"'*) ;; *) exit 5 ;; esac
+printf '%s\n' '{"kind":"done","error":"` + answer + `"}'
+`
+	for _, tc := range []struct {
+		name           string
+		mint           error
+		refused, waits bool
+	}{
+		{name: "GitHub's refusal", mint: fmt.Errorf("mint the implement App token for acme: %w", appauth.ErrNotInstalled), refused: true},
+		{name: "GitHub's trouble", mint: &appauth.TransientError{Err: errors.New("GitHub answered HTTP 502")}, waits: true},
+		{name: "an ordinary failure", mint: errors.New("read the App's key: permission denied")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			host := paneusertest.StandIn(t, boundRowAccount(t), helper).Switch
+			asked := 0
+			_, err := PaneAct(t.Context(), host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{}, PaneAnswers{
+				Token: func(context.Context) (string, error) { asked++; return "", tc.mint },
+			})
+			if asked != 1 || err == nil || err.Error() != answer {
+				t.Fatalf("the act asked for %d tokens and answered %v, want one token asked for and the helper's answer alone", asked, err)
+			}
+			classified := appauth.LaunchFailure(err)
+			refused, waits := errors.As(classified, new(*runtime.CredentialRefused)), errors.As(classified, new(*runtime.CredentialWaits))
+			if refused != tc.refused || waits != tc.waits {
+				t.Fatalf("the act's error reads as refused %v and waits %v at the launch, want %v and %v", refused, waits, tc.refused, tc.waits)
+			}
+		})
 	}
 }

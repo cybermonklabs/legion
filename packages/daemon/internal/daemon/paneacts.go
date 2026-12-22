@@ -554,9 +554,10 @@ type PaneAnswers struct {
 // A helper that ends without its done line ended mid-act, which is the act's error; an act that
 // answers an error of its own is that error here, cut to paneuser.LineKept with the bytes cut
 // named (paneuser.CutError): the helper is the pane user's, which writes it as long as it likes,
-// and every caller logs it, wraps it or keeps it as a launch's failure. The exchange is ordered,
-// and a line out of its order, or one carrying what the act may not name (readable), ends the
-// act, naming the op and the line's kind, cut the same way, and never a token or anything else
+// and every caller logs it, wraps it or keeps it as a launch's failure; where the act's last token
+// request failed, that error carries the token callback's error too (failed). The exchange is
+// ordered, and a line out of its order, or one carrying what the act may not name (readable), ends
+// the act, naming the op and the line's kind, cut the same way, and never a token or anything else
 // the line carried.
 //
 // Its callers in the daemon are this package's own acts: paneUserActs, and the boot gate
@@ -584,9 +585,9 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 	case act.answer.Error != "" && boundPassed(ctx):
 		// A helper told to stop at the bound answers what its stop did, in its own words, which
 		// name no bound: the act failed because the bound passed.
-		return act.answer, fmt.Errorf("%w: %s", context.Cause(ctx), paneuser.CutText(act.answer.Error))
+		return act.answer, act.failed(fmt.Errorf("%w: %s", context.Cause(ctx), paneuser.CutText(act.answer.Error)))
 	case act.answer.Error != "":
-		return act.answer, paneuser.CutError(act.answer.Error)
+		return act.answer, act.failed(paneuser.CutError(act.answer.Error))
 	}
 	return act.answer, nil
 }
@@ -620,7 +621,28 @@ type paneActRun struct {
 	release  func()
 	answered bool
 	answer   paneuser.ActLine
+	// tokenErr is what the token callback last answered the helper with where it failed
+	// (answers.Token), nil where it minted.
+	tokenErr error
 }
+
+// failed is err, the error the act answers for the helper's own, carrying the token callback's
+// error where its last answer failed (tokenErr): the helper relays that error only as text, and a
+// launch reads the class of a failed mint off the error itself (appauth.LaunchFailure), so a
+// refusal or GitHub's trouble met in the act holds or waits the launch rather than charging it.
+// err's text stays the act's, which already says what the helper made of the callback's.
+func (a *paneActRun) failed(err error) error {
+	if a.tokenErr == nil {
+		return err
+	}
+	return &actTokenError{act: err, token: a.tokenErr}
+}
+
+// actTokenError is an act's error that carries the error of the token callback it met (failed).
+type actTokenError struct{ act, token error }
+
+func (e *actTokenError) Error() string   { return e.act.Error() }
+func (e *actTokenError) Unwrap() []error { return []error{e.act, e.token} }
 
 // endLogs logs, once the act is over, the one line of each bound that dropped or counted what the
 // helper wrote past it.
@@ -690,6 +712,7 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 				Error: "this act was given no GitHub source to mint a token from, so it reaches GitHub as nobody"})
 		}
 		token, err := a.answers.Token(ctx)
+		a.tokenErr = err
 		if err != nil {
 			return a.replies.Send(paneuser.ActReply{Kind: line.Kind, Error: err.Error()})
 		}

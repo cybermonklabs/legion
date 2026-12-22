@@ -316,7 +316,8 @@ func TestGitHubAppMintAcceptsPKCS8Key(t *testing.T) {
 // names, so an operator can tell a bad stored key from GitHub refusing from GitHub being down. A
 // rate limit is no verdict on the App and not its owner's to fix, so a rate-limited 4xx is
 // upstream, never refused: GitHub's primary limit (a 403 with X-RateLimit-Remaining: 0), a 429,
-// and a 403 whose body names its secondary limit.
+// a 403 whose body names its secondary limit, and a 403 or a 422 that names only the wait it asks
+// for (Retry-After), as the daemon reads GitHub's answers in key mode.
 // Each row mints under a Retry on a clock the test sets, and names the attempts it made: a 502, a
 // 408 (GitHub timing the request out) and a GitHub it cannot reach are tried three times; a refusal
 // once; and each rate limit here but one names no wait, which counts as a minute and so ends the
@@ -345,6 +346,8 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 	tooMany := answer(http.StatusTooManyRequests, nil, "no")
 	secondary := answer(http.StatusForbidden, nil, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
 	named := answer(http.StatusForbidden, http.Header{"Retry-After": {"120"}}, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+	forbiddenWaits := answer(http.StatusForbidden, http.Header{"Retry-After": {"120"}}, "no")
+	unprocessableWaits := answer(http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, "no")
 	github := func(server *httptest.Server) secrets.GitHubApp {
 		return secrets.GitHubApp{Base: server.URL, HTTP: server.Client()}
 	}
@@ -369,6 +372,8 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		"GitHub answers 429":                            {github(tooMany), value, "upstream", "a rate limit; retry after 60s", 1},
 		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1},
 		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1},
+		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1},
+		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := tc.app

@@ -2,7 +2,9 @@ kind: Changed
 body: |-
   The broker's refusal of a token request GitHub rate-limited ends with the wait it counts,
   `; retry after <N>s`, so a daemon whose `token_command` reads it waits that long before asking
-  again.
+  again. GitHub's refusal of a request (a 4xx, such as a 403 or a 422) that carries `Retry-After`
+  is read as a rate limit, as the daemon reads it with the App's key, so one that names only its
+  wait is no longer read as a refusal; a 5xx that asks for a wait stays an outage.
 time: 2026-12-22T11:36:34Z
 custom:
   Issue: mint-holds

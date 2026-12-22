@@ -432,6 +432,7 @@ var rebuildFields = map[string]string{
 	"podRoundWaiting":       built,
 	"awaitsPod":             built,
 	"credentialWaits":       built,
+	"credentialSince":       built,
 	"wake":                  built,
 	"pluginRelaunch":        built,
 	"heldNames":             built,

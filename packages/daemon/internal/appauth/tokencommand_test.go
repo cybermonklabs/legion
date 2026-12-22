@@ -392,8 +392,11 @@ func TestTokenModeAnOwnerWithoutAnInstallationIsNotInstalled(t *testing.T) {
 // broker's token request did (`; retry after <N>s`, or a minute from a broker that names none). A
 // token_command that fails without saying which of the two it met (exit 3, "broker: refused")
 // waits too: its answer cannot tell an out-of-reach broker from a refusal. A request a person or
-// the broker's policy denied (exit 77) is no wait, since asking again asks for the grant again;
-// it is neither, as a release of another App's token is, and the launch is charged for it.
+// the broker's policy denied (exit 77) is no wait, since asking again asks for the grant again,
+// and nor is `agent-secrets`' usage error (exit 2), which the same run meets again; each is
+// neither, as a release of another App's token is, and the launch is charged for it. An owner the
+// last release of every installation left out changes none of these answers: only the broker's
+// refusal of a target outside the profile reads that release.
 func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	brokerSays := func(stderr, exit string) func(*testing.T, fakeBroker, *fakeTokenGitHub) {
@@ -402,6 +405,7 @@ func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
 			t.Setenv("FAKE_BROKER_EXIT", exit)
 		}
 	}
+	othersOnly := map[string]string{"other": "100"}
 	for _, tc := range []struct {
 		name       string
 		arrange    func(t *testing.T, broker fakeBroker, github *fakeTokenGitHub)
@@ -409,6 +413,11 @@ func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
 		refused    bool
 		waits      bool
 		retryAfter time.Duration
+		// listed is the installations the last release of every installation named, which the
+		// test holds before it mints the owner's own token (Token), as a launch's read of one
+		// repository does; a row with none builds a bundle, whose read of the owners makes a new
+		// release first.
+		listed map[string]string
 	}{
 		{name: "an owner with no installation", owner: "stranger", refused: true},
 		{name: "a narrowing the broker cannot serve", owner: "acme", refused: true,
@@ -439,6 +448,14 @@ func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
 			arrange: brokerSays("agent-secrets: request r-1 to https://broker.example was denied: the approver denied it", "77")},
 		{name: "another App's token", owner: "acme",
 			arrange: func(_ *testing.T, _ fakeBroker, github *fakeTokenGitHub) { github.appID = "99999" }},
+		{name: "a usage error", owner: "acme",
+			arrange: brokerSays("agent-secrets: flag provided but not defined: -target", "2")},
+		{name: "a broker out of reach, for an owner the last release left out", owner: "acme", waits: true, listed: othersOnly,
+			arrange: brokerSays("agent-secrets: broker unreachable", "1")},
+		{name: "the broker's rate limit, for an owner the last release left out", owner: "acme", waits: true, retryAfter: 2 * time.Minute, listed: othersOnly,
+			arrange: brokerSays("agent-secrets: the broker could not mint a token from this secret: github app 12345: request a token for acme: GitHub answered HTTP 403, a rate limit; retry after 120s (MINT_FAILED)", "1")},
+		{name: "a request denied, for an owner the last release left out", owner: "acme", listed: othersOnly,
+			arrange: brokerSays("agent-secrets: request r-1 to https://broker.example was denied: the approver denied it", "77")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))
@@ -448,11 +465,16 @@ func TestALaunchHoldsOnGitHubsRefusalOfItsMintAndWaitsOnTrouble(t *testing.T) {
 			}
 			tokens := tokenModeManager(github.serve(t), broker, &now, &bytes.Buffer{})
 			defer tokens.Close()
-			bundles := GitHubBundles(tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{}, quietBundleLog())
-
-			_, err := bundles().Bundle(context.Background(), "ACME-1", claim.RoleImplementer, ghrepo.MustParse(tc.owner+"/widgets"))
+			var err error
+			if tc.listed != nil {
+				tokens.holdInstallations(Implement, tc.listed)
+				_, err = tokens.Token(context.Background(), Implement, tc.owner)
+			} else {
+				bundles := GitHubBundles(tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{}, quietBundleLog())
+				_, err = bundles().Bundle(context.Background(), "ACME-1", claim.RoleImplementer, ghrepo.MustParse(tc.owner+"/widgets"))
+			}
 			if err == nil {
-				t.Fatal("the bundle was built, want its mint to fail")
+				t.Fatal("the mint succeeded, want it to fail")
 			}
 			failure := LaunchFailure(err)
 			var refused *runtime.CredentialRefused

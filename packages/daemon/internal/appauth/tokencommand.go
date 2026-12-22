@@ -139,6 +139,11 @@ const exitRefused = 1
 // denied: a final answer, which a later run would only ask for again.
 const exitDenied = 77
 
+// exitUsage is `agent-secrets`' exit status for a usage error: a flag, an argument, its token file
+// or an environment value it needs is not valid (packages/envoy/cmd/cipher, exitUsageError). The
+// same run meets it again, as it meets exitDenied.
+const exitUsage = 2
+
 // brokerFinalRefusals are the codes the secrets broker refuses a request with that it calls final
 // (packages/envoy/internal/cipher/api, handlers_requests.go): a profile its policy refuses, a
 // secret it does not know, and a source it serves only as profiles. `agent-secrets` prints the code
@@ -193,11 +198,11 @@ func (e approvalPending) Is(target error) bool { return target == ErrApprovalPen
 
 // commandFailed is a token_command run that ended in a failure whose stderr no rule of this package
 // reads as an answer: not the broker's request waiting on a person (approvalPending), not a request
-// denied (exitDenied), not a code the broker calls final (brokerRefused), and, once mintFromCommand
-// has read it, not the broker's refusal of an owner or a profile either. Its exit status and its
-// stderr are the command's own, and nothing in them tells a refusal from a broker out of reach, so a
-// launch reads it as trouble a later run may not meet (LaunchFailure): the claim waits rather than
-// spending its launch budget, as long as the work that raised the launch stays owed. retryAfter is
+// denied (exitDenied) nor a usage error (exitUsage), not a code the broker calls final
+// (brokerRefused), and, once mintFromCommand has read it, not the broker's refusal of an owner or a
+// profile either. Its exit status and its stderr are the command's own, and nothing in them tells a
+// refusal from a broker out of reach, so a launch reads it as trouble a later run may not meet
+// (LaunchFailure): the claim waits rather than spending its launch budget. retryAfter is
 // the wait GitHub's rate limit asked the broker for, where the broker's refusal names one
 // (brokerRateLimitWait).
 type commandFailed struct {
@@ -396,7 +401,7 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) && strings.Contains(stderr.String(), brokerRequestPending)) {
 			return nil, &TransientError{Err: approvalPending{err: failed}}
 		}
-		if end.ExitedWith(exitDenied) {
+		if end.ExitedWith(exitDenied) || end.ExitedWith(exitUsage) {
 			return nil, failed
 		}
 		if end.ExitedWith(exitRefused) && slices.ContainsFunc(brokerFinalRefusals, func(code string) bool { return strings.Contains(stderr.String(), code) }) {
@@ -567,16 +572,18 @@ const brokerTargetRefused = "(TARGET_REFUSED)"
 // read profile where it is the read token, and the token checked to be the configured App's on
 // every release (tokenIdentity, since a later release could carry another App's token). A
 // release without owner's installation is ErrNotInstalled, and so is a run that failed with the
-// broker's refusal for an account with no installation, or failed for an owner the last release
-// of every installation did not name, such as an account outside the profile: no second, wider
-// release is asked for to decide it, so a read-only request never mints a write token.
+// broker's refusal for an account with no installation, or with its refusal of a target outside
+// the profile's scope (brokerTargetRefused) for an owner the last release of every installation
+// did not name, such as an account outside the profile: no second, wider release is asked for to
+// decide it, so a read-only request never mints a write token.
 //
 // A run the broker refused for the profile's scope itself (brokerNarrowingRefused), or for a
 // target outside it (brokerTargetRefused) on an owner the last release of every installation did
 // not leave out, is ErrNarrowingRefused, the refusal a key-mode exchange answers a 422 with, and a
 // caller that can act on that reads it the same way in either mode (ErrNarrowingRefused): a gh
-// bundle leaves that one directory out (leaveOutReason). A target refused on an owner that release
-// left out is the account outside the profile, and so ErrNotInstalled.
+// bundle leaves that one directory out (leaveOutReason). Every other failed run is answered as it
+// failed, whatever that release named: a broker out of reach, GitHub's rate limit or a request
+// denied says nothing about whether the App is installed on the owner.
 func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (Lease, error) {
 	role, owner := request.role, request.owner
 	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, m.tokenCommandField(role), owner)
@@ -591,15 +598,14 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 		case strings.Contains(err.Error(), brokerNarrowingRefused):
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
 				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
-		}
-		m.mu.Lock()
-		known, recorded := m.installations[m.entryRole(role)]
-		_, listed := known[strings.ToLower(owner)]
-		m.mu.Unlock()
-		if recorded && !listed {
-			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
-		}
-		if strings.Contains(err.Error(), brokerTargetRefused) {
+		case strings.Contains(err.Error(), brokerTargetRefused):
+			m.mu.Lock()
+			known, recorded := m.installations[m.entryRole(role)]
+			_, listed := known[strings.ToLower(owner)]
+			m.mu.Unlock()
+			if recorded && !listed {
+				return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
+			}
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
 				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
 		}
