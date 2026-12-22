@@ -4138,7 +4138,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     test("a root architect is never reminded", async () => {
       // The daemon's record of REPO-42, read for the root architect's claim, says the claim
-      // serves no retro, so its completion is refused after that read.
+      // serves no retro and names the phase planning, so its completion is refused after that read.
       const pane = await bootPane({
         role: "architect",
         issue: "REPO-42",
@@ -4178,7 +4178,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: [
           {
             type: "text",
-            text: "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, sent with no check_opened_at while the daemon's record says this claim serves that retro",
+            text: "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at",
           },
         ],
       });

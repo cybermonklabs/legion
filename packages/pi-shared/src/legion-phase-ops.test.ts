@@ -1408,15 +1408,17 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   ]);
 });
 
-/** What a root architect's `handoff_complete` is refused with, unless its claim serves a retro. */
+/** What a root architect's `handoff_complete` is refused with, unless its claim serves a retro or
+ * its record names the phase retro for it. */
 const ROOT_REFUSAL =
-  "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, sent with no check_opened_at while the daemon's record says this claim serves that retro";
+  "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
 
-// A root architect runs no phase and serves no production check. It completes only the retro it
-// does as the owner of a task that merges with no step of the type implementation, and the
-// daemon's record of the issue, read for its claim, says when its claim serves that retro
-// (`completionRetroReport`). So every completion of a root architect whose record says false, or
-// says nothing, is refused after that read, rated or not, with no grant minted and nothing posted;
+// A root architect serves no production check, and runs no phase but the phase retro of a run of
+// the line before the retro of no phase. It completes only the retro it does as the owner of a
+// task that merges with no step of the type implementation, and the daemon's record of the issue,
+// read for its claim, says when its claim serves that retro (`completionRetroReport`). So every
+// completion of a root architect whose record says false, or says nothing, and names a phase other
+// than retro is refused after that read, rated or not, with no grant minted and nothing posted;
 // and a report on a production check is refused before any request, whatever the record says.
 // Its control: the gate deciding on the rating again, under which the rated call is posted.
 test("a root architect's completion whose record says its claim serves no retro is refused, rated or not, with nothing minted", async () => {
@@ -1456,6 +1458,49 @@ test("a root architect's completion whose record says its claim serves no retro 
   ).rejects.toThrow(new Error(ROOT_REFUSAL));
   expect(check.routes).toEqual([]);
 });
+
+// On a run of the line before the retro of no phase, the retro is a phase, and on a task that
+// merges with no step of the type implementation the issue's own root architect does it: the
+// daemon's record names the phase retro for its claim's completion and says the claim serves no
+// retro of no phase. That completion takes the step path, rated or not, as any agent's completion
+// of the phase retro does, and posts the commit the pane reports for that phase. Its control: the
+// gate refusing every completion of a root architect whose record says false, whatever phase the
+// record names, under which both calls are refused and nothing is posted.
+test.each([
+  ["unrated", {}],
+  ["rated", { plan_rating: 4, plan_reason: "The plan fit the work." }],
+] as const)(
+  "a root architect's %s completion of the phase retro, whose record names that phase and no retro it serves, takes the step path",
+  async (_, rating) => {
+    const { ops, routes, posted, lookups } = runtime(
+      { ...implementer, role: "architect" },
+      stateAtPhase("retro"),
+      {
+        report: RETRO_REPORT,
+        completionPhases: { [implementer.claimToken]: "retro" },
+        retroReports: { [implementer.claimToken]: false },
+      }
+    );
+    await expect(
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Retro done.", ...rating })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(lookups).toEqual(["retro architect of retro"]);
+    expect(routes).toEqual([
+      "/legion/v1/issues/LEGION-208/record",
+      "/legion/v1/grants",
+      "/legion/v1/handoff/complete",
+    ]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro done.",
+      verdict: "",
+      ...RETRO_REPORT,
+      ...("plan_rating" in rating
+        ? { planRating: rating.plan_rating, planReason: rating.plan_reason }
+        : {}),
+    });
+  }
+);
 
 // A root architect's call is refused for its own fields as any session's is, before any request:
 // the gate reads the record, and a call the tool cannot parse reads nothing.

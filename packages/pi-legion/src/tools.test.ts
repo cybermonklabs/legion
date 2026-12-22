@@ -361,10 +361,11 @@ const rootRecord = (completionRetroReport: boolean) => ({
 // A root architect completes nothing but the retro it does as the owner of a task that merges with
 // no implementation step, and the daemon's record of the issue, read for its claim, says when its
 // claim serves that retro (pi-shared's executePhaseOp). A completion whose record says it serves
-// none is refused after that read, rated or not, minting nothing and posting nothing.
+// none, and names a phase other than retro, is refused after that read, rated or not, minting
+// nothing and posting nothing.
 test("a root architect's handoff_complete whose record says its claim serves no retro is refused, rated or not", async () => {
   const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, sent with no check_opened_at while the daemon's record says this claim serves that retro";
+    "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
   for (const parameters of [
     { summary: "Done." },
     { summary: "Retro done.", plan_rating: 4, plan_reason: "The plan fit the work." },

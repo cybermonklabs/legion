@@ -1257,9 +1257,9 @@ const legionIssue = z.object({
   /** Exactly whether servedRetroRun identifies a no-phase retro for the named stored claim
    * (entry 20261207105549). A retained marker can remain true after a report for rated replays.
    * Without that marker, matching the retained turn's generation/entry requires an open retro
-   * and becomes false when it closes. An unrated call after a report from a claim whose record
-   * names a completionPhase follows the phase route. This never overrides completionPhase or
-   * exposes the run number or report authority.
+   * and becomes false when it closes. An unrated call after a report from a claim, but a root
+   * architect's, whose record names a completionPhase follows the phase route. This never
+   * overrides completionPhase or exposes the run number or report authority.
    * It can be present without completionPhase. A POST recomputes the selection from its own
    * snapshot, so a state change after this GET can change the outcome.
    * False describes a valid claim serving none. Absence is not a proven false: no matching
@@ -1267,7 +1267,8 @@ const legionIssue = z.object({
    * `handoff_complete` reads it before it asks for a phase: a completion with no verdict whose
    * record says true is posted as that retro's report where it carries a rating, where the record
    * names no completionPhase, or where a root architect sends it, and a root architect's
-   * completion whose record does not say true is refused
+   * completion whose record does not say true is refused, but where the record names the phase
+   * retro for its claim, which follows the phase route
    * (`packages/pi-shared/src/legion-phase-ops.ts`). */
   completionRetroReport: z.boolean().optional(),
   /** The role of the deployment or of the issue's plan that works the issue's running step, where

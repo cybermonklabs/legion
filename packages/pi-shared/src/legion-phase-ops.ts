@@ -640,7 +640,7 @@ export function legionToolDescription(host: {
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
     "`look_id` is the look id in that task. Only that task gives the look id. " +
-    "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion unless it sends a retro report: a completion with no `verdict` whose record says your claim serves a retro (`completionRetroReport`) and that carries `plan_rating`, or whose record names no phase for your claim (`completionPhase`), or that a root architect sends. " +
+    "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion, or a retro's report where the rule on retro reports below says so. " +
     "In `done`, the daemon refuses a call without `check_opened_at` unless the claim serves a retro (CHECK_LOOK_NOT_SERVED). " +
     "In `verifying`, it refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
     "A step's completion gives no `look_id`. This tool refuses a step's completion that gives one. " +
@@ -655,10 +655,11 @@ export function legionToolDescription(host: {
     "It refuses a pending on any other look without a wake (CHECK_WAKE_REQUIRED). A report ends no phase. " +
     `A retro's completion may carry \`plan_rating\` (a whole number from ${LEGION_PLAN_RATING_LEAST} to ${LEGION_PLAN_RATING_MOST}) and \`plan_reason\`, which the retro's task asks for, and the daemon records them. ` +
     "A completion without them is taken. A rating on any other completion is taken and not recorded. The daemon refuses a malformed rating (PLAN_RATING_INPUT). " +
-    "The report of a retro that Legion runs after the issue's close, or beside the merge, carries `summary` and no `verdict`, and is sent as that retro's report only when the daemon's record says your claim serves that retro: " +
-    "it carries no `report` and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
-    "Where the record names a `completionPhase` for your claim, a completion with no rating takes the phase path instead, since once that report is recorded it is your next phase completion. " +
-    "A root architect's completion is refused unless its record says its claim serves a retro, and then goes as that retro's report. " +
+    "The report of a retro that Legion runs after the issue's close, or beside the merge, carries `summary` and no `verdict`, no `report` and no commit. " +
+    "The tool sends a completion with no `verdict` as that report only where the daemon's record says your claim serves that retro (`completionRetroReport`) and one of these holds: the completion carries `plan_rating`, the record names no phase for your claim (`completionPhase`), or a root architect sends it. " +
+    "So where the record names a `completionPhase` for your claim, a completion with no rating takes the phase path, since once that report is recorded it is your next phase completion, but a root architect's completion with no `verdict` goes as that retro's report, rated or not. " +
+    "A root architect's completion whose record says its claim serves no retro takes the phase path, rated or not, where the record names the phase retro for it (a run of the line before the retro of no phase, whose retro the root architect does as the owner of a task with no implementation step), and is refused where the record names another phase or none. " +
+    "The daemon refuses the report when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
     "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, or is too long), " +
     "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
@@ -818,15 +819,17 @@ function claimStep(runtime: PhaseOpRuntime, record: LegionIssue): StepCopy {
   );
 }
 
-/** What a root architect's `handoff_complete` is refused with. A root architect runs no phase and
- * serves no production check, so its one completion is the report of the retro it does as the
- * owner of a task that merges with no step of the type implementation, which the daemon takes as
- * that retro's report, rated or not (its every other completion of an architect is
- * ACCEPTANCE_IS_SIGN_OFF there). The tool sends it only while the daemon's record of the issue,
- * read for the claim, says the claim serves that retro (`completionRetroReport`), and refuses a
- * root architect's report on a production check before any request (`completeHandoff`). */
+/** What a root architect's `handoff_complete` is refused with. A root architect serves no
+ * production check and runs no phase but the phase retro of a run of the line before the retro of
+ * no phase, which it does as the owner of a task that merges with no step of the type
+ * implementation. So its completion is that phase's, where the daemon's record of the issue, read
+ * for the claim, names the phase retro for it, or else the report of the retro of no phase it does
+ * as that owner, which the daemon takes rated or not (its every other completion of an architect
+ * is ACCEPTANCE_IS_SIGN_OFF there), and which the tool sends only while the record says the claim
+ * serves that retro (`completionRetroReport`). The tool refuses a root architect's report on a
+ * production check before any request (`completeHandoff`). */
 const ROOT_COMPLETION_REFUSAL =
-  "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, sent with no check_opened_at while the daemon's record says this claim serves that retro";
+  "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
 
 /** The three words `read_build` answers under `daemonContractNote`, where `daemonContract` is
  * null: the daemon answered the health route and stated no contract, which a daemon older than
@@ -895,7 +898,7 @@ export async function readBuild(runtime: {
  * look_id without check_opened_at, a named report's return_to or handoff report, the issue a
  * completion or move names, a root architect's completion (ROOT_COMPLETION_REFUSAL: its report on
  * a production check before any request, its every other completion once its record says its
- * claim serves no retro), or a handoff report the pane refuses.
+ * claim serves no retro and names no phase retro for it), or a handoff report the pane refuses.
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
  * it goes straight to the daemon with no record read or commit lookup, with the look_id it gives
  * or none. Without it, the tool reads the issue's record for its claim: a completion with no
@@ -1327,7 +1330,14 @@ async function completeHandoff(
   // claim serves a retro of no phase (`completionRetroReport`) and the phase its completion is of
   // (`completionPhase`), which the report below reads.
   const record = await recordFrom(daemon, claim, claim.issue, claim.claimToken);
-  if (rootArchitect && record.completionRetroReport !== true) {
+  // A root architect's completion is the phase retro's where the record names that phase for its
+  // claim, and otherwise the report of a retro the record must say its claim serves
+  // (ROOT_COMPLETION_REFUSAL).
+  if (
+    rootArchitect &&
+    record.completionRetroReport !== true &&
+    record.completionPhase !== "retro"
+  ) {
     throw new Error(ROOT_COMPLETION_REFUSAL);
   }
   // A completion with no verdict, from a claim the daemon's record says serves a retro Legion runs
@@ -1341,7 +1351,8 @@ async function completeHandoff(
   // report is recorded that call is the agent's next phase completion, which needs the commit the
   // step path attaches (the daemon takes and ignores that commit on a retro's report).
   // Where the record names no phase, the step path could only refuse the call
-  // (handoff-record's completionPhaseOf), and a root architect runs no phase. A record that says
+  // (handoff-record's completionPhaseOf), and a root architect's claim that serves a retro of no
+  // phase has no phase of its own to complete. A record that says
   // false, or says nothing, sends the call down the step path, which reads `completionPhase`
   // alone. The daemon selects the call again from its own snapshot when it arrives.
   if (
