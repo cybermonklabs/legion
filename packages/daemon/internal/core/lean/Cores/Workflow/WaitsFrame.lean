@@ -1,4 +1,5 @@
 import Cores.Workflow.ProofsSettle
+import Cores.Workflow.Rows.Frame
 
 /-!
 # A wait for an attestation comes from the input (INFRA-6532 S4)
@@ -155,10 +156,11 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks', owe_tasks, remember_tasks,
-    mootAgentTask_tasks'])
+    mootAgentTask_tasks', SettleFrame.mootAgentMember_tasks])
   all_goals first
     | exact h
-    | exact waits_takeMerge (by (try simp only [mootOwed_tasks', mootAgentTask_tasks']); exact h)
+    | exact waits_takeMerge (by (try simp only [mootOwed_tasks', mootAgentTask_tasks',
+        SettleFrame.mootAgentMember_tasks]); exact h)
 
 /-- A pass's record that changes nothing found the task waiting for nothing. -/
 theorem passRecorded_unchanged {st : Stepping} {j : Nat} (h : (passRecorded st j).2 = false) :
@@ -222,20 +224,26 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    all_goals (try simp only [tellEnded_tasks])
-    all_goals first
-      | with_reducible exact h1
-      | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks']); exact h1)
-      | with_reducible exact waits_enterReady h1
+    let u := st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default
+    change WaitsIn l0 ((if (grouped u && isStepPlace u u.«at») = true then _ else _) : Stepping).s.tasks
+    by_cases hg : (grouped u && isStepPlace u u.«at») = true
+    · rw [if_pos hg, Rows.enterGroup_tasks _ _ _ _ _ _ ((Bool.and_eq_true _ _).mp hg).2, putTask]
+      exact h1.set (WaitIn.fields (h1.getD _) rfl rfl rfl)
+    · rw [if_neg hg]
+      repeat' split
+      all_goals (try simp only [tellEnded_tasks])
+      all_goals first
+        | with_reducible exact h1
+        | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks']); exact h1)
+        | with_reducible exact waits_enterReady h1
   · simp only [↓reduceIte]
     rw [rememberHeld_tasks]
     exact h1
 
-/-- **A move on leaves its task waiting for its attestation only where the merge's gate held it**: the gate is the one
-write of `WaitAttestation` (`waits_enter`), and a gate that lets the task through empties its wait. -/
+/-- An ordinary move on leaves its task waiting for its attestation only where the merge's gate held it. A move under
+a member take records the result and does not run that gate (`moveOn_group`). -/
 theorem moveOn_wait {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) (hG : x.group = none)
     (hrun : ((moveOn x j c n w).s.tasks.getD j default).state = TaskRunning)
     (hw : ((moveOn x j c n w).s.tasks.getD j default).wait = WaitAttestation) : (passAttested x j).1 = true := by
   cases hp' : (passAttested x j).1
@@ -246,8 +254,8 @@ theorem moveOn_wait {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : Ste
     have hwp : ((passAttested x j).2.s.tasks.getD j default).wait = "" := passAttested_wait_unheld hj hp'
     have hW : WaitsIn (passAttested x j).2.s.tasks (moveOn x j c n w).s.tasks := by
       unfold moveOn
-      dsimp only [Id.run, pure, bind]
-      generalize hq : passAttested x j = q at hp'
+      simp only [hG, Id.run, pure]
+      generalize hq : passAttested x j = q at hp' ⊢
       obtain ⟨held, st1⟩ := q
       dsimp only at hp' ⊢
       subst hp'
