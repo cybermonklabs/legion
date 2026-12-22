@@ -165,11 +165,22 @@ func closeCases() []closeCase {
 		}()), nil), done},
 		{"before_merge read at the merge's head", caseFacts(record.CheckReadAnswer{
 			Results: dispatch.IssueResults{Checks: []dispatch.CheckBlock{caseCheck("c1", dispatch.CheckBeforeMerge,
-				dispatch.PassStands{Answer: dispatch.PassStandsNo, Subjects: []dispatch.PassStandsSubject{subjectAt("h8", false, dispatch.PassStandsYes, "")}})}},
+				dispatch.PassStands{Answer: dispatch.PassStandsNo, Subjects: []dispatch.PassStandsSubject{subjectAt("h8", false, dispatch.PassStandsYes, "")}},
+				dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: "h7", Merged: true})}},
 			AtMergeHead: &dispatch.IssueResults{Checks: []dispatch.CheckBlock{caseCheck("c1", dispatch.CheckBeforeMerge, caseYes,
 				dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: "h7"})}}}, nil), done},
 		{"before_merge with no read at the head", caseFacts(caseAnswer(caseCheck("c1", dispatch.CheckBeforeMerge,
-			dispatch.PassStands{Answer: dispatch.PassStandsNo, Subjects: []dispatch.PassStandsSubject{subjectAt("h8", false, dispatch.PassStandsYes, "")}})), nil), unread},
+			dispatch.PassStands{Answer: dispatch.PassStandsNo, Subjects: []dispatch.PassStandsSubject{subjectAt("h8", false, dispatch.PassStandsYes, "")}},
+			dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: "h7", Merged: true})), nil), unread},
+		{"unnamed before_merge counts its applicable merged subject", caseFacts(caseAnswer(caseCheck("c1", dispatch.CheckBeforeMerge,
+			dispatch.PassStands{Answer: dispatch.PassStandsNo, Subjects: []dispatch.PassStandsSubject{subjectAt("h9", true, dispatch.PassStandsYes, "")}},
+			dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: "h9", Merged: true})), nil), done},
+		{"unnamed before_merge waits for its applicable open subject", caseFacts(record.CheckReadAnswer{
+			Results: caseAnswer(caseCheck("c1", dispatch.CheckBeforeMerge,
+				dispatch.PassStands{Answer: dispatch.PassStandsYes, Subjects: []dispatch.PassStandsSubject{subjectAt("h9", false, dispatch.PassStandsYes, "")}},
+				dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: "h9"})).Results,
+			AtMergeHead: &dispatch.IssueResults{Checks: []dispatch.CheckBlock{caseCheck("c1", dispatch.CheckBeforeMerge, caseYes,
+				dispatch.CheckBasis{Kind: dispatch.CheckBasisNamed, Commit: "h7"})}}}, nil), unread},
 		{"scoped check of another repository's newest merge", caseFacts(caseAnswer(func() dispatch.CheckBlock {
 			c := caseCheck("c1", dispatch.CheckAfterMerge, caseYes, dispatch.CheckBasis{Kind: dispatch.CheckBasisBranch, Repo: "x/y", Branch: "main", MergeCommit: "x2"})
 			c.CIRepo = " X/Y.git "
@@ -402,6 +413,14 @@ func reached(seen map[string]bool, f record.CloseFacts, w record.CloseWait) {
 		mark("counted scoped "+c.When, strings.TrimSpace(c.CIRepo) != "")
 		mark("counted on branches", c.When == dispatch.CheckBeforeMerge && len(c.Branches) > 0)
 		mark("counted at the merge head", c.When == dispatch.CheckBeforeMerge && a.AtMergeHead != nil)
+		mark("counted at applicable subjects", w.Done() && c.When == dispatch.CheckBeforeMerge &&
+			len(c.Branches) == 0 && strings.TrimSpace(c.CIRepo) == "" && len(c.PassStands.Subjects) > 0 &&
+			c.PassStands.Reason != dispatch.PassStandsReasonNotYetDue &&
+			!slices.ContainsFunc(c.ComparedWith, func(b CheckBasis) bool {
+				return strings.EqualFold(b.Commit, f.Merge.Head)
+			}) && !slices.ContainsFunc(c.PassStands.Subjects, func(s PassStandsSubject) bool {
+			return strings.EqualFold(s.Basis.Commit, f.Merge.Head)
+		}))
 	}
 	mark("counted through a rename", len(f.Renames.Pairs()) > 0 && len(a.Results) > 0)
 	mark("check reason answered", slices.ContainsFunc(f.Defects, func(d record.Defect) bool {
@@ -419,7 +438,7 @@ var reachedRules = []string{"done", "not done", "unread", "unapproved", "defects
 	"listed fail", "listed no_result", "listed unknown",
 	"counted " + dispatch.CheckAfterMerge, "counted " + dispatch.CheckDefaultBranch, "counted " + dispatch.CheckBeforeMerge,
 	"counted scoped " + dispatch.CheckAfterMerge, "counted scoped " + dispatch.CheckBeforeMerge,
-	"counted on branches", "counted at the merge head", "counted through a rename",
+	"counted on branches", "counted at the merge head", "counted at applicable subjects", "counted through a rename",
 	"unlisted", "unlisted told before", "entry of another generation", "replaced assessment", "null answer",
 	"read of another generation", "check reason answered"}
 
