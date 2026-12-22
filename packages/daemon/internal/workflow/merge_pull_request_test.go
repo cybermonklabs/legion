@@ -316,10 +316,67 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	}
 }
 
-// openCheckOfMerge opens child's production checks as the leave of a child does (Engine.leave): on
-// each merge of its run (mergesOfRun), whose own pull request is the one of its task that merges,
-// read as its row alone (record.Store.MergePullRequestRow), and the path each merge takes to the
-// default branch (checkPathsAtClose).
+func TestMergingFinishesOnlyWhenBothMergingTasksHaveMerged(t *testing.T) {
+	t.Parallel()
+	m := twoMergeReaderTasks(t)
+	if mergingFinished(t, m) {
+		t.Fatal("merging finished while task b's pull request was open")
+	}
+	m.merge(t)
+	if !mergingFinished(t, m) {
+		t.Fatal("merging stayed unfinished after both tasks' pull requests merged")
+	}
+}
+
+func TestAParkedRootHandsOverAChildWithAnOpenMergeOfEitherTask(t *testing.T) {
+	t.Parallel()
+	m := twoMergeReaderTasks(t)
+	if got := handedOver(t, m); !slices.Equal(got, []string{"LEGION-209"}) {
+		t.Fatalf("handed-over children with b's pull request open = %v, want [LEGION-209]", got)
+	}
+	m.merge(t)
+	if got := handedOver(t, m); len(got) != 0 {
+		t.Fatalf("handed-over children after both merges = %v, want none", got)
+	}
+}
+
+func TestTheBootRecordsTheMergeOfItsOwnTaskWithoutStartingAMerger(t *testing.T) {
+	t.Parallel()
+	m := twoMergeReaderTasks(t)
+	m.merge(t)
+	onTask(t, m.pool, m.engine, "LEGION-209", "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		step, ok := standingStep(s)
+		if !ok || step.at != phase.Merging {
+			t.Fatalf("task b stands at %+v (found %t), want merging", step, ok)
+		}
+		agent, err := m.engine.startAgent(ctx, tx, s, step.at)
+		if err != nil {
+			return err
+		}
+		if agent != "" {
+			t.Errorf("start agent for b's merged pull request = %s, want none", agent)
+		}
+		return m.engine.recordUpgradedMerge(ctx, tx, s.issue, s.taskID, step)
+	})
+	writes := stepWrites(t, m.pool, "LEGION-209")
+	if !slices.ContainsFunc(writes, func(w record.StepRecord) bool {
+		return w.Task == "b" && w.Kind == record.PlaceMerge && w.EndedAt != nil &&
+			w.StepPullRequest != nil && w.StepPullRequest.Number == 45
+	}) {
+		t.Fatalf("step writes = %+v, want the completed merge of task b at pull request #45", writes)
+	}
+}
+
+func twoMergeReaderTasks(t *testing.T) mergingIssue {
+	t.Helper()
+	m := mergingTasks(t)
+	if _, err := m.pool.Exec(t.Context(), `update plan_tasks set merges = true where issue = 'LEGION-209' and task = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// openCheckOfMerge opens the child's production checks as the leave of a child does (Engine.leave).
 func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Issue) error {
 	merges, _, err := e.mergesOfRun(ctx, tx, child, "the leave")
 	if err != nil {

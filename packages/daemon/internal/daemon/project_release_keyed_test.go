@@ -171,6 +171,12 @@ func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 			t.Errorf("%s: the read of %s's workspace = %+v, %v; want merged %t", tc.name, key, read, err, tc.want)
 		}
 	}
+	if _, err := pool.Exec(ctx, `update plan_tasks set merges = true where issue = $1 and task = 'a'`, key); err != nil {
+		t.Fatal(err)
+	}
+	if read, err := r.unpushedRead(ctx, key); err != nil || !read.Merged {
+		t.Fatalf("the read of %s with both merging tasks' pull requests merged = %+v, %v; want merged", key, read, err)
+	}
 }
 
 func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {

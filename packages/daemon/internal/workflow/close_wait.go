@@ -2183,17 +2183,16 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 
 // stoppedMergeVerifies stands issue, a child held with its task stopped whose current generation's
 // work merged (closesByChecks), in verifying at that merge, on its owning architect's done. The
-// done names no task, so the merge is the merged pull request of the issue's one task that merges,
-// the one that task's run names (record.Store.MergeRunPullRequestRow with no task, which reads none
-// where several tasks of the plan merge, so such a child stays held), as the boot's sweep reads it
-// (sweepMerged), and takeMerge's explicit take makes the move with that task's walk set at its
-// line's merge, wherever its stop left it, through the writer of the issue-final take (takeCarried),
-// and keeps the mark of the merge that task took (record.TakenMergeSource). So the task is done
-// at its merge, and the child waits in verifying with its stored wait written and a read of its
-// checks queued, as after a merge in merging, a lingering tree's member included, and the judge
-// (judgeClose) closes it there at once only where its close waits for nothing. Every other task of
-// its plan must be done, left, or stand as merged (inputDone) already, since the child stands where
-// its tasks put it. A child that awaits its merge never comes here: the workflow core takes its merge
+// done names no task, so the read considers the pull requests of every task that merges, the ones
+// their runs name (record.Store.MergePullRequestRows), and prefers the merged row of a stopped
+// task. takeMerge's explicit take makes the move with that task's walk set at its merge, wherever
+// its stop left it, through the writer of the issue-final take (takeCarried), and keeps the mark
+// of the merge that task took (record.TakenMergeSource). So the task is done at its merge, and the
+// child waits in verifying with its stored wait written and a read of its checks queued, as after
+// a merge in merging, a lingering tree's member included, and the judge (judgeClose) closes it
+// there at once only where its close waits for nothing. Every other task of its plan must be done,
+// left, or stand as merged (inputDone) already, since the child stands where its tasks put it.
+// A child that awaits its merge never comes here: the workflow core takes its merge
 // (Engine.TakeMerge). The move's status write, testing, observes the done Dispatch shows, so it is
 // the done's set-back (setBackAndJudge).
 //
@@ -2201,31 +2200,54 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 // request of its own, and the take ends the change at it, marking merged the reasons it carries
 // (changeMerged), as a next change's merge in merging does. The clear that started the change
 // deleted every pull request row that was not open (record.Store.ClearChangeGeneration), but the
-// merge the change follows can come back after it (followedMerge): that row, like none, is no merge
-// of the change, so the child stays held.
+// merge the change follows can come back after it (followedMerge): that row is no merge of the
+// change, so the child stays held if the record holds no other merge of the change.
 //
 // It answers the child's record as the move left it once the child stands in verifying, or done
 // where the judge closed it there, and otherwise why it stays held: its next change has merged no
-// pull request of its own, the record holds no merged pull request of that task, another task of
-// its plan is neither done nor stands as merged (inputDone), this process's boot has still to take
-// the links of the running issues (awaitsBoot), or a pull request of its set holds its close
+// pull request of its own, the record holds no merged pull request of a merging task, another
+// task of its plan is neither done nor stands as merged (inputDone), this process's boot has still
+// to take the links of the running issues (awaitsBoot), or a pull request of its set holds its close
 // (takeMerge tells the architect of each). All but the last write nothing.
 func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
+	rows, err := e.store.MergePullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, "", err
 	}
-	if record.OnNextChange(issue) && (!record.IssueMerged(pr) || e.followedMerge(issue, pr)) {
-		return nil, "its next change has merged no pull request of its own", nil
-	}
-	if !record.IssueMerged(pr) {
-		return nil, "the record holds no merged pull request of the task of its plan that merges", nil
-	}
-	s, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return nil, "", err
 	}
-	if s.plan != nil {
+	var pr *record.PullRequest
+	var s TaskScope
+	for i := range rows {
+		row := &rows[i]
+		if !record.IssueMerged(row) || record.OnNextChange(issue) && e.followedMerge(issue, row) {
+			continue
+		}
+		if stored == nil {
+			s = noPlanScope(issue)
+			pr = row
+			break
+		}
+		candidate, ok := scopeOn(issue, stored, row.Task)
+		if !ok || candidate.walk.State == record.TaskLeft {
+			continue
+		}
+		if pr == nil || candidate.walk.State == record.TaskStopped {
+			s, pr = candidate, row
+		}
+		if s.walk.State == record.TaskStopped {
+			break
+		}
+	}
+	if pr == nil {
+		if record.OnNextChange(issue) {
+			return nil, "its next change has merged no pull request of its own", nil
+		}
+		return nil, "the record holds no merged pull request of a task of its plan that merges", nil
+	}
+	if stored != nil {
 		var open []string
 		for _, task := range s.plan.Tasks {
 			if task.Task == s.walk.Task || task.State == record.TaskLeft {

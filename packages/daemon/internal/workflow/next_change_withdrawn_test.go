@@ -340,6 +340,49 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 	}
 }
 
+func TestANextChangeWithTwoOpenTaskPullRequestsStaysOpenAfterItsLastReasonIsWithdrawn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		pulls  bool
+		at     phase.Phase
+		change uint64
+	}{
+		{name: "no pull requests", at: phase.Verifying},
+		{name: "two open pull requests", pulls: true, at: phase.Implementing, change: changeGeneration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			mergedRoot(t, rig)
+			defect := rig.seedDefect(waitRoot, "The page is blank after a save.")
+			passingRead := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+			rig.read(waitRoot, passingRead)
+			rig.started(waitRoot, changeGeneration, 1)
+
+			seedTasks(t, rig.pool, waitRoot, changeGeneration,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
+					merges: true, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+					merges: true, state: record.TaskRunning, place: stepPlace(1)})
+			if tc.pulls {
+				for i, task := range []string{"a", "b"} {
+					branch := claim.IssueBranch(waitRoot) + "." + task
+					seedTaskBranch(t, rig.pool, waitRoot, task, branch)
+					seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo,
+						Number: 101 + i, Branch: branch, Base: "main", HeadSHA: headOne, Failing: []string{}})
+				}
+			}
+
+			rig.withdraw(waitRoot, defect, "The original report was mistaken.")
+			rig.readAt(waitRoot, changeGeneration, passingRead)
+			if got := rig.issue(waitRoot); got.Phase != tc.at || got.NextChange != tc.change {
+				t.Fatalf("%s stands in %s with open change %d; want %s with open change %d", waitRoot, got.Phase, got.NextChange, tc.at, tc.change)
+			}
+		})
+	}
+}
+
 // parkedChangeStands parks the rig's root with a person's backlog while its change stands in
 // implementing, then withdraws defect, its last reported defect, has a new version of the
 // Verification document come, and lands a read of the checks queued before the park. It fails the

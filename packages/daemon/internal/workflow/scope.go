@@ -898,8 +898,10 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 		return pr, err
 	case s.taskID != (record.TaskID{}):
 		return e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+	case s.plan == nil:
+		return e.store.MergePullRequestRow(ctx, tx, s.issue.Key, s.pullRequestTask())
 	}
-	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key, "")
+	return nil, nil
 }
 
 // runPullRequestRow is the row of the pull request s's applicable run names, and whether s has

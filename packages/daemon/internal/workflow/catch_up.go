@@ -396,7 +396,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskLingers)
 		return nil
 	}
-	finished, err := phaseFinishedByRun(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, at)
+	finished, err := phaseFinishedByRun(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, scope.pullRequestTask(), at)
 	if err != nil {
 		return err
 	}

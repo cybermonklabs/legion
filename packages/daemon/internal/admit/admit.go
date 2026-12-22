@@ -1544,7 +1544,9 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 			}
 			rowsOf[held.issue.Key] = rows
 		}
-		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.step.Phase, stepRow(rows, held.step))
+		row := stepRow(rows, held.step)
+		row.StepTask = held.step.Task
+		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.step.Phase, row)
 		if err != nil {
 			return nil, err
 		}

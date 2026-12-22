@@ -106,9 +106,10 @@ const projectReleaseErrorInFull = "project release: an error in full; the result
 // store holds it (IssuesClaims), which is where each claim's line of the result is read from at the
 // end, the activity report of a claim's launch, which is where the background hold of an issue
 // pod is read from (background),
-// and the session names each claim of an issue holds and whether the record holds the issue's pull
-// request merged, which the read of the issue's workspace carries to the shim (unpushedRead); the
-// merged heads the record of an issue names, which its launcher's read leaves out (launcherRead);
+// and the session names each claim of an issue holds and whether the record holds every merging
+// task's pull request merged, which the read of the issue's workspace carries to the shim
+// (unpushedRead); the merged heads the record of an issue names, which its launcher's read leaves
+// out (launcherRead);
 // the end of a deleted pod's hold streaks, which the idle pass the mark holds would otherwise end
 // only after the next boot (stopAndDelete); and the standing records of the replacements of the
 // project's issue pods, which the release settles before it deletes a pod, forgetting each one
@@ -133,17 +134,42 @@ type projectReleaseStore interface {
 }
 
 // releasingStore is the daemon's store as a project release reads it: the store itself, whether
-// the record holds the pull request of the issue's task that merges as merged
+// the record holds the pull request of each of the issue's merging tasks as merged
 // (record.Store.MergePullRequestRow), so a merged pull request of another task of its plan does
 // not count, and every stored claim of an issue (record.Store.IssueClaims). An issue the record
-// does not hold, and one with no such pull request recorded, has none merged.
+// does not hold, and one with no merging tasks or a missing merge pull request, is not reported
+// as merged. A run with no plan rows has one merge to check.
 type releasingStore struct{ *store.Store }
 
 func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bool, error) {
-	return store.ReadOnly(ctx, s.Pool(), "read the merge pull request of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		pr, err := record.NewStore().MergePullRequestRow(ctx, tx, issue, "")
-		return pr != nil && pr.State == record.PullRequestMerged, err
+	var merged bool
+	err := store.TransactWith(ctx, s.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		held, err := records.Issue(ctx, tx, issue)
+		if err != nil || held == nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, issue, held.Generation)
+		if err != nil {
+			return err
+		}
+		tasks := stored.MergingTasks()
+		if stored == nil {
+			tasks = []string{""}
+		}
+		for _, task := range tasks {
+			pr, err := records.MergePullRequestRow(ctx, tx, issue, task)
+			if err != nil || pr == nil || pr.State != record.PullRequestMerged {
+				return err
+			}
+		}
+		merged = len(tasks) > 0
+		return nil
 	})
+	if err != nil {
+		return false, fmt.Errorf("read the merge pull requests of %s: %w", issue, err)
+	}
+	return merged, nil
 }
 
 func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error) {

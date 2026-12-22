@@ -614,8 +614,9 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // (record.PullRequest.MergedIntoIssueBase), and holds the issue's last take while a pull request of
 // its set still holds the close. Then it reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
-// from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
-// none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
+// from the merged row it names among its merging tasks' selections (completeSnapshotFromRow), or
+// the newest such merge if it names none, since a release before could enter verifying with no
+// snapshot, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
 // row a restart stopped runs again as the durable row it is. Recovery queues a read where none
 // waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
 // could not complete fills the fields that row lacks from GitHub (daemon's closeRead).
@@ -664,9 +665,24 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 			continue
 		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
+		prs, err := e.store.MergePullRequestRows(ctx, tx, issue.Key)
 		if err != nil {
 			return err
+		}
+		var pr *record.PullRequest
+		for j := range prs {
+			row := &prs[j]
+			if !record.IssueMerged(row) {
+				continue
+			}
+			if issue.Merge.Merged() {
+				if e.snapshotNames(*issue, row.Repo, row.Number) {
+					pr = row
+					break
+				}
+			} else if pr == nil || e.mergedAfter(row, pr, nil) {
+				pr = row
+			}
 		}
 		if err := e.completeSnapshotFromRow(ctx, tx, issue, pr); err != nil {
 			return err

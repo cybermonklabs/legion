@@ -13,18 +13,18 @@ import (
 
 // ReviewAssignment is the pull request an architect of Issue's tree assigned Issue's reviewer:
 // pull request Number of Repo at Head, a full commit ID, which Issue's reviewer launches on while
-// Issue records no open pull request of its own (the daemon's recordedReviewPR). Generation is
+// Issue records no open merge pull request of its own (the daemon's recordedReviewPR). Generation is
 // Issue's generation the architect's authority was read at, TreeGeneration the run of Issue's tree
-// read with it (its root's Issue.TreeRun), OwnPullRequest the number of Issue's own pull request the
-// write read (0 for none), AssignedBy the claim of that architect and AssignedAt when it wrote it.
-// The table review_assignments (migration 20261213104702) holds one row for each issue, so a new
-// assignment replaces the issue's last one (PutReviewAssignment). An assignment is of the run it
-// was written in: the write records nothing where Issue left Generation or its tree left
-// TreeGeneration, the read answers none once either has, and each clear of a generation that
-// covers the issue deletes it (clearReviewAssignments). It is of the own pull request it was
-// written beside too: the launch reads it only while Issue's own pull request is still
-// OwnPullRequest (the daemon's recordedReviewPR), so one written while Issue had none is not read
-// once Issue's own pull request opens and merges.
+// read with it (its root's Issue.TreeRun), OwnPullRequest the highest number of Issue's own merge
+// pull requests the write read (0 for none), AssignedBy the claim of that architect and AssignedAt
+// when it wrote it. The table review_assignments (migration 20261213104702) holds one row for each
+// issue, so a new assignment replaces the issue's last one (PutReviewAssignment). An assignment is
+// of the run it was written in: the write records nothing where Issue left Generation or its tree
+// left TreeGeneration, the read answers none once either has, and each clear of a generation that
+// covers the issue deletes it (clearReviewAssignments). It is of the own merge pull request it was
+// written beside too: the launch reads it only while Issue's highest own merge pull request number
+// is still OwnPullRequest (the daemon's recordedReviewPR), so one written while Issue had none is
+// not read once an own merge pull request opens and merges.
 type ReviewAssignment struct {
 	Issue          string
 	Generation     uint64
@@ -35,6 +35,38 @@ type ReviewAssignment struct {
 	Head           string
 	AssignedBy     string
 	AssignedAt     time.Time
+}
+
+// ReviewAssignmentMerge reads the issue's own merge pull requests, independent of which pull
+// request a reviewer run selected. An open one takes precedence over any assignment. The
+// assignment can store only one number: use the highest one when no merge pull request is open.
+func ReviewAssignmentMerge(ctx context.Context, store Store, tx pgx.Tx, issue string) (open *PullRequest, number int, err error) {
+	held, err := store.Issue(ctx, tx, issue)
+	if err != nil || held == nil {
+		return nil, 0, err
+	}
+	stored, err := store.Plan(ctx, tx, issue, held.Generation)
+	if err != nil {
+		return nil, 0, err
+	}
+	tasks := stored.MergingTasks()
+	if stored == nil {
+		tasks = []string{""}
+	}
+	for _, task := range tasks {
+		pr, err := store.MergePullRequestRow(ctx, tx, issue, task)
+		if err != nil {
+			return nil, 0, err
+		}
+		if pr == nil {
+			continue
+		}
+		if pr.State == PullRequestOpen {
+			return pr, pr.Number, nil
+		}
+		number = max(number, pr.Number)
+	}
+	return nil, number, nil
 }
 
 // ErrReviewAssignmentStale is an assignment whose issue no longer stands at the generation it was

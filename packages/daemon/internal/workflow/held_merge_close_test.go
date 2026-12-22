@@ -187,6 +187,22 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	}
 }
 
+func TestAnArchitectsDoneTakesTheStoppedTaskMergeBesideAnotherTasksMerge(t *testing.T) {
+	t.Parallel()
+	rig := heldChildIn(newWaitRig(t, ""), plan.DefaultTask, stoppedBeforeItsFirstStep,
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+			state: record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}})
+	earlier := mergedRowOf(waitChild, record.Merge{Number: 45, Head: headOne, SHA: waitRootMerge, Base: "main", MergedAt: waitMergedAt.Add(-time.Second)})
+	earlier.Branch = plan.TaskBranch(waitChild, "b")
+	seedPR(t, rig.pool, earlier)
+	rig.mergeChild()
+
+	architectsDone(rig)
+
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), plan.DefaultTask, record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
+}
+
 // The owning architect's done on a merged child held with its task stopped on a next change
 // (record.OnNextChange) stands it in verifying at that merge as on any generation, and the take ends
 // the change there, as a next change's merge in merging does (changeMerged): the clear that started

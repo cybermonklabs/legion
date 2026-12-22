@@ -930,6 +930,54 @@ func assignReviewBeside(issue string, number int, head string, own int) recordWr
 	}
 }
 
+func TestAnUnstartedReviewerReadsItsOwnTaskWhileAnAssignmentCannotHideAnOpenMerge(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	const key = "CAPTURE-1"
+	seedAssignedReview(t, pool, assignReview(key, 42, assignedHead),
+		func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+			v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+			tasks := []record.PlanTask{
+				{Issue: key, Generation: 1, Task: planwords.DefaultTask, PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
+				{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskWaiting},
+			}
+			steps := []record.PlanStep{
+				{Issue: key, Generation: 1, Task: planwords.DefaultTask, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+				{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+				{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer-2"},
+			}
+			if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+				return err
+			}
+			for i, task := range []string{planwords.DefaultTask, "b"} {
+				branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+				if err != nil {
+					return err
+				}
+				if err := records.PutPullRequest(ctx, tx, openOn(86+i, branch, "head-"+task)); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	w := readRuntime(pool, "", quietLogger())
+	for _, tc := range []struct {
+		agent claim.Agent
+		head  string
+	}{
+		{agent: "reviewer-2", head: "head-b"},
+		{agent: "reviewer-3", head: ""},
+	} {
+		token, err := claim.AgentToken("capture", key, tc.agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if head, err := w.reviewHead(t.Context(), key, claim.RoleReviewer, token); err != nil || head != tc.head {
+			t.Errorf("%s's review head = %q, %v; want %q", tc.agent, head, err, tc.head)
+		}
+	}
+}
+
 // A reviewer launches on the commits of the issue's own open pull request, else on the pull request
 // and head its tree's architect assigned it, else on the issue's own merged or closed pull request:
 // its head, read with no call to GitHub, fences delivery, and its launch reads the base from

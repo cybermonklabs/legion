@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -245,6 +246,44 @@ func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	}
 	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead {
 		t.Fatalf("LEGION-208's assignment once its own pull request merged = %+v, want acme/widgets#42 at %s", got, sideHead)
+	}
+}
+
+func TestAnAssignmentIsRefusedWhileAnyMergingTasksPullRequestIsOpen(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	const key = "LEGION-208"
+	architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: plan.DefaultTask, PlanVersion: 1, BlockText: "Do a.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "more", PlanVersion: 1, BlockText: "Do b.", State: record.TaskWaiting},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, nil); err != nil {
+			return err
+		}
+		for i, task := range []string{plan.DefaultTask, "more"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
+			if err != nil {
+				return err
+			}
+			pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 50 + i*2,
+				Branch: branch, Base: "main", HeadSHA: strings.Repeat("5", 40), Failing: []string{}}
+			if task == plan.DefaultTask {
+				pr.State, pr.MergeSHA = record.PullRequestMerged, strings.Repeat("e", 40)
+			}
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": key,
+		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
+	refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN")
+	if !strings.Contains(recorder.Body.String(), "acme/widgets#52") {
+		t.Fatalf("refusal = %q, want task b's open pull request acme/widgets#52", recorder.Body.String())
 	}
 }
 

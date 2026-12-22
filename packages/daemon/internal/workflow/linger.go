@@ -1435,11 +1435,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // merger's own call, made in its own turn, and that turn ended with the park. So the member this
 // guard would otherwise strand is exactly the one holding an open pull request of its merge with no
 // live tree left to merge it — green and approved, with nothing in the workflow that would ever
-// merge it. Whether that pull request is open is the one fact here that record.Issue does not
-// carry, so it is read from the pull_requests row of the member's task that merges alone, the one
-// that task's run names, else the one the record ranks (mergeToLand): an open pull request of
-// another task of its plan is no merge the park stopped, and its state is all this reads, so the
-// read loads none of what the pull request remembers of its settled heads. It is read only for a
+// merge it. Whether any of those pull requests is open is the one fact here that record.Issue does
+// not carry, so it is read from the pull_requests rows of the member's tasks that merge, the ones
+// those tasks' runs name, else the ones the record ranks (mergeToLand): an open pull request of
+// another task of its plan is no merge the park stopped, and their states are all this reads, so the
+// read loads none of what the pull requests remember of their settled heads. It is read only for a
 // member of a non-done root's tree that this clause could take — one at phase.Merging that is in
 // the workflow — so a tree of many members costs a handful of reads at most.
 //
@@ -1489,22 +1489,28 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 }
 
 // mergeToLand says whether member, which awaits its merge, is left with a merge the close of its
-// tree would end: the pull request of its task that merges, the one that task's run names, ended
-// or not, and before any run the one the record ranks (record.Store.MergeRunPullRequestRow), is
+// tree would end: any pull request of its merging tasks, the ones those tasks' runs name, ended
+// or not, and before any run the ones the record ranks (record.Store.MergePullRequestRows), is
 // open, or merged while a link of its set holds the close.
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key, "")
-	if err != nil || pr == nil {
+	prs, err := e.store.MergePullRequestRows(ctx, tx, member.Key)
+	if err != nil {
 		return false, err
 	}
-	switch pr.State {
-	case record.PullRequestOpen:
-		return true, nil
-	case record.PullRequestMerged:
-		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)
-		return len(holds) > 0, err
+	merged := false
+	for i := range prs {
+		switch prs[i].State {
+		case record.PullRequestOpen:
+			return true, nil
+		case record.PullRequestMerged:
+			merged = true
+		}
 	}
-	return false, nil
+	if !merged {
+		return false, nil
+	}
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)
+	return len(holds) > 0, err
 }
 
 // handOver writes the durable fence before queuing the one Dispatch PATCH that sets the child todo

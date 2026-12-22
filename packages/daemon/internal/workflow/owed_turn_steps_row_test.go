@@ -69,7 +69,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 // the merging task's own merged pull request finishes no implementing step.
 func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
-	m := mergingTasks(t)
+	m := twoMergeReaderTasks(t)
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
 		task := storedTaskID(t, tx, m.engine.store, child.Key, child.Generation, "a")
 		at := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
@@ -107,6 +107,7 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				row.StepTask = step.Task
 				owed, err := PhaseWorkerOwedTurn(ctx, m.engine.store, m.engine.cfg.RepositoryRenames, tx, child, step.Phase, row)
 				if err != nil {
 					return err

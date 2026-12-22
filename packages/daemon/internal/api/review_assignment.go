@@ -37,9 +37,9 @@ type ReviewAssignRequest struct {
 const reviewAssignCaller = "review_assign"
 
 // reviewAssign records the pull request and head an architect assigns the reviewer of an issue of
-// its tree (record.ReviewAssignment), which a launch of that reviewer reviews while the issue's own
-// pull request is not open (the daemon's recordedReviewPR), and answers the empty object. It
-// replaces the issue's last assignment, and nothing else updates it after a push to the pull
+// its tree (record.ReviewAssignment), which a launch of that reviewer reviews while none of the
+// issue's own merge pull requests is open (the daemon's recordedReviewPR), and answers the empty
+// object. It replaces the issue's last assignment, and nothing else updates it after a push to the pull
 // request: a launch at a head GitHub no longer answers waits for the architect's next assignment,
 // for at most the bound of a first message's keep, and then fails under its own cause
 // (supervise.CauseAssignedHeadMoved; the daemon's readReviewBase). Once it records the assignment
@@ -56,8 +56,8 @@ const reviewAssignCaller = "review_assign"
 //   - a head that is no full commit ID (INVALID_HEAD), and no pull request (INVALID_PULL_REQUEST);
 //   - a repository other than the issue's own (REVIEW_REPOSITORY_MISMATCH): the reviewer reads
 //     the commits in the issue's shared workspace, whose clone fetches from that repository;
-//   - an issue whose own pull request is open (OWN_PULL_REQUEST_OPEN), naming it: its reviewer
-//     reviews that one, which every launch reads first;
+//   - an issue whose merging tasks have an open pull request (OWN_PULL_REQUEST_OPEN), naming it:
+//     an assignment cannot take precedence over the issue's own open merge pull requests;
 //   - a pull request a record names, an issue's own (pull_requests) or one an issue links
 //     (pull_request_links) (PULL_REQUEST_RECORDED): that one's review is its issue's;
 //   - a pull request GitHub does not know (PULL_REQUEST_NOT_FOUND), one whose head lives in a fork,
@@ -71,8 +71,8 @@ const reviewAssignCaller = "review_assign"
 //
 // The assignment is a record of its own, which no workflow decision reads, so the route applies no
 // fact. It is bound to the issue's generation and its tree's run (record.ReviewAssignment's
-// Generation and TreeGeneration) and to the issue's own pull request the write read
-// (OwnPullRequest), and each clear of a generation that covers the issue deletes it (record's
+// Generation and TreeGeneration) and to the highest numbered own merge pull request the write
+// read (OwnPullRequest), and each clear of a generation that covers the issue deletes it (record's
 // clearReviewAssignments).
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var req ReviewAssignRequest
@@ -242,23 +242,20 @@ func (s *server) retryFailedReviewer(r *http.Request, issue string, architect cl
 type assignmentRefusal struct{ code, message string }
 
 // assignmentRefusalOf is why the record, as tx reads it, refuses an assignment of pull request
-// number of repository to the reviewer of issue, nil where it refuses none: issue's own pull request
-// is open (OWN_PULL_REQUEST_OPEN), and a record names the pull request, an issue's own or an
-// issue's link (PULL_REQUEST_RECORDED). own is the number of issue's own pull request it read, 0
-// for none, which an assignment written in tx is written beside (record.ReviewAssignment's
-// OwnPullRequest).
+// number of repository to the reviewer of issue, nil where it refuses none: a merging task's own
+// pull request is open (OWN_PULL_REQUEST_OPEN), or a record names the pull request, an issue's own
+// or an issue's link (PULL_REQUEST_RECORDED). For an assignment written in tx, own is the highest
+// number of issue's own merge pull requests it read, 0 for none, which the assignment is written
+// beside (record.ReviewAssignment's OwnPullRequest).
 func (s *server) assignmentRefusalOf(ctx context.Context, tx pgx.Tx, issue string, repository ghrepo.Repository, number int) (
 	refusal *assignmentRefusal, own int, err error) {
-	ownRow, err := s.records.MergePullRequestRow(ctx, tx, issue, "")
+	open, own, err := record.ReviewAssignmentMerge(ctx, s.records, tx, issue)
 	if err != nil {
 		return nil, 0, err
 	}
-	if ownRow != nil {
-		own = ownRow.Number
-		if ownRow.State == record.PullRequestOpen {
-			return &assignmentRefusal{code: "OWN_PULL_REQUEST_OPEN", message: fmt.Sprintf(
-				"%s's own pull request %s#%d is open, and its reviewer reviews that one; nothing was recorded", issue, ownRow.Repo, ownRow.Number)}, own, nil
-		}
+	if open != nil {
+		return &assignmentRefusal{code: "OWN_PULL_REQUEST_OPEN", message: fmt.Sprintf(
+			"%s's own pull request %s#%d is open, and its reviewer reviews that one; nothing was recorded", issue, open.Repo, open.Number)}, own, nil
 	}
 	holder := ""
 	if row, err := s.records.PullRequestRowByNumber(ctx, tx, repository.String(), number); err != nil {
