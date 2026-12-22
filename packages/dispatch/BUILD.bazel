@@ -184,11 +184,9 @@ bun_test(
         # e2e/__tests__/catalog-inventory.test.ts reads (a Bun test holds only the manifest of the
         # directory it runs in, bazel/bun/defs.bzl).
         "//:bun_install_inputs",
-        # Workflow files and scripts the lane's tests read as text.
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix, and
+        # Files the lane's tests read as text.
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
         # repository, including the testing index and its per-rule guides.
-        "//:.github/workflows/dispatch-browser.yaml",
         "//:testing_guides",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
@@ -905,7 +903,7 @@ _ON_DEMAND_SPECS = {
 }
 
 # Every spec the parallel projects run: all but those the step targets below run
-# (e2e/browser-step-specs.bzl, which e2e/__tests__/full-lane.test.ts holds to the lane's selection).
+# (e2e/browser-step-specs.bzl).
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
