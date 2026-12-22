@@ -302,6 +302,12 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
+// bootClaims is the claims the boot restores (supervisor.restore): every live claim of project
+// (store.LiveClaims).
+func bootClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
+	return st.LiveClaims(ctx, project)
+}
+
 // openSupervision reads the claims the store holds and their sessions' capability reports, takes
 // the worker stream, and builds the runtime over it, for supervision's lifetime, with the
 // workflow's App tokens (nil without a workflow), the boot's reader of a claim's App
@@ -329,12 +335,12 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every live claim of the project (store.LiveClaims: not over),
-	// queued and failed ones too, so an operator's retry of a failed claim, and an outbox start of a
-	// queued role, find its machine after a restart. An over claim, queued on an issue that left the
-	// workflow for good, gets its machine on demand (supervisor.MachineOf), as a read of it does, and
-	// again once its issue comes back (supervisor.overMoved).
-	claims, err := st.LiveClaims(boot, p.project)
+	// The boot builds a machine for every claim it reads (bootClaims): every live claim of the
+	// project, queued and failed ones too, so an operator's retry of a failed claim, and an outbox
+	// start of a queued role, find its machine after a restart. An over claim, queued on an issue that
+	// left the workflow for good, gets its machine on demand (supervisor.MachineOf), as a read of it
+	// does, and again once its issue comes back (supervisor.overMoved).
+	claims, err := bootClaims(boot, st, p.project)
 	if err != nil {
 		return nil, err
 	}
