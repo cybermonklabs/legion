@@ -140,7 +140,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		if len(copies) != 1 || copies[0].key != key || copies[0].topic != topic {
 			t.Fatalf("once the session holds the role the ask reached it as %+v, want one copy under %q", copies, key)
 		}
-		sessionsTakeDelivered(t, runner, copies, time.Now().Add(10*time.Minute))
+		// The launch's own session takes it, so the take credits that launch and ends the row.
+		reportNoticeTakenBy(t, runner, copies[0], held, runner.now())
+		runNoticeRuntime(t, runner)
 		drainAt(t, runner, 20*time.Minute, "a later pass after the take")
 		if attempts, _ := publisher.snapshot(); attempts != tries || outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward) != 0 {
 			t.Fatalf("after the take there were %d publish attempts (%d before it) or the ask is still queued; want no further publish and no ask row", attempts, tries)
