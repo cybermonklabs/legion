@@ -631,13 +631,16 @@ func (f *slackFixture) slackCalls() int {
 // a stored value the decoder does not read, a deployment that binds no Cloud KMS key or no store to
 // Slack login chains, a chain it cannot read, a seed a newer seed's chain retired, a chain whose
 // sign-in Slack refused, a chain whose refresh a broker claimed and never finished, and a stored
-// pair that does not open. For a request Mint would mint, from the seed or from a stored pair, it
-// answers metadata that names nothing, the release being one bare token. None of it calls Slack,
-// so a slack-login grant behind the airlock still costs its one mint, the proxy's.
+// pair that does not open, fresh or stale. For a request Mint would mint it answers metadata that
+// names nothing, the release being one bare token: from the seed, from a stored pair, and from a
+// stale pair another broker is refreshing, which Mint waits for without opening the pair. None of
+// it calls Slack, so a slack-login grant behind the airlock still costs its one mint, the proxy's.
 //
 // Controls: Metadata calling Mint settles the expired claim and costs the mintable requests a
 // refresh; Metadata skipping the refused sign-in, the expired claim, the retired seed or the
-// pair's opening answers that chain's request with metadata.
+// pair's opening answers that chain's request with metadata; Metadata opening only fresh pairs
+// answers the stale pair's request with metadata; Metadata opening the pair another broker is
+// refreshing refuses that request.
 func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
 	refused := newSlackFixture(t)
 	refused.serveRefresh = func(_ int, w http.ResponseWriter) {
@@ -656,6 +659,15 @@ func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
 	unopened := newSlackFixture(t)
 	unopened.expectMint(slackAccess1)
 	unopened.sealer.failOpen.Store(true)
+	staleUnopened := newSlackFixture(t)
+	staleUnopened.expectMint(slackAccess1)
+	staleUnopened.now = staleUnopened.now.Add(11*time.Hour + time.Minute)
+	staleUnopened.sealer.failOpen.Store(true)
+	refreshing := newSlackFixture(t)
+	refreshing.expectMint(slackAccess1)
+	refreshing.now = refreshing.now.Add(11*time.Hour + time.Minute)
+	refreshing.setMarker(false)
+	refreshing.sealer.failOpen.Store(true)
 	f := newSlackFixture(t)
 	malformed := f.req
 	malformed.Value = strings.ReplaceAll(slackSeedFixture, "xoxe-1-test", "abc")
@@ -665,7 +677,7 @@ func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
 	storeless.Chains = nil
 	unreadable := f.replica()
 	unreadable.Chains = slackUnreadable{f.db}
-	fixtures := []*slackFixture{refused, expired, retired, sealed, unopened, f}
+	fixtures := []*slackFixture{refused, expired, retired, sealed, unopened, staleUnopened, refreshing, f}
 	calls := make([]int, len(fixtures))
 	for i, fixture := range fixtures {
 		calls[i] = fixture.slackCalls()
@@ -684,7 +696,8 @@ func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
 		{"a seed a newer seed's chain retired", retired, retired.minter, retired.req, ErrMintUpstream},
 		{"a chain whose sign-in Slack refused", refused, refused.minter, refused.req, ErrMintRefused},
 		{"a chain whose refresh a broker claimed and never finished", expired, expired.minter, expired.req, ErrMintRefused},
-		{"a stored pair that does not open", unopened, unopened.minter, unopened.req, ErrMintUpstream},
+		{"a fresh stored pair that does not open", unopened, unopened.minter, unopened.req, ErrMintUpstream},
+		{"a stale stored pair that does not open", staleUnopened, staleUnopened.minter, staleUnopened.req, ErrMintUpstream},
 	} {
 		state := tc.fixture.slackChainState()
 		got, err := tc.minter.Metadata(t.Context(), tc.request)
@@ -704,6 +717,7 @@ func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
 	}{
 		{"a request Mint mints from its seed", f},
 		{"a request Mint serves from its stored pair", sealed},
+		{"a request whose stale pair another broker is refreshing, which Mint waits for and opens no pair of", refreshing},
 	} {
 		got, err := tc.fixture.minter.Metadata(t.Context(), tc.fixture.req)
 		if err != nil || !reflect.DeepEqual(got, Metadata{}) {
