@@ -322,4 +322,53 @@ theorem same_role_and_serial_control :
 
 end BusyMootCause
 
+namespace Budget
+
+private def task : Task := { (default : Task) with
+  id := "a", «at» := 1, state := TaskRunning
+  line := [{ (default : LineStep) with role := Implementer, phase := Implementing, claim := "i", implements := true },
+           { (default : LineStep) with role := Tester, phase := Testing, claim := "t", together := true }] }
+
+private def old : OpenRun := { (default : OpenRun) with
+  task := "a", place := 1, role := Implementer, claim := "i", entry := 1, generation := 3 }
+
+private def source (runs : List OpenRun) : Stepping :=
+  { s := { (default : State) with
+      tasks := [task], generation := 3, lastEffect := 9223372036854775600, openRuns := runs }
+    effects := [], «at» := 200 }
+
+private def oldBound (st : Stepping) (n : Nat) : Prop :=
+  let S := (st.s.tasks.map (·.line.length)).sum
+  0 ≤ st.s.lastEffect.toInt ∧
+    st.s.lastEffect.toInt + (((n + 1) * (st.s.owed.length + st.s.agentWaiters.length + 2 * n + 5 + S) *
+      (1 + S) ^ 2 : Nat) : Int) < 2 ^ 63 - 1
+
+private def out (st : Stepping) : Stepping := returnInput st "a" 1 default default
+
+/-- Distinct old runs at a single joined destination can use more ids than the old bound allowed. -/
+theorem named_runs_exhaust_old_bound :
+    let st := source ((List.range 220).map fun j => { old with entry := Int64.ofNat (j + 1) })
+    oldBound st 1 ∧ (out st).effects.length ≥ 220 ∧ (out st).s.lastEffect.toInt < 0 := by
+  unfold oldBound
+  decide +kernel
+
+/-- Without old runs, the same input re-enters and no id wraps. -/
+theorem no_old_runs_control :
+    let st := source []
+    oldBound st 1 ∧ ((out st).s.tasks.getD 0 default).pass = 1 ∧
+      (out st).effects.length < 10 ∧ 0 < (out st).s.lastEffect.toInt := by
+  unfold oldBound
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.Budget.named_runs_exhaust_old_bound' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms named_runs_exhaust_old_bound
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.Budget.no_old_runs_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms no_old_runs_control
+
+end Budget
+
 end Workflow.Witnesses.GroupEntryRetirement
