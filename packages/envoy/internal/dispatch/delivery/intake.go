@@ -2,14 +2,11 @@
 // NATS (every kind of GitHub's lane but ci, githubIntakeSubjects), for live updates between the
 // five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
-// redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
-// that fails here is logged and the message is still acked, because the reconcile that runs every
-// five minutes catches the delivery timeline up. A pull request's head row is not caught up that
-// way: the head pass reads only the rows a write left unread (UpsertPullRequestHead lists those
-// writes), so a missed `pull_request` event reaches the row at that pull request's next event
-// (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
-// handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
-// Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
+// redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
+// keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
+// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
+// write that did not land is handed back to NATS for a bounded number of redeliveries
+// (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
 // message is acknowledged and which nothing else would write, a settlement of a pull request's
 // checks whose mark of the check states of the issues holding it did not land
@@ -453,6 +450,7 @@ var (
 // its durable consumer must retry failures that prevented it from storing the timeline row.
 func timelineRetry(err error) error {
 	if err == nil || errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
+		errors.Is(err, githubapp.ErrRepositoryUnreadable) || errors.Is(err, ErrRunRefused) ||
 		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound) {
 		return err
 	}
@@ -541,15 +539,8 @@ var githubIntakeSubjects = contracts.GithubWebhookFiltersWithoutCI(contracts.Git
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
 // (a pull request plus its commit pages, or a workflow run plus its jobs pages, each with this
-// package's own bounded page retries) and its Postgres writes. A handler that runs past it is
-// cancelled and logged, and acked for every failure but one: the five-minute reconcile is this
-// package's catch-up mechanism, so one slow envelope must not hold the consumer. The one
-// failure it does not cover is a deadline that falls on a pull request's head write, or on
-// either of the reads before it, which leaves a head row no pass can offer (ErrHeadNotStored);
-// that envelope is handed back instead, for the bounded number of redeliveries deliver allows.
-// It is the default of the intake's own messageTimeout (intakeTuning), and runs on the intake's
-// clock (heldDurable.clock), as the job intake's read does (JobIntake.fire), so a test moves a fake
-// past it rather than waiting it out.
+// package's own bounded page retries) and its Postgres writes. If a timed-out delivery must
+// be retried, the durable gets it back or PostgreSQL takes over the retry (deliver).
 const intakeMessageTimeout = time.Minute
 
 // intakeMaxAckPending bounds how many messages NATS may have outstanding with this consumer at
@@ -643,13 +634,11 @@ func consumerGenerationMetadata() map[string]string {
 
 // deliver handles one message on its key's goroutine: it routes the envelope's payload by the
 // settings the cache holds, or by none while no settings are saved, under the intake's
-// messageTimeout on its clock (heldDurable.clock), and acks: a malformed envelope has nothing to
-// retry, and a route error (a failed GitHub call, or that deadline passing) is caught up by the
-// next reconcile pass rather than by NATS redelivery -- see the package doc comment. Some route
-// errors are not, and are the cases below. The deadline is what makes the ack wait
-// (intakeTuning.ackWait) a bound rather than a hope: without it one stuck GitHub call could hold an
-// in-flight slot past the ack wait and have the message redelivered underneath it. An envelope
-// route answers not handled (an empty payload, a kind route sends to no handler, a push, which
+// messageTimeout. A merge or deploy delivery that cannot be stored is handed back within
+// the retry cap, or saved for reconcile before acknowledgement. A malformed envelope has
+// nothing to retry. The handling deadline keeps one GitHub call from holding an in-flight
+// slot past the ack wait. An envelope route answers not handled (an empty payload, a kind route
+// sends to no handler, a push, which
 // is no delivery fact, or any envelope while no settings are saved) is acknowledged with no
 // freshness write, and with no log line unless its handler failed. One it handles records the
 // event's time, whatever its handler decided.
@@ -740,9 +729,8 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored requests a delayed hand-back. Head and merge-group writes, a settlement's mark of
-	// its issues' check states, and a merged head's kept runs are capped (notStoredHandBack).
-	// Authority failures follow the uncapped WARN/ERROR rule above. Every other path acknowledges.
+	// notStored requests a delayed hand-back. Failed merge and deploy timeline writes move
+	// to PostgreSQL after the retry cap; authority writes keep their uncapped hand-back.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -773,6 +761,10 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
 		return
+	case errors.Is(err, errTimelineNotStored) ||
+		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && isMergedDelivery(envelope.Payload)):
+		notStored = in.handBackOrOweDelivery(handling, msg, envelope, err)
+		return
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
@@ -802,11 +794,6 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
-		return
-	case errors.Is(err, errTimelineNotStored):
-		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: the timeline row could not be stored in the deliveries allowed; acknowledging the envelope",
-			"dispatch delivery: the timeline row was not stored; handing the envelope back")
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -1082,7 +1069,12 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 	if settings == nil || payload["action"] != "closed" || payload["merged"] != "true" {
 		return false, nil
 	}
-	author := payload["author"]
+	wrote, err = in.attributor.storeMergedDelivery(ctx, in.clock, in.pool, in.github, *settings, payload, number, messages)
+	return wrote, timelineRetry(err)
+}
+
+func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
 		return false, nil
@@ -1096,26 +1088,25 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, err
 	}
 
-	fetched, fetchErr := FetchPullRequest(ctx, in.clock, in.github, owner, repo, number)
+	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
 	if fetchErr != nil {
-		return false, timelineRetry(fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr))
+		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
 	}
 	if fetched.MergedAt == nil {
 		return false, fmt.Errorf("merged-PR envelope for %s#%d, but GitHub reports it unmerged", repoFull, number)
 	}
 
 	raw := RawPullRequest{Repo: repoFull, Number: number, Title: fetched.Title, Author: fetched.Author, Labels: fetched.Labels, MergedAt: *fetched.MergedAt}
-	isPopulation, err := IsPopulationPR(raw, *settings, liveIntakeWindow())
+	isPopulation, err := IsPopulationPR(raw, settings, liveIntakeWindow())
 	if err != nil {
 		// The classifier may label the pull request after its closed delivery.
-		return false, timelineRetry(fmt.Errorf("classify %s#%d: %w", repoFull, number, err))
+		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, timelineRetry(DeletePullRequest(ctx, in.pool, repoFull, number))
+		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
-	wrote, err = in.attributor.completePullRequest(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, number, fetched, messages, envelopeTime(payload["updated_at"]))
-	return wrote, timelineRetry(err)
+	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeTime(payload["updated_at"]))
 }
 
 // envelopeHeadMove is what a `pull_request` envelope's payload says of how the pull request
@@ -1186,6 +1177,10 @@ func liveIntakeWindow() TimeWindow {
 // The envelope identifies the run; FetchWorkflowRun supplies the timeline facts. A run can
 // appear before it concludes, but jobs are fetched here only once GitHub reports it concluded.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
+	return storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, settings, kind, payload)
+}
+
+func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
 	}
@@ -1199,7 +1194,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 		return false, fmt.Errorf("%w %q: %w", errWorkflowRunID, payload["run_id"], err)
 	}
 
-	fetched, err := FetchWorkflowRun(ctx, in.clock, in.github, owner, repo, runID)
+	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
@@ -1217,20 +1212,20 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 		}
 	}
 
-	if err := UpsertRun(ctx, in.pool, StoredRun(repoFull, kind, fetched)); err != nil {
+	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
 		return false, fmt.Errorf("upsert run %d: %w", runID, err)
 	}
 
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
+	fetchedJobs, err := ListWorkflowRunJobs(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		// The run is stored, but the caller must still handle a failure to store its jobs.
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
 }
 
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull

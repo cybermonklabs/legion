@@ -229,6 +229,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
+	if err := expireOwedDeliveries(ctx, r.pool, now.Add(-BackfillWindow)); err != nil {
+		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
+	}
 	var closeErr error
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
@@ -323,6 +326,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
+	recordRead("replay owed deliveries", r.replayOwedDeliveries(ctx, settings, now))
 	// Record deploy facts already stored by intake before attributing merges to production.
 	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
 		record("record production deploys", err)

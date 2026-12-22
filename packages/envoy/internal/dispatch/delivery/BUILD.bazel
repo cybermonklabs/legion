@@ -43,6 +43,7 @@ go_library(
         "merges.go",
         "model.go",
         "operating_limits.go",
+        "owed_deliveries.go",
         "parent_agent.go",
         "population.go",
         "pull_request_heads.go",

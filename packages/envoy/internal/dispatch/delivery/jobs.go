@@ -110,10 +110,9 @@ func (j *JobIntake) Run(ctx context.Context) {
 }
 
 // jobConsumerConfig is the durable's policy: deliveryConsumerConfig's shape with this consumer's
-// name and filter, starting at new messages, since a job event older than the process says nothing
-// the run's end event and the reconcile do not. takeOver decides where a take-over starts it, and
-// whether it keeps it. Its FilterSubject, AckWait and MaxAckPending keep their values for the
-// reason deliveryConsumerConfig gives, so it takes none of the intake's tuning.
+// name and filter, starting at new messages because the run's end event reads its final jobs.
+// takeOver decides whether to keep the durable and where it starts. Its filter and acknowledgement
+// settings do not inherit the main intake's tuning.
 func jobConsumerConfig(*intakeTuning) natsgo.ConsumerConfig {
 	return natsgo.ConsumerConfig{
 		Durable:        bus.DispatchJobDurable,

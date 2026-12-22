@@ -50,8 +50,8 @@ type pageClock interface {
 // rate limit) is unchanged.
 //
 // token is the caller's. Every read of more than two requests asks githubapp for a token before
-// each page, never once for the whole read (ListWorkflowRuns, ListWorkflowRunJobs, the merged-PR
-// search, fetchCommitMessagesWithToken): githubapp.Client.Token hands back a cached token until
+// each page, never once for the whole read (ListWorkflowRuns, ListWorkflowRunJobs,
+// fetchCommitMessagesWithToken): githubapp.Client.Token hands back a cached token until
 // five minutes (tokenExpirySlack) before it expires, and one page can take githubPageAttempts
 // attempts of githubapp.RequestTimeout (20 s) and the waits between them, about 63 s, so five slow
 // pages can outlast what a cached token has left; a walk whose visit reconciles between its pages
@@ -111,9 +111,7 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 // the caller's own context ending -- is the answer, not a reason to ask again.
 //
 // The other outage statuses (a 408, a 500, a 503: httpoutage.Is) go back to the caller,
-// whose retry is the next reconcile pass: a step that fails a page fails its window, and the next
-// pass, at most ReconcileInterval later, asks for it again from the last window it recorded; an
-// intake handler logs the failed fetch and acknowledges it, leaving the event to that pass. Asking
+// which can retry later without keeping this request in flight. Asking
 // again within seconds helps a query GitHub gave up on under load. A 500 or a 503 says GitHub is
 // failing, which seconds rarely mend and the next pass meets minutes later, and each try would
 // hold an intake handler 1 s and then 2 s more (githubPageBackoff). A 429 is a limit whose wait

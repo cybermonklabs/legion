@@ -16,8 +16,7 @@ import (
 // three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
 // delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
 // effect: a delivery seen again writes none of the effects it applied, and a failed apply records
-// nothing, so its redelivery applies it again. The reconcile's own writes carry no delivery and
-// are not keyed.
+// nothing, so its redelivery applies it again. Replay carries the same delivery id.
 
 // The effects a delivery applies, each one write of its own: a pull request's head row with the
 // attribution event it appends, its delivery row, a run, its jobs, each issue.deployed a delivery
@@ -131,10 +130,12 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	return tx.Commit(ctx)
 }
 
-// PruneAppliedDeliveries deletes the records of the effects applied before before, and answers how
-// many it deleted.
+// PruneAppliedDeliveries keeps a delivery's effects for as long as replay can still use them.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from applied_deliveries where applied_at < $1`, before)
+	tag, err := pool.Exec(ctx, `
+		delete from applied_deliveries a where a.applied_at < $1 and not exists (
+			select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
+		)`, before)
 	if err != nil {
 		return 0, err
 	}

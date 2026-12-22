@@ -2,6 +2,8 @@ kind: Changed
 body: |-
   Dispatch no longer searches for merged pull requests or lists deploy runs in its delivery
   reconcile. Its webhook redelivery sweep recovers failed merge and deploy-run deliveries.
+  For accepted deliveries that intake cannot store, reconcile retries the saved pull request
+  or run by ID without searching or listing.
   A newer reopen prevents an older closed-and-merged delivery from counting on the timeline.
 time: 2026-12-22T04:43:42Z
 custom:

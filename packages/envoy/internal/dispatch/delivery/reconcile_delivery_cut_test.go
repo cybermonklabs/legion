@@ -36,7 +36,8 @@ func TestAPassMakesNoMergedPullRequestSearch(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, map[string]http.HandlerFunc{
-		"POST /graphql": refuseDeliveryRead(t, "merged pull request search"),
+		"POST /graphql":      refuseDeliveryRead(t, "merged pull request search"),
+		"GET /search/issues": refuseDeliveryRead(t, "merged pull request REST search"),
 	})
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	settings, err := GetSettings(ctx, pool)
@@ -74,6 +75,195 @@ func answerCutMergedPull(t *testing.T, fake *fakeGitHub, number int, merged stri
 			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
 		}}})
 	})
+}
+
+func TestAnAcceptedMergeSurvivesTheIntakeRetryCap(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		heldLimit bool
+	}{
+		{name: "service unavailable"},
+		{name: "rate limited", heldLimit: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var reads atomic.Int32
+			var recovered atomic.Bool
+			publish, present, reconcile := mergeRetryFixture(t, func(w http.ResponseWriter) bool {
+				reads.Add(1)
+				if recovered.Load() {
+					return false
+				}
+				if row.heldLimit {
+					w.Header().Set("Retry-After", "60")
+					http.Error(w, "rate limited", http.StatusTooManyRequests)
+				} else {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				}
+				return true
+			})
+			publish()
+			want := int32(3)
+			if row.heldLimit {
+				want = 1
+			}
+			if got := reads.Load(); got != want || present() {
+				t.Errorf("before recovery: GitHub reads %d, want %d; merge must not yet be stored", got, want)
+			}
+			recovered.Store(true)
+			reconcile()
+			if !present() || reads.Load() != want+1 {
+				t.Errorf("the first pass after GitHub recovered did not store the merge with one read; %d total reads", reads.Load())
+			}
+			reconcile()
+			if got := reads.Load(); got != want+1 {
+				t.Errorf("the next pass still read the already-stored merge: %d total reads", got)
+			}
+		})
+	}
+}
+
+func TestAnAcceptedMergeWaitsForGitHubsMergedAnswer(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	publish, present, _ := mergeRetryFixture(t, func(w http.ResponseWriter) bool {
+		if reads.Add(1) != 1 {
+			return false
+		}
+		mustEncode(t, w, map[string]any{"number": 42, "state": "open", "merged": false})
+		return true
+	})
+	publish()
+	if !present() || reads.Load() != 2 {
+		t.Errorf("the merge must be stored after one stale read and one retry; %d reads", reads.Load())
+	}
+}
+
+func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (publish func(), present func() bool, reconcile func()) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	const merged = "2024-01-01T02:00:00Z"
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"POST /graphql":      refuseDeliveryRead(t, "merged pull request search"),
+		"GET /search/issues": refuseDeliveryRead(t, "merged pull request REST search"),
+		deployListing:        refuseDeliveryRead(t, "deploy run listing"),
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		if !answer(w) {
+			mustEncode(t, w, map[string]any{
+				"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+				"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
+				"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": merged, "merged_at": merged,
+			})
+		}
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+		}}})
+	})
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	tuning.headWriteMaxDeliveries = 3
+	client := fake.newTestClient()
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	return func() {
+			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
+				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
+				"state": "closed", "merged": "true", "merged_at": merged, "updated_at": merged,
+				"head_repo": "acme/fork", "head_sha": "cafef00d", "base_ref": "main",
+			})
+			awaitAcknowledged(t, natsClient)
+		}, func() bool {
+			var stored bool
+			if err := pool.QueryRow(ctx, `select exists (select from delivery_pull_requests where repo='acme/widgets' and number=42 and not partial)`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		}, func() { r.runOnce(ctx) }
+}
+
+func TestARefusedDeployRunDoesNotHoldTheIntakeSlot(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
+	})
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	publishWorkflowEnvelope(t, natsClient, "acme", "widgets", ".github/workflows/deploy.yml", 900)
+	awaitAcknowledged(t, natsClient)
+	if got := reads.Load(); got != 1 {
+		t.Errorf("GitHub refused the run read, so intake must acknowledge the first delivery; %d reads", got)
+	}
+}
+
+func TestAnAcceptedDeployReplaysItsMissingJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, map[string]http.HandlerFunc{
+		"POST /graphql": refuseDeliveryRead(t, "merged pull request search"),
+		deployListing:   refuseDeliveryRead(t, "deploy run listing"),
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/900", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"id": 900, "head_sha": "cafef00d", "status": "completed", "conclusion": "success", "run_attempt": 1,
+			"path": ".github/workflows/deploy.yml", "created_at": "2024-01-01T02:00:00Z",
+			"run_started_at": "2024-01-01T02:01:00Z", "updated_at": "2024-01-01T02:10:00Z",
+		})
+	})
+	var reads atomic.Int32
+	var recovered atomic.Bool
+	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		if !recovered.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mustEncode(t, w, map[string]any{"jobs": []map[string]any{{
+			"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:01:00Z",
+			"completed_at": "2024-01-01T02:10:00Z", "conclusion": "success",
+		}}})
+	})
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	client := fake.newTestClient()
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	publishGitHubEnvelope(t, natsClient, contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "completed"),
+		`{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":"900","run_attempt":"1"}`)
+	awaitAcknowledged(t, natsClient)
+	if got := reads.Load(); got != 3 {
+		t.Fatalf("intake read the jobs %d times, want exactly the three failed attempts", got)
+	}
+	recovered.Store(true)
+	r := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	r.runOnce(ctx)
+	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 900)
+	if err != nil || len(jobs) != 1 || jobs[0].Name != "widgets-release / widgets-release" {
+		t.Fatalf("jobs after replay = %+v, %v; want the stored production job", jobs, err)
+	}
+	r.runOnce(ctx)
+	if got := reads.Load(); got != 4 {
+		t.Errorf("jobs reads = %d after two passes, want one additional read", got)
+	}
 }
 
 func TestAMissedDeliveryIsStoredByTheRedeliverySweep(t *testing.T) {

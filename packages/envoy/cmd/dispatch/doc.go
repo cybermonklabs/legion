@@ -196,11 +196,6 @@
 // A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
 // The error is from the REST read. The pass can still record the check runs and suites.
 //
-// A merged pull request search names the page cursor and the first GitHub error if a 200 carries
-// errors.
-// The note includes page after "<cursor>": <message>.
-// It does not include the answer data.
-//
 // The loop can report a failure when it abandons part of the configured read, including a database
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
 // if known.
