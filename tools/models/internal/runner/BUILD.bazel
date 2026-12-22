@@ -138,11 +138,11 @@ go_test_part(
         "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
         "//packages/envoy/internal/ciphertoken:all_files",
         "//packages/envoy/internal/dispatch/githubapp:client.go",
-        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/fold:go_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/webhook:github.go",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
-        "//tests/models:nested_manifest_paths",
+        "//tests/models:manifest_paths",
     ],
     deadline = 900,
     tools = [
