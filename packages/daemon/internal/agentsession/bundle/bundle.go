@@ -67,7 +67,7 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 	var m manifest
 	var fields map[string]json.RawMessage
 	if body := readPart(files, manifestPath, false, problem); body != nil {
-		if !validateJSONKeys(body, manifestPath, problem) {
+		if !validateJSONKeys(body, manifestPath, jsonManifest, problem) {
 			return Bundle{}, problem
 		}
 		if err := json.Unmarshal(body, &m); err != nil {
@@ -221,7 +221,7 @@ func readPart(files fs.FS, path string, optional bool, problem *LoadError) []byt
 
 func readObjectPart(files fs.FS, path, field string, optional bool, problem *LoadError) json.RawMessage {
 	body := readPart(files, path, optional, problem)
-	if body == nil || !validateJSONKeys(body, path, problem) {
+	if body == nil || !validateJSONKeys(body, path, jsonExact, problem) {
 		return nil
 	}
 	var object map[string]json.RawMessage

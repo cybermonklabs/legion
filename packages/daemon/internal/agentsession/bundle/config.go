@@ -25,49 +25,62 @@ type Config struct {
 	Hooks           map[string]any `yaml:"hooks"`
 	MCPServers      map[string]any `yaml:"mcp_servers"`
 	Bundles         []string       `yaml:"bundles"`
-	ResumeAfter     time.Duration  `yaml:"resume_after"`
+	ResumeAfter     ResumeInterval `yaml:"resume_after"`
 	BashInterceptor yaml.Node      `yaml:"bash_interceptor"`
 	prepared        *preparedDeployment
 }
 
 type preparedDeployment struct {
-	hooks   []hooks.Spec
-	servers []mcpclient.ServerSpec
+	hooksJSON, serversJSON json.RawMessage
+	hooks                  []hooks.Spec
+	servers                []mcpclient.ServerSpec
 }
 
-// A zero resume_after uses the one-hour default.
+// ResumeInterval is the configured idle interval. YAML must name a positive duration.
+type ResumeInterval time.Duration
+
+func (r *ResumeInterval) UnmarshalYAML(node *yaml.Node) error {
+	delay, err := time.ParseDuration(node.Value)
+	if err != nil || delay <= 0 {
+		return errors.New("harness.extensions.resume_after: expected a positive duration")
+	}
+	*r = ResumeInterval(delay)
+	return nil
+}
+
 // ResumeDelay is the idle interval that makes the next turn run SessionStart's resume hooks.
 func (c Config) ResumeDelay() time.Duration {
 	if c.ResumeAfter == 0 {
 		return time.Hour
 	}
-	return c.ResumeAfter
+	return time.Duration(c.ResumeAfter)
 }
 
 // LoadConfig loads the extension sources the deployment names. Resolve checks them against each
 // session's workspace, then selects the bundles that its root definition permits.
 func LoadConfig(c Config, dataRoot string) ([]hooks.Spec, []mcpclient.ServerSpec, []Bundle, error) {
-	return loadConfig(c, dataRoot, "")
+	p, bundles, err := loadConfig(c, dataRoot, "")
+	return p.hooks, p.servers, bundles, err
 }
 
 // Prepare loads a deployment once for callers that will resolve sessions from it.
-// Do not edit the returned Config: Resolve uses its parsed deployment snapshot.
+// Resolve refuses edits to the hook or server configuration in its snapshot.
 func Prepare(c Config, dataRoot, workspace string) (Config, []Bundle, error) {
-	h, servers, bundles, err := loadConfig(c, dataRoot, workspace)
+	p, bundles, err := loadConfig(c, dataRoot, workspace)
 	if err != nil {
 		return Config{}, nil, err
 	}
-	c.prepared = &preparedDeployment{hooks: h, servers: servers}
+	c.prepared = &p
 	return c, bundles, nil
 }
 
-func loadConfig(c Config, dataRoot, workspace string) ([]hooks.Spec, []mcpclient.ServerSpec, []Bundle, error) {
-	h, s, problem := deployment(c)
+func loadConfig(c Config, dataRoot, workspace string) (preparedDeployment, []Bundle, error) {
+	p, problem := deploymentSnapshot(c)
 	bundles := loadBundles(c.Bundles, dataRoot, workspace, problem)
 	if _, err := indexBundleNames(bundles); err != nil {
 		problem.add("harness.extensions.bundles", err.Error())
 	}
-	servers := slices.Clone(s)
+	servers := slices.Clone(p.servers)
 	for _, b := range bundles {
 		servers = append(servers, b.MCPServers...)
 	}
@@ -75,9 +88,9 @@ func loadConfig(c Config, dataRoot, workspace string) ([]hooks.Spec, []mcpclient
 		problem.add("harness.extensions.mcp_servers", err.Error())
 	}
 	if len(problem.Parts) != 0 {
-		return nil, nil, nil, problem
+		return preparedDeployment{}, nil, problem
 	}
-	return h, s, bundles, nil
+	return p, bundles, nil
 }
 
 func loadBundles(paths []string, dataRoot, workspace string, problem *LoadError) []Bundle {
@@ -106,21 +119,38 @@ func loadBundles(paths []string, dataRoot, workspace string, problem *LoadError)
 }
 
 func deployment(c Config) ([]hooks.Spec, []mcpclient.ServerSpec, *LoadError) {
+	p, problem := deploymentSnapshot(c)
+	return p.hooks[:len(p.hooks):len(p.hooks)], p.servers[:len(p.servers):len(p.servers)], problem
+}
+
+func deploymentSnapshot(c Config) (preparedDeployment, *LoadError) {
 	path := c.Path
 	if path == "" {
 		path = "deployment configuration"
 	}
 	problem := &LoadError{Path: path}
-	if p := c.prepared; p != nil {
-		return p.hooks[:len(p.hooks):len(p.hooks)], p.servers[:len(p.servers):len(p.servers)], problem
-	}
-	src := hooks.Source{Kind: hooks.SourceDeployment, Name: hooks.SourceDeployment}
-	h := parseHooks(src, "harness.extensions.hooks", jsonObject(c.Hooks, "harness.extensions.hooks", problem), problem)
-	s := parseServers(src, "harness.extensions.mcp_servers", jsonObject(c.MCPServers, "harness.extensions.mcp_servers", problem), false, problem)
 	if c.ResumeAfter < 0 {
 		problem.add("harness.extensions.resume_after", "expected a positive duration")
 	}
-	return h, s, problem
+	const hooksField = "harness.extensions.hooks"
+	const serversField = "harness.extensions.mcp_servers"
+	p := preparedDeployment{
+		hooksJSON:   jsonObject(c.Hooks, hooksField, problem),
+		serversJSON: jsonObject(c.MCPServers, serversField, problem),
+	}
+	if cached := c.prepared; cached != nil {
+		if !bytes.Equal(p.hooksJSON, cached.hooksJSON) {
+			problem.add(hooksField, "changed after Prepare")
+		}
+		if !bytes.Equal(p.serversJSON, cached.serversJSON) {
+			problem.add(serversField, "changed after Prepare")
+		}
+		return *cached, problem
+	}
+	src := hooks.Source{Kind: hooks.SourceDeployment, Name: hooks.SourceDeployment}
+	p.hooks = parseHooks(src, hooksField, p.hooksJSON, problem)
+	p.servers = parseServers(src, serversField, p.serversJSON, false, problem)
+	return p, problem
 }
 
 func collectBundleError(problem *LoadError, err error) {
@@ -154,7 +184,7 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 	if raw == nil {
 		return nil
 	}
-	if !validateJSONKeys(raw, where, problem) {
+	if !validateJSONKeys(raw, where, jsonHookEvents, problem) {
 		return nil
 	}
 	specs, err := hooks.ParseHooks(src, raw)
@@ -227,7 +257,7 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
 	if raw == nil {
 		return nil
 	}
-	if !validateJSONKeys(raw, where, problem) {
+	if !validateJSONKeys(raw, where, jsonServerNames, problem) {
 		return nil
 	}
 	object := decodeObject(raw, where, problem)
@@ -328,15 +358,12 @@ func forbiddenClientFields(raw map[string]any) []string {
 }
 
 func fieldValue(m map[string]any, name string) any {
-	// encoding/json accepts case variants of a field. Object keys reaching it are
-	// sorted by jsonObject, so the last matching spelling supplies the value.
-	var key string
-	for k := range m {
-		if k > key && strings.EqualFold(k, name) {
-			key = k
+	for key, value := range m {
+		if strings.EqualFold(key, name) {
+			return value
 		}
 	}
-	return m[key]
+	return nil
 }
 
 func hasField(m map[string]any, name string) bool {
@@ -376,10 +403,63 @@ func refuseParsedClientServer(s mcpclient.ServerSpec, named []string, where stri
 	}
 }
 
-func validateJSONKeys(raw []byte, where string, problem *LoadError) bool {
+type jsonKeyShape uint8
+
+const (
+	jsonExact jsonKeyShape = iota
+	jsonManifest
+	jsonHookEvents
+	jsonMatcherGroups
+	jsonMatcherGroup
+	jsonHookHandlers
+	jsonHookHandler
+	jsonServerNames
+	jsonServer
+	jsonOAuth
+	jsonHeaders
+)
+
+func (shape jsonKeyShape) foldKeys() bool {
+	switch shape {
+	case jsonManifest, jsonMatcherGroup, jsonHookHandler, jsonServer, jsonOAuth, jsonHeaders:
+		return true
+	default:
+		return false
+	}
+}
+
+func (shape jsonKeyShape) member(key string) jsonKeyShape {
+	switch shape {
+	case jsonManifest:
+		switch key {
+		case "HOOKS":
+			return jsonHookEvents
+		case "MCPSERVERS":
+			return jsonServerNames
+		}
+	case jsonHookEvents:
+		return jsonMatcherGroups
+	case jsonMatcherGroup:
+		if key == "HOOKS" {
+			return jsonHookHandlers
+		}
+	case jsonServerNames:
+		return jsonServer
+	case jsonServer:
+		switch key {
+		case "OAUTH":
+			return jsonOAuth
+		case "HEADERS":
+			return jsonHeaders
+		}
+	}
+	return jsonExact
+}
+
+func validateJSONKeys(raw []byte, where string, shape jsonKeyShape, problem *LoadError) bool {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	if err := scanJSONKeys(decoder); err != nil {
+	if err := scanJSONKeys(decoder, shape); err != nil {
 		problem.add(where, err.Error())
 		return false
 	}
@@ -388,7 +468,7 @@ func validateJSONKeys(raw []byte, where string, problem *LoadError) bool {
 
 // encoding/json folds field names when decoding structs, so two spellings can
 // turn a real command into an apparent null, or discard an entire hook list.
-func scanJSONKeys(decoder *json.Decoder) error {
+func scanJSONKeys(decoder *json.Decoder, shape jsonKeyShape) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
@@ -402,26 +482,36 @@ func scanJSONKeys(decoder *json.Decoder) error {
 				return err
 			}
 			key := token.(string)
-			folded := strings.Map(func(r rune) rune {
-				for {
-					next := unicode.SimpleFold(r)
-					if next <= r {
-						return next
+			folded := key
+			if shape.foldKeys() {
+				folded = strings.Map(func(r rune) rune {
+					for {
+						next := unicode.SimpleFold(r)
+						if next <= r {
+							return next
+						}
+						r = next
 					}
-					r = next
-				}
-			}, key)
+				}, key)
+			}
 			if first, exists := seen[folded]; exists {
 				return fmt.Errorf("duplicate JSON keys %q and %q", first, key)
 			}
 			seen[folded] = key
-			if err := scanJSONKeys(decoder); err != nil {
+			if err := scanJSONKeys(decoder, shape.member(folded)); err != nil {
 				return err
 			}
 		}
 	case json.Delim('['):
+		element := jsonExact
+		switch shape {
+		case jsonMatcherGroups:
+			element = jsonMatcherGroup
+		case jsonHookHandlers:
+			element = jsonHookHandler
+		}
 		for decoder.More() {
-			if err := scanJSONKeys(decoder); err != nil {
+			if err := scanJSONKeys(decoder, element); err != nil {
 				return err
 			}
 		}

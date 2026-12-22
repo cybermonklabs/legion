@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/bundle/config.go
 +++ b/packages/daemon/internal/agentsession/bundle/config.go
 @@ -379,7 +379,7 @@
- func validateJSONKeys(raw []byte, where string, problem *LoadError) bool {
+ func validateJSONKeys(raw []byte, where string, shape jsonKeyShape, problem *LoadError) bool {
  	decoder := json.NewDecoder(bytes.NewReader(raw))
  	decoder.UseNumber()
--	if err := scanJSONKeys(decoder); err != nil {
-+	if err := scanJSONKeys(decoder); false && err != nil {
+-	if err := scanJSONKeys(decoder, shape); err != nil {
++	if err := scanJSONKeys(decoder, shape); false && err != nil {
  		problem.add(where, err.Error())
  		return false
  	}

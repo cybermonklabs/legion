@@ -241,10 +241,16 @@ func TestHarnessBundlesCheckAndFlags(t *testing.T) {
 			t.Errorf("bundles check %v: exit %d, stdout %q, stderr %q; want %d and %q", tc.paths, code, out, errOut, tc.code, tc.out)
 		}
 	}
-	config := writeFile(t, "harness.yaml", "harness:\n  extensions:\n    bundles: [\""+fixture+"\"]\n    resume_after: 0s\n")
+	config := writeFile(t, "harness.yaml", "harness:\n  extensions:\n    bundles: [\""+fixture+"\"]\n")
 	cfg, err := loadHarnessConfig(config)
 	if err != nil || len(cfg.Extensions.Bundles) != 1 || cfg.Extensions.Bundles[0] != fixture || cfg.Extensions.ResumeDelay().Minutes() != 60 {
 		t.Fatalf("loadHarnessConfig = %+v, %v; want bundle path and one-hour default", cfg.Extensions, err)
+	}
+	for _, zero := range []string{"0", "0s"} {
+		invalid := writeFile(t, "zero-resume.yaml", "harness:\n  extensions:\n    resume_after: "+zero+"\n")
+		if _, err := loadHarnessConfig(invalid); err == nil || !strings.Contains(err.Error(), "harness.extensions.resume_after") {
+			t.Errorf("loadHarnessConfig did not refuse resume_after %s by name: %v", zero, err)
+		}
 	}
 	empty := writeFile(t, "empty.yaml", "harness: {}\n")
 	agent := writeFile(t, "agent.md", "---\nname: test\nmodel: demo/model\nbundles: [fixture]\n---\nPrompt\n")

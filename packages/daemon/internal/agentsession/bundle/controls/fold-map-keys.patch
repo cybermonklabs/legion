@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -483,7 +483,7 @@
+ 			}
+ 			key := token.(string)
+ 			folded := key
+-			if shape.foldKeys() {
++			if true {
+ 				folded = strings.Map(func(r rune) rune {
+ 					for {
+ 						next := unicode.SimpleFold(r)

@@ -284,12 +284,12 @@ func TestClientDefinitionAliasNullRefused(t *testing.T) {
 			_, resolution := Resolve(def, true, Config{}, nil, "")
 			for _, err := range []error{admission, resolution} {
 				if err == nil {
-					t.Fatal("invalid client alias server loaded")
+					t.Fatal("client alias was not refused as a duplicate: server loaded")
 				}
 				if !strings.Contains(err.Error(), "duplicate JSON keys") ||
 					!strings.Contains(err.Error(), fmt.Sprintf("%q", tc.first)) ||
 					!strings.Contains(err.Error(), fmt.Sprintf("%q", tc.second)) {
-					t.Errorf("aliased keys not both named: %v", err)
+					t.Errorf("client alias was not refused as a duplicate: %v", err)
 				}
 			}
 		})
@@ -304,6 +304,7 @@ func TestClientDefinitionAliasNullRefused(t *testing.T) {
 				t.Fatalf("parser did not accept the fixture: %+v, %v", specs, err)
 			}
 			object := def.MCPServers["srv"].(map[string]any)
+			delete(object, tc.first)
 			named := forbiddenClientFields(object)
 			if slices.Contains(named, tc.forbidden) {
 				t.Fatalf("fixture did not isolate the backstop: raw fields already refused %v", named)
@@ -656,5 +657,70 @@ func TestUnscopedPluginVariables(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestServerMapKeysAreCaseSensitive(t *testing.T) {
+	t.Run("env", func(t *testing.T) {
+		_, servers, _, err := LoadConfig(Config{MCPServers: map[string]any{
+			"srv": map[string]any{"command": "server", "env": map[string]any{"PATH": "/bin", "Path": "/x"}},
+		}}, t.TempDir())
+		if err != nil || len(servers) != 1 || servers[0].Env["PATH"] != "/bin" || servers[0].Env["Path"] != "/x" {
+			t.Fatalf("distinct environment keys did not load: %+v, %v", servers, err)
+		}
+	})
+	t.Run("server names", func(t *testing.T) {
+		_, servers, _, err := LoadConfig(Config{MCPServers: map[string]any{
+			"srv": map[string]any{"command": "one"}, "SRV": map[string]any{"command": "two"},
+		}}, t.TempDir())
+		if err != nil || len(servers) != 2 || servers[0].Name != "SRV" || servers[1].Name != "srv" {
+			t.Fatalf("distinct server names did not load: %+v, %v", servers, err)
+		}
+	})
+	t.Run("headers", func(t *testing.T) {
+		_, _, _, err := LoadConfig(Config{MCPServers: map[string]any{
+			"srv": map[string]any{"url": "https://example.invalid", "headers": map[string]any{"X-Fixture": "one", "x-fixture": "two"}},
+		}}, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), `"X-Fixture" and "x-fixture"`) {
+			t.Fatalf("case aliases of an HTTP header were not refused: %v", err)
+		}
+	})
+}
+
+func TestResumeAfterRequiresPositiveDuration(t *testing.T) {
+	for _, value := range []string{"0", "0s", "-1s"} {
+		var c Config
+		if err := yaml.Unmarshal([]byte("resume_after: "+value), &c); err == nil || !strings.Contains(err.Error(), "harness.extensions.resume_after") {
+			t.Errorf("resume_after %q was not refused by name: %v", value, err)
+		}
+	}
+	var c Config
+	if err := yaml.Unmarshal([]byte("{}"), &c); err != nil || c.ResumeDelay() != time.Hour {
+		t.Fatalf("omitted resume_after = %s, %v; want one hour", c.ResumeDelay(), err)
+	}
+}
+
+func TestPreparedConfigRefusesEditedSources(t *testing.T) {
+	for _, field := range []string{"hooks", "mcp_servers"} {
+		t.Run(field, func(t *testing.T) {
+			cfg, bundles, err := Prepare(Config{}, t.TempDir(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if field == "hooks" {
+				cfg.Hooks = definition(t, `hooks: {PreToolUse: [{hooks: [{type: command, command: 'true'}]}]}`).Hooks
+			} else {
+				cfg.MCPServers = map[string]any{"server": map[string]any{"command": "true"}}
+			}
+			if _, err := Resolve(agentdef.Definition{}, false, cfg, bundles, ""); err == nil || !strings.Contains(err.Error(), "harness.extensions."+field) {
+				t.Fatalf("prepared edit was silently ignored: %v", err)
+			}
+		})
+	}
+}
+
+func TestAbsentFieldDoesNotUseEmptyKey(t *testing.T) {
+	if got := fieldValue(map[string]any{"": "unexpected"}, "auth"); got != nil {
+		t.Fatalf("absent auth returned %v; want nil", got)
 	}
 }

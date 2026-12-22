@@ -22,9 +22,13 @@ for control in "$@"; do
         loaded-provenance) test='^TestResolveKeepsLoadedSourceProvenance$'; message='the disappearance of a loaded revision invalidated its provenance';;
         client-bundles) test='^TestClientDefinitionBundles$'; message='client selected bundles';;
         duplicate-hook-keys) test='^TestDuplicateHookKeysRefused$'; message='bundle loaded with duplicate hook keys';;
-        client-alias-null) test='^TestClientDefinitionAliasNullRefused$/^(stdio|session)$'; message='invalid client alias server loaded';;
+        client-alias-null) test='^TestClientDefinitionAliasNullRefused$/^(stdio|session)$'; message='client alias was not refused as a duplicate';;
         parsed-client-backstop) test='^TestClientDefinitionAliasNullRefused$/^parsed_backstop$'; message='parsed client server was not refused';;
         manifest-unknown-ignored) test='^TestManifestRefusesUnknownHookKey$'; message='manifest did not refuse unknown key hook';;
+        fold-map-keys) test='^TestServerMapKeysAreCaseSensitive$/^(env|server_names)$'; message='distinct environment keys did not load';;
+        zero-resume-delay) test='^TestResumeAfterRequiresPositiveDuration$'; message='was not refused by name';;
+        stale-prepared-config) test='^TestPreparedConfigRefusesEditedSources$'; message='prepared edit was silently ignored';;
+        empty-key-fallback) test='^TestAbsentFieldDoesNotUseEmptyKey$'; message='absent auth returned';;
         *) printf 'unknown bundle control: %s\n' "$control" >&2; exit 2;;
     esac
     patch=$here/controls/$control.patch
