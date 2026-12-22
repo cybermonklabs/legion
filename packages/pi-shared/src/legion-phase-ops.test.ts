@@ -1444,10 +1444,10 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   ]);
 });
 
-/** What a root architect's `handoff_complete` is refused with, unless its claim serves a retro or
- * its record names the phase retro for it. */
+/** What an architect's `handoff_complete` other than its design report is refused with, unless
+ * its claim serves a retro or its record names the phase retro for it. */
 const ROOT_REFUSAL =
-  "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
+  "an architect's handoff_complete reports its design with design_complete: true, a summary and a report; otherwise it is available only for the retro the architect does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
 
 // A root architect serves no production check, and runs no phase but the phase retro of a run of
 // the line before the retro of no phase. It completes only the retro it does as the owner of a
@@ -1555,34 +1555,48 @@ test("a root architect's handoff_complete with a field problem is refused for th
   expect(root.routes).toEqual([]);
 });
 
-// A child architect's completion that neither reports the design nor carries a plan rating with
-// its reason is refused before any request, its own field problems first.
-test("a child architect's bare handoff_complete is refused without a daemon request", async () => {
-  const child = {
-    ...implementer,
-    issue: "LEGION-209",
-    role: "architect",
-    claimToken: "legion-legion-legion-209-architect",
-    generation: 1,
-  } as const;
-  const { ops, routes } = runtime(child);
+/** A child architect: its claim's issue is not its tree's root. */
+const childArchitect = { ...implementer, role: "architect", tree: "LEGION-200" } as const;
+
+// A child architect's completion other than its design report follows the same rule as a root's:
+// refused after its record read where the record says its claim serves no retro and names a phase
+// other than retro, with nothing minted. Its control: the early refusal this replaces, under which
+// the call is refused before the record is read.
+test("a child architect's bare handoff_complete is refused after its record read, with nothing minted", async () => {
+  const { ops, routes, claims } = runtime(childArchitect, stateAtPhase("merging"), {
+    completionPhases: { [implementer.claimToken]: "merging" },
+    retroReports: { [implementer.claimToken]: false },
+  });
   await expect(
     executePhaseOp(ops, { op: "handoff_complete", summary: "Children released." })
-  ).rejects.toThrow("design_complete: true");
-  const refusal =
-    "an architect's handoff_complete requires design_complete: true with summary and report, or plan_rating and plan_reason for a retro";
-  for (const input of [
-    { op: "handoff_complete" },
-    { op: "handoff_complete", summary: "x", plan_rating: 4 },
-  ]) {
-    await expect(executePhaseOp(ops, input)).rejects.toThrow(new Error(refusal));
-  }
-  await expect(executePhaseOp(ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
-    new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, design_complete, failed_tasks, merged_pull_request; ${refusal}`
-    )
-  );
-  expect(routes).toEqual([]);
+  ).rejects.toThrow(new Error(ROOT_REFUSAL));
+  expect(routes).toEqual(["/legion/v1/issues/LEGION-208/record"]);
+  expect(claims).toEqual([implementer.claimToken]);
+});
+
+// A child architect that owns a task merging with no implementation step reports that task's
+// retro as a root architect does: rated or not, the daemon takes it, so the tool posts the unrated
+// report where the record says the claim serves that retro. The fault is the tool refusing the
+// unrated report before the daemon sees it.
+test("a child architect's unrated retro report, whose record says its claim serves that retro, is posted with no commit", async () => {
+  const { ops, routes, posted } = runtime(childArchitect, stateAtPhase("merging"), {
+    report: RETRO_REPORT,
+    completionPhases: { [implementer.claimToken]: "merging" },
+    retroReports: { [implementer.claimToken]: true },
+  });
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Retro done." })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro done.",
+    verdict: "",
+  });
 });
 
 test("design completion rejects a non-architect, a false marker or a missing report before a daemon request", async () => {
@@ -1613,7 +1627,12 @@ test("an architect's design completion that also names a merged pull request is 
       summary: "Design is complete.",
       design_complete: true,
       report: '{"note":"Use the issue plan."}',
-      merged_pull_request: { repo: "acme/widgets", number: 41, head: "a".repeat(40), merge_commit: "b".repeat(40) },
+      merged_pull_request: {
+        repo: "acme/widgets",
+        number: 41,
+        head: "a".repeat(40),
+        merge_commit: "b".repeat(40),
+      },
     })
   ).rejects.toThrow("takes only issue, summary and report");
   expect(routes).toEqual([]);

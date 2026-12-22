@@ -368,7 +368,7 @@ const rootRecord = (completionRetroReport: boolean) => ({
 // nothing and posting nothing.
 test("a root architect's handoff_complete whose record says its claim serves no retro is refused, rated or not", async () => {
   const refusal =
-    "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
+    "an architect's handoff_complete reports its design with design_complete: true, a summary and a report; otherwise it is available only for the retro the architect does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
   for (const parameters of [
     { summary: "Done." },
     { summary: "Retro done.", plan_rating: 4, plan_reason: "The plan fit the work." },

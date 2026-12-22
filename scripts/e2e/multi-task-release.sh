@@ -225,9 +225,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 # ---- the daemon ----------------------------------------------------------------------------------
-# The design gate is off, so an architect's gate registration starts its issue's work with no
-# person's approval; the admission cap takes the run's two roots and the two children at once. One
-# runtime.tmux.pane_env block holds every plain variable the run adds to its panes: the run's mark,
+# The design gate is off, so an architect's design report (handoff_complete with design_complete:
+# true) starts its issue's work with no person's approval; the admission cap takes the run's two
+# roots and the two children at once. One runtime.tmux.pane_env block holds every plain variable
+# the run adds to its panes: the run's mark,
 # the four XDG base directories under the state directory, and on the proxy route GIT_SSL_CAINFO,
 # the copy of the airlock run's certificate bundle start_daemon makes (claude-backend-tmux.sh's
 # write_legion_config says why each is there).
@@ -455,7 +456,7 @@ Work as your role says, with these facts of this deployment:
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
   A root's architect registers its own issue's plan.
-  A child's work starts the moment it leaves backlog, on the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
+  A child's work starts once the child leaves backlog and its own architect reports the design with \`handoff_complete\` and \`design_complete: true\`, on the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none and reports the design.
   The architect that registers an issue's plan writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
   It adds, drops or changes no task, step or attribute.
   If Legion or Dispatch refuses the plan, the architect posts a comment on the issue whose plan was refused that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue; a parent's architect whose child's plan was refused goes on with its own issue's work.
