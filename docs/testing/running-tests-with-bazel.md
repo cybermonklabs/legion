@@ -174,7 +174,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `bubblewrap` declares Debian bookworm's non-setuid Bubblewrap 0.12.0 build, pinned for Linux x86_64 and arm64 in `bazel/deb/packages.lock.json` and unpacked without installation or maintainer scripts.
   Its wrapper puts `bwrap` first on `PATH`, and its resolved host shared-library digests are declared in `host-runtime.json`, as for `postgresql` below.
   Package documentation and license files remain in runfiles; packaged sysctl configuration is not installed or applied.
-  `//packages/daemon/internal/workspace:workspace_virtual_namespace_test` uses it for `TestVirtualWorkspaceOf`. This target uses the CI runner's existing user-namespace preparation, while the rest of the workspace tests retain their normal sandbox. A runner that refuses the test's namespaces or mounts fails the test.
+  `//packages/daemon/internal/workspace:workspace_test` uses it for `TestVirtualWorkspaceOf`; the runner must permit unprivileged user namespaces and the test's mounts, and a kernel or security-policy refusal fails the test rather than skipping or weakening its isolation.
 
 - `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
   After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
