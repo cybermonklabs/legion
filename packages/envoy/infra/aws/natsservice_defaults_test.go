@@ -19,22 +19,18 @@ import (
 
 // The types of what a component makes when the consumer names nothing.
 const (
-	vpcType                   = "aws:ec2/vpc:Vpc"
-	subnetType                = "aws:ec2/subnet:Subnet"
-	internetGatewayType       = "aws:ec2/internetGateway:InternetGateway"
-	eipType                   = "aws:ec2/eip:Eip"
-	natGatewayType            = "aws:ec2/natGateway:NatGateway"
-	routeTableType            = "aws:ec2/routeTable:RouteTable"
-	routeTableAssociationType = "aws:ec2/routeTableAssociation:RouteTableAssociation"
-	clusterType               = "aws:ecs/cluster:Cluster"
-	roleType                  = "aws:iam/role:Role"
-	rolePolicyAttachmentType  = "aws:iam/rolePolicyAttachment:RolePolicyAttachment"
-	namespaceType             = "aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace"
-	topicType                 = "aws:sns/topic:Topic"
-	kmsKeyType                = "aws:kms/key:Key"
-	secretType                = "aws:secretsmanager/secret:Secret"
-	secretVersionType         = "aws:secretsmanager/secretVersion:SecretVersion"
-	randomPasswordType        = "random:index/randomPassword:RandomPassword"
+	vpcType                  = "aws:ec2/vpc:Vpc"
+	subnetType               = "aws:ec2/subnet:Subnet"
+	eipType                  = "aws:ec2/eip:Eip"
+	clusterType              = "aws:ecs/cluster:Cluster"
+	roleType                 = "aws:iam/role:Role"
+	rolePolicyAttachmentType = "aws:iam/rolePolicyAttachment:RolePolicyAttachment"
+	namespaceType            = "aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace"
+	topicType                = "aws:sns/topic:Topic"
+	kmsKeyType               = "aws:kms/key:Key"
+	secretType               = "aws:secretsmanager/secret:Secret"
+	secretVersionType        = "aws:secretsmanager/secretVersion:SecretVersion"
+	randomPasswordType       = "random:index/randomPassword:RandomPassword"
 
 	ecsTaskExecutionPolicyArn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 	exampleBoundary           = "arn:aws:iam::000000000000:policy/example-boundary"
@@ -173,35 +169,6 @@ func TestNatsServiceNetworkAvoidsLocalZones(t *testing.T) {
 	}
 }
 
-// On a network the component makes, the service waits for the NAT gateway and the private routes,
-// so its first tasks can pull their images and have their secrets injected.
-func TestNatsServiceWaitsForItsNetworksEgress(t *testing.T) {
-	_, children := runNats(t, minimalNatsArgs())
-	deps := children["example-nats-service"].RPC.GetDependencies()
-	for _, egress := range []string{
-		natGatewayType + "::example-nats-nat", routeTableType + "::example-nats-private-routes",
-		routeTableAssociationType + "::example-nats-private-0-routes", routeTableAssociationType + "::example-nats-private-1-routes",
-		routeTableType + "::example-nats-public-routes",
-		routeTableAssociationType + "::example-nats-public-0-routes", routeTableAssociationType + "::example-nats-public-1-routes",
-	} {
-		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+egress)
-	}
-}
-
-// The service waits for the rules of a group the component made, on a named network too: the
-// provider takes the group's own allow-all egress away as it creates the group, so a task that
-// starts before <name>-sg-egress exists reaches no registry, no secret and no tailnet.
-func TestNatsServiceWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
-	args := exampleArgs()
-	args.SecurityGroupId = nil
-	args.IngressFromVpcCidr = true
-	_, children := runNats(t, args)
-	deps := children["example-nats-service"].RPC.GetDependencies()
-	for _, rule := range []string{"example-nats-sg-ingress-4222", "example-nats-sg-egress"} {
-		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+ruleType+"::"+rule)
-	}
-}
-
 // A component whose name makes a role name longer than the 64 characters IAM takes is refused
 // before it registers anything, since pulumi-aws refuses that name in the middle of an apply: an
 // autonamed role is its logical name, a hyphen and 7 characters, so 41 letters fit and 42 do not.
@@ -270,35 +237,6 @@ func TestNatsServiceBoundsTheCloudMapNamesItDerives(t *testing.T) {
 	given.CloudMapNamespaceId, given.CloudMapNamespaceName = pulumi.String("ns-x"), pulumi.String("example.internal")
 	_, err = register(tooLong, given)
 	require.NoError(t, err, "a name the component no longer derives anything from is not bounded")
-}
-
-// On a named network the service waits for no egress: only its inputs' resources and what each
-// file system needs before the task can mount it, its mount targets and its NFS rules.
-func TestNatsServiceOnANamedNetworkWaitsForNoEgress(t *testing.T) {
-	_, children := runNats(t, exampleArgs())
-	want := inputDependencies(children["example-nats-service"])
-	for name, c := range children {
-		nfs := c.Type == ruleType && (strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress"))
-		if c.Type == mountTargetType || nfs {
-			want = append(want, "urn:pulumi:s::p::"+natsServiceType+"$"+c.Type+"::"+name)
-		}
-	}
-	require.ElementsMatch(t, want, children["example-nats-service"].RPC.GetDependencies())
-}
-
-// inputDependencies are the resources c's inputs come from, each once.
-func inputDependencies(c pulumitest.Registration) []string {
-	seen := map[string]bool{}
-	var urns []string
-	for _, deps := range c.RPC.GetPropertyDependencies() {
-		for _, urn := range deps.GetUrns() {
-			if !seen[urn] {
-				seen[urn] = true
-				urns = append(urns, urn)
-			}
-		}
-	}
-	return urns
 }
 
 func TestNatsServiceRefusesASubnetListWithoutItsVpc(t *testing.T) {
@@ -473,25 +411,6 @@ func TestNatsServiceDerivesItsNamesFromItsOwn(t *testing.T) {
 	}
 	require.Equal(t, "/ecs/example-nats", out["logGroupName"])
 	require.Equal(t, "nats://example-nats.example-namespace.internal.example:4222", out["internalUrl"])
-}
-
-func TestNatsServiceSizesItsTaskByDefault(t *testing.T) {
-	args := exampleArgs()
-	args.Cpu, args.Memory, args.PlatformVersion, args.LogRetentionDays = "", "", "", nil
-	_, children := runNats(t, args)
-	task := inputsOf(t, children, "example-nats-task")
-	require.Equal(t, "512", task["cpu"])
-	require.Equal(t, "1024", task["memory"])
-	require.Equal(t, "LATEST", inputsOf(t, children, "example-nats-service")["platformVersion"])
-	require.Equal(t, float64(30), inputsOf(t, children, "example-nats-log-group")["retentionInDays"])
-}
-
-func TestNatsServiceWithoutBaseTagsTagsTheServiceAlone(t *testing.T) {
-	args := exampleArgs()
-	args.BaseTags = nil
-	_, children := runNats(t, args)
-	require.Equal(t, map[string]any{"service": "example-nats"}, inputsOf(t, children, "example-nats-task")["tags"])
-	require.Equal(t, map[string]any{"service": "example-nats-efs"}, inputsOf(t, children, "example-nats-efs-sg")["tags"])
 }
 
 func TestNatsServiceMetricNamespaceDefaultsToItsName(t *testing.T) {

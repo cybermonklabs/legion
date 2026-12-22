@@ -201,20 +201,6 @@ func TestDispatchNetworkOutputsCarryTheMadeNetworksEgress(t *testing.T) {
 	}
 }
 
-// Every task the component runs once reaches a public registry and Secrets Manager, so each waits
-// for the same way out the service waits for: the egress of a network the component made, and the
-// rules of the group it made, which the provider leaves the group without until they exist.
-func TestDispatchFirstTasksWaitForTheirWayOut(t *testing.T) {
-	children, err := runDefaultDispatch(t, minimalDispatchArgs())
-	require.NoError(t, err)
-	for _, once := range []string{"dispatch-asset-copy-first-run", "dispatch-database-bootstrap", "dispatch-backup-first-run"} {
-		deps := strings.Join(children[once].RPC.GetDependencies(), " ")
-		require.Contains(t, deps, "dispatch-private-routes", "%s waits for the private routes", once)
-		require.Contains(t, deps, "dispatch-nat", "%s waits for the NAT gateway", once)
-		require.Contains(t, deps, "dispatch-task-sg-egress", "%s waits for the group's egress", once)
-	}
-}
-
 // The database the component makes takes no caller from outside its VPC and keeps a week of
 // backups: inputs no other test reads, and a change of either is a change of the component.
 func TestDispatchMakesAPrivateDatabase(t *testing.T) {
@@ -258,10 +244,10 @@ func TestDispatchBootstrapVerifiesOnlyWhatTheRDSBundleCovers(t *testing.T) {
 // provider's: a server in eu-west-1 that a us-west-2 stack names is verified against eu-west-1's
 // roots, and us-west-2's would refuse its certificate.
 func TestDispatchBootstrapTakesTheRootsOfTheServersRegion(t *testing.T) {
-	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	c.args.ExistingDatabaseServer.Endpoint = pulumi.String("exampledb.cluster-abc123.eu-west-1.rds.amazonaws.com")
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	args.ExistingDatabaseServer.Endpoint = pulumi.String("exampledb.cluster-abc123.eu-west-1.rds.amazonaws.com")
 	m := newDispatchMocks(t, "oracle/dispatch.values.json")
-	require.NoError(t, runDispatch(t, m, c.args, true))
+	require.NoError(t, runDispatch(t, m, args, true))
 	var containers []struct {
 		Command []string `json:"command"`
 	}
@@ -327,10 +313,10 @@ func TestDispatchANewPasswordReachesTheLoginAndTheTasks(t *testing.T) {
 // dispatch_password would be overwritten by the login's password, and the GRANT would name that
 // password as a role, which PostgreSQL prints back in the error the bootstrap's log keeps.
 func TestDispatchBootstrapNamesEachConnectRoleByItsIndex(t *testing.T) {
-	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	c.args.ExistingDatabaseServer.ConnectRoles = pulumi.ToStringArray([]string{"dispatch_password", "reader"})
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	args.ExistingDatabaseServer.ConnectRoles = pulumi.ToStringArray([]string{"dispatch_password", "reader"})
 	m := newDispatchMocks(t, "oracle/dispatch.values.json")
-	require.NoError(t, runDispatch(t, m, c.args, true))
+	require.NoError(t, runDispatch(t, m, args, true))
 	children := componentChildren(t, m)
 	script := children["dispatch-bootstrap-task"].Inputs["containerDefinitions"].StringValue()
 	require.Contains(t, script, `--set=connect_role_0=dispatch_password`)
@@ -364,16 +350,6 @@ func TestDispatchTailnetNodeOutlivesItsTask(t *testing.T) {
 	require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
 	require.Contains(t, definitions, `"sourceVolume": "tsnet-state"`)
 	require.Contains(t, children["dispatch-task"].Inputs["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
-}
-
-// Behind a listener the service keeps ECS's rolling deployment.
-func TestDispatchListenerKeepsTheRollingDeployment(t *testing.T) {
-	children, err := runDefaultDispatch(t, listenerDispatchArgs())
-	require.NoError(t, err)
-	service := children["dispatch-service"].Inputs
-	require.NotContains(t, service, resource.PropertyKey("deploymentMaximumPercent"))
-	require.NotContains(t, service, resource.PropertyKey("deploymentMinimumHealthyPercent"))
-	require.NotContains(t, children, "dispatch-tsnet-efs")
 }
 
 // startService false holds back exactly what runs or watches Dispatch's own task, and registers

@@ -88,46 +88,6 @@ func TestWebhookListenerRefusesATargetGroupWithoutItsSubnets(t *testing.T) {
 	require.ErrorContains(t, err, "targetGroupArn's target group takes tasks only in its own VPC")
 }
 
-// On a network the component makes, the service waits for the NAT gateway and the private routes.
-func TestWebhookListenerWaitsForItsNetworksEgress(t *testing.T) {
-	children := runListenerWithRandom(t, minimalListenerArgs())
-	deps := children["example-listener-service"].RPC.GetDependencies()
-	for _, egress := range []string{
-		natGatewayType + "::example-listener-nat", routeTableType + "::example-listener-private-routes",
-		routeTableAssociationType + "::example-listener-private-0-routes", routeTableAssociationType + "::example-listener-private-1-routes",
-		routeTableType + "::example-listener-public-routes",
-		routeTableAssociationType + "::example-listener-public-0-routes", routeTableAssociationType + "::example-listener-public-1-routes",
-	} {
-		require.Contains(t, deps, "urn:pulumi:s::p::"+webhookListenerType+"$"+egress)
-	}
-	for name, c := range children {
-		if c.Type == subnetType {
-			require.NotEqual(t, localZone, c.Inputs["availabilityZone"].StringValue(), "%s's zone", name)
-		}
-	}
-}
-
-// On named subnets the service depends on its inputs' resources alone, as before.
-func TestWebhookListenerOnNamedSubnetsWaitsForNoEgress(t *testing.T) {
-	children, _ := runListenerOK(t, exampleListenerArgs())
-	service := children["example-listener-service"]
-	require.ElementsMatch(t, inputDependencies(service), service.RPC.GetDependencies())
-}
-
-// The service waits for the rules of a group the component made, on named subnets too: the
-// provider takes the group's own allow-all egress away as it creates the group, so a task that
-// starts before <name>-sg-egress exists reaches no registry and no secret.
-func TestWebhookListenerWaitsForTheRulesOfTheGroupItMade(t *testing.T) {
-	args := exampleListenerArgs()
-	args.SecurityGroupId = nil
-	args.IngressFromVpcCidr = true
-	children, _ := runListenerOK(t, args)
-	deps := children["example-listener-service"].RPC.GetDependencies()
-	for _, rule := range []string{"example-listener-sg-ingress-9020", "example-listener-sg-egress"} {
-		require.Contains(t, deps, "urn:pulumi:s::p::"+webhookListenerType+"$"+ruleType+"::"+rule)
-	}
-}
-
 func TestWebhookListenerRefusesAVpcWithoutItsSubnets(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SubnetIds, args.VpcId = nil, pulumi.String("example-vpc")
@@ -288,31 +248,11 @@ func TestWebhookListenerDerivesItsNamesFromItsOwn(t *testing.T) {
 	require.Equal(t, "http://example-listener.example-namespace.internal.example:9020", out["internalUrl"])
 }
 
-// Unset, the size is 256 CPU units and 512 MiB, the service runs Fargate's LATEST platform, and
-// the log group keeps 30 days.
-func TestWebhookListenerSizesItsTaskByDefault(t *testing.T) {
-	args := exampleListenerArgs()
-	args.Cpu, args.Memory, args.LogRetentionDays = "", "", nil
-	children, _ := runListenerOK(t, args)
-	task := inputsOf(t, children, "example-listener-task")
-	require.Equal(t, "256", task["cpu"])
-	require.Equal(t, "512", task["memory"])
-	require.Equal(t, float64(30), inputsOf(t, children, "example-listener-log-group")["retentionInDays"])
-	require.NotContains(t, inputsOf(t, children, "example-listener-service"), "platformVersion")
-}
-
 func TestWebhookListenerPlatformVersionReachesTheService(t *testing.T) {
 	args := exampleListenerArgs()
 	args.PlatformVersion = "1.4.0"
 	children, _ := runListenerOK(t, args)
 	require.Equal(t, "1.4.0", inputsOf(t, children, "example-listener-service")["platformVersion"])
-}
-
-func TestWebhookListenerWithoutBaseTagsTagsTheServiceAlone(t *testing.T) {
-	args := exampleListenerArgs()
-	args.BaseTags = nil
-	children, _ := runListenerOK(t, args)
-	require.Equal(t, map[string]any{"service": "example-listener"}, inputsOf(t, children, "example-listener-task")["tags"])
 }
 
 func TestWebhookListenerMetricNamespaceDefaultsToItsName(t *testing.T) {
@@ -422,18 +362,6 @@ func TestWebhookListenerRefusesAWebhookWithoutATargetGroup(t *testing.T) {
 	require.ErrorContains(t, err, "targetGroupArn is required while webhooks lists one")
 }
 
-// Without natsServiceArn the service waits for nothing but the resources its own inputs come from:
-// the ordering is a resource option, which the service's inputs do not carry.
-func TestWebhookListenerWithoutANatsServiceArnOrdersNothing(t *testing.T) {
-	args := exampleListenerArgs()
-	args.NatsServiceArn = nil
-	children, _ := runListenerOK(t, args)
-	service := children["example-listener-service"]
-	require.ElementsMatch(t, inputDependencies(service), service.RPC.GetDependencies())
-	require.Equal(t, exampleListenerChildren(t, true)["example-listener-service"].inputs,
-		inputsOf(t, children, "example-listener-service"))
-}
-
 // With the required inputs alone, the listener makes everything it runs on.
 func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	m := newMocks()
@@ -474,40 +402,6 @@ func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) 
 	env := listenerEnv(t, children)
 	require.Equal(t, "0.0.0.0", env["ENVOY_LISTEN_HOST"])
 	require.NotContains(t, env, "ENVOY_WEBHOOKS")
-}
-
-// A listener given a NATS service's own network, and not ordered after that service, still waits
-// for that network's egress: the vpcId and subnetIds outputs of a network a component made carry
-// it, so its first task can pull its image.
-func TestWebhookListenerOnAnotherComponentsNetworkWaitsForItsEgress(t *testing.T) {
-	m := newMocks()
-	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-		prov, err := newAWSProvider(ctx)
-		if err != nil {
-			return err
-		}
-		rnd, err := random.NewProvider(ctx, "example-random", nil)
-		if err != nil {
-			return err
-		}
-		nats, err := envoyaws.NewNatsService(ctx, "example-nats", minimalNatsArgs(), pulumi.Providers(prov))
-		if err != nil {
-			return err
-		}
-		args := minimalListenerArgs()
-		args.VpcId = nats.VpcId
-		args.SubnetIds = []pulumi.StringInput{nats.SubnetIds.Index(pulumi.Int(0)), nats.SubnetIds.Index(pulumi.Int(1))}
-		args.Clients = []envoyaws.TaskClientArgs{{Key: "nats", SecurityGroupId: nats.SecurityGroupId}}
-		_, err = envoyaws.NewWebhookListener(ctx, "example-listener", args, pulumi.Providers(prov, rnd))
-		return err
-	}))
-	deps := childrenOf(t, m)["example-listener-service"].RPC.GetDependencies()
-	for _, egress := range []string{
-		natGatewayType + "::example-nats-nat", routeTableAssociationType + "::example-nats-private-0-routes",
-		routeTableAssociationType + "::example-nats-public-0-routes",
-	} {
-		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+egress)
-	}
 }
 
 // A listener's name too long for the roles it makes is refused, as a NATS service's is

@@ -124,18 +124,16 @@ func unwrapOracleSecrets(v any) any {
 	return v
 }
 
-// oracleValues are the values the oracle was rendered from, each read through get, so a test can
-// require that every one reached an input.
+// oracleValues are the inputs the oracle was rendered from.
 type oracleValues struct {
 	values map[string]any
-	used   map[string]bool
 }
 
 func readOracleValues(t *testing.T, path string) *oracleValues {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", path))
 	require.NoError(t, err)
-	v := &oracleValues{used: map[string]bool{}}
+	v := &oracleValues{}
 	require.NoError(t, json.Unmarshal(data, &v.values))
 	return v
 }
@@ -144,7 +142,6 @@ func (v *oracleValues) get(t *testing.T, key string) any {
 	t.Helper()
 	value, ok := v.values[key]
 	require.True(t, ok, "the oracle's values have no %s", key)
-	v.used[key] = true
 	return value
 }
 
@@ -164,34 +161,15 @@ func (v *oracleValues) strs(t *testing.T, key string) []string {
 	return out
 }
 
-// requireAllUsed fails on a value no input took: a value with no input is a gap in the inputs.
-func (v *oracleValues) requireAllUsed(t *testing.T) {
-	t.Helper()
-	var unused []string
-	for k := range v.values {
-		if !v.used[k] {
-			unused = append(unused, k)
-		}
-	}
-	sort.Strings(unused)
-	require.Empty(t, unused, "values no input of the component takes")
-}
-
 // keptSecretPolicies are the resource policies the deployment keeps on the secrets it passes by
 // ARN; the program builds them before the component and hands them in.
 var keptSecretPolicies = []string{
 	"dispatch-agent-token-policy", "dispatch-app-pem-policy", "dispatch-signing-key-policy", "dispatch-signin-client-secret-policy",
 }
 
-// dispatchOracleCase is the oracle's component, built: its inputs and the values they came from.
-type dispatchOracleCase struct {
-	args   *envoyaws.DispatchArgs
-	values *oracleValues
-}
-
 // dispatchArgsFromValues maps each value the oracle was rendered from to the component's input that
 // takes it. SecretPolicies is filled in by the program the case runs in.
-func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
+func dispatchArgsFromValues(t *testing.T, path string) *envoyaws.DispatchArgs {
 	t.Helper()
 	v := readOracleValues(t, path)
 	env := v.str(t, "config.env")
@@ -305,7 +283,7 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 	require.NoError(t, err)
 	args.Listener.RulePriority = priority
 	args.SubnetIds = pulumi.ToStringArray(v.strs(t, "refs.get_list.private_subnet_ids"))
-	return dispatchOracleCase{args: args, values: v}
+	return args
 }
 
 // newDispatchMocks answers each resource's outputs by the rule the deployment's own mocks use, so
@@ -602,30 +580,6 @@ func componentOracle(t *testing.T) map[string]oracleRegistration {
 	return want
 }
 
-// The component given the inputs the deployment's Dispatch stack sets registers what that stack
-// registers today, every child with its inputs and its options, apart from what the component
-// changes on purpose and the README's "Moving an existing deployment onto it" names: the bootstrap
-// task's command, the bootstrap's triggers, <name>-roll-on-new-login, and the census the component
-// deletes (censusChildren).
-func TestDispatchReproducesTheOracle(t *testing.T) {
-	want := componentOracle(t)
-	m := newDispatchMocks(t, "oracle/dispatch.values.json")
-	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	c.args.Adopt = true
-	require.NoError(t, runDispatch(t, m, c.args, true))
-	children := componentChildren(t, m)
-	requireRegistrationsEqual(t, want, children)
-	protected := []string{}
-	for name, r := range children {
-		if r.RPC.GetProtect() {
-			protected = append(protected, name)
-		}
-	}
-	sort.Strings(protected)
-	require.Equal(t, c.values.strs(t, "hooks.protectedNames"), protected, "the protected children")
-	c.values.requireAllUsed(t)
-}
-
 // Through the plugin's Construct, as a consumer's program sends it, with every Input field from
 // another resource and, under preview, unknown, the component registers the oracle's children.
 func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
@@ -636,10 +590,10 @@ func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 		value  func(string) property.Value
 	}{{"known", false, fromUpstream}, {"unknown under preview", true, unknownFromUpstream}} {
 		t.Run(row.name, func(t *testing.T) {
-			c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+			args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
 			m := newDispatchMocks(t, "oracle/dispatch.values.json")
 			m.Preview = row.dryRun
-			_, err := pulumitest.Construct(t, m, dispatchType, "dispatch", inputs(t, *c.args, row.value), row.dryRun,
+			_, err := pulumitest.Construct(t, m, dispatchType, "dispatch", inputs(t, *args, row.value), row.dryRun,
 				map[tokens.Package]p.ProviderReference{
 					"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
 					"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},

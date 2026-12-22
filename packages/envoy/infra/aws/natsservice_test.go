@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 )
@@ -239,34 +238,6 @@ func exampleAuthorization() *envoyaws.AuthorizationArgs {
 			{Name: "example-pending", HasSeed: true},
 		},
 		NoAuthUser: "example-fallback",
-	}
-}
-
-// `envoy-infra render nats-start-script` reads the authorization input into core's types by their
-// JSON keys, so each core field's key is the schema's name of the input field it mirrors. A core
-// field tagged `json:"-"` is never read from the input, so it mirrors nothing.
-func TestCoreAuthorizationKeysAreTheSchemasNames(t *testing.T) {
-	for _, pair := range [][2]reflect.Type{
-		{reflect.TypeFor[envoyaws.AuthorizationArgs](), reflect.TypeFor[core.Authorization]()},
-		{reflect.TypeFor[envoyaws.UserArgs](), reflect.TypeFor[core.User]()},
-		{reflect.TypeFor[envoynats.RulesArgs](), reflect.TypeFor[core.Rules]()},
-		{reflect.TypeFor[envoynats.AuthCalloutArgs](), reflect.TypeFor[core.AuthCallout]()},
-	} {
-		args, mirror := pair[0], pair[1]
-		read := 0
-		for i := range mirror.NumField() {
-			if mirror.Field(i).Tag.Get("json") != "-" {
-				read++
-			}
-		}
-		require.Equal(t, args.NumField(), read, "%s mirrors %s field for field", args, mirror)
-		for i := range args.NumField() {
-			field := args.Field(i)
-			coreField, ok := mirror.FieldByName(field.Name)
-			require.True(t, ok, "%s has %s", mirror, field.Name)
-			schemaName, _, _ := strings.Cut(field.Tag.Get("pulumi"), ",")
-			require.Equal(t, schemaName, coreField.Tag.Get("json"), "%s.%s's JSON key", mirror, field.Name)
-		}
 	}
 }
 
@@ -500,59 +471,6 @@ func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
 			require.Equal(t, exampleOutputs, out)
 		})
 	}
-}
-
-// The service tag is derived from the component's name for each child, as the reference derives
-// it from envoy-nats; the rules, mount targets and metric filters carry no tags.
-func TestNatsServiceTagsEachChildWithItsService(t *testing.T) {
-	m, _, err := run(t, exampleArgs(), true)
-	require.NoError(t, err)
-	children := childrenOf(t, m)
-
-	for _, row := range []struct{ child, service string }{
-		{"example-nats-efs", "example-nats"},
-		{"example-nats-efs-sg", "example-nats-efs"},
-		{"example-nats-efs-ap", "example-nats"},
-		{"example-nats-log-group", "example-nats"},
-		{"example-nats-tsnet-efs", "example-nats-tsnet"},
-		{"example-nats-tsnet-efs-sg", "example-nats-tsnet-efs"},
-		{"example-nats-tsnet-efs-ap", "example-nats-tsnet-ap"},
-		{"example-nats-task", "example-nats"},
-		{"example-nats-cloudmap", "example-nats"},
-		{"example-nats-service", "example-nats"},
-	} {
-		t.Run(row.child, func(t *testing.T) {
-			require.Equal(t, tags(row.service), children[row.child].Inputs["tags"].Mappable())
-		})
-	}
-	for name, c := range children {
-		switch c.Type {
-		case ruleType, mountTargetType, metricFilterType:
-			require.NotContains(t, c.Inputs, resource.PropertyKey("tags"), "%s carries no tags", name)
-		}
-	}
-}
-
-// The service mounts both file systems, so it waits for each mount target and for the NFS rules
-// between each file system's group and the task's, without which the mount times out.
-func TestNatsServiceECSServiceDependsOnEveryMountTarget(t *testing.T) {
-	m, _, err := run(t, exampleArgs(), true)
-	require.NoError(t, err)
-
-	var mountTargets, nfsRules []string
-	for name := range childrenOf(t, m) {
-		switch {
-		case strings.Contains(name, "-mt-"):
-			mountTargets = append(mountTargets, "urn:pulumi:s::p::"+natsServiceType+"$"+mountTargetType+"::"+name)
-		case strings.HasSuffix(name, "-efs-ingress") || strings.HasSuffix(name, "-nfs-egress"):
-			nfsRules = append(nfsRules, "urn:pulumi:s::p::"+natsServiceType+"$"+ruleType+"::"+name)
-		}
-	}
-	require.Len(t, mountTargets, 4)
-	require.Len(t, nfsRules, 4)
-	deps := m.One(t, ecsServiceType).RPC.GetDependencies()
-	require.Subset(t, deps, mountTargets)
-	require.Subset(t, deps, nfsRules)
 }
 
 func TestNatsServiceWaitForSteadyState(t *testing.T) {

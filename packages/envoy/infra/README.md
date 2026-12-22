@@ -4862,12 +4862,11 @@ component as your program named its resources' stem (`dispatch`), set `backupLog
 the backup bucket's existing stem, and set every input to what the stack holds today: its network,
 cluster, load balancer listener, database server, the secrets it holds outside Pulumi by ARN, each
 role's boundary and path, the alarm topic and the metric namespaces. Build the resource policies
-you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`. The
-test `TestDispatchReproducesTheOracle` holds the component to one such deployment's registrations,
-child by child, with what the component changes on purpose: `<N>-bootstrap-task`'s command, which
-refuses a changed `databaseUser`, names the psql variables of `connectRoles` by index and, on an RDS
-endpoint, writes that region's RDS roots and verifies the server, and
-`<N>-database-bootstrap`'s triggers, which name the credentials' version. So the move's preview
+you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`.
+The component changes `<N>-bootstrap-task`'s command. It refuses a changed `databaseUser`, names
+the psql variables of `connectRoles` by index and, on an RDS
+endpoint, writes that region's RDS roots and verifies the server. The component also changes
+`<N>-database-bootstrap`'s triggers to include the credentials' version. So the move's preview
 replaces `<N>-bootstrap-task` and
 `<N>-database-bootstrap`, which runs the bootstrap once more: its statements can run again with no
 effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
@@ -4877,8 +4876,7 @@ preview, as below, is the proof for a real stack.
 
 The component runs no pre-deploy census. A stack that holds one, as the deployment in the fixture
 does, loses it in the move: its preview deletes `<N>-census`, `<N>-census-task` and
-`<N>-census-log-group`, the last with its logs, and `TestDispatchReproducesTheOracle` records the
-three deletions as a change made on purpose. To keep those logs, set the `retainOnDelete` resource
+`<N>-census-log-group`, the last with its logs. To keep those logs, set the `retainOnDelete` resource
 option on that log group in the program that declares it now and apply once before the move: the
 move then removes the log group from the stack's state and leaves it, with its logs, in CloudWatch.
 A program that exported the census report drops that export, and the move removes that stack
@@ -5023,8 +5021,7 @@ already under the `aws/rds` key sets `databaseStorageAwsManagedKey`. Keep in you
 program what is tied to your accounts: the certificate and its validation, which you pass in
 `certificateArn`; the policy that lets your people manage agent secrets, whose roles you pass in
 `keyUserRoleArns`; and the resource policies on secrets you hold, built from the role names above.
-`TestSecretsBrokerReproducesTheOracle` holds the component to one such deployment's registrations,
-child by child; a live preview, as below, is the proof for a real stack.
+A live preview, as below, is the proof for a real stack.
 
 ## Proving a move with a preview
 

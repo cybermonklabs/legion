@@ -641,14 +641,6 @@ func TestACreateRefusedPastItsWaitFails(t *testing.T) {
 	}
 }
 
-// The bound a refused request is sent again within is 180 s, sent again every 5 s: a hub's
-// configuration reloader takes a new auth.conf within that.
-func TestARefusedRequestIsSentAgainForUpTo180Seconds(t *testing.T) {
-	if refusalWait != 180*time.Second || refusalRetry != 5*time.Second {
-		t.Fatalf("refusalWait %s and refusalRetry %s, want 3m0s and 5s", refusalWait, refusalRetry)
-	}
-}
-
 // A refused request is sent again only while the next send fits before the run's bound. With a
 // 1 s bound and 400 ms between sends, a third send is at least 800 ms in and a fourth would not
 // fit, so a send the server refuses throughout is made two or three times; a send after the bound

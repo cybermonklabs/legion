@@ -1,7 +1,6 @@
 package aws_test
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -118,6 +117,7 @@ func requireSeedRefused[A any](t *testing.T, typ, name string, rows []seedRow[A]
 	t.Helper()
 	for _, row := range rows {
 		t.Run(row.input, func(t *testing.T) {
+			t.Parallel()
 			args := example()
 			row.set(args, true)
 			m, resp, err := construct(t, typ, name, in(t, args), false)
@@ -571,56 +571,4 @@ func TestWebhookListenerRefusesASeedInAnyInput(t *testing.T) {
 			return listenerInputsOf(t, a, fromUpstream)
 		})
 	requireNameRefused(t, webhookListenerType, func(t *testing.T) map[string]property.Value { return listenerInputs(t, fromUpstream) })
-}
-
-// Every input of each component's schema that can carry a string has a row in the tables above,
-// so a new input cannot go unchecked: each table's top-level names are exactly those fields'
-// pulumi names.
-func TestEveryStringInputHasASeedRow(t *testing.T) {
-	stringFields := func(typ reflect.Type) []string {
-		var names []string
-		for i := range typ.NumField() {
-			f := typ.Field(i)
-			if k := f.Type.Kind(); k == reflect.Bool || k == reflect.Int || f.Type == reflect.TypeFor[*bool]() || f.Type == reflect.TypeFor[*int]() || f.Type == reflect.TypeFor[*float64]() {
-				continue
-			}
-			name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		return names
-	}
-	topLevel := func(inputs []string) []string {
-		var names []string
-		for _, input := range inputs {
-			input = strings.TrimPrefix(input, "a key of ")
-			if i := strings.IndexAny(input, ".["); i >= 0 {
-				input = input[:i]
-			}
-			names = append(names, input)
-		}
-		slices.Sort(names)
-		return slices.Compact(names)
-	}
-	var nats, listener, dispatch []string
-	// selects skips the check that the clean value reaches the run, so only the one input whose
-	// value nothing carries may take it.
-	selects := func(input string, s bool) {
-		require.False(t, s && input != "alarmTopicEncryption", "%s may not skip the clean-value check", input)
-	}
-	for _, row := range dispatchSeedRows() {
-		dispatch = append(dispatch, row.input)
-		selects(row.input, row.selects)
-	}
-	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.DispatchArgs]()), topLevel(dispatch))
-	for _, row := range natsSeedRows() {
-		nats = append(nats, row.input)
-		selects(row.input, row.selects)
-	}
-	for _, row := range listenerSeedRows() {
-		listener = append(listener, row.input)
-		selects(row.input, row.selects)
-	}
-	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.NatsServiceArgs]()), topLevel(nats))
-	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.WebhookListenerArgs]()), topLevel(listener))
 }

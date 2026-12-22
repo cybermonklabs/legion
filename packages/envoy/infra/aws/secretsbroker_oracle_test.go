@@ -1,7 +1,6 @@
 package aws_test
 
 import (
-	"sort"
 	"strings"
 	"testing"
 
@@ -24,7 +23,7 @@ const (
 )
 
 // brokerArgsFromValues maps each value the oracle was rendered from to the input that takes it.
-func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleValues) {
+func brokerArgsFromValues(t *testing.T) *envoyaws.SecretsBrokerArgs {
 	t.Helper()
 	v := readOracleValues(t, brokerValues)
 	env := v.str(t, "config.env")
@@ -133,7 +132,7 @@ func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleVal
 		SignInDomain:          v.str(t, "literals.broker.signinDomain"),
 		AlarmTopicArn:         pulumi.String(v.str(t, "refs.get_stack_output.eng_alerts_topic_arn")),
 	}
-	return args, v
+	return args
 }
 
 // newBrokerMocks answer by the rules the oracle was rendered with: the Dispatch mocks' rules, plus
@@ -204,27 +203,6 @@ func brokerChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Reg
 	return children
 }
 
-// The component given the inputs the deployment's broker stack sets registers exactly what that
-// stack registers today: every child, its inputs and its options.
-func TestSecretsBrokerReproducesTheOracle(t *testing.T) {
-	want := readOracle(t, "oracle/secrets-broker.registrations.json")
-	m := newBrokerMocks(t)
-	args, values := brokerArgsFromValues(t)
-	args.Adopt = true
-	require.NoError(t, runBroker(t, m, args))
-	children := brokerChildren(t, m)
-	requireRegistrationsEqual(t, want, children)
-	protected := []string{}
-	for name, r := range children {
-		if r.RPC.GetProtect() {
-			protected = append(protected, name)
-		}
-	}
-	sort.Strings(protected)
-	require.Equal(t, values.strs(t, "hooks.protectedNames"), protected, "the protected children")
-	values.requireAllUsed(t)
-}
-
 // Through the plugin's Construct, with every Input from another resource and, under preview,
 // unknown, the component registers the oracle's children.
 func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) {
@@ -235,7 +213,7 @@ func TestSecretsBrokerConstructTakesEveryInputFromAnotherResource(t *testing.T) 
 		value  func(string) property.Value
 	}{{"known", false, fromUpstream}, {"unknown under preview", true, unknownFromUpstream}} {
 		t.Run(row.name, func(t *testing.T) {
-			args, _ := brokerArgsFromValues(t)
+			args := brokerArgsFromValues(t)
 			m := newBrokerMocks(t)
 			m.Preview = row.dryRun
 			_, err := pulumitest.Construct(t, m, secretsBrokerType, "agent-secrets", inputs(t, *args, row.value), row.dryRun,

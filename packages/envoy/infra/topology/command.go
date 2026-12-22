@@ -66,17 +66,14 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
 // admissionInterval is the fixed wait between authorization refusals, not a reconnect backoff.
 const admissionInterval = 10 * time.Second
 
-// admissionTimer starts each wait between refusals. A test plants a recorder in it to judge the
-// spacing the loop chose, which the connect attempt after each wait does not change however long a
-// loaded machine takes over it. It is a function, not a clock.Clock (internal/clock): the test
-// records real waits against a real callout service and needs no fake, and Command has no struct to
-// hold a clock.
-var admissionTimer = time.NewTimer
-
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code. It reads the consumer-name mode once through the caller's environment lookup before
 // connecting, so concurrent calls need not change the process environment.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	return commandWithClock(ctx, args, stdout, stderr, getenv, clock.Real())
+}
+
+func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, c waitClock) int {
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -173,14 +170,14 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if googleAudience != "" {
 		reader = natscred.ServiceGoogle(googleAudience, "--google-audience")
 	}
-	conn, err := awaitAdmission(work, *servers, *seedFile, reader, *admitWait, stderr, handler)
+	conn, err := awaitAdmission(work, c, *servers, *seedFile, reader, *admitWait, stderr, handler)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: connect: %v\n", program, err)
 		return 1
 	}
 	defer conn.Close()
 	if word == "apply" {
-		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
+		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 			return reconcile.Apply(ctx, conn, topology.Declared(), names)
 		})
 		for _, change := range changes {
@@ -235,8 +232,8 @@ func connect(servers, seedFile string, reader natscred.TokenReader, handler nats
 
 // awaitAdmission retries only the server's authorization refusals, every ten seconds, until
 // wait passes. A cancelled context interrupts the wait without another connection attempt.
-func awaitAdmission(ctx context.Context, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
-	end := time.Now().Add(wait)
+func awaitAdmission(ctx context.Context, c waitClock, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
+	end := c.Now().Add(wait)
 	ended := func(err error) error {
 		return fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
 	}
@@ -251,22 +248,18 @@ func awaitAdmission(ctx context.Context, servers, seedFile string, reader natscr
 		if !authorizationRefusal(err) {
 			return nil, err
 		}
-		fmt.Fprintf(stderr, "%s refused: %v\n", time.Now().Format(time.RFC3339Nano), err)
+		fmt.Fprintf(stderr, "%s refused: %v\n", c.Now().Format(time.RFC3339Nano), err)
 		if wait == 0 {
 			return nil, err
 		}
-		remaining := time.Until(end)
+		remaining := end.Sub(c.Now())
 		if remaining <= 0 {
 			return nil, ended(err)
 		}
-		timer := admissionTimer(min(admissionInterval, remaining))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		if err := c.Sleep(ctx, min(admissionInterval, remaining)); err != nil {
+			return nil, err
 		}
-		if !time.Now().Before(end) {
+		if !c.Now().Before(end) {
 			return nil, ended(err)
 		}
 	}
@@ -281,7 +274,7 @@ func awaitAdmission(ctx context.Context, servers, seedFile string, reader natscr
 // request's own answer is the one fact of either that it can read, and applying again is the wait.
 const momentaryPause = time.Second
 
-// waitClock is the part of clock.Clock that applyWhileMomentary reads.
+// waitClock is the part of clock.Clock the command's retry loops use.
 type waitClock interface {
 	Now() time.Time
 	Sleep(ctx context.Context, d time.Duration) error

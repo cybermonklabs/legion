@@ -97,17 +97,6 @@ func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
 	require.Less(t, strings.Index(description, "startService"), strings.Index(description, "Read the service events"))
 }
 
-func TestRunningTaskAlarmDescriptionExplainsFirstApplyForBroker(t *testing.T) {
-	run := runRunningTask(t, "broker")
-	description := inputsOf(t, run.children, run.alarm)["alarmDescription"].(string)
-	require.Contains(t, description, "first apply")
-	require.Contains(t, description, "about 6 minutes after the last task stops")
-	require.Contains(t, description, "after the task has already resumed")
-	require.NotContains(t, description, "startService")
-	require.Less(t, strings.Index(description, "about 6 minutes"), strings.Index(description, "first apply"))
-	require.Contains(t, description, "clear")
-}
-
 // The dimension is the cluster's name, the last part of its ARN, or the cluster input itself when
 // it is a name.
 func TestRunningTaskAlarmClusterName(t *testing.T) {

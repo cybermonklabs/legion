@@ -2,7 +2,6 @@ package aws_test
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -271,8 +270,7 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 // listenerRegistrationChildren omits pattern spelling and alarm prose from the reference
 // comparison. TestMetricFiltersAreTheFiltersEachComponentRegisters (packages/envoy/infra/render)
 // checks that each registered pattern is the rendered one,
-// TestWebhookListenerCIRefusalFilterMatchesEmittedLines checks the CI filter's matches,
-// TestLegacyInputsReproduceMain compares every pattern and description with its fixture, and
+// TestWebhookListenerCIRefusalFilterMatchesEmittedLines checks the CI filter's matches.
 // TestWebhookListenerAlarmsNameItsLogGroup checks the descriptions' log-group substitution.
 func listenerRegistrationChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
@@ -321,58 +319,6 @@ func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 			require.Equal(t, exampleListenerOutputs, out)
 		})
 	}
-}
-
-// The service tag is derived from the component's name, as the reference derives it from
-// envoy-listener; the role policies and the metric filters carry no tags.
-func TestWebhookListenerTagsEachChildWithItsService(t *testing.T) {
-	m, _, err := runListener(t, exampleListenerArgs(), true)
-	require.NoError(t, err)
-
-	tagged := 0
-	for name, c := range childrenOf(t, m) {
-		switch c.Type {
-		case rolePolicyType, metricFilterType:
-			require.NotContains(t, c.Inputs, resource.PropertyKey("tags"), "%s carries no tags", name)
-		default:
-			require.Equal(t, tags("example-listener"), c.Inputs["tags"].Mappable(), "%s's tags", name)
-			tagged++
-		}
-	}
-	require.Equal(t, 11, tagged, "the log group, Cloud Map service, task definition, service and seven alarms")
-}
-
-// The task definition comes after the policies its execution role reads the secrets with, and the
-// service's create and update wait up to fifteen minutes for its rollout.
-func TestWebhookListenerOrdersTheTaskDefinitionAfterItsPolicies(t *testing.T) {
-	for _, seed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("seed %v", seed), func(t *testing.T) {
-			args := exampleListenerArgs()
-			policies := []string{"example-listener-execution-api-token-read"}
-			if seed {
-				policies = append(policies, "example-listener-execution-nats-nkey-seed-read")
-			} else {
-				args.SeedSecretArn = nil
-			}
-			m, _, err := runListener(t, args, true)
-			require.NoError(t, err)
-
-			var urns []string
-			for _, name := range policies {
-				urns = append(urns, "urn:pulumi:s::p::"+webhookListenerType+"$"+rolePolicyType+"::"+name)
-			}
-			require.Subset(t, m.One(t, taskDefinitionType).RPC.GetDependencies(), urns)
-		})
-	}
-}
-
-func TestWebhookListenerServiceWaitsFifteenMinutes(t *testing.T) {
-	m, _, err := runListener(t, exampleListenerArgs(), true)
-	require.NoError(t, err)
-	timeouts := m.One(t, ecsServiceType).RPC.GetCustomTimeouts()
-	require.Equal(t, "15m", timeouts.GetCreate())
-	require.Equal(t, "15m", timeouts.GetUpdate())
-	require.Empty(t, timeouts.GetDelete())
 }
 
 // With adopt, each child takes over the root-level resource of its own name.

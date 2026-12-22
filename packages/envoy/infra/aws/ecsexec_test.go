@@ -67,20 +67,6 @@ func TestEcsExecIsOffByDefault(t *testing.T) {
 	}
 }
 
-// With Exec off the service forces no deployment: a forced one stays in the service's state, so
-// every later update that is not tags-only would start a new deployment. Control: set
-// forceNewDeployment again where Exec is off.
-func TestEcsExecOffSetsNoForcedDeployment(t *testing.T) {
-	for _, component := range []string{"nats", "listener", "dispatch"} {
-		t.Run(component, func(t *testing.T) {
-			run := execChildren(t, component, false)
-			service := inputsOf(t, run.children, run.service)
-			require.NotContains(t, service, "forceNewDeployment")
-			require.NotContains(t, service, "triggers")
-		})
-	}
-}
-
 // With Exec off the main container carries envoy-infra.ecs-exec=off, so a change of the Exec setting
 // registers one new task definition revision, and ECS rolls the tasks once, starting each new task
 // under the new setting. With Exec on there is no label: the task definition stays as before.

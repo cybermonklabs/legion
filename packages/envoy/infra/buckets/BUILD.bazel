@@ -25,6 +25,9 @@ go_test(
     deadline = 1800,  # keep
     embed = [":buckets"],
     race = "on",  # keep
+    # The real broker refusal controls wait for unanswered requests. Run independent cases in
+    # separate processes so those waits overlap without sharing process environment or log hooks.
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",

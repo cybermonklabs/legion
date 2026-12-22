@@ -73,10 +73,8 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-// startHub starts calloutd, after preparing check's clean topology when requested, refusing every
-// service for refusal after its first service request (-refuse-services-for): the command's first
-// connect.
-func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) *commandHub {
+// startHub starts calloutd, after preparing check's clean topology when requested.
+func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
@@ -114,7 +112,7 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	}
 	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
 		"-keys", keysDir, "-nats", url, "-services", "topology/-/*="+listedAccount,
-		"-service-tokens", tokensDir, "-refuse-services-for", refusal.String()))
+		"-service-tokens", tokensDir))
 	process.WaitForOutput(t, "calloutd: ready")
 	return h
 }
@@ -223,7 +221,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
@@ -257,7 +255,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), false)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(), lines(stdout.String()))
@@ -302,49 +300,30 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	})
 }
 
-// refusalLog records when each timestamped refusal was written. cancel ends A6's context in
-// response to that event, not after a guessed sleep.
-type refusalLog struct {
-	mu     sync.Mutex
-	buffer bytes.Buffer
-	times  []time.Time
-	cancel context.CancelFunc
+// admissionClock advances when the command waits and lets a case change the real broker's reply
+// by replacing the token file, or cancel instead of letting the wait finish.
+type admissionClock struct {
+	*clocktest.Fake
+	waits  []time.Duration
+	onWait func(context.Context, int)
 }
 
-func (l *refusalLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if strings.Contains(string(p), "refused: ") {
-		l.times = append(l.times, time.Now())
-		if l.cancel != nil {
-			l.cancel()
-		}
+func (c *admissionClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.waits = append(c.waits, d)
+	if c.onWait != nil {
+		c.onWait(ctx, len(c.waits))
 	}
-	return l.buffer.Write(p)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.Advance(d)
+	return nil
 }
 
-// snapshot reads a completed command's log and the arrival times of its refusal lines.
-func (l *refusalLog) snapshot() (string, []time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buffer.String(), append([]time.Time(nil), l.times...)
-}
-
-// retrySpacing is the wait between authorization refusals the usage text promises ("retried every
-// 10 seconds"), written here rather than read from the code, so a wrong interval fails.
-const retrySpacing = 10 * time.Second
-
-// requireRefusals checks each logged refusal's server text and timestamp, and the retry spacing the
-// loop planned (waits, from command.RecordAdmissionWaits): every wait between refusals is
-// retrySpacing, save the last, which the admission wait's end may cut short, and together they fit
-// in admitWait, the row's --admit-wait. A refusal is followed by a wait unless the loop ends there.
-// A wait never ends early, so each gap between two refusals, as written and as logged, is at least
-// the wait planned between them; the gap also holds the next connect attempt, which a loaded
-// machine stretches, so it has no upper bound here.
-func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.Duration, admitWait time.Duration) {
+func refusalTimes(t *testing.T, stderr string, start time.Time) []time.Duration {
 	t.Helper()
-	var stamps []time.Time
-	for _, line := range lines(text) {
+	var times []time.Duration
+	for _, line := range lines(stderr) {
 		stamp, refusal, ok := strings.Cut(line, " refused: ")
 		if !ok {
 			continue
@@ -352,68 +331,47 @@ func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.
 		when, err := time.Parse(time.RFC3339Nano, stamp)
 		require.NoError(t, err, "each refusal must have its time: %s", line)
 		require.Equal(t, serverAuthorizationRefusal, refusal)
-		stamps = append(stamps, when)
+		times = append(times, when.Sub(start))
 	}
-	require.Len(t, stamps, len(times))
-	if len(times) == 0 {
-		require.Empty(t, waits)
-		return
-	}
-	require.GreaterOrEqual(t, len(waits), len(times)-1, "a refusal the loop retried without a wait: %v", waits)
-	require.LessOrEqual(t, len(waits), len(times), "a wait with no refusal before it: %v", waits)
-	var planned time.Duration
-	for i, wait := range waits {
-		if i < len(waits)-1 {
-			require.Equal(t, retrySpacing, wait, "planned retry spacing")
-		} else {
-			require.Positive(t, wait, "planned retry spacing")
-			require.LessOrEqual(t, wait, retrySpacing, "planned retry spacing")
-		}
-		planned += wait
-	}
-	require.LessOrEqual(t, planned, admitWait, "planned waits %v past the admission wait", waits)
-	for i := 1; i < len(times); i++ {
-		require.GreaterOrEqual(t, times[i].Sub(times[i-1]), waits[i-1], "a retry before its planned wait ended")
-		require.GreaterOrEqual(t, stamps[i].Sub(stamps[i-1]), waits[i-1], "a logged retry before its planned wait ended")
-	}
+	return times
 }
 
-// Each admission state is exercised for both words, on the real callout service. Only the
-// successful check rows start provisioned; refusal rows must send no topology write.
+// Both words exercise every admission state through a real callout. Check can reuse one
+// provisioned hub: none of its cases writes. Apply needs an empty hub for each successful case.
 //
-//nolint:paralleltest // each row plants a recorder in the package's admission timer.
+//nolint:paralleltest // run one three-member cluster at a time.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
-			var refusalHub *commandHub
-			// The unlisted-account rows leave their hub unchanged. Start that hub after the
-			// successful rows, so it can serve every refusal without another cluster beside it.
+			var shared *commandHub
+			if word == "check" {
+				shared = startHub(t, binary, true)
+			}
 			for _, row := range []string{"A1", "A3", "A2", "A2b", "A4", "A6", "A5"} {
-				if row == "A2" {
-					refusalHub = startHub(t, binary, 0, false)
+				if word == "apply" && row == "A2" {
+					shared = startHub(t, binary, false)
 				}
 				t.Run(row, func(t *testing.T) {
-					refuseFor := time.Duration(0)
-					if row == "A3" {
-						refuseFor = 2 * retrySpacing
-					}
-					var h *commandHub
+					h := shared
 					var watch *writeWatch
-					switch row {
-					case "A5":
+					if row == "A5" {
 						h = &commandHub{tokenFile: writeFile(t, t.TempDir(), listedAccount, listedToken)}
-					case "A2", "A2b", "A4", "A6":
-						h = refusalHub
-						watch = h.watchWrites(t)
-					default:
-						h = startHub(t, binary, refuseFor, word == "check" && (row == "A1" || row == "A3"))
+					} else {
+						if h == nil {
+							h = startHub(t, binary, false)
+						}
 						watch = h.watchWrites(t)
 					}
 					args := h.args(word)
 					ctx, cancel := context.WithCancel(testwait.Context(t))
 					defer cancel()
-					stderr := &refusalLog{}
+					var stderr bytes.Buffer
+					start := time.Unix(0, 0).UTC()
+					fake := &admissionClock{Fake: clocktest.New(start)}
+					var wantRefusals, wantWaits []time.Duration
+					var wantElapsed time.Duration
+					const retry = 10 * time.Second // The interval promised by the command's help.
 					var stdout bytes.Buffer
 					wantCode := 1
 					switch row {
@@ -421,82 +379,72 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						wantCode = 0
 					case "A2", "A2b", "A4", "A6":
 						args = []string{word, "--servers", h.url, "--token-file", h.unlistedFile}
+						wantRefusals = []time.Duration{0}
 					}
-					// admit adds the row's --admit-wait and keeps it for requireRefusals.
-					var admitWait time.Duration
-					admit := func(d time.Duration) {
-						admitWait = d
-						args = append(args, "--admit-wait", d.String())
-					}
+					admit := func(d time.Duration) { args = append(args, "--admit-wait", d.String()) }
 					switch row {
 					case "A2b":
 						admit(0)
 					case "A3":
+						// Start with a refused credential. Change it after two refusals so the
+						// third call must reread the file and pass through the real callout.
+						dir := t.TempDir()
+						path := writeFile(t, dir, "token", unlistedToken)
+						args = []string{word, "--servers", h.url, "--token-file", path}
 						admit(time.Minute)
+						fake.onWait = func(_ context.Context, attempt int) {
+							if attempt == 2 {
+								writeFile(t, dir, "token", listedToken)
+							}
+						}
+						wantRefusals = []time.Duration{0, retry}
+						wantWaits = []time.Duration{retry, retry}
+						wantElapsed = 2 * retry
 						wantCode = 0
 					case "A4":
 						admit(25 * time.Second)
+						wantRefusals = []time.Duration{0, retry, 2 * retry}
+						wantWaits = []time.Duration{retry, retry, 5 * time.Second}
+						wantElapsed = 25 * time.Second
 					case "A5":
 						// A port the test holds bound and never listening: every dial to it is refused,
 						// and no other process can take the port and answer (testport.Refused).
 						url := "nats://" + testport.Refused(t)
 						args = []string{word, "--servers", url, "--token-file", h.tokenFile}
 						admit(time.Minute)
-						// A retry-every-error fault plans a wait: the recorder below cancels the run at
-						// its first, and requireRefusals finds that wait with no refusal before it.
+						fake.onWait = func(context.Context, int) {
+							t.Fatal("a connection error other than authorization must not be retried")
+						}
 					case "A6":
 						admit(time.Minute)
-						stderr.cancel = cancel
+						wantWaits = []time.Duration{retry}
+						fake.onWait = func(waitCtx context.Context, _ int) {
+							cancel()
+							require.ErrorIs(t, waitCtx.Err(), context.Canceled)
+						}
 					}
-					var waits []time.Duration
-					record := func(d time.Duration) { waits = append(waits, d) }
-					switch row {
-					case "A5":
-						command.RecordAdmissionWaits(t, func(d time.Duration) { record(d); cancel() })
-					case "A6":
-						// The wait never ends of itself, so a loop that does not watch its context while
-						// it waits never returns.
-						command.HoldAdmissionWaits(t, record)
-					default:
-						command.RecordAdmissionWaits(t, record)
-					}
-					started := time.Now()
-					code := run(ctx, args, "", &stdout, stderr)
-					elapsed := time.Since(started)
-					text, times := stderr.snapshot()
-					t.Logf("command elapsed %s; stderr:\n%s", elapsed, text)
+					code := command.CommandWithClock(ctx, args, &stdout, &stderr, func(string) string { return "" }, fake)
+					text := stderr.String()
 					require.Equal(t, wantCode, code, text)
 					require.NotContains(t, stdout.String()+text, listedToken)
 					require.NotContains(t, stdout.String()+text, unlistedToken)
-					requireRefusals(t, text, times, waits, admitWait)
+					require.Equal(t, wantRefusals, refusalTimes(t, text, start))
+					require.Equal(t, wantWaits, fake.waits)
+					require.Equal(t, wantElapsed, fake.Now().Sub(start))
 					switch row {
 					case "A1":
 						require.Empty(t, text)
-						require.Empty(t, times)
 					case "A2", "A2b":
-						require.Len(t, times, 1)
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
-					case "A3":
-						// Admission comes at the first request at least 2*retrySpacing after the first
-						// one: a slow connect can make the second request that one, so one refusal or two.
-						require.GreaterOrEqual(t, elapsed, 2*retrySpacing)
-						require.NotEmpty(t, times)
-						require.LessOrEqual(t, len(times), 2)
 					case "A4":
-						require.GreaterOrEqual(t, elapsed, 25*time.Second)
-						require.NotEmpty(t, times)
-						// The loop connects at most three times in 25 s: at 0, after 10 s and after 20 s.
-						require.LessOrEqual(t, len(times), 3)
 						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 					case "A5":
-						require.Empty(t, times)
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
 						// A dial error ends the command at once; a loop that retried it until the
 						// admission wait ended says so.
 						require.NotContains(t, text, "admission wait of")
 					case "A6":
-						require.Len(t, times, 1)
 						require.Contains(t, text, context.Canceled.Error())
 					}
 					if wantCode == 0 && word == "apply" {
@@ -519,7 +467,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), false)
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
@@ -666,7 +614,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
-	h := startHub(t, calloutBinary(t), 0, false)
+	h := startHub(t, calloutBinary(t), false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())

@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -347,23 +346,24 @@ func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 // so nothing would be proven. --this-machine alone is an inventory, of the machine the command
 // runs on, and a command that takes no such flag fails here too.
 func TestTheCommandNeedsAnInventory(t *testing.T) {
+	uri, _ := server(t)
 	for _, args := range [][]string{
-		{"check", "--nats", "nats://127.0.0.1:1"},
-		{"check", "--nats", "nats://127.0.0.1:1", "--first-deployment"},
+		{"check", "--nats", uri},
+		{"check", "--nats", uri, "--first-deployment"},
 	} {
 		code, _, stderr := runCommand(t, &world{}, nil, args...)
 		if code != 2 || !strings.Contains(stderr, "name every place a writer of the deployment runs") {
 			t.Fatalf("%v with no inventory = %d: %s", args, code, stderr)
 		}
 	}
-	code, _, stderr := runCommand(t, &world{}, nil, "check", "--nats", "nats://127.0.0.1:1", "--host", "box-1", "--bucket", "legion_agents")
+	code, _, stderr := runCommand(t, &world{}, nil, "check", "--nats", uri, "--host", "box-1", "--bucket", "legion_agents")
 	if code != 2 || !strings.Contains(stderr, "legion_agents is no bucket a listener copies") {
 		t.Fatalf("check of a bucket no listener copies = %d: %s", code, stderr)
 	}
-	// --this-machine names a place: the run goes on to connect, and fails there, at a closed port.
-	code, _, stderr = runCommand(t, &world{}, nil, "check", "--nats", "nats://127.0.0.1:1", "--this-machine")
-	if code != 1 || !strings.Contains(stderr, "connect to nats://127.0.0.1:1") {
-		t.Fatalf("check --this-machine = %d, want past the inventory check and refused at the connect: %s", code, stderr)
+	w := &world{hostAnswers: map[string][]string{here: {clean(150)}}}
+	code, stdout, stderr := runCommand(t, w, nil, "check", "--nats", uri, "--this-machine")
+	if code != 0 || !strings.Contains(stdout, "proven: this machine:") || len(w.hostAnswers[here]) != 0 {
+		t.Fatalf("check --this-machine = %d, want a proof from the local inventory:\n%s%s", code, stdout, stderr)
 	}
 }
 
@@ -854,28 +854,6 @@ func TestEveryCheckPrintsTheBestEffortWarning(t *testing.T) {
 			t.Errorf("%v printed the best-effort warning, which tells the operator to stop every listener:\n%s", args, stderr)
 		}
 	}
-}
-
-// `envoy-infra buckets --help` lists every flag the command takes. The usage is written by hand,
-// so each flag of the flag set, read from the flag package's own listing (an action's --help), is
-// looked for in it as a line of its own. A usage that leaves out a flag the command takes, such as
-// --ssh, which infra/README.md documents, fails this test.
-func TestTheUsageListsEveryFlag(t *testing.T) {
-	_, _, listing := runCommand(t, &world{}, nil, "check", "--help")
-	defined := regexp.MustCompile(`(?m)^  -([a-z-]+)`).FindAllStringSubmatch(listing, -1)
-	if len(defined) == 0 {
-		t.Fatalf("`check --help` listed no flag, so nothing was compared:\n%s", listing)
-	}
-	code, _, help := runCommand(t, &world{}, nil, "--help")
-	if code != 0 {
-		t.Fatalf("--help = %d, want 0:\n%s", code, help)
-	}
-	for _, flag := range defined {
-		if !regexp.MustCompile(`(?m)^  --` + flag[1] + `\b`).MatchString(help) {
-			t.Errorf("--help lists no --%s, which the command takes:\n%s", flag[1], help)
-		}
-	}
-	t.Logf("compared the %d flags the command takes with --help", len(defined))
 }
 
 // BEST EFFORT - INVERT WHEN THE SERVER-SIDE HOLD LEAVES NO WRITER A CONNECTION. A

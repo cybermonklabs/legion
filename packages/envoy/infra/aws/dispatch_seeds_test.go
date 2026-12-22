@@ -147,6 +147,7 @@ func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 	const name = "dispatch"
 	for _, row := range dispatchSeedRows() {
 		t.Run(row.input, func(t *testing.T) {
+			t.Parallel()
 			args := seedDispatchArgs()
 			row.set(args, true)
 			m, resp, err := constructDispatch(t, name, args)

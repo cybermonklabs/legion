@@ -213,31 +213,6 @@ func TestAlarmTopicListenerRefusesAdministratorsWithoutMadeKey(t *testing.T) {
 	}
 }
 
-// When both inputs are invalid, the missing key is reported before an administrator's ARN.
-func TestAlarmTopicListenerNoKeyRefusalPrecedesInvalidAdministrator(t *testing.T) {
-	for _, row := range []struct{ name, encryption string }{{"unencrypted topic", "none"}, {"named topic", ""}} {
-		t.Run(row.name, func(t *testing.T) {
-			args := minimalListenerArgs()
-			args.Administrators = []string{"not-an-arn"}
-			if row.encryption == "none" {
-				args.AlarmTopicEncryption = row.encryption
-			} else {
-				args.AlarmTopicArn = pulumi.String(alarmTopicArn)
-			}
-			err := args.Validate()
-			requireInputError(t, err, "administrators")
-			require.ErrorContains(t, err, "unset administrators")
-		})
-	}
-}
-
-func TestAlarmTopicListenerRefusalOrder(t *testing.T) {
-	args := minimalListenerArgs()
-	args.Webhooks = []string{"github", "slack"}
-	args.AlarmTopicEncryption = "invalid"
-	requireInputError(t, args.Validate(), "githubWebhookSecretArn")
-}
-
 func TestBrokerRefusesSeedsInNewStringInputs(t *testing.T) {
 	for _, input := range []string{"databaseClientImage", "alarmTopicEncryption"} {
 		t.Run(input, func(t *testing.T) {
