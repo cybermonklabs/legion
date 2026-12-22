@@ -629,12 +629,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// Status authority stays in its own project. A move and a closed issue's reopen can
-	// also depend on ancestors outside it.
-	authorityChain := parentProvided || checkStatusRights || unlistedStatusChecked(call.writer, legionProjectOf(key), status)
+	authorityChain := parentProvided || checkStatusRights
+	wholeChain := move.reparents || (input.Status != nil && checksLegionStatusAcrossProjects(call.writer, legionProjectOf(key), status))
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, move.reparents, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, authorityChain, wholeChain, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}

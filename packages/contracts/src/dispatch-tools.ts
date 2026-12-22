@@ -1675,6 +1675,7 @@ export const dispatchToolSpecs = [
       "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
       "In other projects, proven agent sessions cannot set Legion work to done, triage, backlog or icebox. " +
       "The project's proven daemon, proven controller and a person keep their rights there. " +
+      "In every project, this restriction also covers open children in another project's Legion tree. " +
       "In every project, an architect cannot detach Legion work, give it away or use unlink_children on it. " +
       "This includes children in another project. " +
       "Use Legion's take_in to attach work. Moving a child within one tree requires the proven current " +

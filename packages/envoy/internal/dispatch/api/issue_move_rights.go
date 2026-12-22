@@ -17,7 +17,7 @@ const issueMoveRightsText = "An architect cannot detach or give away a Legion ch
 var issueMoveRefusal = apicode.Refusal{Condition: apicode.TreeMoveForbidden, Code: apicode.TreeMoveNotPermitted}
 
 // Tree membership follows every parent link. An architect role grants nothing across the first project boundary.
-var moveScopeSQL = `with subject as (` + statusScopeStart + `), chain as (
+var crossProjectTreeRootSQL = `with subject as (` + statusScopeStart + `), chain as (
 	select s.key, s.labels collate "C" as labels, s.depth, true as in_project from subject s
 	union all
 	select p.key, p.labels collate "C", a.depth,
@@ -25,7 +25,10 @@ var moveScopeSQL = `with subject as (` + statusScopeStart + `), chain as (
 	from subject s
 	cross join lateral unnest(` + refs.IssueAncestorsTerm("s.parent_key") + `) with ordinality a(key, depth)
 	join issues p on p.key = a.key
-)` + treeScopeResult(" and c.in_project")
+)` + treeScopeRootSQL
+
+var moveScopeSQL = crossProjectTreeRootSQL + treeScopeResult(" and c.in_project")
+var foreignStatusScopeSQL = crossProjectTreeRootSQL + ` select exists (select from root)`
 
 func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, knownController bool) (controller bool, err error) {
 	if !step.changesParent() || personOrStatusRepair(writer) || writer.provesProjectDaemon(step.project) {
@@ -80,13 +83,13 @@ func needsUnlistedStatusCheck(writer issueWriter, status string) bool {
 	}
 }
 
-func unlistedStatusChecked(writer issueWriter, project, status string) bool {
+func checksLegionStatusAcrossProjects(writer issueWriter, project, status string) bool {
 	return needsUnlistedStatusCheck(writer, status) && !writer.provesProjectDaemon(project)
 }
 
 func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string) (statusAuthorization, error) {
 	status := *step.statusAfter
-	if !unlistedStatusChecked(writer, step.project, status) {
+	if !checksLegionStatusAcrossProjects(writer, step.project, status) {
 		return statusAuthorization{}, nil
 	}
 	before, err := readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, "")
@@ -100,7 +103,13 @@ func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueW
 		}
 	}
 	if !before.managed() {
-		return statusAuthorization{}, nil
+		protected, err := inForeignLegionTree(ctx, q, step)
+		if err != nil {
+			return statusAuthorization{}, err
+		}
+		if !protected {
+			return statusAuthorization{}, nil
+		}
 	}
 	controller, err := readStatusController(ctx, q, writer, step.project)
 	if err != nil || controller {

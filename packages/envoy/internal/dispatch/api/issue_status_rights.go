@@ -21,6 +21,7 @@ const childStatusRightsText = "In projects the parent-status rule lists, a statu
 	"root to backlog also needs a person or its proven controller. " +
 	"In other projects, proven agent sessions cannot move Legion work to done, triage, backlog or icebox. " +
 	"The proven project daemon, the proven controller and a person keep their authority there. " +
+	"In every project, the restriction on proven agents also covers open children in another project's Legion tree. " +
 	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
 
@@ -78,18 +79,20 @@ const statusScopeStart = `
 	from issues i where i.key = $1
 `
 
-func treeScopeResult(roleScope string) string {
-	return `, root as (
+const treeScopeRootSQL = `, root as (
 	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 	order by c.depth desc limit 1
-)
+)`
+
+func treeScopeResult(roleScope string) string {
+	return `
 select coalesce((select key from root), ''), exists (
 	select from chain c join issue_role_session_holders h on h.issue_key = c.key
 	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5` + roleScope + `
 )`
 }
 
-var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + treeScopeResult("")
+var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + treeScopeRootSQL + treeScopeResult("")
 
 type childStatusScope struct {
 	root      string
@@ -110,6 +113,26 @@ func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, p
 		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
 	return scope, nil
+}
+
+func inForeignLegionTree(ctx context.Context, q queryer, step issueWriteStep) (bool, error) {
+	parents := [2]*string{step.parentBefore}
+	if step.changesParent() {
+		parents[1] = step.parentAfter
+	}
+	for _, parent := range parents {
+		if parent == nil {
+			continue
+		}
+		var managed bool
+		if err := q.QueryRow(ctx, foreignStatusScopeSQL, step.key, parent, nil).Scan(&managed); err != nil {
+			return false, fmt.Errorf("read whether %s is under a Legion tree in another project: %w", step.key, err)
+		}
+		if managed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // The cascade preflights without locks on the controller row. The issue write keeps the issue
@@ -145,6 +168,12 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	}
 	child := (step.parentBefore != nil && before.managed()) || (parent != nil && after.managed())
 	protected := child || (status == "backlog" && (before.managed() || after.managed()))
+	if !protected && checksLegionStatusAcrossProjects(writer, step.project, status) {
+		protected, err = inForeignLegionTree(ctx, q, step)
+		if err != nil {
+			return authorization, err
+		}
+	}
 	// A reopen of a closed child is the parent-status rule's reopen gate's to judge: its writer is
 	// named as the controller from that gate's own check (decidePatchReopen), not read here again.
 	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
@@ -218,7 +247,7 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
 	if personOrStatusRepair(call.writer) ||
 		(!s.deps.ParentStatusRule.On() && replacement == nil && !parentProvided &&
-			!unlistedStatusChecked(call.writer, legionProjectOf(call.key), "done")) {
+			!checksLegionStatusAcrossProjects(call.writer, legionProjectOf(call.key), "done")) {
 		return nil
 	}
 	status := "done"

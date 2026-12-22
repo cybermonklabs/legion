@@ -400,11 +400,10 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-// Lock the current parent when this write can append its child event. For a reparent, also
-// lock every ancestor that can decide the move. A status-only write of an open issue checks
-// authority within its own project. Reopening a closed issue can affect any ancestor.
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain, reparenting bool, named ...string) ([]string, error) {
-	lockChain := authorityChain || reparenting
+// Lock the current parent when this write can append its child event. A reparent, a reopen of a
+// closed issue or a restricted status write can depend on ancestors across projects.
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain, wholeChain bool, named ...string) ([]string, error) {
+	lockChain := authorityChain || wholeChain
 	checkChain := chainOnReopen || lockChain
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
@@ -416,7 +415,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		)
 		read := lockChainRead
 		switch {
-		case reparenting:
+		case wholeChain:
 			read = reparentLockChainRead
 		case authorityChain:
 			read = authorityLockChainRead
@@ -487,8 +486,8 @@ var reparentLockChainRead = `select i.parent_key, i.closed_at is not null,
 	` + refs.IssueAncestorsTerm("i.parent_key") + `
 	from issues i where i.key = $1`
 
-// sameProjectAncestorsTerm mirrors the walk that decides a child's status authority, starting at
-// its parent and stopping at the first project boundary.
+// sameProjectAncestorsTerm mirrors the in-project status authority walk, which starts at the
+// parent and stops at the first project boundary.
 func sameProjectAncestorsTerm(parent, project string) string {
 	return `(with recursive ` + issueChainSQL(`
 			select p.key, p.parent_key, p.labels, p.project_key, 1 as depth
