@@ -53,8 +53,8 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 // one's compaction as the queue's check does (tryCompaction): compacted when due, under the tail
 // rule and without waiting for its lock, one at a time on the compaction pool. The list is read
 // whole before the first compaction, so no cursor holds a connection while one runs. A listed
-// document with no row after its first - one a prune or an artifact's deletion left, or one another
-// process compacted - is taken off the list (forgetCompactionCandidate). A try that should be made
+// document with no row after its first - one a prune left, or one another process compacted - is
+// taken off the list (forgetCompactionCandidate). A try that should be made
 // again later - a compaction that found the room's lock held or another writer changing its rows
 // (compactBusy, compactDropped), or a check or compaction that failed - is handed to this service's
 // compaction queue rather than retried here: the queue retries it with backoff, and the pass goes

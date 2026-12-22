@@ -11,7 +11,7 @@ bash scripts/e2e/claude-served-rows.sh --out <dir> [--rows <row>[,<row>…]] [--
 
 `claude-served-rows.sh` builds `legion`, the Envoy listener, Dispatch with its web app, natsd and claude-envoy from the checkout, and fetches Claude Code 2.1.310 and 2.1.311, the native `@anthropic-ai/claude-code-linux-x64` builds, each held to the registry's integrity and to its sha256.
 It starts natsd, one Envoy listener on a port a keeper holds, and Dispatch, which serves its web app and trusts `X-Dispatch-User`, with dev-oidc-issuer as Dispatch's identity at the listener ([`lib/dispatch-identity.sh`](../lib/dispatch-identity.sh)).
-A run that selects `handoff-main-dispatch` also starts main's Dispatch, on a database of its own: the `envoy-dispatch` that `SERVED_ROWS_MAIN_DISPATCH` names, else one the script builds of `packages/envoy`'s `./cmd/dispatch` at the merge base of main and `HEAD`, which it reads from origin.
+A run that selects `handoff-main-dispatch` also starts main's Dispatch, on a database of its own: the `envoy-dispatch` that `SERVED_ROWS_MAIN_DISPATCH` names, else one the script builds of `packages/envoy`'s `./cmd/dispatch` with `-tags testhooks` at the merge base of main and `HEAD`, which it reads from origin.
 That row's session reaches main's Dispatch through its Dispatch proxy, and the session copies its claude-envoy server's stderr to `plugin-stderr-<session>.log` beside its other evidence, as the MCP document runs bun under a tee of it.
 Every session beats every second, reads live for 10 s after its last beat and gone 30 s after it, and Dispatch's gone deadline of an accepted Send, one hour in production, is that horizon.
 

@@ -148,7 +148,7 @@ mkdir -p "$work/bin" "$work/tmp"
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/upgrade-row-kind.test" ./internal/daemon || fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "the Envoy listener did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "fixturebuckets did not build"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head" -o "$work/bin/dispatch" ./cmd/dispatch || fail "Dispatch did not build"
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head" -o "$work/bin/dispatch" ./cmd/dispatch || fail "Dispatch did not build"
 # Dispatch's own identity at the listener, which the driver mints with it (rowKDispatchIdentity).
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer || fail "dev-oidc-issuer did not build"
 goroot=$(go env GOROOT) || fail "go env GOROOT failed"

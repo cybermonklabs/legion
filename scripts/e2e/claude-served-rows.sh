@@ -24,7 +24,8 @@
 #
 # A run that selects handoff-main-dispatch also starts main's Dispatch, on a database of its own,
 # for that row's session: the build SERVED_ROWS_MAIN_DISPATCH names, else one this script makes of
-# packages/envoy's ./cmd/dispatch at the merge base of main and HEAD, which it reads from origin.
+# packages/envoy's ./cmd/dispatch with -tags testhooks at the merge base of main and HEAD, which it
+# reads from origin.
 #
 # --main-stack builds every part of the stack (legion, the listener, Dispatch and its web app,
 # natsd, fixturebuckets and claude-envoy) from the merge base of main and HEAD, which it reads from
@@ -219,7 +220,7 @@ fi
 {
   go -C "$stack_root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion &&
     go -C "$stack_root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener &&
-    go -C "$stack_root/packages/envoy" build -ldflags "-X main.buildCommit=$stack_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
+    go -C "$stack_root/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$stack_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
     go -C "$stack_root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
     go -C "$stack_root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/go.log" 2>&1 || fail "the Go builds failed; see logs/go.log"
@@ -236,7 +237,7 @@ for role_plugin in legion superpowers compound-engineering; do
 done
 if [[ -n $want_main_dispatch && -z $main_dispatch_bin ]]; then
   take_main_tree
-  go -C "$main_tree/packages/envoy" build -ldflags "-X main.buildCommit=$main_base" -o "$work/bin/main-dispatch" ./cmd/dispatch \
+  go -C "$main_tree/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$main_base" -o "$work/bin/main-dispatch" ./cmd/dispatch \
     >"$evidence/logs/main-dispatch-build.log" 2>&1 || fail "main's ./cmd/dispatch at $main_base did not build; see logs/main-dispatch-build.log"
   main_dispatch_bin=$work/bin/main-dispatch
   note "main's Dispatch built at the merge base $main_base"

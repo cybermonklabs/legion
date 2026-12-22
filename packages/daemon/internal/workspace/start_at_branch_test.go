@@ -127,7 +127,7 @@ func (f *branchFixture) runner() func(args ...string) (string, error) {
 // pod update round make.
 func (f *branchFixture) work() []string {
 	f.t.Helper()
-	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, nil)
+	_, _, work, err := ReadWork(f.runner(), f.jj, f.ws, f.t.TempDir(), nil)
 	if err != nil {
 		f.t.Fatalf("ReadWork: %v", err)
 	}
@@ -251,8 +251,8 @@ func TestStartAtBranchStartsAtTheBranchsCommitNotARefNamedWithItsID(t *testing.T
 	}
 }
 
-// A move leaves the old working copy as no working copy, and the idle release and the pod update
-// round count only work a working copy or a bookmark reaches (WorkRevset). So a working copy that
+// A move leaves the old working copy as a side head that no working copy and no bookmark reaches,
+// where a role no longer sees its work (leftBehindRevset). So a working copy that
 // reaches work no bookmark and no tag holds is refused with that work and its ways out, and does
 // not move: the working copy's own edit, and a commit under it that no push reached. The same
 // commit held by a local bookmark moves, since the release still counts it through the bookmark.

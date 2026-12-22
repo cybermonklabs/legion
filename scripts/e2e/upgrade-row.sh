@@ -245,7 +245,7 @@ mkdir -p "$work/bin" "$work/old" "$work/plugins" "$work/claude"
 {
   go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion &&
     go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener &&
-    go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
+    go -C "$root/packages/envoy" build -tags testhooks -ldflags "-X main.buildCommit=$head_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
     go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
     go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/go-head.log" 2>&1 || fail "the head's Go builds failed; see logs/go-head.log"
