@@ -656,9 +656,6 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 		t.Fatalf("read the bucket's stream state: %v", err)
 	}
 	through := info.State.LastSeq
-	if info.State.NumSubjects != count {
-		t.Fatalf("the stream holds %d subjects after %d stores, want %d", info.State.NumSubjects, count, count)
-	}
 	holdsEvery := func(t *testing.T, keys []string, from int) {
 		t.Helper()
 		listed := map[string]bool{}

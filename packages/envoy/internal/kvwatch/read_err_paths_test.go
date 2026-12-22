@@ -458,6 +458,7 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 			closed := newClosedConn(t, uri, row.inner(kv, unread, failed))
 			script.streams = closed
 			w, into, timers := readErrWatcher(t, script.handle(), clock)
+			start := clock.Now()
 			w.Start()
 			heldInTheWindow(t, kv, first, "written-in-the-first-window")
 			eventually(t, "the failed read's re-read to be armed", func() bool { return len(timers.armed(readAgainAfter)) == 1 })
@@ -469,7 +470,11 @@ func TestAnUncountedReadLeavesARunAsItWas(t *testing.T) {
 			go reread.fire()
 			row.uncounted(t, runSteps{w: w, conn: conn, kv: kv, clock: clock, timers: timers, into: into, failed: failed, held: second})
 			clock.advance(pastTheBound)
-			countedOnce(t, w.ReadErr(), natsgo.ErrConnectionClosed, "from its stream's leader")
+			err := w.ReadErr()
+			countedOnce(t, err, natsgo.ErrConnectionClosed, "from its stream's leader")
+			if since := clock.Now().Sub(start).Round(time.Second); !strings.Contains(err.Error(), "for "+since.String()+" over") {
+				t.Fatalf("ReadErr past the stale bound = %v, want the %v since the run's first read", err, since)
+			}
 			if done := len(into.completions()); done != 0 {
 				t.Fatalf("%d reads completed, want none", done)
 			}

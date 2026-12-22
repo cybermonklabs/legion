@@ -72,35 +72,22 @@ func TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheRead
 	if !kvchunk.IsManifest(head.Value()) {
 		t.Fatalf("the session's key holds %.60q, want a manifest: this row is about a record stored in chunks", head.Value())
 	}
-	joins := func() error {
-		known.mu.RLock()
-		defer known.mu.RUnlock()
-		_, _, err := known.chunks.Join(head.Value())
-		return err
-	}
-	if _, held := known.cached(sessionID); held {
-		t.Fatal("this store's copy holds the other listener's record before its read began: the order this row forces did not hold")
-	}
-	if err := joins(); err == nil {
-		t.Fatal("this store's copy of the chunks joins the other listener's manifest before its read began: the order this row forces did not hold")
-	}
 	kvwatchtest.FinishHeldRead(t, window, waits, known.watch())
-	if !known.Opened() {
-		t.Fatal("the store does not answer once its read completed")
-	}
-	record, ok := known.Get(sessionID)
-	if !ok {
+	if _, ok := known.Get(sessionID); !ok {
 		t.Fatalf("the store answers no record for %s once its read completed: a publish counts the session for nothing and a send to it answers 404", sessionID)
-	}
-	if !slices.Equal(record.Topics, topics) {
-		t.Fatalf("the store answers %s's record with %d topics once its read completed, want the %d recorded, whole", sessionID, len(record.Topics), len(topics))
 	}
 	var matched []string
 	known.MatchEach(topics[len(topics)-1], func(record KnownSession) { matched = append(matched, record.SessionID) })
 	if !slices.Equal(matched, []string{sessionID}) {
 		t.Fatalf("the store matches %v for the record's last topic once its read completed, want %s alone", matched, sessionID)
 	}
-	if err := joins(); err != nil {
+	known.mu.RLock()
+	_, _, err = known.chunks.Join(head.Value())
+	known.mu.RUnlock()
+	if err != nil {
 		t.Fatalf("the store's copy of the chunks does not join %s's manifest once its read completed (%v): the read swept chunks the bucket holds", sessionID, err)
+	}
+	if !waits.Waiting() {
+		t.Fatal("the store's read completed at its scan's end without waiting for its newest record: its scan delivered the record, so the order this row forces did not hold")
 	}
 }

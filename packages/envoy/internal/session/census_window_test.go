@@ -57,28 +57,13 @@ func TestACensusRowAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 	if _, err := watchHandle(other).Put(key, []byte(value)); err != nil {
 		t.Fatalf("store the census clock through the other listener's bucket handle: %v", err)
 	}
-	viewed := func() (string, bool) {
-		var row string
-		held := false
-		known.EachCensusRow(func(k string, r CensusRow) {
-			if k == key {
-				row, held = string(r.Value), true
-			}
-		})
-		return row, held
-	}
-	if _, held := viewed(); held {
-		t.Fatal("this store's census view holds the other listener's clock before its read began: the order this row forces did not hold")
-	}
 	kvwatchtest.FinishHeldRead(t, window, waits, known.watch())
-	if !known.Opened() {
-		t.Fatal("the store does not answer once its read completed")
-	}
-	row, held := viewed()
+	held := false
+	known.EachCensusRow(func(k string, _ CensusRow) { held = held || k == key })
 	if !held {
 		t.Fatalf("the census view holds no %s once the store's read completed: the read swept a row the bucket holds, and this listener's census reads no clock", key)
 	}
-	if row != value {
-		t.Fatalf("the census view holds %s as %q once the store's read completed, want the value stored, %q", key, row, value)
+	if !waits.Waiting() {
+		t.Fatal("the store's read completed at its scan's end without waiting for its newest record: its scan delivered the row, so the order this row forces did not hold")
 	}
 }

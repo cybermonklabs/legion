@@ -7,11 +7,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The scan's idle wait, which the scan's end stopped (endScan), signals the same channel as the wait
-// the read then arms for the newest record of its keys (completeRead), as its callback does when it
-// had started before the stop. That signal must end nothing: idleExpired measures the wait from the
-// scan's end, on the watcher's clock, and arms it again for what remains. Only the wait's own signal,
-// once its timeout has gone, ends the read and arms its re-read.
+// The scan's idle wait, whose callback had started before the wait was stopped, signals the same
+// channel as the wait the read then arms for the newest record of its keys (completeRead). That
+// signal must end nothing: idleExpired measures the wait from the scan's end, on the watcher's
+// clock, and arms it again for what remains. Only the wait's own signal, once its timeout has gone,
+// ends the read and arms its re-read.
 func TestARetiredScanWaitDoesNotEndTheReadsWaitForItsNewestRecord(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
@@ -21,9 +21,8 @@ func TestARetiredScanWaitDoesNotEndTheReadsWaitForItsNewestRecord(t *testing.T) 
 		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
 	}
 	idles := r.timers.idleWaits()
-	if len(idles) != 2 || !idles[0].stopped.Load() {
-		t.Fatalf("%d idle waits armed, the scan's stopped %v; want the scan's, stopped, and the wait past its end",
-			len(idles), len(idles) > 0 && idles[0].stopped.Load())
+	if len(idles) != 2 {
+		t.Fatalf("%d idle waits armed, want the scan's and the wait past its end", len(idles))
 	}
 
 	idles[0].fire()

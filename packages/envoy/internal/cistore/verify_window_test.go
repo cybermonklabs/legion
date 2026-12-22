@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -49,21 +50,15 @@ func TestAVerifyRequestStoredAsTheReadStartsIsListedOnceTheReadCompletes(t *test
 		t.Fatalf("write the head's verify request through the listener's store: %v", err)
 	}
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	requests.mu.Lock()
-	_, held := requests.requests.Get(key)
-	requests.mu.Unlock()
-	if held {
-		t.Fatal("the watch's copy holds the verify request before its read began: the order this row forces did not hold")
-	}
 	kvwatchtest.FinishHeldRead(t, window, waits, watcher)
 	listed, err := requests.list(testwait.Context(t), handle)
-	if err != nil {
-		t.Fatalf("list the verify requests once the read completed: %v", err)
+	named := func(request contracts.CIVerifyRequest) bool {
+		return request.Head == head && request.Revision == revision
 	}
-	for _, request := range listed {
-		if request.Head == head && request.Revision == revision {
-			return
-		}
+	if !slices.ContainsFunc(listed, named) {
+		t.Fatalf("the watch lists %+v once its read completed, want the request of %s at revision %d: the reconcile reads no head for it; the listing's error: %v", listed, key, revision, err)
 	}
-	t.Fatalf("the watch lists %+v once its read completed, want the request of %s at revision %d: the reconcile reads no head for it", listed, key, revision)
+	if !waits.Waiting() {
+		t.Fatal("the watch's read completed at its scan's end without waiting for its newest record: its scan delivered the request, so the order this row forces did not hold")
+	}
 }

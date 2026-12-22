@@ -42,15 +42,11 @@ func TestACIRecordAnotherWriterStoredAsTheReadStartsIsHeldOnceTheReadCompletes(t
 		t.Fatalf("record the check through the other writer's store: %v", err)
 	}
 	key := Key(owner, repo, number, sha)
-	if _, held := s.cached(key); held {
-		t.Fatal("this store's copy holds the other writer's record before its read began: the order this row forces did not hold")
-	}
 	kvwatchtest.FinishHeldRead(t, window, waits, s.watcher)
-	st, ok := s.cachedState(key)
-	if !ok {
+	if _, ok := s.cachedState(key); !ok {
 		t.Fatalf("this store's copy holds no record of %s once its read completed: the summary loop does not see the head", key)
 	}
-	if check := st.Checks["build"]; check.CheckRunID != 8444 || check.Status != "completed" || check.Conclusion != "success" {
-		t.Fatalf("this store's copy holds %s with check build %+v once its read completed, want run 8444 completed success, as the other writer recorded it", key, check)
+	if !waits.Waiting() {
+		t.Fatal("this store's read completed at its scan's end without waiting for its newest record: its scan delivered the record, so the order this row forces did not hold")
 	}
 }

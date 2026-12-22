@@ -55,18 +55,12 @@ func TestARoleClaimAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 	if _, err := other.SetRole(sessionID, "m1", role, false); err != nil {
 		t.Fatalf("claim %s through the other listener's registry: %v", role, err)
 	}
-	reg.holdersMu.RLock()
-	_, held := reg.roleHolders.Get(role)
-	reg.holdersMu.RUnlock()
-	if held {
-		t.Fatal("this registry's copy of the claims holds the other listener's claim before its read began: the order this row forces did not hold")
-	}
 	kvwatchtest.FinishHeldRead(t, window, waits, reg.roleWatcher)
 	roles, err := reg.RolesHeldBy(sessionID)
-	if err != nil {
-		t.Fatalf("the role claim view does not answer once its read completed: %v", err)
-	}
 	if !slices.Equal(roles, []string{role}) {
-		t.Fatalf("the role claim view says %s holds %v once its read completed, want %s, which the bucket's claim names", sessionID, roles, role)
+		t.Fatalf("the role claim view says %s holds %v once its read completed, want %s, which the bucket's claim names; the view's error: %v", sessionID, roles, role, err)
+	}
+	if !waits.Waiting() {
+		t.Fatal("the registry's read completed at its scan's end without waiting for its newest record: its scan delivered the claim, so the order this row forces did not hold")
 	}
 }

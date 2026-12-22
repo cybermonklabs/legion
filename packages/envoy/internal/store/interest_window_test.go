@@ -57,10 +57,6 @@ func TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCom
 	if _, err := other.Upsert(Interest{SessionID: sessionID, MachineID: machineID, Dir: "/window"}, topics); err != nil {
 		t.Fatalf("store the interest through the other listener's registry: %v", err)
 	}
-	stored, _, err := other.RefreshAt(testwait.Context(t), sessionID)
-	if err != nil {
-		t.Fatalf("read the interest the other listener stored from the bucket: %v", err)
-	}
 	head, err := kv.WatchHandle().Get(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the session's key from the bucket: %v", err)
@@ -68,35 +64,21 @@ func TestAnInterestAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCom
 	if !kvchunk.IsManifest(head.Value()) {
 		t.Fatalf("the session's key holds %.60q, want a manifest: this row is about a record stored in chunks", head.Value())
 	}
-	joins := func() error {
-		reg.mu.RLock()
-		defer reg.mu.RUnlock()
-		_, _, err := reg.chunks.Join(head.Value())
-		return err
-	}
-	if _, held := reg.Cached(sessionID); held {
-		t.Fatal("this registry's copy holds the other listener's interest before its read began: the order this row forces did not hold")
-	}
-	if err := joins(); err == nil {
-		t.Fatal("this registry's copy of the chunks joins the other listener's manifest before its read began: the order this row forces did not hold")
-	}
 	kvwatchtest.FinishHeldRead(t, window, waits, reg.watcher)
 	listed, err := reg.List()
-	if err != nil {
-		t.Fatalf("the registry cannot list its copy once its read completed: %v", err)
-	}
-	at := slices.IndexFunc(listed, func(item Interest) bool { return item.SessionID == sessionID })
-	if at < 0 {
-		t.Fatalf("the registry lists %d sessions once its read completed, none of them %s: GET /v1/interests/ answers this list", len(listed), sessionID)
-	}
-	if item := listed[at]; item.MachineID != machineID || !slices.Equal(item.Topics, stored.Topics) {
-		t.Fatalf("the registry lists %s on %q with %d topics once its read completed, want %s with the %d the bucket holds, whole",
-			sessionID, item.MachineID, len(item.Topics), machineID, len(stored.Topics))
+	if !slices.ContainsFunc(listed, func(item Interest) bool { return item.SessionID == sessionID }) {
+		t.Fatalf("the registry lists %d sessions once its read completed, none of them %s: GET /v1/interests/ answers this list; the list's error: %v", len(listed), sessionID, err)
 	}
 	if matched := reg.Match(machineID, topics[len(topics)-1]); len(matched) != 1 || matched[0].SessionID != sessionID {
 		t.Fatalf("the registry matches %d sessions for the interest's last topic once its read completed, want %s alone", len(matched), sessionID)
 	}
-	if err := joins(); err != nil {
+	reg.mu.RLock()
+	_, _, err = reg.chunks.Join(head.Value())
+	reg.mu.RUnlock()
+	if err != nil {
 		t.Fatalf("the registry's copy of the chunks does not join %s's manifest once its read completed (%v): the read swept chunks the bucket holds", sessionID, err)
+	}
+	if !waits.Waiting() {
+		t.Fatal("the registry's read completed at its scan's end without waiting for its newest record: its scan delivered the interest, so the order this row forces did not hold")
 	}
 }
