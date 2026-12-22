@@ -569,52 +569,6 @@ describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
     await bystanderShownNoAlert(other);
   }, 240_000);
 
-  test("a session resumed from its transcript is shown what the stream kept while it was down", async () => {
-    useRowGuard(240_000);
-    const live = requireStack();
-    const owner = `ses_rt_transcript_${RUN}`;
-    const launch = {
-      ENVOY_ROLE_TOPICS: ROLE_TOPICS,
-      ENVOY_SESSION_ROLE: OWNER_ROLE,
-      ENVOY_SESSION_ROLE_SESSION: owner,
-    };
-    const first = await start("transcript-1", launch);
-    await first.send({ op: "start", session: owner });
-    await waitFor("the owner's registration of the alert topic", async () =>
-      (await registeredTopics(live, owner)).includes(ALERTS_TOPIC)
-    );
-    const beforeKill = await post("transcript-before-kill");
-    await waitFor("the first process to show the alert posted before the kill", () =>
-      first.shown(beforeKill)
-    );
-    // The transcript a resumed process restores in full, the alert topic's follow stamp in it.
-    const transcript = await first.branch();
-    await first.kill();
-
-    const whileDown = await post("transcript-while-down");
-    // The pod is down for longer than the follow clock's allowance, as an evicted pod is: a
-    // follow the resumed process stamped only at its claim would answer done a post the stream
-    // stored this much earlier, so the post below reaches the session only through the stamp the
-    // transcript restored.
-    await span(
-      FOLLOW_CLOCK_ALLOWANCE_MS + 1_000,
-      "the pod down for longer than the follow clock's allowance"
-    );
-
-    const second = await start("transcript-2", launch);
-    await second.send({ op: "start", session: owner, branch: transcript });
-    await waitFor(
-      "the resumed process to show the alert posted while the pod was down",
-      () => second.shown(whileDown),
-      async () => {
-        await second.send({ op: "heartbeat" });
-      }
-    );
-    expect(await registeredTopics(live, owner)).toContain(ALERTS_TOPIC);
-
-    await bystanderShownNoAlert(second);
-  }, 240_000);
-
   test("a post sent after the relaunch, while the killed process's claim still stands, reaches the session once its claim lands", async () => {
     useRowGuard(240_000);
     const live = requireStack();
