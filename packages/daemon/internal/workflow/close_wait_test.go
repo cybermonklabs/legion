@@ -570,6 +570,16 @@ func TestAMergeFreeNextChangeTellsItsOwnerWhatItWaitsForOnce(t *testing.T) {
 	}
 }
 
+type nextChangePullRequestReads struct {
+	record.Store
+	reads int
+}
+
+func (s *nextChangePullRequestReads) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*record.PullRequest, error) {
+	s.reads++
+	return s.Store.MergeRunPullRequestRow(ctx, tx, issue, task)
+}
+
 func TestAVerifyingNextChangeNamesItsOwnPullRequestWaitOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -582,12 +592,17 @@ func TestAVerifyingNextChangeNamesItsOwnPullRequestWaitOnce(t *testing.T) {
 	rig.readAt(waitRoot, changeGeneration, fail)
 	issue := rig.issue(waitRoot)
 	issue.OwnState, issue.Phase, issue.Status = record.IssueVerifying, phase.Verifying, "testing"
+	reads := &nextChangePullRequestReads{Store: rig.engine.store}
+	rig.engine.store = reads
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 		if err := rig.engine.WriteIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		return rig.engine.EnterVerifyingUnmerged(ctx, tx, issue)
 	})
+	if reads.reads != 1 {
+		t.Errorf("the next-change judge read the pull request %d times when sending its wait notice, want 1", reads.reads)
+	}
 
 	notices := func() []record.Notice {
 		return slices.DeleteFunc(noticesOfKind(t, rig.pool, waitRoot, "next-change"), func(notice record.Notice) bool {
@@ -600,7 +615,11 @@ func TestAVerifyingNextChangeNamesItsOwnPullRequestWaitOnce(t *testing.T) {
 		t.Errorf("next-change wait notices = %+v, want one to the owner naming its own pull request and carried check c-after", got)
 	}
 	rig.ranOut(waitRoot, string(record.OutboxKindNotice))
+	reads.reads = 0
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	if reads.reads != 1 {
+		t.Errorf("the next-change judge read the pull request %d times after sending its wait notice, want 1", reads.reads)
+	}
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if issue := rig.issue(waitRoot); issue.NextChange != changeGeneration || issue.ClosedOnChecksAt != nil {
 		t.Errorf("the passing read left change %d, close %v; want change %d still open because it opened a pull request", issue.NextChange, issue.ClosedOnChecksAt, changeGeneration)

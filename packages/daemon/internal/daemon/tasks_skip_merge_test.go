@@ -263,18 +263,31 @@ func TestAWorklessReviewerMustGiveAVerdictAndReturnOnlyToAnEarlierStep(t *testin
 	}); status != http.StatusBadRequest || !strings.Contains(body, "REVIEWER_VERDICT_REQUIRED") {
 		t.Fatalf("workless review without a verdict = %d %s, want 400 REVIEWER_VERDICT_REQUIRED", status, body)
 	}
+	var handoffs []ownerStepsHandoff
+	if err := r.personRead("/api/v1/issues/"+r.key+"/handoffs", &handoffs); err != nil {
+		t.Fatal(err)
+	}
+	if len(handoffs) != 1 || handoffs[0].Phase != "test" {
+		t.Fatalf("the missing verdict left Dispatch handoffs %+v, want only the earlier test report", handoffs)
+	}
 	failed := api.HandoffCompleteRequest{
 		Summary: "The starting state needs attention", Verdict: "fail", Report: report, ReturnTo: new(2),
 	}
 	if status, body := r.complete(reviewer, failed); status != http.StatusConflict || !strings.Contains(body, "RETURN_REFUSED") {
 		t.Fatalf("workless review returning to its own step = %d %s, want 409 RETURN_REFUSED", status, body)
 	}
-	var handoffs []ownerStepsHandoff
+	if status, body := r.complete(reviewer, failed); status != http.StatusConflict || !strings.Contains(body, "HANDOFF_ALREADY_RECORDED") {
+		t.Errorf("replaying the refused return = %d %s, want 409 HANDOFF_ALREADY_RECORDED", status, body)
+	}
+	handoffs = nil
 	if err := r.personRead("/api/v1/issues/"+r.key+"/handoffs", &handoffs); err != nil {
 		t.Fatal(err)
 	}
-	if len(handoffs) != 1 || handoffs[0].Phase != "test" {
-		t.Fatalf("the refused reviews left Dispatch handoffs %+v, want only the earlier test report", handoffs)
+	if len(handoffs) != 2 {
+		t.Fatalf("the invalid return and its retry left %d Dispatch handoffs, want the test report and one review report", len(handoffs))
+	}
+	if _, err := r.handoffRecorded(r.key, "review", reviewer.session, report); err != nil {
+		t.Fatal(err)
 	}
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Reviewing {
 		t.Fatalf("the refused reviews moved into %s, want reviewing", got)

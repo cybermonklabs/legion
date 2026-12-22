@@ -440,13 +440,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if reviewerCompletion && reviewMode == record.ReviewNoWork && req.ReturnTo != nil &&
-		position.run.Ref.Kind() == record.PlaceStep && *req.ReturnTo >= position.run.Ref.Position() {
-		s.writeFailure(w, r, http.StatusConflict, "RETURN_REFUSED", fmt.Sprintf(
-			"returnTo is %d, and this review is step %d. Name an earlier step or send the report without returnTo; nothing was recorded.",
-			*req.ReturnTo, position.run.Ref.Position()))
-		return
-	}
 	// A wake is a production check's pending report alone: it names when that check's next look is
 	// due, and a phase ends with no look to follow it. The contract says so for every client
 	// (contracts' LegionHandoffCompleteRequest), so the daemon holds a phase completion to it

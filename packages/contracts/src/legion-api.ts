@@ -3545,7 +3545,8 @@ export function legionHandoffReportRules(
  * task branch's pushed head (`ATTESTATION_OLD_HEAD`). A branch read failure leaves the report
  * unrecorded (`ATTESTATION_READ_FAILED`). A failed review that attests nothing may name an
  * earlier step in `returnTo`. It runs again itself if no return is named and no implementation
- * step precedes it. The daemon refuses an invalid destination (`RETURN_REFUSED`).
+ * step precedes it. An invalid destination (`RETURN_REFUSED`) consumes that completion key
+ * without moving the task. Send the failure again with an earlier step or without `returnTo`.
  * The field stays a string on the wire. `wakeAt` is the check report's alone (contract 54).
  * It asks the daemon to wake the checking agent for its next look. A pending report on a look
  * other than the last must name it (`CHECK_WAKE_REQUIRED`). No other verdict or phase completion

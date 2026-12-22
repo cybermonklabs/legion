@@ -869,19 +869,25 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if none && cause == changeResolved {
 		return e.endChange(ctx, tx, issue, withdrawn)
 	}
-	resolved := cause == changeResolved
+	logCause := cause
 	if !none {
-		cause = changeOpenedPR
+		logCause = changeOpenedPR
 	}
 	read := view.facts.Read
 	var readGeneration uint64
 	if read != nil {
 		readGeneration = read.Generation
 	}
-	e.logOnCommit(ctx, "workflow: an open next change stays open", "issue", issue.Key, "cause", string(cause), "phase", issue.Phase,
-		"generation", issue.Generation, "change", issue.NextChange, "no_own_pull_request", none, "resolved", resolved,
+	e.logOnCommit(ctx, "workflow: an open next change stays open", "issue", issue.Key, "cause", string(logCause), "phase", issue.Phase,
+		"generation", issue.Generation, "change", issue.NextChange, "no_own_pull_request", none, "resolved", cause == changeResolved,
 		"unread", view.wait.Unread, "read", read != nil, "read_generation", readGeneration)
-	return e.storeWait(ctx, tx, issue, view, withdrawn)
+	if err := e.storeWait(ctx, tx, issue, view, withdrawn); err != nil {
+		return err
+	}
+	if issue.Phase == phase.Verifying && view.wait.OpenChange {
+		return e.tellUnmergedChangeWait(ctx, tx, issue, view.facts.Defects, none, cause)
+	}
+	return nil
 }
 
 // joinReasons is reasons joining the issue's open change, which has not passed its last step

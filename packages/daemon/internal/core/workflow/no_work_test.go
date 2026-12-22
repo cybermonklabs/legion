@@ -47,6 +47,30 @@ func TestNoWorkPlanRoleFailureRetriesWithItsReport(t *testing.T) {
 	}
 }
 
+func TestInvalidReturnSpendsTheFailedReportForEachRole(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []LineStep{
+		{Phase: Testing, Role: Tester, Type: TypeTesting},
+		{Phase: StepPhase, Role: "critic", Type: TypeReview},
+		{Phase: Reviewing, Role: Reviewer, Type: TypeReview},
+	} {
+		t.Run(string(kind.Role), func(t *testing.T) {
+			s := noWorkIssue(false)
+			s.Tasks[0].Line = append([]LineStep{kind}, s.Tasks[0].Line...)
+			s.Runs = []Run{{Task: "a", Place: 1, Role: kind.Role}}
+			r := Report{Key: "bad-return", Task: "a", OwnClaim: true, Role: kind.Role,
+				Serving: s.Generation, Generation: s.Generation, ReturnTo: 1, Verdict: VerdictFail}
+			got, effects := Step(s, NewReport(200, r))
+			if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "RETURN_REFUSED" ||
+				len(got.Applied) != 1 || got.Applied[0].Key != r.Key ||
+				len(got.Rows) != 0 || got.Tasks[0].At != 1 || got.Tasks[0].Pass != 0 {
+				t.Fatalf("invalid return left applied=%+v, rows=%+v, task=%+v, effects=%s; want one spent refusal and no move",
+					got.Applied, got.Rows, got.Tasks[0], encoded(effects))
+			}
+		})
+	}
+}
+
 // The owner's sign-off of a task with no work ends it done at its acceptance, on a plan that
 // attests and on one that does not, and moves its issue into verifying with no merge: the issue's
 // own state is verifying, it stands there over the done task, and the runner is asked once to enter

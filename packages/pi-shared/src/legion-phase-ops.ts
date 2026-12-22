@@ -632,7 +632,7 @@ export function legionToolDescription(host: {
     "If you review a working task that skips merging and has no pull request, review the pushed commit named for your launch. Send the commit and your verdict. A pass attests the commit. A fail returns the work. " +
     "A production check report gives pass, pending, or fail. Use pending if the merge is not in production, or if a requirement can only be checked after deployment and has not been observed. Pending at the last look closes the check as not run. " +
     "A fail may name `return_to`, the place of the earlier step of this task that gets the report, 1 for its first step. " +
-    "If a step that attests nothing fails, with no `return_to` and no earlier implementation step, it runs again itself, as one return. A completion names `return_to` only with the verdict " +
+    "With no `return_to`, a failed step that attests its own task returns to the last preceding implementation step. A failed step that attests nothing returns to the first preceding implementation step. If a step that attests nothing has no preceding implementation step, it runs again itself, as one return. A completion names `return_to` only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
     "A testing or review step in a task with no implementation may attest the implementation work of its inputs. A failed report names every failed input " +

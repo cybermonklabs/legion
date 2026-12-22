@@ -1468,11 +1468,6 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 	if err := e.tellAtOnce(ctx, tx, issue, old, stored, view.wait); err != nil {
 		return err
 	}
-	if issue.Phase == phase.Verifying && view.wait.OpenChange {
-		if err := e.tellUnmergedChangeWait(ctx, tx, issue, view); err != nil {
-			return err
-		}
-	}
 	if since, again := readAgainSince(view, stored); again {
 		if err := e.askCloseReadAt(ctx, tx, issue, closeReadAgain(now, since)); err != nil {
 			return err
@@ -1482,16 +1477,12 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 }
 
 // The notice marker and the outbox row commit together, so later reads do not tell the owner again.
-func (e *Engine) tellUnmergedChangeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
-	none, err := e.changeOpenedNoPullRequest(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
+func (e *Engine) tellUnmergedChangeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, defects []record.Defect, noOwnPullRequest bool, cause changeCause) error {
 	var waitsFor string
-	if !none {
+	if !noOwnPullRequest {
 		waitsFor = " It opened a pull request of its own. Legion cannot end the change without a merge."
 	}
-	switch changeUnresolved(issue, view) {
+	switch cause {
 	case changeUnread, changeReadOfOtherRun:
 		waitsFor += " It waits for a usable checks read for this change."
 	case changeReasonUnresolved:
@@ -1506,7 +1497,7 @@ func (e *Engine) tellUnmergedChangeWait(ctx context.Context, tx pgx.Tx, issue re
 		return err
 	}
 	var reasons []record.Defect
-	for _, defect := range view.facts.Defects {
+	for _, defect := range defects {
 		if defect.CarriedBy == issue.NextChange && defect.Open() {
 			reasons = append(reasons, defect)
 		}
