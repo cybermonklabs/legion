@@ -58,6 +58,7 @@
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { createIssue, createProject } from "./api";
 import { phase } from "./issue-page";
+import { untilCountSettled } from "./live-socket-watch";
 import { LOAD_SETTLED_EXPECTED } from "./load-settled-expected";
 import { expect, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
@@ -70,13 +71,17 @@ async function seedIssue(): Promise<string> {
   return issue.key;
 }
 
-/** Loads `key`'s page, waits for `loaded` and for the helper, and holds the count to `row`'s. */
+/** Once the seed's backlink count has settled, loads `key`'s page, waits for `loaded` and for the
+ *  helper, and holds the count to `row`'s. */
 async function expectLoadCounted(
   page: Page,
   key: string,
   row: keyof typeof LOAD_SETTLED_EXPECTED
 ): Promise<void> {
   const expected = LOAD_SETTLED_EXPECTED[row];
+  // Until the seed's backlink count is stored, the page reads the issue again on its count's first
+  // frame or on the notice of the count landing, and the load's count would hold those reads.
+  await untilCountSettled(key);
   const traffic = watchApiRequests(page);
   await page.goto(presetPath(key, "spec"));
   expect(
