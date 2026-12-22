@@ -2829,7 +2829,7 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 		{"legacy without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17}`, true},
 		{"different episode", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":18}}`, false},
 		{"empty identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","episode":17}}`, false},
-		{"non-start", `{"op":"suspend","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"non-start", `{"op":"end_session","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
 		{"identity without original generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
 		{"generation without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2}`, false},
 	} {
@@ -2837,6 +2837,31 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-208", Kind: OutboxKindSupervise, Payload: json.RawMessage(tc.body)})
 			if (err == nil) != tc.want {
 				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestProjectReleaseHoldsRecoveryButLetsAClaimEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		op, fields string
+		held       bool
+	}{
+		{"compact", `,"recovery":{"case":"took-nothing","step":1}`, true},
+		{"fresh_session", `,"recovery":{"case":"claim-unreachable","step":1}`, true},
+		{"end_session", "", false},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			raw := `{"tree":"LEGION-208","role":"architect","op":"` + tc.op + `"` + tc.fields + `}`
+			payload, unreadable := DecodeOutboxPayload(OutboxRow{
+				Issue: "LEGION-208", Kind: OutboxKindSupervise, Payload: json.RawMessage(raw),
+			})
+			if unreadable != nil {
+				t.Fatalf("the fixture must be readable: %v", unreadable)
+			}
+			if held := HeldByProjectRelease(payload, "release:7"); held != tc.held {
+				t.Fatalf("the project release holds %s: %t, want %t", tc.op, held, tc.held)
 			}
 		})
 	}

@@ -351,8 +351,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // plan removed (task_copy_remove) run: none of them starts or prompts a role. So do the open or
 // close of the project's outage issue on Dispatch (core_outage) and a point of an obligation the
 // workflow core keeps (core_point), which start or prompt no role themselves. The time of a
-// worker's declared wait (wait_due) waits: its fact hands the worker the task of its wait's time or
-// wakes its released pod for it.
+// worker's declared wait (wait_due) waits: its fact hands the worker the task of its wait's time
+// or starts its claim for it.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -368,8 +368,10 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the launch a project pause owed a role it stopped", record.SuperviseRequest{Op: "start", Pause: 3, WakeKind: pods.WakePause}, true},
 			{"the start of a retro's agent after a close", record.SuperviseRequest{Op: "start", RetroRun: 3}, true},
 			{"the wake of a root architect for a retro's finding", record.SuperviseRequest{Op: "start", WakeKind: pods.WakeRoleMessage, RetroWake: true}, true},
-			{"an idle release's role stop", record.SuperviseRequest{Op: "release"}, true},
-			{"a suspend", record.SuperviseRequest{Op: "suspend"}, false},
+			{"a recovery compaction", record.SuperviseRequest{Op: "compact"}, true},
+			{"a recovery fresh session", record.SuperviseRequest{Op: "fresh_session"}, true},
+			{"an exact recovery restart", record.SuperviseRequest{Op: "start", RecoveryRestart: true}, true},
+			{"a session end", record.SuperviseRequest{Op: "end_session"}, false},
 			{"an issue's close", record.SuperviseRequest{Op: "issue_close"}, false},
 			{"a tree's close", record.SuperviseRequest{Op: "tree_close"}, false},
 			{"a project pause's role stop", record.SuperviseRequest{Op: "pause_stop", Pause: 3}, false},
