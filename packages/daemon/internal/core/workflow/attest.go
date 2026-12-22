@@ -1278,7 +1278,7 @@ func (st *stepping) settlePass() {
 						st.tellGateStalled(t)
 						continue
 					}
-				} else if t.JoinBlocked {
+				} else if t.JoinBlocked && !passMoved(settled, t) {
 					st.tellGateWorkStalled(t)
 					continue
 				}

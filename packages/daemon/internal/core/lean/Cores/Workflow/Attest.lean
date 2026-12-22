@@ -836,31 +836,6 @@ def attestationNamed (tasks : List Task) (a : Attestation) : Bool :=
   let (attester, found) := taskOf tasks a.attester
   found && (attestedInputs { (default : State) with tasks := tasks, attests := true } attester a.position).contains a.task
 
-theorem implementationInputs_congr_needs {tasks : List Task} {t u : Task} (h : t.needs = u.needs) :
-    implementationInputs tasks t = implementationInputs tasks u := by
-  unfold implementationInputs needsFuel
-  rw [h]
-
-/-- The predicate depends only on the attesting task's identity, line, and resolved inputs. -/
-theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
-    (hfound : (taskOf tasks a.attester).2 = (taskOf tasks' a.attester).2)
-    (hid : (taskOf tasks a.attester).1.id = (taskOf tasks' a.attester).1.id)
-    (hline : (taskOf tasks a.attester).1.line = (taskOf tasks' a.attester).1.line)
-    (hinputs : implementationInputs tasks (taskOf tasks a.attester).1 =
-      implementationInputs tasks' (taskOf tasks' a.attester).1) :
-    attestationNamed tasks a = attestationNamed tasks' a := by
-  rcases ht : taskOf tasks a.attester with ⟨t, found⟩
-  rcases hu : taskOf tasks' a.attester with ⟨u, found'⟩
-  simp only [ht, hu] at hfound hid hline hinputs
-  have hstep : stepAt t a.position = stepAt u a.position := by unfold stepAt; rw [hline]
-  have himpl : implements t = implements u := by unfold implements; rw [hline]
-  have hlast : lastImplementation t = lastImplementation u := by unfold lastImplementation; rw [hline]
-  have hread : attestedInputs { (default : State) with tasks := tasks, attests := true } t a.position =
-      attestedInputs { (default : State) with tasks := tasks', attests := true } u a.position := by
-    unfold attestedInputs
-    rw [hstep, himpl, hlast, hid, hinputs]
-  simp only [attestationNamed, ht, hu, hfound, hread]
-
 def merges (t : Task) : Bool :=
   t.line.any fun step => step.phase == Merging
 
@@ -1067,6 +1042,13 @@ with a place of its line after it, and its step waits for attestation. -/
 def waitsAtMergeGate (t : Task) : Bool :=
   t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
     t.«at» < Int64.ofNat t.line.length
+
+/-- Go's `passMoved` (`settle.go`): `t`'s pass went stale: `t` passed or waits at its merge's gate
+(`waitsAtMergeGate`), a read of its own joined head, the head of its last own pass, stands (`readStands`), and a commit
+that is no merge of main moved its own pull request off that head (`movedFrom`), so no read of that head makes it
+current (`passedHeadCurrent`) and its steps run again. -/
+def passMoved (s : State) (t : Task) : Bool :=
+  (t.state == TaskPassed || waitsAtMergeGate t) && readStands s t && movedFrom t t.joinedHead
 
 def gateReadLacksHead (s : State) (t : Task) : Bool :=
   t.state == TaskRunning && t.wait == WaitAttestation && merges t && inputsDone s.tasks t && readStands s t &&

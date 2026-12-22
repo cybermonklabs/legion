@@ -30,9 +30,11 @@ def view (u : Task) : String × List String × List LineStep × String × String
 
 /-! ## A task whose attestation is complete -/
 
-/-- doc.go: a task's attestation is complete where its needs are done, its join is current, every attester of it and of
-its co-read inputs covered them, where it implements or merges its join holds each head required by the current plan's
-attesters that do not read it, and its own head is current: a read of it stands for its inputs (`readStands`). -/
+/-- doc.go lines 623-634: a task's attestation is complete where its needs are done, its join is current, every
+attester of it and of each input they co-read covered its inputs, where it implements or merges its join holds the head
+at which each input was attested by an attester that does not read it (`containsAttestationHeads`, LEGION's ruling of
+2026-12-18 08:34Z), and its own head is current: a read of it stands for the inputs it needs now (`readStands`, main's
+`ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
     attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
@@ -76,8 +78,8 @@ instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instan
 (`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
 main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
 and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the heads
-required by the current plan's attesters that do not read `t` (`AttestationComplete`). -/
+current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
+each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
 def GateOpen (s : State) (t : Task) : Prop :=
   (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
 
@@ -122,14 +124,14 @@ def RoundsFrame (X Y : Stepping) : Prop :=
 /-! ## What the rounds write -/
 
 /-- doc.go:300-303 and 360-361, the tells of one round from `X`: for each task of `X` that implements and whose steps
-passed, in task order, and each attestation named by the plan that passed at that task's passed head, in evidence
-order, tell the head it read to the worker of each task whose work waits on it, once (`tellInputHead`). -/
+passed, in task order, and each attestation of `X` that passed at that task's passed head, in Evidence's order, the
+head at which the input passed its attestation, told to the worker of each task whose work waits on it, once
+(`tellInputHead`, which marks it in Told, as doc.go:593-595 marks a failed head). -/
 def roundTells (X : Stepping) : Stepping :=
   X.s.tasks.foldl (fun st t =>
     if (!implements t || !stepsPassed t) = true then st
     else X.s.evidence.foldl (fun st a =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
-          attestationNamed X.s.tasks a) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
         tellInputHead st t.id t.passedHead "passed" a.readHead
       else st) st) X
 
@@ -181,16 +183,15 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 
 /-! ## The stepping at a task's move -/
 
-/-- The body of `settlePass` for a task from the snapshot that `finishAttested` left.
-The verifier guard reads the current stepping `st`, after the preceding tasks, not that snapshot.
-`settlePass_eq` shows the copy runs this body. -/
+/-- The body of `settlePass`'s loop, in the copy's own words, for the task `t` of the list `settled` that
+`finishAttested` left, from the stepping `st`; `settlePass_eq` shows the copy runs it. -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
   if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
-    return .yield (rejoinAttester st ti false)
+    return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
@@ -201,19 +202,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
-    if aTaskVerifies st.s.tasks then
-      return .yield (rejoinAttester st ti false)
-    if !rejected && !unreported row && gateSnapshotSame settled t then
-      if !readStands settled t then
-        if inputsDone settled.tasks t then
-          let (next, queued) := queueAttestationReadAtRun st settled t
-          if queued then
-            return .yield next
-        if t.joinBlocked then
-          return .yield (tellGateStalled st t)
-      else if t.joinBlocked then
-        return .yield (tellGateWorkStalled st t)
-    return .yield (rejoinAttester st ti false)
+    return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
@@ -290,69 +279,16 @@ def WaitsSettled (s : State) (t : Task) : Prop :=
 
 /-- doc.go lines 725-729: such a task that implements nothing, its work failed or requested changes, or its row holding
 only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z, whatever a person
-decided), or its join no longer current where the snapshot its last join carried is not the one its gate reads now
-(`gateSnapshotSame`), or is and its join is not blocked while its read cannot be queued: a read of its head stands, a
-need is not done on the tasks the rounds leave (`finishedTasks`), or no run stands at its place
-(`settlePass` in Step.lean: a join can still merge what is missing), whether or not its own work is on main: main's engine
-rejoins such a task whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none
-of its merged work back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the
-skip of 2026-12-17 22:52Z here too; `MergedNeverBack.lean`). Before the snapshot guard the third case was the join no
-longer current alone; with the snapshot the same, a queueable read is queued (`QueuesRead`), and with the join blocked
-the architect is told (`TellsUnreadStalled`, `TellsWorkStalled`). A rejected or unreported row
-still selects the rejoin regardless of the snapshot. An active verifier at the task's turn takes precedence
-over all three alternatives (`SettleAttest.GateOutcome`). -/
+decided), or its join no longer current, whether or not its own work is on main: main's engine rejoins such a task
+whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none of its merged work
+back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the skip of 2026-12-17
+22:52Z here too; `MergedNeverBack.lean`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
-    (WorkRejected s t ∨ WorkUnreported s t ∨
-      joinedCurrent s.tasks t = false ∧
-        (gateSnapshotSame s t = false ∨
-          t.joinBlocked = false ∧
-            (readStands s t = true ∨ inputsDone (finishedTasks s) t = false ∨
-              (latestRunAt s.runs t.id t.«at»).2 = false)))
-
-/-- The settle's queued read (Go's and the copy's `settleAttestations`, `Step.lean:544-549`): such a task
-that implements nothing, its work neither failed nor requested changes nor unreported, its join no longer current, the
-snapshot its last join carried the one its gate reads now (`gateSnapshotSame`), no read of its own head standing
-(`readStands`), its needs done on the tasks the rounds leave (`finishedTasks`, which the copy's guard reads), and a run
-of it standing at its place, whose entry the read names. A rejoin would ask that same join again, so the settle asks
-the ancestry read of the task's head instead (`queueAttestationRead`, on the state the rounds leave): no task moves,
-and the effects grow by that read at most (none where it is asked already). -/
-def QueuesRead (s : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧ ¬ WorkRejected s t ∧ ¬ WorkUnreported s t ∧
-    joinedCurrent s.tasks t = false ∧ gateSnapshotSame s t = true ∧ readStands s t = false ∧
-    inputsDone (finishedTasks s) t = true ∧ (latestRunAt s.runs t.id t.«at»).2 = true
-
-/-- The settle's notice of a read it cannot queue for a blocked join (`Step.lean:550-552`): such a task that
-implements nothing, its work neither failed nor requested changes nor unreported, its join no longer current, the
-snapshot its last join carried the one its gate reads now, no read of its own head standing, a need not done on the
-tasks the rounds leave or no run of it at its place (so no read can be asked), and its last join blocked. A rejoin
-would ask that same blocked join again, so the settle tells the architect once, per issue, generation, task and join
-attempt (`stallTold`), that the task has no current read or lacks attestation heads (`tellGateStalled`): no task moves,
-and the effects grow by that notice at most. -/
-def TellsUnreadStalled (s : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧ ¬ WorkRejected s t ∧ ¬ WorkUnreported s t ∧
-    joinedCurrent s.tasks t = false ∧ gateSnapshotSame s t = true ∧ readStands s t = false ∧
-    (inputsDone (finishedTasks s) t = false ∨ (latestRunAt s.runs t.id t.«at»).2 = false) ∧ t.joinBlocked = true
-
-/-- The settle's notice of work a blocked join lacks (`Step.lean:553-555`): such a task that implements
-nothing, its work neither failed nor requested changes nor unreported, its join no longer current, the snapshot its last
-join carried the one its gate reads now, a read of its own head standing, and its last join blocked (it conflicted or
-could not merge). A rejoin would ask that same blocked join again, so the settle tells the architect once, per issue,
-generation, task and join attempt (`stallTold`), which inputs the head does not contain (`tellGateWorkStalled`): no task
-moves, and the effects grow by that notice at most. -/
-def TellsWorkStalled (s : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧ ¬ WorkRejected s t ∧ ¬ WorkUnreported s t ∧
-    joinedCurrent s.tasks t = false ∧ gateSnapshotSame s t = true ∧ readStands s t = true ∧ t.joinBlocked = true
-
-/-- The told record of a stall at the merge's gate of `t` in `s` (`tellGateStalled`, `tellGateWorkStalled`): one per
-issue, generation, task and join attempt. -/
-def stallTold (s : State) (t : Task) : Told :=
-  { kind := ToldGateStalled, key := s!"{s.issue}:{s.generation}:{t.id}:{t.joinAttempt}" }
+    (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
-own pull request merged to main. A task that implements nothing and whose join is no longer current moves on in
-no case: it rejoins (`RejoinsWaiting`), has its read queued (`QueuesRead`), or has its stall told
-(`TellsUnreadStalled`, `TellsWorkStalled`). -/
+own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
     ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
@@ -377,10 +313,6 @@ instance (s : State) (t : Task) : Decidable (ReviewLets s t) := by unfold Review
 instance (s : State) (t : Task) : Decidable (RejoinsIdle s t) := by unfold RejoinsIdle; infer_instance
 instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold WaitsSettled; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsWaiting s t) := by unfold RejoinsWaiting; infer_instance
-instance (s : State) (t : Task) : Decidable (QueuesRead s t) := by unfold QueuesRead; infer_instance
-instance (s : State) (t : Task) : Decidable (TellsUnreadStalled s t) := by
-  unfold TellsUnreadStalled; infer_instance
-instance (s : State) (t : Task) : Decidable (TellsWorkStalled s t) := by unfold TellsWorkStalled; infer_instance
 instance (s : State) (t : Task) : Decidable (MovesOn s t) := by unfold MovesOn; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold RejoinsUnjoined; infer_instance
 

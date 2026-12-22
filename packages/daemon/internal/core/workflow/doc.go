@@ -812,8 +812,8 @@
 // the report is neither rejected nor missing, the settle first asks for a new read if none
 // stands, the needs are done and a run at the task's place can ask it. Otherwise an unblocked
 // task rejoins and a blocked task tells the architect once for its join attempt, naming the
-// absent read or, for a standing read, the missing work. A verifying task holds this recovery
-// before the settle can ask the read or send the notice.
+// absent read or, for a standing read, the missing work. A moved pass rejoins instead of telling
+// a work stall. A verifying task holds this recovery before the settle can ask a read or send a notice.
 //
 // A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
 // is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
