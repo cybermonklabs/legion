@@ -265,11 +265,11 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	stream, err := c.js.StreamInfo(bus.Stream, natsgo.Context(ctx))
 	eventline.APIError("RunnerConsumer.ReadOne", "STREAM.INFO", err)
 	if err != nil {
-		_ = msg.Nak()
+		nakRunnerEvent(msg)
 		return errors.Join(errStream, fmt.Errorf("read its identity: %w", err))
 	}
 	if id := stream.Config.Metadata[bus.StreamIDMetadataKey]; id != streamID {
-		_ = msg.Nak()
+		nakRunnerEvent(msg)
 		return errors.Join(errStream, fmt.Errorf("has the identity %q, not the bound %q", id, streamID))
 	}
 	if err := c.Apply(ctx, msg); err != nil {
@@ -278,7 +278,27 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
+	runnerEventAnswered(msg, eventline.AckAck)
 	return nil
+}
+
+// nakRunnerEvent sends msg back to the durable at once, and writes the nak's line once NATS took
+// it.
+func nakRunnerEvent(msg *natsgo.Msg) {
+	if msg.Nak() == nil {
+		runnerEventAnswered(msg, eventline.AckNak)
+	}
+}
+
+// runnerEventAnswered writes the line of outcome, the answer NATS took of msg on the runner
+// durable (eventline.DurableAck), with msg's stream sequence and delivery count as its metadata
+// names them.
+func runnerEventAnswered(msg *natsgo.Msg, outcome eventline.AckOutcome) {
+	var seq, delivered uint64
+	if meta, err := msg.Metadata(); err == nil {
+		seq, delivered = meta.Sequence.Stream, meta.NumDelivered
+	}
+	eventline.NewDurableAck(bus.DispatchMergeBotRunnerDurable, seq, msg.Subject, outcome, delivered).Write()
 }
 
 // applyFailed returns msg, whose apply failed with applyErr, to the durable after applyRetryDelay,
@@ -308,18 +328,23 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 		if err := msg.NakWithDelay(applyRetryDelay); err != nil {
 			return applyError{errors.Join(applyErr, fmt.Errorf("return the event to the durable: %w", err))}
 		}
+		runnerEventAnswered(msg, eventline.AckNak)
 		return applyError{applyErr}
 	}
 	if err := c.store.ParkRunnerEvent(ctx, streamID, sequence, msg.Subject, msg.Data, applyErr.Error(), metadata.NumDelivered); err != nil {
-		_ = msg.NakWithDelay(applyRetryDelay)
+		if msg.NakWithDelay(applyRetryDelay) == nil {
+			runnerEventAnswered(msg, eventline.AckNak)
+		}
 		return applyError{errors.Join(applyErr, fmt.Errorf("park the event: %w", err))}
 	}
 	c.parked.Inc()
 	slog.Error("merge bot runner events: an event failed its apply too often and is parked; the events behind it are read on",
 		"subject", msg.Subject, "stream_id", streamID, "stream_sequence", sequence, "failures", failures, "deliveries", metadata.NumDelivered, "error", applyErr)
+	// The acknowledgement that parks the event gives it up: its line is a give_up and no ack.
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
 	}
+	runnerEventAnswered(msg, eventline.AckGiveUp)
 	return nil
 }
 
