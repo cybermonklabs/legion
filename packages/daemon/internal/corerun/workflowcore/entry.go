@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// keepEntryCarriers stops an earlier end_step from writing a later task's merge move before its
-// start or retro carrier arrives. Seeing a queued move is not evidence that it owes no worker.
+// keepEntryCarriers notes which merge moves in this apply have an owed start, agent wait or
+// retro effect still to carry. An earlier end_step may drain the queue but must not write one of
+// those moves before its carrier arrives.
 func keepEntryCarriers(ctx context.Context, effects []composed.WorkflowEffect) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -55,6 +56,8 @@ type entryWrite struct {
 	clear   record.SignOff
 }
 
+// parkEntry reads or creates the apply's entry for subject, task and place. A command for a
+// different entry of the same task fails rather than sharing that task's credit or retro.
 func parkEntry(ctx context.Context, subject, task string, place int64) (*starts, entryWrite, error) {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -72,6 +75,8 @@ func parkEntry(ctx context.Context, subject, task string, place int64) (*starts,
 	return q, entry, nil
 }
 
+// claimEntry removes and returns the commands for this exact entry, or the zero value where no
+// commands are queued. The writer claims them as it runs, after the effects have been carried.
 func claimEntry(ctx context.Context, subject, task string, place int64) entryWrite {
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
 		if entry, queued := q.entries[task]; queued && entry.subject == subject && entry.place == place {
@@ -82,6 +87,8 @@ func claimEntry(ctx context.Context, subject, task string, place int64) entryWri
 	return entryWrite{}
 }
 
+// queueSignOffCredit keeps the core's credit for Step's task and place until the move writer
+// starts the merger or saves its agent wait. A second credit for the same entry is an error.
 func (c Core) queueSignOffCredit(ctx context.Context, _ pgx.Tx, subject string, f workflow.Effect) error {
 	q, entry, err := parkEntry(ctx, subject, f.Step.Task, f.Step.Place)
 	if err != nil {
@@ -95,6 +102,8 @@ func (c Core) queueSignOffCredit(ctx context.Context, _ pgx.Tx, subject string, 
 	return nil
 }
 
+// queueEntryRetro keeps the selected retro until the move writer has written the start or wait.
+// It also lets a deferred merge with no worker proceed now that its retro command has arrived.
 func (c Core) queueEntryRetro(ctx context.Context, _ pgx.Tx, subject string, f workflow.Effect) error {
 	q, entry, err := parkEntry(ctx, subject, f.Retro.Task, f.Retro.Place)
 	if err != nil {
@@ -109,6 +118,8 @@ func (c Core) queueEntryRetro(ctx context.Context, _ pgx.Tx, subject string, f w
 	return nil
 }
 
+// finishEntries writes any retro no move writer claimed, in task order after the start queue.
+// Credit and a deferred sign-off removal must have a writer; either left over fails the apply.
 func (c Core) finishEntries(ctx context.Context, tx pgx.Tx, q *starts) error {
 	for _, task := range slices.Sorted(maps.Keys(q.entries)) {
 		entry := q.entries[task]
@@ -127,6 +138,8 @@ func (c Core) finishEntries(ctx context.Context, tx pgx.Tx, q *starts) error {
 	return nil
 }
 
+// entrySignOffs projects the record's marks onto the acceptance places of the loaded task lines,
+// in task and place order. It keeps stale generations and unproved reasons for the core to judge.
 func entrySignOffs(lines []line, raw []record.SignOff) []workflow.SignOffMark {
 	var marks []workflow.SignOffMark
 	for _, mark := range raw {
@@ -143,6 +156,7 @@ func entrySignOffs(lines []line, raw []record.SignOff) []workflow.SignOffMark {
 	return marks
 }
 
+// markAt finds the mark on the same task and place in a sorted list, regardless of generation.
 func markAt(marks []workflow.SignOffMark, mark workflow.SignOffMark) (workflow.SignOffMark, bool) {
 	i, ok := slices.BinarySearchFunc(marks, mark, func(a, b workflow.SignOffMark) int {
 		return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Place, b.Place))
@@ -196,6 +210,9 @@ func (c Core) saveSignOffs(ctx context.Context, tx pgx.Tx, issue string, lines [
 	return nil
 }
 
+// entryRetroOpened reads whether this task's no-phase retro has ever opened in issue's generation.
+// An ended retro counts; a sibling's retro does not. For an issue with no plan rows, runTask names
+// the default task.
 func (c Core) entryRetroOpened(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (bool, error) {
 	retro, err := c.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: issue.Generation, Task: l.runTask()})
 	return retro != nil && retro.OpenedAt != nil, err

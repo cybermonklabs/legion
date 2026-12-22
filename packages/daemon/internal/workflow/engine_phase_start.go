@@ -66,8 +66,11 @@ type entryStart struct {
 	obligationGeneration uint64
 }
 
-// writeEntryStart writes the start and the work beside it after the caller has written the move
-// or release. The sign-off and retro come from the core, even for a move made by the engine.
+// writeEntryStart ends pending waits and clears the handoff after the caller writes the move or
+// release. It clears the exact mark the core selected, resolves the merge's pull request and
+// writes a standing step, a worker start, or a saved agent wait. An engine-only move asks the
+// core for its sign-off and retro once the pull request and merger outcome are known. The rest
+// of the entry follows that start or wait (finishEntryStart).
 func (e *Engine) writeEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move entryStart) error {
 	issue, w := s.issue, s.walk
 	if record.Accepted(issue) {
@@ -138,6 +141,10 @@ func (e *Engine) writeEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, pr
 	return e.finishEntryStart(ctx, tx, s, pr, move, linkHolds)
 }
 
+// finishEntryStart gives the selected retro on the same pull request as the merge start, then
+// queues news and notices, applies merge forward unless skipped, and takes an existing merge
+// where closeMerged can do so. A handed merger start reaches this only after the core writes
+// the start or saves its agent wait.
 func (e *Engine) finishEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move entryStart, linkHolds bool) error {
 	issue := s.issue
 	if move.entry.retro.Place != 0 {
