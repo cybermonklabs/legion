@@ -4,9 +4,10 @@ body: >-
   When holding the issue's pull request costs more than it saves, the new issue says why and takes
   its parent's priority; of Legion's roles only the project's controller creates it, so another
   role asks the controller for it, with the reason and a proposed title and parent, on its topic
-  in `Legion addressing`. The controller files a role's issue that serves its project, or declines
-  and says why, and sends the link on the role's topic. A person's later request becomes a new
-  issue only through that person or the controller.
+  in `Legion addressing`. The controller points the role to an open issue that already holds the
+  work, files a role's issue that serves its project, or declines and says why, and answers on the
+  role's topic. A person's later request becomes a new issue only through that person or the
+  controller.
 time: 2026-12-22T09:59:05Z
 custom:
     Issue: INFRA-3570
