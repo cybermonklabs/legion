@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -157,6 +157,7 @@
+ 	if !validateJSONKeys(raw, where, problem) {
+ 		return nil
+ 	}
++	if src.Kind == hooks.SourceBundle { raw = []byte(replacePluginPaths(src).Replace(string(raw))) }
+ 	specs, err := hooks.ParseHooks(src, raw)
+ 	var refused *hooks.RefusedError
+ 	switch {

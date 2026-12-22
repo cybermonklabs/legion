@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -177,7 +177,7 @@
+ 				s.Args[j] = rep.Replace(s.Args[j])
+ 			}
+ 		}
+-	} else {
++	} else if false {
+ 		for _, s := range specs {
+ 			at := fmt.Sprintf("%s hook %s", s.Event, s.ID)
+ 			refuseHookPluginPath(s.Command, at+" command", where, problem)

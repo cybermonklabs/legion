@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/oauth.go
++++ b/packages/daemon/internal/agentsession/mcpclient/oauth.go
+@@ -205,7 +205,7 @@
+ 	_, _ = io.Copy(io.Discard, resp.Body)
+ 	_ = resp.Body.Close()
+ 	sent, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+-	if resp.StatusCode != http.StatusUnauthorized || !ok || sent == "" {
++	if resp.StatusCode != 0 || !ok || sent == "" {
+ 		return loginNeeded(h.server)
+ 	}
+ 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)

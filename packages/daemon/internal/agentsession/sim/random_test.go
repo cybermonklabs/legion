@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -448,6 +449,19 @@ func (e driverExec) Reconcile(ctx context.Context, r executor.Reconcile) (execut
 	return rec, err
 }
 
+func (e driverExec) ListTools(ctx context.Context, l executor.ListTools) ([]mcpclient.ServerTools, error) {
+	if err := e.s.enter(); err != nil {
+		return nil, err
+	}
+	var servers []mcpclient.ServerTools
+	err := e.s.w.m.serve(func(ex *executor.Executor) error {
+		var err error
+		servers, err = ex.ListTools(ctx, l)
+		return err
+	})
+	return servers, err
+}
+
 // stepRun is one run of a driver's core from an acquire: the state it started from and each event
 // it fed Step, as a saved schedule holds them.
 type stepRun struct {
@@ -668,11 +682,11 @@ func (w *simWorld) startDriver() *simDriver {
 			}
 			return driverExec{s: s}, nil
 		},
-		Agents: func(name string) ([]byte, error) {
+		Agents: func(name string) (agentdef.Definition, error) {
 			if name != "sim" {
-				return nil, fmt.Errorf("no agent %q", name)
+				return agentdef.Definition{}, fmt.Errorf("no agent %q", name)
 			}
-			return w.agent, nil
+			return agentdef.Parse(w.agent)
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"},
@@ -729,7 +743,7 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 	xl := &execLog{log: db.log, gate: newGate(), hold: func(string) bool { return false }, started: w.started}
 	w.m = newMachine(t, xl, w.tools)
 	gl := &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }, dup: w.dup}
-	w.front = newFront(t, gl, "sim-executor")
+	w.front = newFront(t, gl, "sim-executor", w.m.work)
 	w.model = &fakeModel{t: t, w: w, plan: p}
 	w.sid = w.front.newSession(w.m.work)
 	t.Cleanup(func() {

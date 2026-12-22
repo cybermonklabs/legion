@@ -10,10 +10,11 @@ import (
 // Input is the body of KindInput. DeliveryID is unique within a session: the log keeps the first
 // input of each and answers a repeat with that input's seq.
 type Input struct {
-	DeliveryID string `json:"delivery_id"`
-	Source     Source `json:"source"`
-	Wake       bool   `json:"wake"`
-	Items      []Item `json:"items"`
+	DeliveryID     string          `json:"delivery_id"`
+	Source         Source          `json:"source"`
+	Wake           bool            `json:"wake"`
+	Items          []Item          `json:"items"`
+	InheritedHooks json.RawMessage `json:"inherited_hooks,omitempty"`
 }
 
 // Source is where an input came from.
@@ -91,13 +92,12 @@ const (
 	PlacementDriver   Placement = "driver"
 )
 
-// ToolStarted is the body of KindToolStarted, which the executor writes fenced by its Run's epoch
-// before it starts the process.
+// ToolStarted records the fenced start of an executor process or a driver-side call.
 type ToolStarted struct {
 	CallID     string `json:"call_id"`
 	ExecutorID string `json:"executor_id"`
-	PID        int    `json:"pid"`
-	PGID       int    `json:"pgid"`
+	PID        int    `json:"pid,omitempty"`
+	PGID       int    `json:"pgid,omitempty"`
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
@@ -108,6 +108,39 @@ type ToolResult struct {
 	Result    CallToolResult `json:"result"`
 	OutputRef *OutputRef     `json:"output_ref,omitempty"`
 	ExitCode  *int           `json:"exit_code,omitempty"`
+}
+
+type OutputPreview struct {
+	Head, Tail string
+	Omitted    int
+}
+
+// HookRan records a hook's outcome before the driver acts on it.
+type HookRan struct {
+	HookID      string     `json:"hook_id"`
+	Source      HookSource `json:"source"`
+	Event       string     `json:"event"`
+	Matcher     string     `json:"matcher"`
+	CallID      string     `json:"call_id,omitempty"`
+	Turn        int        `json:"turn"`
+	TriggerSeq  int64      `json:"trigger_seq,omitempty"`
+	Subject     string     `json:"subject,omitempty"`
+	Placement   Placement  `json:"placement"`
+	Status      string     `json:"status"`
+	Verdict     string     `json:"verdict"`
+	Reason      string     `json:"reason,omitempty"`
+	Context     string     `json:"context,omitempty"`
+	ExitCode    int        `json:"exit_code"`
+	DurationMS  int64      `json:"duration_ms"`
+	Stdout      string     `json:"stdout"`
+	StderrTail  string     `json:"stderr_tail"`
+	InputSHA256 string     `json:"input_sha256"`
+	Ignored     []string   `json:"ignored,omitempty"`
+}
+
+type HookSource struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 
 // ResultStatus is how a call ended. StatusNotStarted is the executor's, for a tool that never ran:
@@ -287,9 +320,10 @@ type Checkpoint struct {
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
 // hex SHA-256 of the JSON of both, which reqctx computes.
 type WindowHead struct {
-	SystemPrompt string     `json:"system_prompt"`
-	Tools        []ToolSpec `json:"tools"`
-	Digest       string     `json:"digest"`
+	SystemPrompt string            `json:"system_prompt"`
+	Tools        []ToolSpec        `json:"tools"`
+	Digest       string            `json:"digest"`
+	MCPServers   []MCPServerStatus `json:"mcp_servers,omitempty"`
 }
 
 // ToolSpec is one tool as a model request names it.
@@ -297,6 +331,24 @@ type ToolSpec struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Schema      json.RawMessage `json:"schema"`
+	MCP         *MCPTool        `json:"mcp,omitempty"`
+}
+
+// MCPTool retains the server's original names without putting its credentials in a checkpoint.
+type MCPTool struct {
+	Server    string    `json:"server"`
+	Tool      string    `json:"tool"`
+	Placement Placement `json:"placement"`
+	Source    string    `json:"source"`
+}
+
+type MCPServerStatus struct {
+	Server    string    `json:"server"`
+	Placement Placement `json:"placement"`
+	Protocol  string    `json:"protocol,omitempty"`
+	Status    string    `json:"status"`
+	Error     string    `json:"error,omitempty"`
+	Omitted   []string  `json:"omitted,omitempty"`
 }
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.

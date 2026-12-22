@@ -103,6 +103,33 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+func TestToolArgumentsHaveOneExactNamePerField(t *testing.T) {
+	t.Parallel()
+	r := builtins(t)
+	allowed := r.Allowed(nil)
+	for _, tc := range []struct {
+		tool, ambiguous, canonical, badKey string
+	}{
+		{Bash, `{"command":"echo first","Command":"echo second"}`, `{"command":"echo first"}`, "Command"},
+		{Bash, `{"command":"echo first","command":"echo second"}`, `{"command":"echo first"}`, "command"},
+		{Write, `{"path":"one","Path":"two","content":""}`, `{"path":"one","content":""}`, "Path"},
+		{Task, `{"agent":"lead","task":"one","Task":"two"}`, `{"agent":"lead","task":"one"}`, "Task"},
+	} {
+		plan, err := r.Plan("ambiguous", tc.tool, json.RawMessage(tc.ambiguous), allowed)
+		if err == nil || !strings.Contains(err.Error(), tc.badKey) || plan.Placement != event.PlacementDriver {
+			t.Errorf("%s accepted ambiguous arguments: %+v (%v)", tc.tool, plan, err)
+		}
+		if tc.tool == Bash || tc.tool == Write {
+			if _, err := r.Resolver()(tc.tool, json.RawMessage(tc.ambiguous)); err == nil {
+				t.Errorf("%s executor resolver accepted ambiguous arguments", tc.tool)
+			}
+		}
+		if _, err := r.Plan("canonical", tc.tool, json.RawMessage(tc.canonical), allowed); err != nil {
+			t.Errorf("%s refused its exact argument names: %v", tc.tool, err)
+		}
+	}
+}
+
 // fakeSession records what the driver-side tools ask of the driver.
 type fakeSession struct {
 	children   []Child

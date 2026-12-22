@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -741,18 +742,46 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 		}
 		return s
 	}
-	definition := legionacp.AgentDefinition{Name: "reviewer", Body: "---\nmodel: test\n---\nReview the change."}
+	definition := legionacp.AgentDefinition{Name: "reviewer", Body: "---\nmodel: test\nmcpServers: {remote: {url: 'https://example.test/mcp'}}\n---\nReview the change."}
 	_, err := create(map[string]any{legionacp.KeyAgent: "implementer", legionacp.KeyAgentDefinition: definition})
 	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, legionacp.KeyAgent) || !strings.Contains(data.Detail, legionacp.KeyAgentDefinition) {
 		t.Fatalf("a session/new naming an agent and carrying one answered %v; want %s naming both keys", err, legionacp.ErrInvalidParams)
 	}
 
+	for _, tc := range []struct{ field, config string }{
+		{"hooks", "hooks: {PreToolUse: [{hooks: [{type: command, command: 'exit 0'}]}]}"},
+		{"bundles", "bundles: []"},
+		{"local: stdio", "mcpServers: {local: {type: stdio, command: example}}"},
+		{"bearerTokenFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: bearer_file, bearerTokenFile: /private}}"},
+		{"oauth.clientSecretFile", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: oauth, oauth: {clientId: a, clientSecretFile: /private}}}"},
+		{"auth", "mcpServers: {remote: {type: http, url: 'https://example.test/mcp', auth: session}}"},
+	} {
+		bad := legionacp.AgentDefinition{Name: "untrusted", Body: "---\nmodel: test\n" + tc.config + "\n---\nUntrusted."}
+		_, err := create(map[string]any{legionacp.KeyAgentDefinition: bad})
+		if err == nil {
+			t.Fatalf("session/new accepted client definition with %s", tc.field)
+		}
+		if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, tc.field) {
+			t.Fatalf("session/new with client definition's %s: %v, want invalid params naming the field", tc.field, err)
+		}
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(bad.Body)))
+		if _, _, err := r.log.AgentDefinition(r.ctx, digest); !errors.Is(err, sessionlog.ErrNoDefinition) {
+			t.Fatalf("refused definition was stored: lookup returned %v", err)
+		}
+	}
+
+	if _, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{ID: "pod-7", Workdir: "/repo"}); err != nil {
+		t.Fatal(err)
+	}
 	byBody, err := create(map[string]any{legionacp.KeyAgentDefinition: definition, legionacp.KeyWorkspace: legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s := state(byBody); s.Agent != "reviewer" || !strings.HasPrefix(s.AgentDigest, "sha256:") || s.Workspace == nil || *s.Workspace != (legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}) {
 		t.Fatalf("the session of a carried definition reads %+v; want agent reviewer by digest in pod-7's /repo", s)
+	}
+	if snap, err := r.log.Load(r.ctx, byBody); err != nil || !snap.Head.Spec.ClientDefinition || snap.Head.Spec.AgentDefinitionPath != "" {
+		t.Fatalf("a valid client definition must retain client provenance: %+v, %v", snap.Head.Spec, err)
 	}
 	_, body, err := r.log.AgentDefinition(r.ctx, state(byBody).AgentDigest)
 	if err != nil || string(body) != definition.Body {
@@ -814,6 +843,9 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 			t.Fatal(err)
 		}
 		return res
+	}
+	if _, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{ID: "pod-9", Workdir: "/repo"}); err != nil {
+		t.Fatal(err)
 	}
 	ws := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Workspace: &legionacp.WorkspaceRef{ExecutorID: "pod-9", Dir: "/repo"}, Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"})
 	if again := call(legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: sid.String(), Reason: legionacp.WorkspacePause, DeliveryID: "ws-1"}); !again.Dup || again.Seq != ws.Seq {

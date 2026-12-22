@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -372,12 +373,21 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		return 0, false, forbidden(h.sid, actor, relation, action)
 	}
 	var b struct {
-		DeliveryID string              `json:"delivery_id"`
-		Wake       bool                `json:"wake"`
-		Workspace  *event.WorkspaceRef `json:"workspace"`
+		DeliveryID     string              `json:"delivery_id"`
+		Wake           bool                `json:"wake"`
+		Workspace      *event.WorkspaceRef `json:"workspace"`
+		Source         event.Source        `json:"source"`
+		InheritedHooks json.RawMessage     `json:"inherited_hooks"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+	}
+	if len(b.InheritedHooks) != 0 {
+		if !opts.ParentTask || ev.Kind != event.KindInput || ev.Author != event.AuthorDriver ||
+			b.Source != event.SourceParent || actor.Via != "" || len(h.ancestors) == 0 ||
+			actor != event.SessionActor(h.ancestors[len(h.ancestors)-1]) {
+			return 0, false, fmt.Errorf("%w: inherited_hooks requires the driver's immediate parent task", ErrWriter)
+		}
 	}
 	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
 		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
@@ -396,6 +406,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 			return 0, false, fmt.Errorf("delivery id %q of session %s is held by another actor: %w", b.DeliveryID, h.sid, ErrDeliveryTaken)
 		}
 		return first, true, nil
+	}
+	if len(b.InheritedHooks) != 0 && h.seq != 0 {
+		return 0, false, fmt.Errorf("%w: inherited_hooks must be in the child's first event", ErrWriter)
 	}
 	if h.state == StateEnded {
 		return 0, false, ErrEnded
@@ -515,7 +528,9 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 		seq, err := h.insert(ctx, tx, ev)
 		return seq, false, err
 	default:
-		if !resultStatus(through, b.Status) {
+		mcpUncertain := through == executorDoor && b.Status == event.StatusMayHaveRun &&
+			call.started && call.placement == event.PlacementExecutor && strings.HasPrefix(call.name, "mcp__")
+		if !resultStatus(through, b.Status) && !mcpUncertain {
 			return 0, false, fmt.Errorf("%w: status %q from %s", ErrWriter, b.Status, ev.Author)
 		}
 		if !call.planned {
@@ -523,6 +538,18 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 		}
 		if call.result > 0 {
 			return call.result, true, nil
+		}
+		if p := ev.OutputPreview; p != nil {
+			result, err := event.Decode[event.ToolResult](ev.Body)
+			if err != nil || result.OutputRef == nil {
+				return 0, false, fmt.Errorf("%w: invalid tool result preview", ErrWriter)
+			}
+			result.Result = event.TextResult(fmt.Sprintf("%s\n[%d characters omitted; read them with the history tool, event %d, call %s, chunks %d to %d]\n%s",
+				p.Head, p.Omitted, h.seq+1, result.CallID, result.OutputRef.From, result.OutputRef.To, p.Tail), result.Result.IsError)
+			ev.Body, err = event.Encode(result)
+			if err != nil {
+				return 0, false, err
+			}
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
@@ -600,6 +627,7 @@ type callFacts struct {
 	planned, started bool
 	turn             int
 	placement        event.Placement
+	name             string
 	result           int64
 }
 
@@ -609,6 +637,7 @@ func callState(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string) (callF
 	var facts callFacts
 	rows, err := tx.Query(ctx, pg.Read(`select kind, seq,
 			case when kind = 'tool_planned' then (body ->> 'turn')::integer else 0 end,
+			case when kind = 'tool_planned' then coalesce(body ->> 'name', '') else '' end,
 			case when kind = 'tool_planned' then coalesce(body ->> 'placement', '') else '' end
 		from events where session_id = $1 and call_id = $2`, sid, call))
 	if err != nil {
@@ -620,12 +649,14 @@ func callState(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string) (callF
 		var seq int64
 		var turn int
 		var placement string
-		if err := rows.Scan(&kind, &seq, &turn, &placement); err != nil {
+		var factsName string
+		if err := rows.Scan(&kind, &seq, &turn, &factsName, &placement); err != nil {
 			return facts, err
 		}
 		switch event.Kind(kind) {
 		case event.KindToolPlanned:
 			facts.planned, facts.turn, facts.placement = true, turn, event.Placement(placement)
+			facts.name = factsName
 		case event.KindToolStarted:
 			facts.started = true
 		case event.KindToolResult:

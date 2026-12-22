@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/oauth.go
++++ b/packages/daemon/internal/agentsession/mcpclient/oauth.go
+@@ -226,7 +226,7 @@
+ // named is err, named a login needed when the server refused the token of the request cp records:
+ // a request the SDK gives up on after its one retry following a refresh.
+ func (h *storedTokens) named(cp *capture, err error) error {
+-	if h != nil && err != nil && cp.wasRefused() && !strings.Contains(err.Error(), "login needed") {
++	if h != nil && err != nil && false && !strings.Contains(err.Error(), "login needed") {
+ 		return fmt.Errorf("%w: %w", loginNeeded(h.server), err)
+ 	}
+ 	return err

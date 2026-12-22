@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -348,18 +352,27 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	if err != nil {
 		return acp.NewSessionResponse{}, actorError("", actor, err)
 	}
-	if len(params.McpServers) > 0 {
-		return acp.NewSessionResponse{}, invalidParams("this harness takes no MCP servers from the client yet")
-	}
 	var (
 		spec       sessionlog.SessionSpec
 		definition *legionacp.AgentDefinition
 		workspace  *legionacp.WorkspaceRef
 	)
+	spec.MCPServers, err = clientMCPServers(params.McpServers)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
+	}
 	for key, v := range map[string]any{legionacp.KeyAgent: &spec.Agent, legionacp.KeyAgentDefinition: &definition, legionacp.KeyWorkspace: &workspace, legionacp.KeyTools: &spec.Tools, legionacp.KeyDeliveryID: &spec.Key} {
 		if err := metaValue(params.Meta, key, v); err != nil {
 			return acp.NewSessionResponse{}, err
 		}
+	}
+	_, named := params.Meta[legionacp.KeyWorkspace]
+	if workspace == nil && !named && params.Cwd != "" && c.g.opts.Executor != "" {
+		workspace = &legionacp.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
+	}
+	spec.Workspace, err = c.g.bindWorkspace(ctx, workspace)
+	if err != nil {
+		return acp.NewSessionResponse{}, err
 	}
 	switch {
 	case spec.Agent != "" && definition != nil:
@@ -368,20 +381,22 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		if definition.Name == "" || definition.Body == "" {
 			return acp.NewSessionResponse{}, invalidParams("%s needs a name and a body", legionacp.KeyAgentDefinition)
 		}
-		digest, err := c.g.log.PutAgentDefinition(ctx, definition.Name, []byte(definition.Body))
+		body := []byte(definition.Body)
+		parsed, err := agentdef.Parse(body)
+		if err == nil {
+			err = bundle.ValidateClientDefinition(parsed)
+		}
+		if err != nil {
+			return acp.NewSessionResponse{}, invalidParams("%s: %v", legionacp.KeyAgentDefinition, err)
+		}
+		digest, err := c.g.log.PutAgentDefinition(ctx, definition.Name, body)
 		if err != nil {
 			return acp.NewSessionResponse{}, fmt.Errorf("store the agent definition: %w", err)
 		}
 		spec.Agent, spec.AgentDigest = definition.Name, digest
+		spec.ClientDefinition = true
 	case spec.Agent == "":
 		spec.Agent = c.g.opts.Agent
-	}
-	_, named := params.Meta[legionacp.KeyWorkspace]
-	switch {
-	case workspace != nil:
-		spec.Workspace = &event.WorkspaceRef{ExecutorID: workspace.ExecutorID, Dir: workspace.Dir}
-	case !named && params.Cwd != "" && c.g.opts.Executor != "":
-		spec.Workspace = &event.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
 	}
 	sid, err := c.g.log.Create(ctx, actor, spec)
 	if err != nil {
@@ -393,6 +408,28 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	}
 	c.stream(sid, snap.Head.HeadSeq+1)
 	return acp.NewSessionResponse{SessionId: acp.SessionId(sid.String())}, nil
+}
+
+func (g *Gateway) bindWorkspace(ctx context.Context, requested *legionacp.WorkspaceRef) (*event.WorkspaceRef, error) {
+	if requested == nil {
+		return nil, nil
+	}
+	id := requested.ExecutorID
+	dir := g.opts.LocalWorkdir
+	if id != g.opts.Executor || dir == "" {
+		var err error
+		dir, err = g.log.ExecutorWorkdir(ctx, id)
+		if errors.Is(err, sessionlog.ErrNoExecutor) {
+			return nil, invalidParams("workspace executor %q has not registered a workdir", id)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !filepath.IsAbs(dir) || !filepath.IsAbs(requested.Dir) || filepath.Clean(requested.Dir) != dir {
+		return nil, invalidParams("workspace directory %q does not match executor %q's workdir", requested.Dir, id)
+	}
+	return &event.WorkspaceRef{ExecutorID: id, Dir: dir}, nil
 }
 
 // LoadSession replays the session to the client from its newest checkpoint, never its whole

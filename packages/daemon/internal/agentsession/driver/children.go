@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -31,23 +30,41 @@ func (r *refusal) Error() string { return r.err.Error() }
 // so a task call run again after a crash finds the child the first run made. The task reaches the
 // child as its first input, which wakes it.
 func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
-	body, err := s.d.cfg.Agents(c.Agent)
-	if err == nil {
-		_, err = agentdef.Parse(body)
+	def, indexed := bundledAgent(s.bundleAgents, c.Agent)
+	if !indexed {
+		var err error
+		def, err = s.d.cfg.Agents(c.Agent)
+		if err != nil {
+			return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
+		}
 	}
-	if err != nil {
-		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
+	if len(def.Raw) == 0 {
+		return uuid.Nil, &refusal{fmt.Errorf("agent %q has no definition body to pin", c.Agent)}
 	}
-	digest, err := s.log().PutAgentDefinition(ctx, c.Agent, body)
+	if err := s.checkChildMCPServers(def, c.Tools, c.NamedTools); err != nil {
+		return uuid.Nil, &refusal{err}
+	}
+	var models []string
+	if indexed && len(def.Models) == 0 {
+		models = s.def.Models
+		if len(models) == 0 {
+			return uuid.Nil, &refusal{fmt.Errorf("bundle agent %q has no model to inherit", c.Agent)}
+		}
+	}
+	digest, err := s.log().PutAgentDefinition(ctx, c.Agent, def.Raw)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)
+	}
+	inheritedHooks, err := s.childHooks()
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("encode hooks for child %q: %w", c.Agent, err)
 	}
 	parent := s.id
 	actor := event.SessionActor(parent)
 	child, err := s.log().Create(ctx, actor, sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
-		Agent: c.Agent, AgentDigest: digest, Workspace: s.workspace,
-		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+		Agent: c.Agent, AgentDigest: digest, AgentDefinitionPath: def.Path, AgentModels: models,
+		Workspace: s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	})
 	if err != nil {
 		err = fmt.Errorf("create the child: %w", err)
@@ -58,12 +75,13 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	}
 	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
 		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
-		Items: []event.Item{event.Text(event.RoleUser, c.Task)},
+		Items:          []event.Item{event.Text(event.RoleUser, c.Task)},
+		InheritedHooks: inheritedHooks,
 	})
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{ParentTask: true}); err != nil {
 		return uuid.Nil, fmt.Errorf("give the child %s its task: %w", child, err)
 	}
 	return child, nil

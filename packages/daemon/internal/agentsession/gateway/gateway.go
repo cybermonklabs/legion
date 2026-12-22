@@ -44,6 +44,7 @@ type Log interface {
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	ExecutorWorkdir(ctx context.Context, id string) (string, error)
 }
 
 // Options configure a Gateway.
@@ -53,6 +54,8 @@ type Options struct {
 	// Executor names the executor whose machine holds the cwd of session/new: a session/new that
 	// names no workspace gets that directory on that executor.
 	Executor string
+	// LocalWorkdir is the configured workdir when Executor lives in this process.
+	LocalWorkdir string
 	// Version is the agentInfo version initialize answers.
 	Version string
 	// StdioActor is the person or service using the terminal.
@@ -371,6 +374,12 @@ func (r *deliveryReader) rewrite(line []byte) []byte {
 	}
 	if meta == nil {
 		meta = map[string]json.RawMessage{}
+	}
+	if method == acp.AgentMethodSessionPrompt || method == legionacp.MethodSubmit || method == legionacp.MethodSteering {
+		// The SDK drops unknown prompt fields, so carry the refusal signal in its metadata.
+		if raw, ok := params[forbiddenInheritedHooks]; ok {
+			meta[forbiddenInheritedHooks] = raw
+		}
 	}
 	var err error
 	if ordered {

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/parse.go
++++ b/packages/daemon/internal/agentsession/hooks/parse.go
+@@ -355,7 +355,7 @@
+ 		}
+ 		label := fmt.Sprintf("%s hook %s (%s): ", ev, d.Hook, d.Source)
+ 		switch {
+-		case ev == PreToolUse && d.Verdict != VerdictAllow:
++		case ev == PreToolUse && d.Verdict != VerdictAllow && len(ds) == 1:
+ 			out.Verdict = VerdictDeny
+ 			if d.Status == StatusFailed || d.Status == StatusTimeout {
+ 				reasons = append(reasons, d.Reason)

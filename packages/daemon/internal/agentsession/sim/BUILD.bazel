@@ -41,6 +41,7 @@ go_test(
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/clock/clocktest",

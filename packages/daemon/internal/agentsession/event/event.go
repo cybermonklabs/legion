@@ -29,6 +29,8 @@ type Event struct {
 	Epoch   int64
 	Body    json.RawMessage
 	Raw     []byte
+	// OutputPreview is filled into a tool_result under the log's sequence lock.
+	OutputPreview *OutputPreview `json:"-"`
 }
 
 // Kind names what an event records; the log's events.kind column holds it.
@@ -41,6 +43,7 @@ const (
 	KindToolPlanned       Kind = "tool_planned"
 	KindToolStarted       Kind = "tool_started"
 	KindToolResult        Kind = "tool_result"
+	KindHookRan           Kind = "hook_ran"
 	KindCancelRequested   Kind = "cancel_requested"
 	KindCompactRequested  Kind = "compact_requested"
 	KindCloseRequested    Kind = "close_requested"
@@ -63,7 +66,7 @@ func (k Kind) Valid() bool {
 	case KindInput, KindTurnStarted, KindModelReply, KindToolPlanned, KindToolStarted, KindToolResult,
 		KindCancelRequested, KindCompactRequested, KindCloseRequested, KindWorkspaceSet, KindCancelApplied,
 		KindCompactionFailed, KindTurnEnded, KindCheckpoint, KindDocRevision, KindSessionEnded, KindChildEndPublished,
-		KindOutputChunk:
+		KindHookRan, KindOutputChunk:
 		return true
 	}
 	return false

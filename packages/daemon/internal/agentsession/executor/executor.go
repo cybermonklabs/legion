@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -103,19 +105,24 @@ type Config struct {
 	Grace time.Duration
 	Poll  time.Duration
 	// Logf reports what the executor could not do in the background; nil is log.Printf.
-	Logf func(format string, args ...any)
+	Logf   func(format string, args ...any)
+	Logger *slog.Logger
 }
 
 // Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
 // sets none; Env is the tool process's whole environment.
 type Run struct {
-	Session  uuid.UUID         `json:"session"`
-	Call     string            `json:"call"`
-	Epoch    int64             `json:"epoch"`
-	Name     string            `json:"name"`
-	Args     json.RawMessage   `json:"args,omitempty"`
-	Deadline time.Duration     `json:"deadline"`
-	Env      map[string]string `json:"env,omitempty"`
+	Session  uuid.UUID             `json:"session"`
+	Call     string                `json:"call"`
+	Epoch    int64                 `json:"epoch"`
+	Name     string                `json:"name"`
+	Args     json.RawMessage       `json:"args,omitempty"`
+	Deadline time.Duration         `json:"deadline"`
+	Env      map[string]string     `json:"env,omitempty"`
+	MCP      *mcpclient.ServerSpec `json:"mcp,omitempty"`
+	MCPTool  string                `json:"mcp_tool,omitempty"`
+	Workdir  string                `json:"workdir"`
+	Meta     *mcpclient.Meta       `json:"meta,omitempty"`
 }
 
 // Kill is the driver's command to end a call's process group, for a cancel.
@@ -153,6 +160,8 @@ var (
 	ErrRecordDirLost = errors.New("executor: the record directory was removed or replaced; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
+	// ErrWorkspace refuses a command not bound to this executor's configured workspace.
+	ErrWorkspace = errors.New("executor: the command's workspace does not match this executor's workdir")
 )
 
 const (
@@ -176,6 +185,7 @@ type Executor struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
+	mcp          *mcpclient.Manager
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*session
@@ -192,6 +202,7 @@ type session struct {
 	mu     sync.Mutex
 	loaded bool
 	newest int64
+	mcp    map[string]context.CancelFunc
 }
 
 // New opens the executor's directory, which no other executor may hold, and resumes the calls its
@@ -205,6 +216,11 @@ func New(cfg Config) (*Executor, error) {
 	case cfg.ID == "", cfg.Dir == "", cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
 		return nil, errors.New("executor: the config needs ID, Dir, Resolve, Log and Start")
 	}
+	workdir, err := filepath.Abs(cfg.Workdir)
+	if err != nil {
+		return nil, fmt.Errorf("executor: resolve workdir: %w", err)
+	}
+	cfg.Workdir = workdir
 	if cfg.Toolwrap == "" {
 		self, err := os.Executable()
 		if err != nil {
@@ -221,13 +237,15 @@ func New(cfg Config) (*Executor, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
 	}
 	if cfg.OutputDir == "" {
 		cfg.OutputDir = cfg.Dir
 	}
-	var err error
 	if cfg.Dir, err = filepath.Abs(cfg.Dir); err != nil {
 		return nil, fmt.Errorf("executor: record directory: %w", err)
 	}
@@ -249,6 +267,11 @@ func New(cfg Config) (*Executor, error) {
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
 		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{},
 	}
+	opts := mcpclient.Options{Logger: cfg.Logger}
+	if u := cfg.User; u != nil {
+		opts.ToolCred = &syscall.Credential{Uid: u.UID, Gid: u.GID, Groups: u.Groups}
+	}
+	e.mcp = mcpclient.NewManager(opts)
 	if err := e.openRecords(); err != nil {
 		_ = e.Close()
 		return nil, err
@@ -347,6 +370,7 @@ func (e *Executor) Close() error {
 	e.cancel()
 	e.mu.Unlock()
 	e.wg.Wait()
+	e.mcp.Shutdown()
 	return closeLocks(e.locks)
 }
 
@@ -428,6 +452,9 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r Run) error {
+	if err := e.checkWorkdir(r.Workdir); err != nil {
+		return err
+	}
 	s := e.session(r.Session)
 	defer s.mu.Unlock()
 	if err := e.checkIdentity(); err != nil {
@@ -444,6 +471,9 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		return err
 	} else if rec != nil {
 		return fmt.Errorf("%w: %s is %s", ErrHasRecord, r.Call, rec.State)
+	}
+	if r.MCP != nil {
+		return e.runMCP(ctx, s, r, path)
 	}
 	prog, err := e.cfg.Resolve(r.Name, r.Args)
 	if err != nil {
@@ -496,6 +526,13 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
 	e.follow(r.Session, r.Call, sup.exited)
+	return nil
+}
+
+func (e *Executor) checkWorkdir(workdir string) error {
+	if !filepath.IsAbs(workdir) || filepath.Clean(workdir) != e.cfg.Workdir {
+		return ErrWorkspace
+	}
 	return nil
 }
 
@@ -682,6 +719,10 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
 		return err
 	}
+	if cancel := s.mcp[k.Call]; cancel != nil {
+		cancel()
+		return nil
+	}
 	path := recordPath(e.cfg.Dir, k.Session, k.Call)
 	rec, err := toolwrap.ReadRecord(path)
 	if err != nil || rec == nil {
@@ -762,6 +803,10 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	for _, call := range r.Calls {
 		if validCall(call) != nil {
 			out.Missing = append(out.Missing, call)
+			continue
+		}
+		if s.mcp[call] != nil {
+			out.Live = append(out.Live, call)
 			continue
 		}
 		rec, err := toolwrap.ReadRecord(recordPath(e.cfg.Dir, r.Session, call))

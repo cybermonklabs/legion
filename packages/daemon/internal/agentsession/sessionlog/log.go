@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpspec"
 )
 
 // Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
@@ -70,11 +71,15 @@ type Log interface {
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	// AgentDefinition reads the definition stored under digest; ErrNoDefinition for none.
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
+	// MCPServers reads client-supplied servers, including headers only the driver may read.
+	MCPServers(ctx context.Context, sid uuid.UUID) ([]mcpspec.ServerSpec, error)
 	// RegisterExecutor replaces the registration of e.ID and returns a new incarnation,
 	// regardless of e.Incarnation.
 	RegisterExecutor(ctx context.Context, e Executor) (uuid.UUID, error)
 	// ResolveExecutor reads executor id's record; ErrNoExecutor for none.
 	ResolveExecutor(ctx context.Context, id string) (Executor, error)
+	// ExecutorWorkdir reads a registry entry's workspace without reading its bearer token.
+	ExecutorWorkdir(ctx context.Context, id string) (string, error)
 	// ExecutorIncarnations reads all registered ids in one statement, omitting missing ids.
 	ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error)
 	// RemoveExecutor deletes the registration of id, if present.
@@ -89,6 +94,8 @@ type AppendOpts struct {
 	IfIdle        bool
 	IfBusy        bool
 	WakeWhenAllOf []string
+	// ParentTask is set only by the driver appending the immediate parent's task to a new child.
+	ParentTask bool
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
@@ -103,18 +110,25 @@ type SessionSpec struct {
 	Detached    bool
 	Agent       string
 	AgentDigest string
+	// A digest pins the bytes, not their trust: deployment children are pinned too.
+	ClientDefinition    bool
+	AgentDefinitionPath string
+	// AgentModels pins the inherited selectors of a bundle child whose definition declares none.
+	AgentModels []string
 	Workspace   *event.WorkspaceRef
 	Depth       int
 	Tools       []string
 	Env         map[string]string
+	MCPServers  []mcpspec.ServerSpec
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the
 // driver's role may read the token.
 type Executor struct {
-	ID    string
-	URL   string
-	Token string
+	ID      string
+	URL     string
+	Token   string
+	Workdir string
 	// Incarnation identifies the process that registered this record.
 	Incarnation uuid.UUID
 }

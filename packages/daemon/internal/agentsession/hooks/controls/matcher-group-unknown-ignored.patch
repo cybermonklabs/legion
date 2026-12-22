@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -154,7 +154,6 @@
+ 			where := fmt.Sprintf("%s[%d]", ev, gi)
+ 			var group matcherGroup
+ 			dec := json.NewDecoder(bytes.NewReader(rawGroup))
+-			dec.DisallowUnknownFields()
+ 			if err := dec.Decode(&group); err != nil {
+ 				refused = append(refused, where+": "+err.Error())
+ 				continue

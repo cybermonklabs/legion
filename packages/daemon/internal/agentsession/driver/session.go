@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -37,15 +39,22 @@ type session struct {
 	// to (nil for none); base is the tools its authority allows; allowed is those it may call now:
 	// the tools its window's head offers, and only the driver-placed ones while it has no
 	// workspace.
-	def       agentdef.Definition
-	routes    []modelcall.Route
-	reqHead   reqctx.Head
-	setupErr  error
-	bound     []string
-	base      []string
-	allowed   []string
-	depth     int
-	workspace *event.WorkspaceRef
+	def              agentdef.Definition
+	routes           []modelcall.Route
+	reqHead          reqctx.Head
+	setupErr         error
+	bound            []string
+	base             []string
+	allowed          []string
+	depth            int
+	workspace        *event.WorkspaceRef
+	extensionHooks   []hooks.Spec
+	extensionServers []mcpclient.ServerSpec
+	clientServers    []mcpclient.ServerSpec
+	inheritedHooks   []hooks.Spec
+	extensionErr     error
+	bundleSkills     []agentdef.Skill
+	bundleAgents     []agentdef.Definition
 
 	state core.State
 	// fed is the newest seq the driver has fed to Step, or read up to.
@@ -67,8 +76,9 @@ type session struct {
 	unregistered map[string]bool
 	// terminal is each failed model_reply that ends its turn, with the turn's fault: a failed
 	// attempt that another model followed is in the log but ends nothing.
-	terminal map[int64]core.Fault
-	queue    []core.Effect
+	terminal    map[int64]core.Fault
+	queue       []core.Effect
+	hookHistory hookHistory
 
 	model     *modelRun
 	modelDone chan modelResult
@@ -77,7 +87,9 @@ type session struct {
 	retried  core.CallModel
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
-	callID string
+	callID   string
+	mcpDone  chan mcpCallResult
+	mcpCalls map[core.CallID]context.CancelFunc
 }
 
 type snap struct {
@@ -172,6 +184,10 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 			if err := s.catchUp(); err != nil {
 				return stop(err)
 			}
+		case r := <-s.mcpDone:
+			if err := s.finishMCP(r); err != nil {
+				return stop(err)
+			}
 		case r := <-s.modelDone:
 			if err := s.modelFinished(r); err != nil {
 				return stop(err)
@@ -210,10 +226,17 @@ func (s *session) resume() error {
 	}
 	s.head = loaded.Head
 	s.workspace = loaded.Head.Spec.Workspace
+	if err := s.loadMCPServers(); err != nil {
+		return err
+	}
+	if err := s.loadInheritedHooks(loaded); err != nil {
+		return err
+	}
 	s.setup()
 	var floor int64
 	var baseFacts facts
 	if loaded.Checkpoint != nil {
+		s.hookHistory.checkpoint = loaded.Checkpoint.Seq
 		cp, err := event.Decode[event.Checkpoint](loaded.Checkpoint.Body)
 		if err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
@@ -246,16 +269,45 @@ func (s *session) resume() error {
 	}
 	s.refreshAllowed()
 	s.terminal = terminalReplies(loaded.Tail)
+	var reconciled bool
+	var frontier int64
+	if len(s.extensionHooks) != 0 {
+		frontier = hookReplayFrontier(loaded.Tail)
+	}
 	for _, ev := range loaded.Tail {
+		if s.d.hooks.beforeFeed != nil && ev.Seq >= frontier {
+			p, matched, err := s.feedHookPoint(ev)
+			if err != nil {
+				return err
+			}
+			if s.missingHookFacts(p, matched) {
+				if !reconciled {
+					if _, err := s.reconcile(); err != nil {
+						return err
+					}
+					reconciled = true
+				}
+				if err := s.finishFeedHooks(p, matched); err != nil {
+					return err
+				}
+			}
+		}
 		if err := s.feed(ev, false, true); err != nil {
 			return err
 		}
 	}
+	// The earlier reconciliation, if any, fenced the executor before writing hook facts. It
+	// did not see calls whose plans or starts were still ahead in the replay.
 	rec, err := s.reconcile()
 	if err != nil {
 		return err
 	}
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+	if s.fed < s.hookHistory.writtenThrough {
+		if err := s.catchUp(); err != nil {
+			return err
+		}
+	}
 	if loaded.Checkpoint == nil {
 		// The session's first decision: the checkpoint that opens its first window with the head
 		// every request of the window keeps.
@@ -288,17 +340,19 @@ func (s *session) setup() {
 	if spec.Parent == nil && s.depth == 0 {
 		s.depth = s.d.cfg.Depth
 	}
-	def, err := s.definition(spec.Agent, spec.AgentDigest)
+	def, err := s.definition()
 	if err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
 		s.def = agentdef.Definition{Compaction: slices.Clone(agentdef.DefaultCompaction)}
 		s.base = s.d.tools.Allowed([]string{}, s.bound)
 		return
 	}
+	def.Raw = nil
 	s.def = def
+	s.extensionErr = s.resolveExtensions()
 	s.base = s.d.tools.Allowed(def.Tools, s.bound)
 	s.reqHead = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules}
-	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err != nil {
+	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
 		return
 	}
@@ -311,20 +365,31 @@ func (s *session) setup() {
 	}
 }
 
-// definition is the agent definition the log stores under digest, or, with no digest, the one
-// the driver's definitions hold under name.
-func (s *session) definition(name, digest string) (agentdef.Definition, error) {
-	var body []byte
-	var err error
-	if digest != "" {
-		_, body, err = s.log().AgentDefinition(s.ctx(), digest)
-	} else {
-		body, err = s.d.cfg.Agents(name)
+// definition reads either the deployment file or the bytes the session pinned when it opened.
+func (s *session) definition() (agentdef.Definition, error) {
+	spec := s.head.Spec
+	if spec.AgentDigest == "" {
+		for _, b := range s.d.cfg.Bundles {
+			if def, ok := bundledAgent(b.Agents, spec.Agent); ok {
+				return def, nil
+			}
+		}
+		return s.d.cfg.Agents(spec.Agent)
 	}
+	_, body, err := s.log().AgentDefinition(s.ctx(), spec.AgentDigest)
 	if err != nil {
 		return agentdef.Definition{}, err
 	}
-	return agentdef.Parse(body)
+	parse := agentdef.Parse
+	if len(spec.AgentModels) != 0 {
+		parse = agentdef.ParseBundleAgent
+	}
+	def, err := parse(body)
+	if len(spec.AgentModels) != 0 {
+		def.Models = spec.AgentModels
+	}
+	def.Path = spec.AgentDefinitionPath
+	return def, err
 }
 
 // refreshAllowed sets the tools the session may call now, after its window or workspace changed.
@@ -346,6 +411,9 @@ func (s *session) placeable(names []string) []string {
 		return names
 	}
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		if mcp := s.mcpTool(name); mcp != nil {
+			return mcp.Placement != event.PlacementDriver
+		}
 		t, ok := s.d.tools.Lookup(name)
 		return !ok || t.Placement != event.PlacementDriver
 	})
@@ -357,13 +425,19 @@ func (s *session) placeable(names []string) []string {
 // A definition that cannot be read now leaves the head read on acquire.
 func (s *session) newWindowHead() event.WindowHead {
 	head, base := s.reqHead, s.base
-	if def, err := s.definition(s.head.Spec.Agent, s.head.Spec.AgentDigest); err == nil {
-		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err == nil {
+	defined := s.def.Tools
+	if def, err := s.definition(); err == nil {
+		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err == nil {
 			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
 			base = s.d.tools.Allowed(def.Tools, s.bound)
+			defined = def.Tools
 		}
 	}
-	return reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
+	result := reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
+	if s.extensionErr == nil && s.d.mcp.windowHead != nil {
+		result = s.d.mcp.windowHead(s, result, defined)
+	}
+	return result
 }
 
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
@@ -487,6 +561,11 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if ev.Seq <= s.fed {
 		return nil
 	}
+	if act && s.d.hooks.beforeFeed != nil {
+		if err := s.d.hooks.beforeFeed(s, ev); err != nil {
+			return err
+		}
+	}
 	s.fed = ev.Seq
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
@@ -500,6 +579,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 				return fmt.Errorf("checkpoint seq %d: %w", ev.Seq, err)
 			}
 			s.window = w
+			s.hookHistory.checkpoint = ev.Seq
 			s.refreshAllowed()
 		case event.KindWorkspaceSet:
 			set, err := event.Decode[event.WorkspaceSet](ev.Body)
@@ -507,6 +587,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 				return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
 			}
 			s.workspace = set.Workspace
+			s.extensionErr = s.resolveExtensions()
 			s.refreshAllowed()
 			s.window.Append(ev)
 		default:
@@ -568,6 +649,9 @@ func (s *session) flushLive(ctx context.Context) {
 
 // index keeps each call's plan, and the executor that started it.
 func (s *session) index(ev event.Event) {
+	if s.d.hooks.index != nil {
+		s.d.hooks.index(s, ev)
+	}
 	switch ev.Kind {
 	case event.KindToolPlanned:
 		if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil {
@@ -599,6 +683,9 @@ func (s *session) at(seq int64) (core.State, facts) {
 
 // rebase moves the base to a checkpoint's covers_to_seq, which its new window opens at.
 func (s *session) rebase(coversTo int64) {
+	if coversTo <= s.origin.seq {
+		return
+	}
 	st, f := s.at(coversTo)
 	s.origin = snap{seq: coversTo, state: st, facts: f}
 	i := slices.IndexFunc(s.since, func(ev event.Event) bool { return ev.Seq > coversTo })
@@ -606,29 +693,37 @@ func (s *session) rebase(coversTo int64) {
 		i = len(s.since)
 	}
 	s.since = slices.Clone(s.since[i:])
+	s.hookHistory.compact(coversTo, int(st.Turn))
 }
 
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
 // runs it feeds nothing, and a cancel or close request it reads cancels the call.
 func (s *session) catchUp() error {
-	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
-	if err != nil {
-		return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
-	}
-	if s.model != nil {
+	for {
+		evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
+		if err != nil {
+			return fmt.Errorf("read the log after seq %d: %w", s.fed, err)
+		}
+		if s.model != nil {
+			for _, ev := range evs {
+				if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
+					s.model.stop()
+				}
+			}
+			return nil
+		}
 		for _, ev := range evs {
-			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
-				s.model.stop()
+			if err := s.feed(ev, true, false); err != nil {
+				return err
 			}
 		}
-		return nil
-	}
-	for _, ev := range evs {
-		if err := s.feed(ev, true, false); err != nil {
-			return err
+		if s.fed >= s.hookHistory.writtenThrough {
+			return nil
+		}
+		if len(evs) == 0 {
+			return fmt.Errorf("hook outcomes committed through %d but the log stopped at %d", s.hookHistory.writtenThrough, s.fed)
 		}
 	}
-	return nil
 }
 
 // drain carries out the queued effects in order, stopping at the first that fails.

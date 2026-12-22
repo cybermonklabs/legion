@@ -1,0 +1,16 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/result.go
++++ b/packages/daemon/internal/agentsession/mcpclient/result.go
+@@ -333,11 +333,11 @@
+ 		return "", true
+ 	}
+ 	// The whole body: the SDK holds it in memory already, and a truncated one does not parse.
+-	raw, err := io.ReadAll(body)
++	raw, err := io.ReadAll(io.LimitReader(body, maxFrame))
+ 	_ = body.Close()
+ 	var m wireMessage
+ 	if err != nil || json.Unmarshal(raw, &m) != nil {
+-		return "", true
++		return "", false
+ 	}
+ 	if m.Method == nil || *m.Method != "tools/call" || m.ID == nil {
+ 		return "", false

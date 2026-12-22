@@ -38,9 +38,13 @@ go_library(
         "gitcredential.go",
         "gitcredential_fork.go",
         "harness.go",
+        "harness_bundles.go",
         "harness_client.go",
         "harness_config.go",
         "harness_driver.go",
+        "harness_hooks.go",
+        "harness_interceptor.go",
+        "harness_mcp.go",
         "harness_tracing.go",
         "intake.go",
         "jj.go",
@@ -77,14 +81,22 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
+        "//packages/daemon/internal/agentsession/hooks:__pkg__",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/hooks/bashintercept",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/agentsession/toolwrap",
@@ -117,6 +129,7 @@ go_library(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -145,6 +158,7 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/legionacp",
         "//packages/envoy/listenfd",
+        "//packages/envoy/pgdsn",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
@@ -235,6 +249,8 @@ go_test(
         "harness_client_test.go",
         "harness_config_test.go",
         "harness_dirs_test.go",
+        "harness_hooks_test.go",
+        "harness_mcp_test.go",
         "harness_test.go",
         "harness_tracing_test.go",
         "hooks_test.go",
@@ -305,6 +321,7 @@ go_test(
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
     ],
+    args = ["-legion-mcp-test-server=$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)"],  # keep
     data = glob(["testdata/**"]) + [
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
@@ -318,10 +335,14 @@ go_test(
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
+        # The MCP server `legion harness mcp list`'s test lists (mcpTestServer).
+        "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
-    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
+    env = {
+        "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -337,6 +358,7 @@ go_test(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/mcpclient/testserver",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/api",
@@ -423,6 +445,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",

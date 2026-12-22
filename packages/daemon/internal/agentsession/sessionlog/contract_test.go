@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -114,12 +115,21 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1"})
+	servers := []mcpclient.ServerSpec{{Name: "client", Type: mcpclient.TypeHTTP, URL: "https://example.test/mcp", Headers: map[string]string{"X-Fixture-Key": "inert"}}}
+	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1", MCPServers: servers})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got, err := drv.MCPServers(ctx, sid); err != nil || len(got) != 1 || got[0].Headers["X-Fixture-Key"] != "inert" {
+		t.Fatalf("driver did not read the ACP session's credential row: %v", err)
+	}
+	for role, l := range map[string]*PG{"gateway": gw, "executor": exe, "reader": rd} {
+		if _, err := l.MCPServers(ctx, sid); !isPermissionDenied(err) {
+			t.Fatalf("the %s login's read of MCP credentials: %v, want permission denied", role, err)
+		}
+	}
 	mustAppend(t, gw, sid, input(t, "d1", true, "do it"), AppendOpts{})
-	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}
+	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret", Workdir: "/executor-workspace"}
 	first, err := exe.RegisterExecutor(ctx, endpoint)
 	if err != nil || first == uuid.Nil {
 		t.Fatalf("the executor registered incarnation %s, %v", first, err)
@@ -127,6 +137,12 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	incarnation, err := exe.RegisterExecutor(ctx, endpoint)
 	if err != nil || incarnation == uuid.Nil || incarnation == first {
 		t.Fatalf("the executor registered incarnation %s on restart, %v; want a new one", incarnation, err)
+	}
+	if dir, err := gw.ExecutorWorkdir(ctx, endpoint.ID); err != nil || dir != endpoint.Workdir {
+		t.Fatalf("the gateway read the executor workspace as %q, %v", dir, err)
+	}
+	if _, err := gw.ResolveExecutor(ctx, endpoint.ID); !isPermissionDenied(err) {
+		t.Fatalf("the gateway's read of an executor's token: %v, want permission denied", err)
 	}
 	ids := []string{"exec-1"}
 	if got, err := exe.ExecutorIncarnations(ctx, ids); err != nil || got["exec-1"] != incarnation {
@@ -550,6 +566,99 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 	mustWrite(t, l, sid, epoch, start("in-driver", event.AuthorDriver), start("in-executor", event.AuthorExecutor))
 	if _, err := l.Write(ctx, sid, epoch-1, start("in-driver", event.AuthorDriver)); !errors.Is(err, ErrFenced) {
 		t.Fatalf("a driver start at a stale epoch: %v, want ErrFenced", err)
+	}
+}
+
+func TestHookFactAndRefusalCommitTogether(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "blocked", Name: "write", Placement: event.PlacementExecutor}))
+	const hookRan event.Kind = "hook_ran"
+	fact, err := event.New(hookRan, event.AuthorDriver, map[string]any{
+		"hook_id": "guard", "call_id": "blocked", "verdict": "deny", "reason": "bad\x00byte",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := mustEvent(t, event.KindToolResult, event.AuthorDriver,
+		event.ToolResult{CallID: "blocked", Status: event.StatusError, Result: event.TextResult("guard denied", true)})
+	if _, err := l.Write(ctx, sid, epoch-1, fact, refusal); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale hook fact and refusal: %v, want ErrFenced", err)
+	}
+	executorFact := fact
+	executorFact.Author = event.AuthorExecutor
+	if _, err := l.Write(ctx, sid, epoch, executorFact); !errors.Is(err, ErrWriter) {
+		t.Fatalf("executor hook fact: %v, want ErrWriter", err)
+	}
+	seqs := mustWrite(t, l, sid, epoch, fact, refusal)
+	evs, err := l.Range(ctx, sid, seqs[0], seqs[1])
+	if err != nil || len(evs) != 2 || evs[0].Kind != hookRan || evs[1].Kind != event.KindToolResult {
+		t.Fatalf("hook fact and adjacent refusal: %v, %v", evs, err)
+	}
+	body, err := event.Decode[struct{ Reason string }](evs[0].Body)
+	if err != nil || body.Reason != "bad�byte" {
+		t.Fatalf("stored hook reason: %q, %v", body.Reason, err)
+	}
+}
+
+func TestOnlyImmediateDriverTaskCanSetInheritedHooks(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	actor := event.SessionActor(parent)
+	child, err := l.Create(ctx, actor, SessionSpec{Parent: &parent, Agent: "reviewer", Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := event.Event{Kind: event.KindInput, Author: event.AuthorDriver,
+		Body: []byte(`{"delivery_id":"task","source":"parent","wake":true,"items":[],"inherited_hooks":[{"id":"parent-guard"}]}`)}
+	for _, tc := range []struct {
+		name   string
+		author event.Author
+		actor  event.Actor
+		opts   AppendOpts
+	}{
+		{"without the task option", event.AuthorDriver, actor, AppendOpts{}},
+		{"via relaying service", event.AuthorDriver, event.Actor{Kind: actor.Kind, ID: actor.ID, Via: "relay"}, AppendOpts{ParentTask: true}},
+		{"via gateway author", event.AuthorGateway, actor, AppendOpts{ParentTask: true}},
+	} {
+		in := task
+		in.Author = tc.author
+		if _, _, err := l.AppendInput(ctx, child, tc.actor, in, tc.opts); !errors.Is(err, ErrWriter) {
+			t.Fatal(tc.name, ": inherited hooks must be refused, got", err)
+		}
+	}
+	seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentTask: true})
+	if err != nil || seq != 1 || dup {
+		t.Fatalf("real parent task: seq %d duplicate %t, %v", seq, dup, err)
+	}
+	task.Body = []byte(`{"delivery_id":"later","source":"parent","wake":true,"items":[],"inherited_hooks":[]}`)
+	if _, _, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentTask: true}); !errors.Is(err, ErrWriter) {
+		t.Fatalf("later parent input with inherited_hooks: %v, want ErrWriter", err)
+	}
+}
+
+func TestPinnedChildModelSelectorsStayInOrder(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	models := []string{"first/model", "@fallback:low"}
+	child, err := l.Create(ctx, event.SessionActor(parent), SessionSpec{
+		Parent: &parent, Agent: "roles:worker", AgentDigest: "sha256:fixture",
+		AgentDefinitionPath: "/installed/roles/agents/worker.md", AgentModels: models, Depth: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Load(ctx, child)
+	if err != nil || !slices.Equal(snap.Head.Spec.AgentModels, models) {
+		t.Fatalf("reloaded model selectors %v, %v; want %v", snap.Head.Spec.AgentModels, err, models)
 	}
 }
 

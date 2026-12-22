@@ -36,6 +36,8 @@ var binaries = map[string]struct{ env, pkg string }{
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
 	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
+	"hookfixture":     {"LEGION_HARNESS_E2E_HOOKFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/hookfixture"},
+	"mcptestserver":   {"LEGION_HARNESS_E2E_MCPSERVER", "github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient/testserver/mcptestserver"},
 }
 
 var builds struct {
@@ -145,6 +147,10 @@ type rig struct {
 	executorAddr      string
 	executorTokenFile string
 	gatewayArgs       []string
+	driverArgs        []string
+	harnessConfig     string
+	driverToolUser    string
+	debugExecutor     bool
 	callerTokens      map[string]string
 
 	mu       sync.Mutex
@@ -154,6 +160,10 @@ type rig struct {
 }
 
 func newRig(t *testing.T, m mode) *rig {
+	return newRigWithScenario(t, m, "scenario.yaml")
+}
+
+func newRigWithScenario(t *testing.T, m mode, scenario string) *rig {
 	t.Helper()
 	r := &rig{t: t, ctx: testwait.Context(t), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
@@ -171,7 +181,7 @@ func newRig(t *testing.T, m mode) *rig {
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir)
+	r.model = startMockModel(t, r.dir, scenario)
 	token := r.file("model-token", "e2e\n")
 	r.modelsFile = r.file("models.yaml", fmt.Sprintf(`providers:
   mock:
@@ -277,6 +287,20 @@ func (r *rig) startAll() {
 }
 
 func (r *rig) args(role string) []string {
+	args := r.roleArgs(role)
+	if r.harnessConfig != "" {
+		args = append(args, "--config", r.harnessConfig)
+	}
+	if role == "driver" && r.driverToolUser != "" {
+		args = append(args, "--tool-user", r.driverToolUser)
+	}
+	if role == "executor" && r.debugExecutor {
+		args = append(args, "--debug")
+	}
+	return args
+}
+
+func (r *rig) roleArgs(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
 	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
 	switch role {
@@ -327,7 +351,11 @@ func (r *rig) start(role string) *proc {
 
 func (r *rig) spawn(role string) *proc {
 	r.t.Helper()
-	return r.spawnCommand(role, r.workDir, r.args(role))
+	args := r.args(role)
+	if role == r.driverRole() {
+		args = append(args, r.driverArgs...)
+	}
+	return r.spawnCommand(role, r.workDir, args)
 }
 
 func (r *rig) spawnCommand(name, workDir string, args []string) *proc {

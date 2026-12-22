@@ -184,6 +184,9 @@ var legionCommands = [][]string{
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
 	{"harness"}, {"harness", "run"}, {"harness", "gateway"}, {"harness", "driver"}, {"harness", "executor"}, {"harness", "migrate"}, {"harness", "client"},
+	{"harness", "bundles"}, {"harness", "bundles", "check"},
+	{"harness", "hooks"}, {"harness", "hooks", "run"},
+	{"harness", "mcp"}, {"harness", "mcp", "list"}, {"harness", "mcp", "login"},
 }
 
 // legionHidden is every command only a program runs — a pod's, a pane's, git's or an image

@@ -62,6 +62,16 @@ const (
 	KeyStep = Namespace + "/step"
 	// KeyCheckpoint marks the updates that show a checkpoint's window items.
 	KeyCheckpoint = Namespace + "/checkpoint"
+
+	// KeySessionID, KeyRootSessionID, KeyParentSessionID (children only), KeySubagent (a JSON
+	// bool), KeyAgent and KeyToolCallID are on every MCP tools/call the harness sends: the calling
+	// session's identity, which a server such as Dispatch's reads, and the tool_planned call id,
+	// its idempotency key.
+	KeySessionID       = Namespace + "/sessionId"
+	KeyRootSessionID   = Namespace + "/rootSessionId"
+	KeyParentSessionID = Namespace + "/parentSessionId"
+	KeySubagent        = Namespace + "/subagent"
+	KeyToolCallID      = Namespace + "/toolCallId"
 )
 
 // ReplayFromCheckpoint is KeyReplay's value: session/load replays the newest checkpoint's window

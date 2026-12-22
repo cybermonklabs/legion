@@ -115,7 +115,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	r.execCfg = executor.Config{
-		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(), Toolwrap: toolwrapBin,
+		ID: "driver-test", Dir: r.execDir, Workdir: r.ws.Dir, Toolwrap: toolwrapBin,
 		Resolve: registry.Resolver(), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}
@@ -155,12 +155,12 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 			}
 			return ex, nil
 		},
-		Agents: func(name string) ([]byte, error) {
+		Agents: func(name string) (agentdef.Definition, error) {
 			body, ok := r.agents[name]
 			if !ok {
-				return nil, fmt.Errorf("no agent %q", name)
+				return agentdef.Definition{}, fmt.Errorf("no agent %q", name)
 			}
-			return body, nil
+			return agentdef.Parse(body)
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"},

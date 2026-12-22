@@ -1,0 +1,48 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "bundle",
+    srcs = [
+        "bundle.go",
+        "config.go",
+        "resolve.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/bundle",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "bundle_test",
+    srcs = ["bundle_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":bundle"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+_CONTROL_LIBRARIES = {
+    "controls/hook-event.patch": "//packages/daemon/internal/agentsession/hooks",
+    "controls/skill-hooks.patch": "//packages/daemon/internal/agentsession/agentdef",
+}
+
+# keep
+[
+    go_control_test(
+        name = "control_bundle_" + patch.removeprefix("controls/").removesuffix(".patch").replace("-", "_"),
+        driver = "controls.sh",
+        library = _CONTROL_LIBRARIES.get(patch, ":bundle"),
+        patch = patch,
+    )
+    for patch in glob(["controls/*.patch"])
+]

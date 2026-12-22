@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -102,13 +103,26 @@ func (s *session) planTool(e core.PlanTool) error {
 	if !ok {
 		return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
 	}
-	planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+	planned := s.planCall(item)
 	for _, c := range s.state.Calls {
 		if c.ID == e.Call {
 			planned.Turn = int(c.Turn)
 		}
 	}
 	return s.write(event.KindToolPlanned, planned)
+}
+
+func (s *session) planCall(item event.Item) event.ToolPlanned {
+	if s.d.mcp.plan != nil {
+		if plan, ok := s.d.mcp.plan(s, item); ok {
+			return plan
+		}
+	}
+	plan, err := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+	if err == nil {
+		plan.EndsTurn = plan.EndsTurn || slices.Contains(s.def.EndsTurn, item.Name)
+	}
+	return plan
 }
 
 // runTool runs a planned call where it was placed: a workspace call through the executor, which
@@ -123,22 +137,58 @@ func (s *session) runTool(call core.CallID) error {
 	if !ok {
 		return fmt.Errorf("run call %s: its tool_planned was not read", call)
 	}
+	if s.setupErr != nil {
+		return s.refuseTool(plan, s.setupErr.Error())
+	}
+	if s.extensionErr != nil {
+		return s.refuseTool(plan, s.extensionErr.Error())
+	}
+	if plan.Placement == event.PlacementDriver {
+		var mcpCall bool
+		if s.d.mcp.plan != nil {
+			_, mcpCall = s.d.mcp.plan(s, s.replyCalls[call])
+		}
+		if !mcpCall {
+			if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
+				return s.refuseTool(plan, problem.Error())
+			}
+		}
+	}
+	if reason := s.missingToolHook(plan); reason != "" {
+		return s.refuseTool(plan, reason)
+	}
+	if s.d.hooks.beforeTool != nil {
+		if handled, err := s.d.hooks.beforeTool(s, plan); handled || err != nil {
+			return err
+		}
+		if s.callStatus(call) != core.Planned || s.state.Cancel != core.CancelNone {
+			return nil
+		}
+	}
+	if s.d.mcp.run != nil {
+		if handled, err := s.d.mcp.run(s, plan); handled || err != nil {
+			return err
+		}
+	}
 	if plan.Placement == event.PlacementDriver {
 		return s.runDriverTool(plan)
 	}
+	return s.runExecutorCommand(plan, tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv()))
+}
+
+func (s *session) runExecutorCommand(plan event.ToolPlanned, run executor.Run) error {
 	if s.workspace == nil {
-		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
-			Result: event.TextResult("This session has no workspace now, so this call did not run.", true)})
+		return s.refuseTool(plan, "This session has no workspace now, so this call did not run.")
 	}
 	ex, err := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
-		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
-			Result: event.TextResult(fmt.Sprintf("The workspace's executor %q is not registered, so this call did not run.", s.workspace.ExecutorID), true)})
+		return s.refuseTool(plan, fmt.Sprintf("The workspace's executor %q is not registered, so this call did not run.", s.workspace.ExecutorID))
 	}
 	if err != nil {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
-	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv())
+	call := core.CallID(plan.CallID)
+	run.Workdir = s.workspace.Dir
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
@@ -146,6 +196,8 @@ func (s *session) runTool(call core.CallID) error {
 		// Started, or refused for a reason the log already shows: its turn's cancel, or the
 		// call's start or result.
 		return s.catchUp()
+	case errors.Is(runErr, executor.ErrWorkspace):
+		return s.refuseTool(plan, runErr.Error())
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
 	}
@@ -211,39 +263,24 @@ func (s *session) toolEnv() map[string]string {
 	return env
 }
 
-// runDriverTool runs a call the driver holds (task, notes, history) or answers a call tools.Plan
-// refused with its reason, and writes the result. A call that runs is started first by a fenced
-// tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
-// call started with no result, which the next driver shows as may-have-run rather than run again.
+// runDriverTool starts a validated built-in or compiled-in call. A fenced start with no result
+// tells the next driver the call may have run and must not be sent again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
-	var result event.CallToolResult
-	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
-		result = event.TextResult(problem.Error(), true)
-	} else {
-		started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
-		if err != nil {
-			return err
-		}
-		if _, err := s.commit(started); err != nil && !errors.Is(err, sessionlog.ErrCancelled) {
-			return err
-		}
-		if err := s.catchUp(); err != nil {
-			return err
-		}
-		if s.callStatus(core.CallID(plan.CallID)) != core.Started {
-			// Its turn's cancel closed it first.
-			return nil
-		}
-		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
-		var refused *refusal
-		switch {
-		case errors.As(err, &refused):
-			result = event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true)
-		case err != nil:
-			return fmt.Errorf("call %s (%s): %w", plan.CallID, plan.Name, err)
-		default:
-			result = r
-		}
+	started, err := s.startDriverTool(plan)
+	if err != nil || !started {
+		return err
+	}
+	env := tools.Env{Tools: s.allowed, Depth: s.depth}
+	if plan.Name == tools.Task {
+		env.MCPAliases = s.mcpAliases()
+	}
+	result, err := s.d.tools.RunDriver(s.ctx(), s, env, plan.CallID, plan.Name, plan.Args)
+	var refused *refusal
+	switch {
+	case errors.As(err, &refused):
+		result = event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true)
+	case err != nil:
+		return fmt.Errorf("call %s (%s): %w", plan.CallID, plan.Name, err)
 	}
 	status := event.StatusOK
 	if result.IsError {
@@ -252,9 +289,43 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	return s.write(event.KindToolResult, event.ToolResult{CallID: plan.CallID, Status: status, Result: result})
 }
 
+func (s *session) startDriverTool(plan event.ToolPlanned) (bool, error) {
+	started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{
+		CallID: plan.CallID, ExecutorID: "driver:" + s.d.cfg.Owner,
+	})
+	if err != nil {
+		return false, err
+	}
+	if _, err := s.commit(started); err != nil && !errors.Is(err, sessionlog.ErrCancelled) {
+		return false, err
+	}
+	if err := s.catchUp(); err != nil {
+		return false, err
+	}
+	return s.callStatus(core.CallID(plan.CallID)) == core.Started, nil
+}
+
+// refuseTool commits the refusal with any facts that caused it; no reader can see only one.
+func (s *session) refuseTool(plan event.ToolPlanned, reason string, facts ...event.Event) error {
+	ev, err := event.New(event.KindToolResult, event.AuthorDriver, event.ToolResult{
+		CallID: plan.CallID, Status: event.StatusError, Result: event.TextResult(reason, true),
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, append(facts, ev)...); err != nil {
+		return fmt.Errorf("write refusal for %s: %w", plan.CallID, err)
+	}
+	return s.catchUp()
+}
+
 // killTool kills a workspace call's process group, through the executor that started it, else
 // the workspace's. A driver-side call has none.
 func (s *session) killTool(call core.CallID) error {
+	if cancel := s.mcpCalls[call]; cancel != nil {
+		cancel()
+		return nil
+	}
 	plan, ok := s.planned[call]
 	if !ok || plan.Placement == event.PlacementDriver {
 		return nil

@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/agentsession/bundle/bundle.go
++++ b/packages/daemon/internal/agentsession/bundle/bundle.go
+@@ -299,12 +299,6 @@
+ 			d.Name = b.Name + ":" + d.Name
+ 			// Claude Code does not apply these keys to plugin agents. Refuse rather than
+ 			// silently dropping a guard or a server the author expects to use.
+-			if d.Hooks != nil {
+-				problem.add(path, "hooks is not supported in a bundle agent")
+-			}
+-			if d.MCPServers != nil {
+-				problem.add(path, "mcpServers is not supported in a bundle agent")
+-			}
+ 			if seen[d.Name] {
+ 				problem.add(path, "duplicate agent "+d.Name)
+ 				continue

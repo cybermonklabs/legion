@@ -1,0 +1,13 @@
+--- a/packages/daemon/cmd/legion/harness_driver.go
++++ b/packages/daemon/cmd/legion/harness_driver.go
+@@ -478,9 +478,6 @@
+ 
+ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logger *slog.Logger) error {
+-	identity, err := resolveToolIdentity(df.toolUser, df.toolUserSetting)
+-	if err != nil {
+-		return err
+-	}
++	var identity *toolwrap.Identity
+ 	if dsnFile == "" {
+ 		return errors.New("--postgres-dsn-file names no file")
+ 	}
