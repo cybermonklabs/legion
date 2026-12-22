@@ -260,7 +260,7 @@ go_tagged_test(
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
     ],
-    deadline = 1500,
+    deadline = 900,
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "binaries": [{
             "flags": [],
