@@ -93,7 +93,6 @@ func (t table) matchSegments(method string, segments []string) (Endpoint, bool) 
 		if best == nil {
 			best = r
 		} else if !slices.Equal(best.endpoint.RequestType, r.endpoint.RequestType) {
-			// An ambiguous path cannot pick one of two different permission sets.
 			return Endpoint{}, false
 		}
 	}

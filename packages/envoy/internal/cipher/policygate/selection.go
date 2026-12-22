@@ -125,7 +125,7 @@ func compareOperationSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					owner, repo, _ := strings.Cut(variant.repository, "/")
+					owner, repo, _ := githubname.SplitEntry(variant.repository)
 					call, err := appops.CallOf(selectionOperationBody(operation, owner, repo))
 					if err != nil {
 						return fmt.Errorf("selection: %s fixture: %w", operation, err)
@@ -206,19 +206,19 @@ func operationRepositories(patterns []string) []repositoryCase {
 	owners := map[string]bool{}
 	for _, pattern := range patterns {
 		pattern = strings.ToLower(pattern)
-		owner, _, _ := strings.Cut(pattern, "/")
+		owner, _, _ := githubname.SplitEntry(pattern)
 		owners[owner] = true
 		if strings.HasSuffix(pattern, "/*") {
-			out = append(out, repositoryCase{repository: freshSelectionName(owner+"/widgets", func(name string) bool { return slices.Contains(patterns, name) })})
+			out = append(out, repositoryCase{repository: freshSelectionName(githubname.Entry(owner, "widgets"), func(name string) bool { return slices.Contains(patterns, name) })})
 			continue
 		}
 		out = append(out, repositoryCase{repository: pattern})
-		if !slices.ContainsFunc(patterns, func(p string) bool { return strings.EqualFold(p, owner+"/*") }) {
-			out = append(out, repositoryCase{freshSelectionName(owner+"/outside-probe", func(name string) bool { return appops.InRepositories(patterns, name) }), "outside-repository"})
+		if !slices.ContainsFunc(patterns, func(p string) bool { return strings.EqualFold(p, githubname.Entry(owner, "*")) }) {
+			out = append(out, repositoryCase{freshSelectionName(githubname.Entry(owner, "outside-probe"), func(name string) bool { return appops.InRepositories(patterns, name) }), "outside-repository"})
 		}
 	}
 	owner := freshSelectionName("outside-owner", func(name string) bool { return owners[name] })
-	return append(out, repositoryCase{owner + "/widgets", "outside-owner"})
+	return append(out, repositoryCase{githubname.Entry(owner, "widgets"), "outside-owner"})
 }
 
 func freshSelectionName(base string, used func(string) bool) string {
@@ -266,7 +266,7 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 		for j, p := range profiles {
 			d, err := in.Set.Evaluate(p.secret.Name, principal)
 			if err != nil {
-				return fmt.Errorf("selection: %s for %s: %w", p.secret.Name, selectionPrincipal(principal), err)
+				return fmt.Errorf("selection: %s for %s: %w", p.secret.Name, principalLabel(principal), err)
 			}
 			decisions[i][j] = d
 		}
@@ -282,7 +282,7 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 		repos := transportRepositories(ctx, in, p, samples, report)
 		hosts := selectionHosts(p)
 		for _, repository := range repos {
-			owner, repo, _ := strings.Cut(repository.repository, "/")
+			owner, repo, _ := githubname.SplitEntry(repository.repository)
 			visit := func(host, method, path, kind string, op *ghselect.GraphQLOperation, permissions ghreqtype.RequestType) error {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -305,7 +305,7 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 				for i, principal := range principals {
 					before := legacyTransportSelection(in, principal, profiles, matching, decisions[i], appIDs, op != nil)
 					after := selectionResult(decider.Decide(snapshot, principal, in.Groups, req))
-					c := Case{Principal: selectionPrincipal(principal), Credential: profile.Source, Profile: profile.Name, Repository: repository.repository, Request: req, Variant: cmp.Or(repository.kind, kind)}
+					c := Case{Principal: principalLabel(principal), Credential: profile.Source, Profile: profile.Name, Repository: repository.repository, Request: req, Variant: cmp.Or(repository.kind, kind)}
 					if c.Variant == "" && before.credential == "" && len(before.apps) == 0 && decisions[i][profileIndex].Outcome == policy.Deny {
 						c.Variant = "outside-principal"
 					}
@@ -346,16 +346,14 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 	return ctx.Err()
 }
 
-func selectionPrincipal(p policy.Requester) string { return cmp.Or(p.Holder, p.Operator, p.Service) }
-
 func transportRepositories(ctx context.Context, in Inputs, entry selectionProfile, samples map[[2]string][]string, report *Report) []repositoryCase {
 	p := entry.secret.Profile
 	var out []repositoryCase
 	if len(p.GitHub.Repositories) != 0 {
 		for _, repository := range p.GitHub.Repositories {
 			repository = strings.ToLower(repository)
-			owner, _, _ := strings.Cut(repository, "/")
-			out = append(out, repositoryCase{repository: repository}, repositoryCase{freshSelectionName(owner+"/outside-probe", func(name string) bool { return slices.Contains(p.GitHub.Repositories, name) }), "outside-repository"})
+			owner, _, _ := githubname.SplitEntry(repository)
+			out = append(out, repositoryCase{repository: repository}, repositoryCase{freshSelectionName(githubname.Entry(owner, "outside-probe"), func(name string) bool { return slices.Contains(p.GitHub.Repositories, name) }), "outside-repository"})
 		}
 	} else {
 		for _, owner := range p.GitHub.Accounts {
@@ -367,7 +365,7 @@ func transportRepositories(ctx context.Context, in Inputs, entry selectionProfil
 					if err == nil {
 						for _, value := range values {
 							value = strings.ToLower(value)
-							a, name, _ := strings.Cut(value, "/")
+							a, name, _ := githubname.SplitEntry(value)
 							if a == owner && githubname.ValidRepositoryName(name) {
 								repos = append(repos, value)
 							}
@@ -390,7 +388,7 @@ func transportRepositories(ctx context.Context, in Inputs, entry selectionProfil
 		}
 	}
 	owner := freshSelectionName("outside-owner", func(owner string) bool { return slices.Contains(in.Sources[p.Source].GitHubOwnerLogins(), owner) })
-	return append(out, repositoryCase{owner + "/widgets", "outside-owner"})
+	return append(out, repositoryCase{githubname.Entry(owner, "widgets"), "outside-owner"})
 }
 
 func selectionHosts(p selectionProfile) []string {

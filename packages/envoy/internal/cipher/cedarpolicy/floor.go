@@ -5,6 +5,7 @@ import (
 
 	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
@@ -56,7 +57,7 @@ func NamesOneApp(p Policy, credentials map[string]policyrev.CredentialAttributes
 	name := ""
 	var err error
 	remember := func(n string) {
-		if credentials[n].Kind == "github-app" && (name == "" || n < name) {
+		if credentials[n].Kind == policy.TypeGitHubApp && (name == "" || n < name) {
 			name = n
 		}
 	}

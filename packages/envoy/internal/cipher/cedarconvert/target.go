@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
@@ -37,7 +38,7 @@ func repositories(patterns []string) string {
 
 func selectionTarget(s policy.Secret, rules, fallback proxyrules.Rules) (condition, permissions string, err error) {
 	p := s.Profile
-	if p.GitHub == nil || p.GitHub.Value == "app" {
+	if p.GitHub == nil || p.GitHub.Value == githubname.ValueApp {
 		return "", "", nil
 	}
 	if len(p.GitHub.Accounts) == 0 || len(p.GitHub.Permissions) == 0 {

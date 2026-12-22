@@ -78,9 +78,11 @@ type decisionCondition struct {
 	judge     bool
 }
 
+const automaticDecisionIndex = "1"
+
 func decisions(s policy.Secret) []decisionCondition {
 	var ownerTest string
-	auto := decisionCondition{index: "1", condition: automaticDecision}
+	auto := decisionCondition{index: automaticDecisionIndex, condition: automaticDecision}
 	if s.Owner != policy.OwnerShared {
 		typ, id := principalEntity(s.Owner)
 		ownerTest = "principal in " + entity(typ, id)
@@ -149,9 +151,7 @@ func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret, rules,
 	for _, d := range decisions(s) {
 		condition, annotations := useCondition(d, s, row, false)
 		c.addPolicy(prefix+"/use/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", form, condition, "", ""))
-		// The principal-only view omits forbids. Do not give it an
-		// automatic permit on behalf of a profile that needs approval.
-		if target == "" || (profileFloor != "" && !isService(s.Owner) && d.index == "1") {
+		if target == "" || (profileFloor != "" && !isService(s.Owner) && d.index == automaticDecisionIndex) {
 			continue
 		}
 		if d.judge {

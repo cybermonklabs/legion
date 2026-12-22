@@ -25,28 +25,30 @@ func compareReach(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot
 		return err
 	}
 	rows := snapshot.Rows()
-	credentials := make(map[string]string, len(rows.Credentials)+len(legacy))
-	converted := make(map[string]bool, len(rows.Credentials))
+	type credentialReach struct {
+		project   string
+		converted bool
+	}
+	credentials := make(map[string]credentialReach, len(rows.Credentials)+len(legacy))
 	for _, row := range rows.Credentials {
 		_, unserved := in.Unserved[row.Name]
 		if row.Attributes.Kind == policy.TypeGitHubApp && (in.Served(row.Name) || unserved) {
-			credentials[row.Name] = row.Attributes.Project
-			converted[row.Name] = true
+			credentials[row.Name] = credentialReach{project: row.Attributes.Project, converted: true}
 		}
 	}
 	for name := range legacy {
-		if !converted[name] {
-			credentials[name] = ""
+		if _, found := credentials[name]; !found {
+			credentials[name] = credentialReach{}
 		}
 	}
 	for _, name := range operations {
-		if !converted[name] {
-			credentials[name] = ""
+		if _, found := credentials[name]; !found {
+			credentials[name] = credentialReach{}
 		}
 	}
 	profiles := make(map[string][]string)
 	for _, row := range rows.Profiles {
-		if converted[row.Credential] {
+		if credentials[row.Credential].converted {
 			profiles[row.Credential] = append(profiles[row.Credential], row.Name)
 		}
 	}
@@ -56,6 +58,7 @@ func compareReach(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot
 	}
 	report.Sources["reach cases"] = 0
 	for _, name := range slices.Sorted(maps.Keys(credentials)) {
+		credential := credentials[name]
 		for _, r := range principals {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -64,19 +67,19 @@ func compareReach(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot
 			if !before {
 				before, err = legacyProfileReach(in.Set, legacy[name], r)
 				if err != nil {
-					return fmt.Errorf("legacy reach of %s on %s: %w", decisionPrincipal(r), name, err)
+					return fmt.Errorf("legacy reach of %s on %s: %w", principalLabel(r), name, err)
 				}
 			}
 			var after bool
-			if converted[name] {
-				after, err = convertedReach(compiled, snapshot, in, name, credentials[name], profiles[name], r)
+			if credential.converted {
+				after, err = convertedReach(compiled, snapshot, in, name, credential.project, profiles[name], r)
 				if err != nil {
-					return fmt.Errorf("converted reach of %s on %s: %w", decisionPrincipal(r), name, err)
+					return fmt.Errorf("converted reach of %s on %s: %w", principalLabel(r), name, err)
 				}
 			}
 			report.Sources["reach cases"]++
 			if before != after {
-				report.Differences = append(report.Differences, Difference{Gate: "reach", Case: Case{Principal: decisionPrincipal(r), Credential: name}, Before: automaticWord(before), After: automaticWord(after)})
+				report.Differences = append(report.Differences, Difference{Gate: "reach", Case: Case{Principal: principalLabel(r), Credential: name}, Before: automaticWord(before), After: automaticWord(after)})
 			}
 		}
 	}

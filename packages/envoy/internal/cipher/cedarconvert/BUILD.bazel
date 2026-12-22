@@ -41,6 +41,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/cedarpolicy",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/proxyrules",

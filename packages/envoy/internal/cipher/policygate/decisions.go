@@ -214,7 +214,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			c := Case{Principal: decisionPrincipal(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
+			c := Case{Principal: principalLabel(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}
 			if convertedServed && convertedSource != credential {
 				addDecisionDifference(report, c, credential, convertedSource)
 			}
@@ -242,11 +242,11 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 			}
 			d, err := snapshot.Decide(policy.ActionUse, name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, true, in.Groups)
 			if err != nil {
-				return fmt.Errorf("converted-only profile %s for %s: %w", name, decisionPrincipal(r), err)
+				return fmt.Errorf("converted-only profile %s for %s: %w", name, principalLabel(r), err)
 			}
 			report.Sources["by-name cases"]++
 			if d.Outcome != policy.Deny {
-				addDecisionDifference(report, Case{Principal: decisionPrincipal(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}, policy.Deny, d.Kind)
+				addDecisionDifference(report, Case{Principal: principalLabel(r), Credential: credential, Profile: name, Operation: string(policy.ActionUse)}, policy.Deny, d.Kind)
 			}
 		}
 	}
@@ -387,13 +387,13 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 					(row.action != "administer" || r.Person) {
 					a := compiled.Authorize(cedarpolicy.Request{Action: row.action, Name: name, ResourceType: "Credential", Requester: r, Decision: policy.Automatic, Groups: in.Groups})
 					if err := cedarAnswerError(a); err != nil {
-						return fmt.Errorf("%s on %s for %s: %w", row.action, name, decisionPrincipal(r), err)
+						return fmt.Errorf("%s on %s for %s: %w", row.action, name, principalLabel(r), err)
 					}
 					after = a.Kind == policy.Automatic
 				}
 				report.Sources["authority cases"]++
 				if row.before != after {
-					addDecisionDifference(report, Case{Principal: decisionPrincipal(r), Credential: name, Operation: string(row.action)}, automaticWord(row.before), automaticWord(after))
+					addDecisionDifference(report, Case{Principal: principalLabel(r), Credential: name, Operation: string(row.action)}, automaticWord(row.before), automaticWord(after))
 				}
 			}
 		}
@@ -408,11 +408,11 @@ func compareAuthorityDecisions(ctx context.Context, in Inputs, snapshot *cedarpo
 			}
 			a := compiled.Authorize(cedarpolicy.Request{Action: "administer", Name: "cipher", ResourceType: "Broker", Requester: r, Decision: policy.Automatic, Groups: in.Groups})
 			if err := cedarAnswerError(a); err != nil {
-				return fmt.Errorf("administer broker for %s: %w", decisionPrincipal(r), err)
+				return fmt.Errorf("administer broker for %s: %w", principalLabel(r), err)
 			}
 			report.Sources["authority cases"]++
 			if a.Kind == policy.Automatic {
-				addDecisionDifference(report, Case{Principal: decisionPrincipal(r), Operation: "administer", Variant: "broker"}, automaticWord(false), automaticWord(true))
+				addDecisionDifference(report, Case{Principal: principalLabel(r), Operation: "administer", Variant: "broker"}, automaticWord(false), automaticWord(true))
 			}
 		}
 	}
@@ -449,7 +449,7 @@ func administers(groups record.Groups, owner string, r policy.Requester) bool {
 	}
 }
 
-func decisionPrincipal(r policy.Requester) string {
+func principalLabel(r policy.Requester) string {
 	return cmp.Or(r.Holder, r.Operator, r.Service)
 }
 

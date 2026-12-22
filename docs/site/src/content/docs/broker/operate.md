@@ -2103,48 +2103,56 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes eight subcommands, `end-sessions`, `versions` ([A migration recorded under
-another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above), `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
-log entries, `policy-config`, which reads a settings file and no setting
-([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
-committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and
-`policy gate github-apps` ([The policy gates](#the-policy-gates)).
-The removed `airlock-check` is refused naming `profiles check`, anything else is refused with a
-usage line, and `envoy-broker` with no argument serves.
-The first three, `policy-head`, and the gate read the broker's database, sign in to it as the
-server does, and bind no listener.
-`end-sessions` and
-`versions` read the broker's settings, so either runs in any one-off process of the image that has
-what the serving broker has, all three items below. `revoke-dispatch-signins` and `policy-head`
-read no broker setting but `BROKER_DATABASE_URL` (`config.LoadDatabase`), so either needs the
-first item alone, signing in by RDS IAM token or by password as that item says:
+The broker takes these subcommands:
+
+- `end-sessions` ends sessions for one person.
+
+- `versions` lists migrations ([A migration recorded under another file](#a-migration-recorded-under-another-file)).
+
+- `revoke-dispatch-signins` revokes Dispatch sign-ins (step 3 of rolling `BROKER_DISPATCH_SIGNIN` back, above).
+
+- `profiles check` reads the file `BROKER_PROFILES_FILE` names.
+
+- `approvals count` reads a file of log entries.
+
+- `policy-config` reads a settings file ([Ordering a profiles change](#ordering-a-profiles-change)).
+
+- `policy-head` prints the committed policy head's identity ([The committed policy head](#the-committed-policy-head)).
+
+- `policy gate github-apps` compares old and converted GitHub App access rules ([The policy gates](#the-policy-gates)).
+
+The broker refuses the removed `airlock-check` command and names `profiles check` instead.
+It prints usage if it does not recognize the command.
+With no arguments, `envoy-broker` starts the server.
+`end-sessions`, `versions`, `revoke-dispatch-signins`, and `policy-head` sign in to the database as the server does, but do not bind a listener.
+The policy gate does the same except in `--owners-only` mode.
+`end-sessions` and `versions` need all three items below.
+`revoke-dispatch-signins` and `policy-head` need only `BROKER_DATABASE_URL`, with the database credentials described in the first item:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
   where that URL is an RDS IAM one, the AWS identity the broker mints its tokens from, through the
   AWS SDK's default credential chain; where it signs in by password and the URL holds none, the
   password from `PGPASSWORD` or a passfile;
+
 - `BROKER_PUBLIC_URL` and the secret store's settings, as the serving broker has them
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
   process of the image that loads the broker's full settings requires;
-- `BROKER_SIGNIN=off`, in place of the serving broker's sign-in: no subcommand signs anyone
-  in. `BROKER_SIGNIN=off` refuses to start beside any sign-in or judge setting, so leave unset the
-  four of the sign-in client, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`,
-  and the judge's six (`BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
-  `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_DISPATCH_URL` and
-  `BROKER_JUDGE_DISPATCH_TOKEN_FILE`), since a broker that signs no one in runs no judge.
+
+- `BROKER_SIGNIN=off`, in place of the serving broker's sign-in.
+  No subcommand signs anyone in.
+  With `BROKER_SIGNIN=off`, leave the four sign-in client settings, `BROKER_SIGNIN_SESSION_SECONDS`, and `BROKER_SIGNIN_DEVICE_AUDIENCE` unset.
+  Also leave the judge settings unset: `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_DISPATCH_URL`, and `BROKER_JUDGE_DISPATCH_TOKEN_FILE`.
 
 Take those from wherever your deployment keeps them, and run the subcommand wherever it lets you
 run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
-one-off pod, job or container of the image with those settings in its environment. `end-sessions`
-writes through that login, and `revoke-dispatch-signins` through the broker itself; `versions` and
-`policy-head` and the policy gate write nothing to the broker database or store.
-Run `end-sessions` and `revoke-dispatch-signins` with the image that
-serves now, `versions` with the image you mean to roll out, and `policy-head` with a released
-image, never a build of a branch.
+one-off pod, job or container of the image with those settings in its environment.
+`end-sessions` writes through that login, and `revoke-dispatch-signins` writes through the broker itself.
+`versions`, `policy-head`, and the policy gate write nothing to the broker database or store.
+Run `end-sessions` and `revoke-dispatch-signins` with the image that serves now.
+Run `versions` with the image you mean to roll out.
+Run `policy-head` with a released image, not a branch build.
 
 ### A broker that signs nobody in
 
@@ -3128,11 +3136,19 @@ It also checks that removing an owner or replacing one with `shared` refuses con
 
 An evaluation prints one canonical JSON summary line and copies it to `/dev/termination-log` when the process can open that file for writing.
 The full report goes to `--report`, or to standard output when no file is named.
-It lists cases where more than one App can serve a request; an unchanged ambiguous answer is not a grant change.
+It lists cases where more than one App can serve a request.
+An unchanged ambiguous answer is not a grant change.
 Both the summary and full report count installation tokens minted and revoked.
 If GitHub does not confirm a revocation, the report names the installation and the gate exits 1.
 
-Exit 0 means no blocking difference; exit 1 means a difference or a missed control; exit 2 means invalid arguments or settings; exit 3 means a required input is unknown or an App has no valid owner.
+- Exit 0: no blocking difference.
+
+- Exit 1: a difference, a missed control, or an unconfirmed token revocation.
+
+- Exit 2: invalid arguments or settings.
+
+- Exit 3: a required input is unknown or an App has no valid owner.
+
 An unread or empty group is reported as unknown.
 Missing sources do not block a gate on a database with no stored decisions or live grants.
 `BROKER_POLICY_GATE_OWNERS` is a required path to the approved owner table.
@@ -3148,7 +3164,8 @@ An App the legacy broker refused stays refused and receives a credential row wit
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
 At a higher generation it reports the changed configuration members and uses its own configuration.
 
-With `BROKER_POLICY_GATE_OWNERS` set, `envoy-broker policy gate github-apps --owners-only` checks the file's JSON syntax without credentials, a database, or directory access. It writes nothing to standard output.
+With `BROKER_POLICY_GATE_OWNERS` set, `envoy-broker policy gate github-apps --owners-only` checks the file's JSON syntax without credentials, a database, or directory access.
+It writes nothing to standard output.
 Add `--listing listing.json` to check the table against saved `agent-secrets secret list --json` output.
 The file is a JSON array of rows with `name`, `type`, and `owner` fields; the command skips rows with a `deleted` timestamp.
 This form prints only the report's `owners` object on success.

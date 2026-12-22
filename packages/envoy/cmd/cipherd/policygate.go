@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -180,7 +179,7 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, rep
 	if err != nil {
 		return fmt.Errorf("encode the summary: %w", err)
 	}
-	line = append(bytes.TrimRight(line, "\n"), '\n')
+	line = append(line, '\n')
 	if _, err := stdout.Write(line); err != nil {
 		return fmt.Errorf("write the summary: %w", err)
 	}

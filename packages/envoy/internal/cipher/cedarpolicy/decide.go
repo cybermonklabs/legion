@@ -114,7 +114,6 @@ func (c *Compiled) ask(e requestEntities, request types.Request, kinds []string)
 		e.context["decision"] = types.String(kind)
 		request.Context = types.NewRecord(e.context)
 		decision, diag := cedar.Authorize(policies, e.entities, request)
-		// A permit-only match must not hide the forbids it would encounter on use.
 		if c.view == permitPolicies {
 			full, fullDiag := cedar.Authorize(c.policies, e.entities, request)
 			if full == cedar.Deny {

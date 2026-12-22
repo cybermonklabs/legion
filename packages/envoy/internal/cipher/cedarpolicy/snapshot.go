@@ -172,7 +172,7 @@ func (s *Snapshot) GitHubCredentials(account string) iter.Seq2[string, string] {
 	return func(yield func(name, appID string) bool) {
 		for i := range s.rows.Credentials {
 			row := &s.rows.Credentials[i]
-			if row.Attributes.Kind == "github-app" && (account == "" || slices.Contains(row.Attributes.Accounts, account)) && !yield(row.Name, row.Attributes.AppID) {
+			if row.Attributes.Kind == policy.TypeGitHubApp && (account == "" || slices.Contains(row.Attributes.Accounts, account)) && !yield(row.Name, row.Attributes.AppID) {
 				return
 			}
 		}

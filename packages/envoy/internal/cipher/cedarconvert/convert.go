@@ -246,8 +246,6 @@ func (c *conversion) addWithholdingFloor() {
 func (c *conversion) addPolicy(id, effect, credential, text string) {
 	const policyIDLimit = 255
 	if len(id) > policyIDLimit {
-		// A credential and its profile can each have a valid name whose
-		// combined ID exceeds Cedar's limit.
 		digest := sha256.Sum256([]byte(id))
 		id = id[:policyIDLimit-1-2*sha256.Size] + ":" + hex.EncodeToString(digest[:])
 	}
