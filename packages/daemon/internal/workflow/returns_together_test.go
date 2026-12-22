@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestAttestationReturnsTogether(t *testing.T) {
@@ -125,7 +125,7 @@ func (w *returnWalk) report(task string, run record.Run, head, verdict, report s
 func (w *returnWalk) working(task string, at phase.Phase, run record.Run) string {
 	w.t.Helper()
 	ctx := w.t.Context()
-	st, err := store.Open(ctx, w.pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, w.pool.Config().ConnString())
 	if err != nil {
 		w.t.Fatal(err)
 	}
