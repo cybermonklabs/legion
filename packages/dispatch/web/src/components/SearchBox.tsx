@@ -138,7 +138,7 @@ export function SearchBox({
       {hint === undefined ? null : (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded px-1.5 text-xs font-medium ${kbdHint}`}
+          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded px-1 text-xs font-medium ${kbdHint}`}
         >
           <kbd className="font-sans">{hint}</kbd>
         </span>

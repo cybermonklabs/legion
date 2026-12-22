@@ -14,16 +14,7 @@ import { subsetRanges } from "../../fonts/inter/subset-script";
  * characters UNICODES keeps. A JSX text or attribute string is read as JSX draws it, so a
  * character reference there is the character it names. A comment is not text the page draws,
  * and neither is a regular expression.
- *
- * A shape the page draws as an inline svg is named by a character it never draws as text:
- * `SHAPE_NAMES` lists each such character with the files that name it, and is held to them.
  */
-
-/** `components/list/status-glyph.ts`'s `statusGlyph` names a status's shape by a character, which
- *  `components/list/status.tsx` draws as an svg with no text; the page's typeface lacks ◐. */
-const SHAPE_NAMES: Readonly<Record<string, readonly string[]>> = {
-  "◐": ["../../components/list/status-glyph.ts"],
-};
 
 /** The files outside this directory whose text the page draws: the status mark, which every
  *  issue reference of Dispatch draws too, so it lives with the shared components. */
@@ -122,29 +113,14 @@ const pageFiles = [
 ].sort();
 
 const outside: string[] = [];
-const shapesNamed = new Set<string>();
 for (const path of pageFiles) {
   const source = readFileSync(join(import.meta.dir, path), "utf8");
-  for (const finding of charactersOutside(path, source)) {
-    if (SHAPE_NAMES[finding.character]?.includes(path)) {
-      shapesNamed.add(`${finding.character} ${path}`);
-    } else {
-      outside.push(reading(finding));
-    }
-  }
+  for (const finding of charactersOutside(path, source)) outside.push(reading(finding));
 }
 
 test("the page's own text holds only characters its typeface keeps", () => {
   expect(pageFiles).toContain("page-words.ts");
   expect(outside).toEqual([]);
-});
-
-test("each character SHAPE_NAMES lists still names a shape in each file it lists", () => {
-  expect([...shapesNamed].sort()).toEqual(
-    Object.entries(SHAPE_NAMES)
-      .flatMap(([character, paths]) => paths.map((path) => `${character} ${path}`))
-      .sort()
-  );
 });
 
 test("a character named only in a comment is not the page's text, and one in a string is", () => {

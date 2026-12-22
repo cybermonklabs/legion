@@ -5,7 +5,6 @@ import * as P from "./palette";
 import {
   badgeBlocking,
   calloutDangerBg,
-  calloutWarningBg,
   focusVisibleRing,
   pageInkText,
   primaryButtonBg,
@@ -120,7 +119,6 @@ export const THEME_COLORS = {
   "callout-warning-line": pair(P.AMBER_200, P.AMBER_900),
   "callout-warning-title": pair(P.AMBER_950, P.AMBER_300),
   "badge-warning": pair(P.AMBER_100, P.AMBER_950),
-  "badge-warning-raised": pair(P.AMBER_100, P.AMBER_900),
   "search-hit-ink": pair(P.AMBER_950, P.AMBER_100),
   "dot-warning": pair(P.AMBER_500, P.AMBER_400),
   success: pair(P.EMERALD_700, P.EMERALD_400),
@@ -156,16 +154,16 @@ export const THEME_COLORS = {
   "selection-bar": pair(P.NEUTRAL_900),
   "selection-bar-ink": pair(P.NEUTRAL_100),
   "selection-bar-key-ink": pair(P.NEUTRAL_300),
-  "status-triage": pair(P.SKY_100),
-  "status-icebox": pair(P.SKY_200),
-  "status-backlog": pair(P.SKY_300),
-  "status-todo": pair(P.SKY_400),
-  "status-in-progress": pair(P.SKY_500),
-  "status-testing": pair(P.SKY_700),
-  "status-needs-review": pair(P.SKY_800),
-  "status-retro": pair(P.SKY_900),
-  "status-done": pair(P.SKY_950),
-  "status-ink": pair(P.SKY_950),
+  "status-triage": pair(P.SLATE_200),
+  "status-icebox": pair(P.SLATE_300),
+  "status-backlog": pair(P.SLATE_400),
+  "status-todo": pair(P.SLATE_500),
+  "status-in-progress": pair(P.AMBER_200),
+  "status-testing": pair(P.AMBER_300),
+  "status-needs-review": pair(P.AMBER_400),
+  "status-retro": pair(P.AMBER_500),
+  "status-done": pair(P.EMERALD_700),
+  "status-ink": pair(P.SLATE_900),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
 /** The tint tokens a class utility names directly (translucent scrims and rules, no OKLCH
@@ -322,26 +320,26 @@ const ISSUE_STATUS_SCALE: Record<IssueStatus, readonly [string, ColorPair, Color
     THEME_COLORS["status-backlog"],
     THEME_COLORS["status-ink"],
   ],
-  todo: ["bg-status-todo text-status-ink", THEME_COLORS["status-todo"], THEME_COLORS["status-ink"]],
+  todo: ["bg-status-todo text-on-accent", THEME_COLORS["status-todo"], THEME_COLORS["on-accent"]],
   in_progress: [
     "bg-status-in-progress text-status-ink",
     THEME_COLORS["status-in-progress"],
     THEME_COLORS["status-ink"],
   ],
   testing: [
-    "bg-status-testing text-on-accent",
+    "bg-status-testing text-status-ink",
     THEME_COLORS["status-testing"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   needs_review: [
-    "bg-status-needs-review text-on-accent",
+    "bg-status-needs-review text-status-ink",
     THEME_COLORS["status-needs-review"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   retro: [
-    "bg-status-retro text-on-accent",
+    "bg-status-retro text-status-ink",
     THEME_COLORS["status-retro"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   done: ["bg-status-done text-on-accent", THEME_COLORS["status-done"], THEME_COLORS["on-accent"]],
 };
@@ -612,15 +610,16 @@ registerText(
   THEME_COLORS["badge-danger-hover"]
 );
 
-/** Priority is the only badge that uses a geometric tag rather than a pill. P2 and P3 stay
- * neutral so only genuinely urgent work competes with an ask's urgency accent. */
-export const priorityBadge = [badgeBlocking, badgeHigh, badgeLow, badgeLow] as const;
+/** Priority's badge, by level: one grey for every level, since how urgent a priority is reads by
+ *  its word, never by a colour (the design's Part 5, rule 7). Only the priority part draws it. */
+export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
 
 /** Ask cards use a left border for urgency, keeping the distinction visible without spending
- * space in the card's content flow. */
+ * space in the card's content flow: grey for every urgency but Blocking, which is red, as the
+ * urgency's word is (the design's Part 5, rule 7: red is what is wrong now). */
 export const askUrgencyBlockingBorder = "border-l-dot-danger";
-export const askUrgencyHighBorder = "border-l-dot-warning";
-export const askUrgencyMedBorder = "border-l-accent";
+export const askUrgencyHighBorder = "border-l-ink-disabled";
+export const askUrgencyMedBorder = "border-l-ink-disabled";
 export const askUrgencyLowBorder = "border-l-ink-disabled";
 /** Reusable urgency accents for cards that need priority without adding another chip to the
  * content flow. */
@@ -631,29 +630,27 @@ export const askUrgencyAccent = {
   med: askUrgencyMedBorder,
 } as const;
 /** A decision (`:::ask`) block rendered inside a document: the inbox card's left accent above,
- * plus a faint tint of the same hue on the card body so the block reads as a decision before its
- * pill is read. The three urgent tints are the danger/warning/info callout backgrounds; low
- * urgency has no hue of its own and sits on the recessed surface. Its muted text uses the
- * stronger `TEXT_MUTED_ON_SURFACE_MUTED` shade because plain `TEXT_MUTED` measures under AA on
- * the amber tint; its malformed notice is `dangerText`. */
+ * plus a tint on the card body so the block reads as a decision before its pill is read. Blocking
+ * takes the danger callout, what is wrong now; every other urgency sits on the recessed surface,
+ * since how urgent a decision is reads by its word, never by a colour (the design's Part 5,
+ * rule 7). Its muted text uses the stronger `TEXT_MUTED_ON_SURFACE_MUTED` shade, and its
+ * malformed notice is `dangerText`. */
 export const askBlockTint = {
   blocking: calloutDangerBg,
-  high: calloutWarningBg,
+  high: surfaceRecessedBg,
   low: surfaceRecessedBg,
-  med: calloutInfoBg,
+  med: surfaceRecessedBg,
 } as const;
-/** The urgency pill on that tinted card, also the composer's urgency picker. The badge tones'
- * dark backgrounds are the same `*-950` shades as the tint, so a pill built from `badge*` would
- * vanish in dark mode; these lift the pill one step to `*-900` on dark and keep the badge text.
- * Low sits on the recessed surface and keeps the plain badge. */
+/** The urgency pill on that tinted card, also the composer's urgency picker. Blocking's badge
+ * tone has the same `*-950` dark background as its tint, so a pill built from `badge*` would
+ * vanish in dark mode; it lifts one step to `*-900` on dark and keeps the badge text. Every other
+ * urgency sits on the recessed surface and keeps the plain grey badge. */
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
-export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
-export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
 export const askBlockPill = {
   blocking: { bg: "bg-badge-danger-raised", text: badgeBlocking.text },
-  high: { bg: "bg-badge-warning-raised", text: badgeHigh.text },
+  high: badgeLow,
   low: badgeLow,
-  med: { bg: "bg-badge-info-raised", text: badgeMed.text },
+  med: badgeLow,
 } as const;
 
 registerText("primary text on danger callout", TEXT_PRIMARY, CALLOUT_DANGER_BG);
@@ -665,22 +662,15 @@ registerText(
   CALLOUT_DANGER_BG
 );
 registerText(
-  "muted text (surface-muted shade) on warning callout",
-  TEXT_MUTED_ON_SURFACE_MUTED,
-  CALLOUT_WARNING_BG
-);
-registerText(
   "muted text (surface-muted shade) on surface-recessed",
   TEXT_MUTED_ON_SURFACE_MUTED,
   SURFACE_RECESSED
 );
 registerText("decision pill: blocking", BADGE_BLOCKING_TEXT, ASK_BLOCK_PILL_BLOCKING_BG);
-registerText("decision pill: high", BADGE_HIGH_TEXT, ASK_BLOCK_PILL_HIGH_BG);
-registerText("decision pill: med", BADGE_MED_TEXT, ASK_BLOCK_PILL_MED_BG);
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);
-/** The issue header's Status pick is a neutral control: its solid dot carries the state signal
+/** The issue header's Status pick is a neutral control: its rings icon carries the state signal
  * while its label remains readable without requiring users to distinguish hues. */
 export const STATUS_PILL_BG = THEME_COLORS["surface-muted"];
 export const STATUS_PILL_TEXT = THEME_COLORS["status-pill-ink"];
@@ -688,8 +678,6 @@ export const statusPill = {
   bg: "bg-surface-muted",
   text: "text-status-pill-ink",
 };
-/** Decorative status-state dot inside `statusPill`; the adjacent selected value is its label. */
-export const statusPillDot = "bg-ink-muted";
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
 
@@ -771,13 +759,6 @@ registerText(
   THEME_COLORS["ink-secondary"],
   PRIMARY_BUTTON_DISABLED_BG
 );
-
-/** `secondaryButtonHoverBorder` and `secondaryButtonDisabledText` for a box a button draws inside
- *  itself, as the priorities' trigger draws its "+" square inside its hit area: keyed to the
- *  button, which carries `group`, since `refused:` tests the element it is on and the box is
- *  never `disabled` or refused itself. */
-export const secondaryButtonGroupHoverBorder = "group-not-refused:group-hover:border-accent";
-export const secondaryButtonGroupDisabledText = "group-refused:text-ink-disabled";
 
 /** The split button (`components/SplitButton.tsx`): one control in two halves, its
  *  action and the chevron that opens the card's other actions, with a thin rule between them.
@@ -907,7 +888,7 @@ export const PAGE_COLORS = {
   "page-failed": pair(P.PAGE_FAILED, P.RED_400),
   "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
   "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
-  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.BLUE_400),
+  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.AMBER_400),
   "page-ink": pair(P.PAGE_INK, P.SLATE_100),
   "page-issue": pair(P.PAGE_ISSUE, P.STONE_300),
   "page-lens": pair(P.PAGE_LENS, P.FUCHSIA_400),
@@ -975,9 +956,10 @@ export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-cen
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
   "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
-/** An issue's status as the header's pill draws it (the prototype's `.st-*`): in progress, under
- *  test and in review in the in-progress blue, done in the passed green, and every other status
- *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it. */
+/** An issue's status as the header's pill and the status icon draw it (the prototype's `.st-*`):
+ *  in progress, under test, in review and in retro in the page's yellow, done in the passed
+ *  green, and every other status in the not-run grey. The icon and its word say the status; the
+ *  colour repeats it. */
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
@@ -1000,6 +982,27 @@ export const pageFailedText = "text-page-failed";
 /** The filter row's word for the decisions waiting for the reader's review (the prototype's
  *  `.sig.dec`), in the decisions' violet. */
 export const pageDecisionText = "text-page-decision";
+
+/**
+ * The design language of the issue header and the ask card (the design's Part 3): its colour
+ * tokens are the issue page's own palette, so each composite here names a `page-*` colour by the
+ * job the design gives it. The card is the pane grey inside a hairline rule, its head the mark
+ * grey; a ghost control fills with the hairline grey under the pointer in a head; red is what is
+ * wrong now, orange what waits on the reader, and the question's blue a link.
+ */
+export const dsCardFrame = "border-page-line bg-page-pane";
+export const dsCardHead = `${pageMarkBg}`;
+/** A ghost control's fill under the pointer while it can be pressed: `not-refused:` (`styles.css`)
+ *  skips a `disabled` control and one held with `aria-disabled` alike, so a control that cannot
+ *  be pressed does not light. */
+export const dsGhostHoverOnHead = "not-refused:hover:bg-page-hair";
+/** A ghost control that cannot be pressed, `disabled` or held with `aria-disabled`: the disabled
+ *  shade, which WCAG does not hold to a contrast ratio (SC 1.4.3 exempts an inactive control). */
+export const dsGhostRefused = "refused:cursor-not-allowed refused:text-ink-disabled";
+export const dsStrokePaper = "stroke-page-paper";
+export const dsRedText = `${pageFailedText}`;
+export const dsOrangeText = "text-page-waiting-text";
+export const dsLinkText = "text-page-question";
 
 /** A node's row of the outline (the prototype's `.card`): its words, one step off the ink; the
  *  reader's own words in the ink itself (`.k-his .body`); the grey of what stands beside them

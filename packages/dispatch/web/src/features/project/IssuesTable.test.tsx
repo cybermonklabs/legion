@@ -5164,7 +5164,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await waitFor(() =>
       expect(screen.queryByRole("checkbox", { name: `Select ${last}` })).toBeNull()
     );
-    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority`);
+    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} No priority`);
   });
 });
 

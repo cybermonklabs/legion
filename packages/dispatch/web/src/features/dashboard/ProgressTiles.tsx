@@ -2,7 +2,7 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
-import { MOVING_STATUSES } from "../../components/list/status-glyph";
+import { drawnInProgress } from "../../components/list/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -81,13 +81,14 @@ export function tileViews({
       whole: passed.whole,
     },
     {
-      // Done is drawn in the passed colour, a child whose work moves in the progress colour
-      // (`MOVING_STATUSES`), and every other status in the bar's own grey.
+      // Done is drawn in the passed colour, a child whose work moves or is in its retro in the
+      // progress colour, as its status mark is (`drawnInProgress`), and every other status in the
+      // bar's own grey.
       bar: children.statuses.map(({ count, status }) => ({
         className:
           status === "done"
             ? pageSegmentDoneBg
-            : MOVING_STATUSES.has(status)
+            : drawnInProgress(status)
               ? pageSegmentProgressBg
               : pageSegmentBg,
         count,
