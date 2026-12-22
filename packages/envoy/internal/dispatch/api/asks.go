@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -160,11 +161,14 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil)
+	var people []string
+	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil, &people)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withSuggestions(newShapedAsk(ask, wantsDisplayTrees(r)), advice, suggestions))
+	WriteJSON(w, http.StatusCreated, withSuggestions(askMentionResponse{
+		shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people,
+	}, advice, suggestions))
 }
 
 // askReadBack reads, on q, what a /api/v2 write of an ask answers of the ask id names: on the
@@ -207,7 +211,7 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 // createArtifactAskV2) each answer what it opened in their own shape, the /api/v2 routes reading
 // theirs on the write's transaction (readBack). It writes a refusal itself and answers false.
 func (s *server) openAsk(
-	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
+	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
 	input.Question = pmdoc.LineFeeds(input.Question)
 	for index := range input.Options {
@@ -365,6 +369,13 @@ func (s *server) openAsk(
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	if err := queuePersonMentions(ledger, inbox.MentionWrite{
+		ThreadID: rowID, Kind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		At: ask.CreatedAt, Author: actor, Question: true,
+	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
