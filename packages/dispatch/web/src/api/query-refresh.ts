@@ -103,6 +103,7 @@ interface SchedulerState {
   readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly timers: Map<string, number>;
+  readonly focusPending: Set<string>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
   unhold: (() => void) | undefined;
@@ -134,6 +135,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   }
   const state: SchedulerState = {
     deferred: new Map(),
+    focusPending: new Set(),
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
@@ -150,6 +152,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     if (change.type === "removed") {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
+      state.focusPending.delete(hash);
       state.started.delete(hash);
       state.settled.delete(hash);
       forgive(state, hash);
@@ -197,7 +200,12 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     // A query that owes a refresh settled: drive it, outside this notification, since the cache
     // is still dispatching the action that settled it.
-    if (query.state.fetchStatus === "idle" && state.owed.has(hash) && !state.timers.has(hash)) {
+    if (
+      query.state.fetchStatus === "idle" &&
+      state.owed.has(hash) &&
+      !state.timers.has(hash) &&
+      !state.focusPending.has(hash)
+    ) {
       driveAfter(state, queryClient, hash, 0);
     }
   });
@@ -293,7 +301,11 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     forgive(state, hash);
     return;
   }
-  if (query.state.fetchStatus !== "idle" || state.timers.has(hash)) {
+  if (
+    query.state.fetchStatus !== "idle" ||
+    state.timers.has(hash) ||
+    state.focusPending.has(hash)
+  ) {
     // In flight: the cache subscription drives it again when it settles. Or already scheduled.
     return;
   }
@@ -376,18 +388,39 @@ function driveAfter(
 }
 
 /** A visibility read can wait for the event batch, or use a read already planned or out. It
- *  cannot pay for an event that arrives after its request starts. */
-export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, delay: number): void {
-  const query = queryClient.getQueryCache().find({ exact: true, queryKey });
-  if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") return;
-  const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
-  const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
-  if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) return;
+ *  cannot pay for an event that arrives after its request starts. Drive all delayed reads in
+ *  the same turn so the asks and threads halves can share one Inbox request. */
+export function refreshOnFocus(
+  queryClient: QueryClient,
+  queryKeys: readonly QueryKey[],
+  delay: number
+): void {
   const state = schedulerFor(queryClient);
-  const hash = query.queryHash;
-  if (state.owed.has(hash)) return;
-  owe(state, query, Date.now());
-  if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
+  const cache = queryClient.getQueryCache();
+  const pending: Query[] = [];
+  for (const queryKey of queryKeys) {
+    const query = cache.find({ exact: true, queryKey });
+    if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") continue;
+    const { staleTime } = queryClient.defaultQueryOptions({ queryKey });
+    const maxAge = typeof staleTime === "function" ? staleTime(query) : staleTime;
+    if (query.state.status !== "error" && !query.isStaleByTime(maxAge)) continue;
+    const hash = query.queryHash;
+    if (state.focusPending.has(hash)) continue;
+    // An already owed half must wait beside its peer when a hidden page becomes visible.
+    if (!state.owed.has(hash)) owe(state, query, Date.now());
+    if (!state.owed.has(hash)) continue;
+    state.focusPending.add(hash);
+    pending.push(query);
+  }
+  if (pending.length === 0) return;
+  window.setTimeout(() => {
+    for (const query of pending) {
+      const hash = query.queryHash;
+      if (cache.get(hash) !== query) continue;
+      state.focusPending.delete(hash);
+      drive(state, queryClient, hash);
+    }
+  }, delay);
 }
 
 /**
