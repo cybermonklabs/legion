@@ -752,6 +752,30 @@ func TestEveryExpectEmptyWriteAnswersExistsWhenACreateRacesTheFourthRead(t *test
 	})
 }
 
+// A fallback sync whose create the guard leaves unknown, refused by a sync another replica stored
+// after the guard's first read while the guard's read again finds the subject unlisted, is sent
+// once more, as an unacknowledged one is: that attempt's guard finds the other sync, the pass puts
+// none of its own and waits for that one, and the due head written before it is collected in the
+// pass.
+func TestAFallbackSyncWhoseCreateTheGuardLeavesUnknownIsSentOnceMore(t *testing.T) {
+	row := guardRows[slices.IndexFunc(guardRows, func(row guardRow) bool { return row.kind == "fallback-sync" })]
+	seam := &guardSeam{}
+	r, a, clock := guardRig(t, seam)
+	c := row.prepare(t, r, a, clock)
+	var raced uint64
+	var raceErr error
+	race := guardStep{answer: notListedAnswer.answer, before: func() { raced, raceErr = createOn(r, row.stream, c.subject, c.racer) }}
+	seam.arm(c.subject, race, notListedAnswer)
+	c.act(t)
+	if raceErr != nil || raced == 0 {
+		t.Fatalf("the other replica's sync was not stored at the guard's first read: %v", raceErr)
+	}
+	if msg, held := storedAfter(t, r, row.stream, c.subject, raced); held {
+		t.Fatalf("the pass stored %+v on %s after the other replica's sync at %d, want nothing more", msg, c.subject, raced)
+	}
+	collectionDeleted(t, r, c.due, "72h")
+}
+
 // A guard sends at most four requests, each answered by the stream's leader, before its write, and
 // none before it: no direct get, which any copy answers. A write over a marker whose first read of
 // the message finds nothing sends all four, and the subject holds only the marker when the guard

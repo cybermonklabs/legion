@@ -349,6 +349,18 @@ func PublishNoticeForTest(ctx context.Context, s *Service, record listenerwire.C
 	return s.publishNotice(ctx, record, eventID)
 }
 
+// NoticeWaitersForTest counts the callers that wait for the outcome of a notice sender of s
+// (noticeSenders), over every nonce.
+func NoticeWaitersForTest(s *Service) int {
+	s.notices.mu.Lock()
+	defer s.notices.mu.Unlock()
+	n := 0
+	for _, waiting := range s.notices.waiting {
+		n += len(waiting)
+	}
+	return n
+}
+
 // NoticeEnvelope is record's notice to its sender at now, with the refused copy's event id eventID
 // (noticeEnvelope).
 func NoticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {

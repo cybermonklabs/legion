@@ -403,7 +403,7 @@ func (s *Service) start(ctx context.Context) error {
 	s.store = store
 	s.mu.Unlock()
 	for _, stream := range guardedStreams {
-		s.guardAPI(store).RegisterUnreadableSeries(stream, guardWriter)
+		s.guardAPI(store).RegisterUnreadableSeries(stream, bus.CatchupWriter)
 	}
 	for _, client := range []struct {
 		what   string

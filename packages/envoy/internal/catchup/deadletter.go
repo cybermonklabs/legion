@@ -114,9 +114,11 @@ func (s *Service) deadLetter(ctx context.Context, sid, cid string, request liste
 		}
 		s.hooks.noticeDue(ctx, subject)
 		var outcome noticeOutcome
+		outcomes, forget := s.sendNotice(stored.record, refused.eventID)
 		select {
-		case outcome = <-s.sendNotice(stored.record, refused.eventID):
+		case outcome = <-outcomes:
 		case <-ctx.Done():
+			forget()
 			return 0, fmt.Errorf("the notice of the dead letter at %d of %s has not landed: %w", stored.seq, subject, ctx.Err())
 		}
 		if outcome.err != nil {

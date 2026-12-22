@@ -358,23 +358,33 @@ func equalRegistrationOver(history string) func(t *testing.T, r *rig) {
 }
 
 // heldRegistration runs a (25f) row: a registered context is sent a registration without
-// acknowledges that follows one more topic, whose step 1 store of that topic's text is held at the
-// replica's BucketWriting hook while land writes a recovery state; once the hold ends, step 2
-// answers the challenge of reason, commits nothing and collects nothing.
+// acknowledges that follows one more topic. Its step 1 stores that topic's text, and its next
+// attempt's step 2 commit is held at the replica's RecordWriting hook while land writes a recovery
+// state, so the recovery state lands after step 1's stores and after the class that commit was
+// read on. Once the hold ends the commit is refused, and the attempt after it answers the challenge
+// of reason, commits nothing and collects nothing.
 func heldRegistration(t *testing.T, r *rig, reason string, land func(c *contextClient, h catchuptest.StoredHead)) {
 	t.Helper()
 	hold := newBucketHold()
 	t.Cleanup(hold.end)
-	r.start("held", 2, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}})
+	r.start("held", 2, replicaConfig{hooks: catchup.Hooks{RecordWriting: hold.writing}})
 	c := r.contextOf(2, rigSession, 0)
 	c.registered(alphaTopic)
-	text, err := native.ContextTopicKeySubject(c.sid, c.ctx, topicDigests(t, []string{betaTopic})[0])
+	digest := topicDigests(t, []string{betaTopic})[0]
+	text, err := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hold.arm(text)
+	textKey, err := native.ContextTopicKey(c.sid, c.ctx, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold.arm(c.contextSubject())
 	answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, c.registerRequest(alphaTopic, betaTopic)))
-	testwait.Receive(t, "the registration's step 1 to reach its store of beta's text", hold.reached)
+	testwait.Receive(t, "the registration's step 2 to reach its commit", hold.reached)
+	if _, held := collectionKey(t, r, textKey); !held {
+		t.Fatalf("the registration reached its commit with no text of beta under %s, want step 1's store before it", textKey)
+	}
 	land(c, r.writer.Head(c.sid, c.ctx))
 	landed, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	hold.end()

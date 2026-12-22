@@ -38,9 +38,6 @@ var expectEmptyKinds = []writeKind{
 	kindStagedPart, kindReadFence, kindDeadLetter, kindNotice, kindRateSlot, kindWitness,
 }
 
-// guardWriter is the writer label of catch-up's series of envoy_unreadable_subject_total.
-const guardWriter = "catchup"
-
 // guardedStreams are the streams whose series of envoy_unreadable_subject_total the start declares
 // at 0, so an alert on a series' increase sees its first unreadable record: those the guard reads,
 // and ENVOY_MAILBOXES, where a claim's check counts too (settleClaim).
@@ -58,7 +55,7 @@ func (s *Service) guardAPI(conn *bus.Client) bus.JetStreamAPI {
 // countUnreadable counts one unreadable subject of stream for a reader of catch-up that finds one
 // outside the guard.
 func (s *Service) countUnreadable(stream string) {
-	s.unreadable.Inc([2]string{"stream", stream}, [2]string{"writer", guardWriter})
+	s.unreadable.Inc([2]string{"stream", stream}, [2]string{"writer", bus.CatchupWriter})
 }
 
 // createIfAbsent makes write, an expect-empty write of kind to subject in stream on conn, through
@@ -67,5 +64,5 @@ func (s *Service) countUnreadable(stream string) {
 // subject is the subject the expectation names.
 func (s *Service) createIfAbsent(ctx context.Context, conn *bus.Client, stream, subject string, kind writeKind, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
 	s.hooks.guardWrite(ctx, kind, subject)
-	return bus.CreateIfAbsent(ctx, s.guardAPI(conn), stream, subject, guardWriter, write)
+	return bus.CreateIfAbsent(ctx, s.guardAPI(conn), stream, subject, bus.CatchupWriter, write)
 }

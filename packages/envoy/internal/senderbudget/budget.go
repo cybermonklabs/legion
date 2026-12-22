@@ -68,10 +68,6 @@ const (
 	// retryPause is the pause after a write that failed at once, as one does while the
 	// connection reconnects or the stream elects its leader.
 	retryPause = 100 * time.Millisecond
-	// guardWriter is the writer label of envoy_unreadable_subject_total under which the guard of a
-	// write over a key holding no value counts an unreadable record: catch-up's, whose service is
-	// the one program that makes a Budget.
-	guardWriter = "catchup"
 	// kvOperationHeader marks a delete or a purge of a key in a bucket's stream, with kvDeleted
 	// or kvPurged as its value (nats.go@v1.55.0 kv.go).
 	kvOperationHeader = "KV-Operation"
@@ -498,7 +494,7 @@ func (b *Budget) write(ctx context.Context, sender string, r record, last uint64
 		return seq, err
 	}
 	if empty {
-		_, err = bus.CreateIfAbsent(ctx, b.api, budgetStream, msg.Subject, guardWriter, send)
+		_, err = bus.CreateIfAbsent(ctx, b.api, budgetStream, msg.Subject, bus.CatchupWriter, send)
 	} else {
 		_, err = send(ctx, last)
 	}

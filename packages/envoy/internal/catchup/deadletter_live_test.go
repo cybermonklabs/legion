@@ -971,9 +971,10 @@ func TestANoticeHeldByAFullStoreLandsUnderItsRecordsNonce(t *testing.T) {
 
 // A notice whose record is stored outlives its request: the stream is filled once the dead letter
 // is durable, before the notice's first send, and stays full past deadLetterOperationWait, so the
-// request answers unavailable with its retry interval. No refusal is sent again; the replica still
-// sends the notice into the full store after that answer, and once room frees the sender's subject
-// comes to hold one notice, under the stored record's nonce, beside the one record.
+// request answers unavailable with its retry interval and leaves no channel among the sender's
+// waiters. No refusal is sent again; the replica still sends the notice into the full store after
+// that answer, and once room frees the sender's subject comes to hold one notice, under the stored
+// record's nonce, beside the one record.
 func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
 	r := newRig(t, rigConfig{store: limitedNotifications})
 	held := newNoticeHold()
@@ -993,6 +994,9 @@ func TestANoticeHeldPastTheRequestsWaitLandsOnceWithNoRetry(t *testing.T) {
 	unavailableWithRetry(t, "the dead letter whose notice the full store held", got.answer)
 	if waited < catchup.DeadLetterOperationWait {
 		t.Errorf("the dead letter was answered after %v, want once deadLetterOperationWait's %v had passed", waited, catchup.DeadLetterOperationWait)
+	}
+	if waiting := catchup.NoticeWaitersForTest(a.service); waiting != 0 {
+		t.Fatalf("the request that ended before its notice landed left %d callers waiting on the notice's sender, want none", waiting)
 	}
 	answered := a.count(t, letterNotice)
 	testwait.Span(t, time.Second, "a sender that outlives its request sends the notice into the full store again at retryPause's pace, several times within this span; nothing marks a sender that stopped")
