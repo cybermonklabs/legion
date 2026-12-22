@@ -204,11 +204,10 @@ how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the reposit
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
 
-`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-The installer requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
-Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
-The tests fail if Quint or its evaluator is missing.
+`modelreplay` tests use the Quint CLI, Rust evaluator, and their version rows from Bazel runfiles.
+The daemon's replays also import this package. Run the tests through their Bazel targets so the
+CLI is on `PATH`, `QUINT_HOME` holds the evaluator, and `QUINT_ROW` and `QUINT_EVALUATOR_ROW`
+name the declared version rows. The tests fail if any required tool or pin is missing.
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fails without them.
 

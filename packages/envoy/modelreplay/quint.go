@@ -16,13 +16,10 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-const pinsPath = ".github/ci-tools.yaml"
-const installHint = "Install with `bash .github/actions/install-model-tools/install.sh <tools dir>`. " +
-	"Add the directory of the printed QUINT to PATH. Export the printed QUINT_HOME."
+const rootMarker = ".bazelversion"
+const installHint = "Use the Bazel target with the declared Quint tool, or supply Quint, QUINT_HOME, QUINT_ROW and QUINT_EVALUATOR_ROW."
 
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
@@ -52,7 +49,7 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, err
 	}
-	version, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
+	version, evaluator, err := readQuintPins()
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -144,48 +141,43 @@ func repoRoot() (string, error) {
 		return "", err
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, pinsPath)); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, rootMarker)); err == nil {
 			return dir, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", fmt.Errorf("cannot find %s above the test package", pinsPath)
+			return "", fmt.Errorf("cannot find %s above the test package", rootMarker)
 		}
 		dir = parent
 	}
 }
 
-func readQuintPins(path string) (version, evaluator string, err error) {
-	data, err := os.ReadFile(path)
+// readQuintPins reads the two <name> <version> <digest> rows that Bazel fetched with the tools.
+func readQuintPins() (version, evaluator string, err error) {
+	version, err = readQuintRow("QUINT_ROW", "quint")
 	if err != nil {
 		return "", "", err
 	}
-	var pins struct {
-		Tools []struct {
-			Name    string `yaml:"name"`
-			Version string `yaml:"version"`
-		} `yaml:"tools"`
+	evaluator, err = readQuintRow("QUINT_EVALUATOR_ROW", "quint-evaluator")
+	return version, evaluator, err
+}
+
+func readQuintRow(env, name string) (string, error) {
+	path := os.Getenv(env)
+	if path == "" {
+		return "", fmt.Errorf("%s is unset", env)
 	}
-	if err := yaml.Unmarshal(data, &pins); err != nil {
-		return "", "", fmt.Errorf("read %s: %w", path, err)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", env, err)
 	}
-	for _, tool := range pins.Tools {
-		switch tool.Name {
-		case "quint":
-			version = tool.Version
-		case "quint-evaluator":
-			evaluator = tool.Version
-		}
+	fields := strings.Fields(string(data))
+	if len(fields) != 3 || (fields[0] != name && fields[0] != name+"-aarch64") {
+		return "", fmt.Errorf("%s (%s) does not name a %s pin row", env, path, name)
 	}
-	if version == "" {
-		return "", "", fmt.Errorf("%s has no version for quint", path)
-	}
-	if evaluator == "" {
-		return "", "", fmt.Errorf("%s has no version for quint-evaluator", path)
-	}
-	return version, evaluator, nil
+	return fields[1], nil
 }
 
 // RunOptions sets the seed and bounds of a single-threaded Quint simulation.

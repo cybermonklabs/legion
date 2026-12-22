@@ -7,18 +7,16 @@ go_library(
         "itf.go",
         "quint.go",
     ],
-    # The Quint pins readQuintPins reads, for every test that replays a model.
-    data = ["//:.github/ci-tools.yaml"],  # keep
     importpath = "github.com/sjawhar/envoy/modelreplay",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/testwait",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
 go_test(
     name = "modelreplay_test",
+    size = "medium",
     srcs = [
         "cache_key_test.go",
         "cache_lock_test.go",
