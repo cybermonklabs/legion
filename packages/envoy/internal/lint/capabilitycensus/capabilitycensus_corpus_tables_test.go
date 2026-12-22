@@ -1,0 +1,562 @@
+package capabilitycensus
+
+import (
+	"maps"
+)
+
+// The trees' census tables (corpusTables): each tree's corpusTable, which the adapter maps to the
+// census's Census, with the entries the frame writes into every tree.
+
+// corpusTable is a tree's census table, which the adapter maps to the census's Census.
+type corpusTable struct {
+	// walk are the walk stops, by function; routes the route stops, by route and function.
+	walk   map[string]corpusStop
+	routes map[string]map[string]corpusStop
+	// sites are the site stops, by function, or literal (literalName), and code.
+	sites map[string]map[string]corpusCount
+	// oneRow are the one-row stops, by function and statement hash, each with its reason;
+	// built the built-statement stops, by function and the hash of the code that builds the statement.
+	oneRow map[string]map[string]string
+	built  map[string]map[string]string
+	// statusAnswerers name each function that answers a code's status, with its reason;
+	// statusReaders each function outside the module and how it reads its status ("argument 2",
+	// "404", "412 416"); noStatus each function outside the module that writes no status; and
+	// serveHTTP each named call of an outside handler's ServeHTTP, by site.
+	statusAnswerers map[string]string
+	statusReaders   map[string]string
+	noStatus        map[string]string
+	serveHTTP       map[corpusSite]string
+	// carryHelpers name each carry helper, translations judgeStep's admitted
+	// translations and guard its named guard, joins the named errors.Join uses, and results the
+	// named second-result and struct-result sites, each by site and with its reason.
+	carryHelpers map[string]string
+	translations map[corpusSite]string
+	guard        map[corpusSite]string
+	joins        map[corpusSite]string
+	results      map[corpusSite]string
+	// docsReads and outboundReads name the reads of docs.Service and of outbound clients;
+	// valueMethods the methods the writes walk does not enter where it reaches them through a value
+	// alone; depsFields each func-typed Deps field that only main stores, with its
+	// reason; calls each call the writes walk names a read or follows.
+	docsReads     map[string]string
+	outboundReads map[string]string
+	valueMethods  map[string]string
+	depsFields    map[string]string
+	calls         map[corpusSite]corpusCall
+	// contexts name each module function on a judge's walk that returns a context.Context it
+	// derived with a cause or a value, and seams each func-typed field or variable that only a test
+	// file stores, each with its reason.
+	contexts map[string]string
+	seams    map[string]string
+	// resultOnlyFuncs name the standard-library functions whose only output is their result, which
+	// are no leave site; resultOnly the standard-library packages, and the functions or a
+	// type's value methods of one ("fmt.Sprintf", "time.Time"), that compute only their result, whose
+	// calls the writes walk passes; notFoundReads each function outside pgx whose
+	// pgx.ErrNoRows is a read's own not-found, as a pgx read's is. Each with its reason.
+	resultOnlyFuncs map[string]string
+	resultOnly      map[string]string
+	notFoundReads   map[string]string
+	// mappings name each 4xx mapping of an error declared outside the module, and each unique
+	// violation by function, constraint and code; one function may map several.
+	mappings []corpusMapping
+	// atCalls is each ruleAtCallOf site's entry, by the judge, the form
+	// "ruleAtCallOf" and the site's ordinal: the predicate whose rule it answers, then the rules
+	// that follow it at the same point.
+	atCalls map[corpusSite][]string
+	// resolution is the caller resolution's list of writes, by site, table and columns.
+	resolution []corpusWrite
+	// callbacks are, by a function outside the module, the func parameter it hands a callback and
+	// the functions of the module a call of it runs.
+	callbacks map[string]corpusCallback
+}
+
+// frameStatusAnswerers and frameNoRows are the entries of the frame gen.py writes into every
+// tree: writeError answers the status refusalPair reads from its code, and a tree with pgx maps
+// pgx.ErrNoRows to 404 in writeHandlerError. frameResultOnlyFuncs and frameResultOnly are the census
+// table's standard-library lists, the same in every tree.
+var (
+	frameResultOnlyFuncs = map[string]string{
+		"fmt.Errorf":    "it answers a new error and writes nowhere else",
+		"errors.Is":     "it answers a bool and writes nothing",
+		"errors.Unwrap": "it answers the wrapped error and writes nothing",
+		"errors.Join":   "it answers a new error and writes nowhere else",
+	}
+	frameResultOnly = map[string]string{
+		"strings":                   "its functions compute their result from their arguments",
+		"strconv":                   "its functions compute their result from their arguments",
+		"errors":                    "its functions compute their result from their arguments; errors.As writes only through its pointer argument",
+		"slices":                    "its functions compute their result from their arguments",
+		"maps":                      "its functions compute their result from their arguments",
+		"sort":                      "it orders the slice it is given and writes nothing else",
+		"encoding/json":             "it encodes and decodes values and writes nothing outside them",
+		"context.Background":        "it answers the empty context",
+		"context.TODO":              "it answers the empty context",
+		"context.WithValue":         "it derives a new context from the one it is given and writes nothing",
+		"context.WithCancel":        "it derives a new context from the one it is given and writes nothing",
+		"context.WithCancelCause":   "it derives a new context from the one it is given and writes nothing",
+		"context.WithoutCancel":     "it derives a new context from the one it is given and writes nothing",
+		"context.WithTimeout":       "it derives a new context from the one it is given and writes nothing",
+		"context.WithDeadline":      "it derives a new context from the one it is given and writes nothing",
+		"context.WithTimeoutCause":  "it derives a new context from the one it is given and writes nothing",
+		"context.WithDeadlineCause": "it derives a new context from the one it is given and writes nothing",
+		"context.Cause":             "it answers the cause of the context's end",
+		"context.Context":           "its methods answer the context's deadline, end, error and values",
+		"context.CancelFunc":        "it ends the context it was made with, which only the work under that context reads",
+		"context.CancelCauseFunc":   "it ends the context it was made with, which only the work under that context reads",
+		"fmt.Sprint":                "it formats its arguments into its result",
+		"fmt.Sprintf":               "it formats its arguments into its result",
+		"fmt.Sprintln":              "it formats its arguments into its result",
+		"fmt.Errorf":                "it formats its arguments into a new error",
+		"time.Time":                 "its value methods compute their result from the time",
+		"time.Duration":             "its value methods compute their result from the duration",
+	}
+	frameStatusAnswerers = map[string]string{
+		"api.refusalPair": "it answers the status of the code it is given (code.Status()), so the code it is given is the refusal",
+	}
+	frameNoRows = corpusMapping{in: "api.server.writeHandlerError", err: "github.com/jackc/pgx/v5.ErrNoRows", code: "NOT_FOUND",
+		reason: "a read of a row the request names that no row holds, which the judge reads as the target"}
+)
+
+// writesResultOnly is the writes tree's standard-library list: frameResultOnly, a judge's
+// fmt.Fprintf into the writer it makes, and slog, whose Write and handler methods the walk enters
+// all the same.
+var writesResultOnly = func() map[string]string {
+	held := maps.Clone(frameResultOnly)
+	held["api.server.noteStepJudged fmt.Fprintf"] = "it formats into the note log the function makes"
+	held["log/slog"] = "a log line, which the logger hands its handler"
+	return held
+}()
+
+// corpusKind is a walk or route stop's kind: Drops, whose claim is that a refusal beneath it never
+// reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse.
+type corpusKind int
+
+const (
+	corpusNoKind corpusKind = iota
+	corpusHolds
+	corpusDrops
+)
+
+// corpusStop is one walk or route stop.
+type corpusStop struct {
+	kind   corpusKind
+	reason string
+}
+
+type corpusCount struct {
+	count  int
+	reason string
+}
+
+// corpusSite is a site keyed by the function, the form and the site's ordinal among that
+// function's sites of that form, counted from 1 so that a missing ordinal is no site.
+type corpusSite struct {
+	function, form string
+	ordinal        int
+}
+
+// corpusCall is a call the writes walk names: a read, or followed into the implementations named.
+type corpusCall struct {
+	read     bool
+	followed []string
+	reason   string
+}
+
+// corpusCallback is a func parameter a function outside the module hands the callback at argument
+// arg, its index param in the callback, and the functions of the module a call of it runs.
+type corpusCallback struct {
+	arg, param int
+	runs       []string
+	reason     string
+}
+
+// corpusMapping is a named mapping: the function that maps, the error it maps, its constraint where
+// it is a unique violation, its code and its reason.
+type corpusMapping struct {
+	in, err, constraint, code, reason string
+}
+
+// corpusWrite is one write of the caller resolution's list: its site, table and columns.
+type corpusWrite struct {
+	site    corpusSite
+	table   string
+	columns []string
+}
+
+// corpusTables is each tree's census table.
+var corpusTables = map[string]corpusTable{
+	"sinkwrap": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkmsg": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkfall": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkctx": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkglobal": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkreassign": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkserved": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"rowparam": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"rowdispatch": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"builtsql": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+		built: map[string]map[string]string{
+			"api.readBuiltPinned":   {"9d15bee3c1d96a6e": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readBuiltEdited":   {"70c1208ceec642b7": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readBuiltConst":    {"d9eea5bb61113fcb": "the subselect answers one row, and the constant's limit 1 keeps it"},
+			"api.readFilterRequest": {"0000000000000000": "count(*) answers one row whatever the filter"},
+			"api.readFilterCallers": {"5bcb2929e7c8d566": "count(*) answers one row whatever the filter"},
+			"api.readLimitRequest":  {"0000000000000000": "the subselect answers one row under a limit of at least 1"},
+			"api.readLimitOne":      {"3afce51ff0e205e5": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readLimitArgument": {"bff0b9d90321e60c": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readCountWhere":    {"351f50270d829618": "count(*) answers one row whatever the condition"},
+			"api.readCountWhereOf":  {"0000000000000000": "count(*) answers one row whatever the condition"},
+		},
+	},
+	"sinkstore": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		walk: map[string]corpusStop{
+			"api.server.recordFailure":     {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a server field"},
+			"api.server.recordUnread":      {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a field no write reads"},
+			"api.recordPackage":            {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a package variable"},
+			"api.fillFailures":             {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it writes the rule's error into its slice parameter"},
+			"api.server.keptFailure":       {kind: corpusHolds, reason: "a corpus row of the sinkstore tree: it returns the failure keepFailed kept"},
+			"api.server.keptFailurePinned": {kind: corpusHolds, reason: "a corpus row of the sinkstore tree: it returns the failure keepFailedPinned kept"},
+			"api.readRetired":              {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: its result is an error only through its pointer"},
+			"api.readPrintable":            {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: its result is an fmt.Stringer holding an error"},
+		},
+	},
+	"judgestep": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"judgecarry": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		contexts: map[string]string{
+			"api.callerContext": "it adds the caller's name, a plain string, which carries no refusal",
+		},
+		walk: map[string]corpusStop{
+			"api.notifyWatchers": {kind: corpusDrops,
+				reason: "the write drops it at notifyWatchers too: a refusal of the watch rule is only logged, and the write goes on"},
+			"api.notifyFollowers": {kind: corpusDrops,
+				reason: "the write drops it at notifyFollowers too: a refusal of the follow rule is only logged, and the write goes on"},
+			"api.watchNotice.notify": {kind: corpusDrops,
+				reason: "the write drops it at watchNotice.notify too: a refusal of the watch rule is only logged, and the write goes on"},
+		},
+		carryHelpers: map[string]string{
+			"api.claimAtCall": "it names the claim rule at-call where the claim cannot be read, and answers any other error as it stands",
+			"api.ownerAtCall": "it answers the owner rule's error as it stands",
+		},
+		results: map[corpusSite]string{
+			{"api.closureJudged", "api.laterRefusal", 1}: "the function laterRefusal answers is called at once, and its error returned",
+		},
+		atCalls: map[corpusSite][]string{
+			{"api.claimAtCall", "ruleAtCallOf", 1}:               {"api.claimRefusal"},
+			{"api.server.judgeHeldAtCall", "ruleAtCallOf", 1}:    {"api.heldClaimRefusal"},
+			{"api.server.judgeDroppedAtCall", "ruleAtCallOf", 1}: {"api.droppedAnchorRefusal"},
+		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleContexts": {"": {count: 2, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+		},
+	},
+	"writes": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesResultOnly,
+		walk: map[string]corpusStop{
+			"api.server.storeTreesDetached": {kind: corpusDrops,
+				reason: "the display tree is a cache the next read builds again: the store runs detached from the request, drops its failure, " +
+					"and the write answers on; its insert of display_trees skips a key already held, so no later insert meets it as 23505"},
+			"api.server.storeStepTree": {kind: corpusDrops,
+				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
+			"api.server.runStepHook": {kind: corpusHolds,
+				reason: "a hook a deployment registers for a step's route answers no refusal of the write"},
+			"api.server.storeCommentTree": {kind: corpusDrops,
+				reason: "the display tree is a cache the next read builds again: the store runs detached from the request and drops its failure"},
+			"api.server.storeCommentTreeRows": {kind: corpusDrops,
+				reason: "the display tree is a cache the next read builds again: the store drops its failure, and the write answers on"},
+			"api.server.markCommentsSeen": {kind: corpusDrops,
+				reason: "the seen mark is a hint the next read sets again: the mark drops its failure, and the write answers on"},
+			"api.server.gateCommentKey": {kind: corpusHolds,
+				reason: "the layer judges the request's Idempotency-Key, which no step sends"},
+			"api.server.answerCommentLate": {kind: corpusHolds,
+				reason: "a write comes too late only after the issue's close, which no step of the comment's write makes"},
+		},
+		docsReads: map[string]string{
+			"docs.Service.ReadDocument": "it reads the document's current body and writes nothing",
+		},
+		outboundReads: map[string]string{
+			"net/http.Client.Head": "a HEAD request reads the hook host's headers and changes nothing there",
+		},
+		valueMethods: map[string]string{
+			"api.stepSocket.Write": "it writes a step's socket, which a package-level declaration makes at the start and only the socket's own connection writes",
+			"api.stepRelay.Write":  "it writes a step's relay, which a package-level declaration makes at the start and only the relay's own connection writes",
+			"api.stepEcho.Write":   "it writes a step's echo, which a package-level declaration makes at the start; a judge's call of it by name is walked",
+			"api.stepTap.Deliver":  "it delivers to a step's tap, which a package-level declaration makes at the start and only the tap's own feed reads",
+		},
+		calls: map[corpusSite]corpusCall{
+			{"api.server.readStoredFile", "Get", 1}: {read: true,
+				reason: "files.Store's Get, which main wires in, opens a stored object and writes nothing"},
+			{"api.server.sendStepMail", "Send", 1}: {followed: []string{"mailer.Sender.Send"},
+				reason: "main wires the mail relay's sender, mailer.Sender, whose Send sends the step's mail"},
+		},
+		mappings: []corpusMapping{
+			frameNoRows,
+		},
+		resolution: []corpusWrite{
+			{site: corpusSite{"api.server.touchAgentToken", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
+			{site: corpusSite{"api.server.spendProof", "Exec", 1}, table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
+		},
+	},
+	"unread": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		seams: map[string]string{
+			"api.lockHook": "a hook only the package's test file stores, to stand in for the lock's holder in a test",
+		},
+		depsFields: map[string]string{
+			"api.Deps.ResolveReviewers": "reviewersOf (rows_unread.go) reads who a write would notify and, on the field's error, answers " +
+				"Known false and refuses nothing; only main wires the field in, through DepsInput",
+		},
+		callbacks: map[string]corpusCallback{
+			"example.com/applier.Apply": {arg: 0, param: 0, runs: []string{"api.observeApplied"},
+				reason: "run runs the function it is handed and then each observer Observe registered, observeApplied alone"},
+		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleTypeParamMethod":   {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleGoroutineChannel":  {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleChannelFunc":       {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleIsMethod":          {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleStoredVariable":    {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleInterfaceUnlisted": {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+		},
+	},
+	"sink": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		statusReaders: map[string]string{
+			"net/http.Error":        "argument 2",
+			"net/http.Redirect":     "argument 3",
+			"net/http.NotFound":     "404",
+			"net/http.ServeContent": "412 416",
+			"net/http.ServeFile":    "412 416",
+			"net/http.ServeFileFS":  "412 416",
+		},
+		noStatus: map[string]string{
+			"net/http.MaxBytesReader": "it bounds the body's reads: a read past the bound returns *http.MaxBytesError to its caller, " +
+				"and it writes no status",
+			"net/http.NewResponseController": "it builds the controller over the ResponseWriter and writes nothing; each method is " +
+				"judged at its own call, and a Hijack call is a status site of its own",
+			"net/http.ResponseController.Flush": "it sends what the writer holds, with 200 where no status was written yet, " +
+				"which is no refusal",
+			"net/http.ResponseController.SetReadDeadline":  "it sets the connection's read deadline and writes nothing",
+			"net/http.ResponseController.SetWriteDeadline": "it sets the connection's write deadline and writes nothing",
+			"net/http.ResponseController.EnableFullDuplex": "it lets the handler read the body while it writes, and writes nothing",
+		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleUpload": {"": {count: 2, reason: "io.ReadAll's error over http.MaxBytesReader and ResponseController.Flush's error, the calls of the admitted rows, which test that neither writes a status"}},
+		},
+	},
+	"mapping": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		oneRow: map[string]map[string]string{
+			"api.readOneRowPinned": {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
+			"api.readOneRowEdited": {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
+			"api.readHandedRank":   {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
+		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleInline23505": {"PROJECT_EXISTS": {count: 1,
+				reason: "a second insert of one key violates rows_key_key (23505), which no judge can read before the insert runs"}},
+			"api.server.handleUnnamedConstraint": {"PROJECT_EXISTS": {count: 1,
+				reason: "a second insert of one key violates rows_key_key (23505), which no judge can read before the insert runs"}},
+			"api.server.handleNamedConstraint": {"PROJECT_EXISTS": {count: 1,
+				reason: "a second insert of one key violates rows_key_key (23505), which no judge can read before the insert runs"}},
+		},
+		mappings: []corpusMapping{
+			frameNoRows,
+			{in: "api.server.writeOutOfModuleNamedError", err: "net/http.MaxBytesError", code: "REQUEST_TOO_LARGE",
+				reason: "http.MaxBytesReader answers a body past the route's limit, which no stored row decides"},
+			{in: "api.server.handleUnnamedConstraint", err: "github.com/jackc/pgx/v5/pgconn.PgError", constraint: "rows_key_key", code: "PROJECT_EXISTS",
+				reason: "the insert's second row of one key, which the handler's site stop holds"},
+			{in: "api.server.handleNamedConstraint", err: "github.com/jackc/pgx/v5/pgconn.PgError", constraint: "rows_key_key", code: "PROJECT_EXISTS",
+				reason: "the insert's second row of one key, which the handler's site stop holds"},
+		},
+	},
+	"layers": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"site": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		sites: map[string]map[string]corpusCount{
+			"api.server.createProject":     {"PROJECT_EXISTS": {count: 2, reason: "a corpus row of the site tree"}},
+			"api.server.createProjectFrom": {"PROJECT_EXISTS": {count: 2, reason: "a corpus row of the site tree"}},
+		},
+	},
+	"literal": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		sites: map[string]map[string]corpusCount{
+			"the function literal #1 in api.server.retryWrite": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
+			"the function literal #1 in api.server.retryThird": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
+			"the function literal #1 in api.server.retryMoved": {"PARENT_CONTENDED": {count: 2, reason: "a corpus row of the literal tree"}},
+		},
+	},
+	"route": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		routes: map[string]map[string]corpusStop{
+			"POST /api/v2/route/plain": {"plantstore.Store.Mark": {kind: corpusHolds, reason: "a corpus row of the route tree"}},
+		},
+		atCalls: map[corpusSite][]string{
+			{function: "api.server.judgeUnnamed", form: "ruleAtCallOf", ordinal: 1}: {"api.checkProvedByCI"},
+			{function: "api.server.judgeNamed", form: "ruleAtCallOf", ordinal: 1}:   {"api.checkProvedByCI", "api.refuseAfterProofNamed"},
+		},
+	},
+	"atcall": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		atCalls: map[corpusSite][]string{
+			{function: "api.server.judgeHeld", form: "ruleAtCallOf", ordinal: 1}:    {"plantstore.Store.Hold"},
+			{function: "api.server.judgeStamped", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Stamp"},
+			{function: "api.server.judgeMarked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Mark"},
+			{function: "api.server.sealAtCall", form: "ruleAtCallOf", ordinal: 1}:   {"plantstore.Store.Seal"},
+			{function: "api.server.judgeLocked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Lock"},
+		},
+	},
+	"holds": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		walk: map[string]corpusStop{
+			"api.checkWords":             {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.suggestionKindFound":    {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.decodeBody":             {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.server.optionalActor":   {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.answerLimit":            {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.refuseCoded":            {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.answerConflict":         {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.suggestionKindRemoved":  {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.suggestionKindIndirect": {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.suggestionKindEqual":    {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+			"api.refuseThroughMap":       {kind: corpusHolds, reason: "a corpus row of the holds tree"},
+		},
+		routes: map[string]map[string]corpusStop{
+			"POST /api/v2/holds/main":   {"api.stampRouted": {kind: corpusHolds, reason: "a corpus row of the holds tree"}},
+			"POST /api/v2/holds/shared": {"api.commitShared": {kind: corpusHolds, reason: "a corpus row of the holds tree"}},
+			"POST /api/v2/holds/other":  {"api.commitShared": {kind: corpusHolds, reason: "a corpus row of the holds tree"}},
+		},
+	},
+	"drops": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		walk: map[string]corpusStop{
+			"api.scanPage":                 {kind: corpusDrops, reason: "it refuses nothing a write answers: its caller logs a page it could not scan and goes on"},
+			"api.countLogged":              {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleError":              {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleCode":               {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleConcrete":           {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleWriter":             {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleWithCallback":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleThroughCallback":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleThroughChannel":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleLoggedBeneath":      {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleWithChannel":        {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleStruct":             {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleSlice":              {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleMapKey":             {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settlePointer":            {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleFunc":               {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleChan":               {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.settleAny":                {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"plantstore.Store.Settle":      {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.readBlocks":               {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleReturns":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleWrapped":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleJoined":      {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAssigned":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleBuilt":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleClosure":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleGroup":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleDeferred":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleSwitched":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAsserted":    {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAsOwn":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleAsOther":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleIsOther":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleNamed":       {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleMethodValue": {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.settleThrough":     {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.treeStore.countChannel":   {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.countNode":                {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.countPanics":              {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.countGoChannel":           {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.countIntoHolder":          {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+			"api.server.countIntoWriter":   {kind: corpusDrops, reason: "a corpus row of the drops tree"},
+		},
+		routes: map[string]map[string]corpusStop{
+			"POST /api/v2/drops/main": {"api.settleRouted": {kind: corpusDrops, reason: "a corpus row of the drops tree"}},
+		},
+	},
+	"nostop": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		mappings: []corpusMapping{
+			frameNoRows,
+		},
+	},
+}
