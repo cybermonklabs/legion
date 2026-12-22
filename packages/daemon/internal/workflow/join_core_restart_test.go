@@ -254,3 +254,54 @@ func TestAJoinedReviewerWaitingForItsAgentDoesNotBlockTheEarlierWaiter(t *testin
 		})
 	}
 }
+
+func TestAJoinedReviewerWhoseRoundEndsWhileWaitingDoesNotStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, review string }{
+		{name: "request for changes", review: "changes_requested"},
+		{name: "comment leaves the round open", review: "commented"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine, logged := waitEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "c", steps: []string{"implementer", "tester", plan.JoinMark + "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"b", "c"}, state: record.TaskWaiting})
+			seedTaskPRs(t, pool, root.Key, "c")
+			assertSupportedPlan(t, pool, root.Key, root.Generation)
+			taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+			before := committedCoreState(t, pool, engine, root.Key)
+			isReviewWait := func(w coreworkflow.AgentWaiter) bool {
+				return w.Task == "c" && w.Place == 3 && w.Role == coreworkflow.Reviewer && w.Episode != 0
+			}
+			if !slices.ContainsFunc(before.AgentWaiters, isReviewWait) {
+				t.Fatalf("reviewer's start was never held: waits = %+v", before.AgentWaiters)
+			}
+			assertNothingStarted(t, pool, root.Key, "c", stepPlace(3))
+			mustTake(t, "the maintainer's review", applyFacts(t, pool, engine)("review-while-c-waits", intake.PullRequestReview{
+				Repo: "sjawhar/legion", Number: 44, ID: 1, State: tc.review, CommitID: "head-c", HeadSHA: "head-c",
+				Author: "maintainer", AuthorCanWrite: true, Body: "The maintainer reviewed this head.", SubmittedAt: stepClock,
+			}))
+			took := tc.review == "changes_requested"
+			task := tasksOf(t, pool, engine, root.Key)["c"]
+			if task.Place != stepPlace(2) || slices.Contains(task.JoinReported, 3) != took {
+				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "c", 3)
+				t.Fatalf("after the review c stands at %+v with reports %v and decision %+v, want it at the join with reviewer taken = %t; workflow log:\n%s",
+					task.Place, task.JoinReported, row.Decision, took, logged.String())
+			}
+			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+			after := committedCoreState(t, pool, engine, root.Key)
+			if slices.ContainsFunc(after.AgentWaiters, isReviewWait) {
+				t.Errorf("reviewer's held start survived the agent's release: waits = %+v", after.AgentWaiters)
+			}
+			if took {
+				assertNothingStarted(t, pool, root.Key, "c", stepPlace(3))
+			} else {
+				assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), "c")
+			}
+		})
+	}
+}
