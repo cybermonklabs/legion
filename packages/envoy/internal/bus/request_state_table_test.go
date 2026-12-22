@@ -100,13 +100,13 @@ type requestForm struct {
 func stateForms() []requestForm {
 	return []requestForm{
 		{name: "requestConfirmed", flush: withFlush, ask: func(ctx context.Context, client *Client, _ stateHandle) ([]byte, error) {
-			reply, err := client.requestConfirmed(ctx, CallerOther, stateSubject, nil)
+			reply, err := client.requestConfirmed(ctx, stateSubject, nil)
 			if err != nil {
 				return nil, err
 			}
 			return reply.Data, nil
 		}, call: func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
-			return client.requestConfirmed(ctx, CallerOther, subject, []byte("{}"))
+			return client.requestConfirmed(ctx, subject, []byte("{}"))
 		}},
 		{name: "RequestConfirmedOnConn", flush: withFlush, onHandle: true, unowned: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
 			reply, err := RequestConfirmedOnConn(ctx, on.conn, stateSubject, nil)

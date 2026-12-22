@@ -83,9 +83,6 @@ The three share one module, which pins their dependency versions, and one image;
   The notification stream keeps non-CI messages for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps every non-CI message to that age; a CI copy is stored only while a consumer covers it, and leaves once every consumer that covers it acknowledges it, or with the last deleted consumer that wanted it.
 
-- A listener never creates a bucket it copies (`bus.CopiedBuckets`), whose acknowledged writes another writer may need.
-  The census bucket, which a listener copies and creates, is no copied bucket: its frontier and floor totals have explicit coverage epochs, so recreating it starts a visible count with unknown earlier coverage rather than claiming the erased state.
-
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
 

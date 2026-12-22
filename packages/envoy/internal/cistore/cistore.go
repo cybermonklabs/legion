@@ -1539,8 +1539,7 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 }
 
 // Decision is what the record's rules decided about one check observation of a webhook
-// (Store.Record, Store.RecordSuite): the webhook handler counts each in
-// envoy_ci_observations_total, whose `outcome` values these are.
+// (Store.Record, Store.RecordSuite).
 type Decision string
 
 const (
@@ -1561,11 +1560,11 @@ const (
 
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// what the record's rules decided (applyCheckRun), which the webhook handler counts, or the error
-// of a write that failed, with no decision. The decision is the one of the apply whose record was
-// written, a retry's included, which the outcome of update follows. A write that first marks a run
-// the merge bot's (mergeBotRun) logs mergeBotRunMarked with the head and the run's id, so an
-// operator can see which runs no settlement waits on.
+// what the record's rules decided (applyCheckRun), or the error of a write that failed, with no
+// decision. The decision is the one of the apply whose record was written, a retry's included,
+// which the outcome of update follows. A write that first marks a run the merge bot's
+// (mergeBotRun) logs mergeBotRunMarked with the head and the run's id, so an operator can see
+// which runs no settlement waits on.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
 	var decision Decision
 	var markedBot bool

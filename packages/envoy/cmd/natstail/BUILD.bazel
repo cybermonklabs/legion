@@ -8,7 +8,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/config",
-        "//packages/envoy/internal/metrics",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -21,22 +20,12 @@ go_binary(
 
 go_test(
     name = "natstail_test",
-    srcs = [
-        "jsapi_program_test.go",
-        "main_test.go",
-    ],
-    data = glob(["testdata/**"]),
+    srcs = ["main_test.go"],
     embed = [":natstail_lib"],
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/listenertest",
-        "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

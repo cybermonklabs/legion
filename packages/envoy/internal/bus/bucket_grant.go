@@ -53,12 +53,7 @@ func (key bucketRequestKey) scheduled() bool {
 }
 
 func (c *Client) tracksBucket(bucket string) bool {
-	if slices.Contains(CopiedBuckets(), bucket) {
-		return true
-	}
-	c.keptMu.Lock()
-	defer c.keptMu.Unlock()
-	return slices.Contains(c.kept, bucket)
+	return slices.Contains(CopiedBuckets(), bucket) || slices.Contains(c.keptBuckets, bucket)
 }
 
 // bucketSubjectKey leaves keys and consumer names out of the refusal record.

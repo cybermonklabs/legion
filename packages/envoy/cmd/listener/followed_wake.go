@@ -163,7 +163,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
-	canRetry := message.metadata != nil && !message.lastDelivery()
+	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
 	var reports errgroup.Group
 	// Set the limit only if there is something to publish or wait for.
 	started := false
@@ -206,7 +206,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 				})
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
-				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger, bus.CallerStoredPublish,
+				err := storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
 					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
 					followedWakeID(sessionID, item.Topic, interval), project)
 				cfg.followedWakes.finish(key, pending, err)

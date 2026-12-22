@@ -95,6 +95,10 @@ type censusRecordRead struct {
 	start    float64
 }
 
+// censusRecordSeriesNames are the census records' sequence (registerCensusRecordSequence) and the
+// process lifetime it is read with (metrics.RegisterProcessLifetime).
+var censusRecordSeriesNames = []string{censusRecordSequenceMetric, metrics.LifetimeIDMetric, metrics.LifetimeStartMetric}
+
 // censusRecordReadOf reads the census record series of one /metrics text, which must serve them.
 func censusRecordReadOf(t *testing.T, text string) censusRecordRead {
 	t.Helper()

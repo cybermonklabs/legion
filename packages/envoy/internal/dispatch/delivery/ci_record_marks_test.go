@@ -648,7 +648,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.url}, bus.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil, nil, nil)
+		NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)

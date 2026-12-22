@@ -1067,10 +1067,6 @@ func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *list
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
-		publication := d.publishes.BeginReadBack(bus.ProducerListenerSend)
-		record.publication = publication
-		defer record.finishPublication()
-		r = r.WithContext(bus.WithPublishObserver(r.Context(), publication.Observer()))
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1160,7 +1156,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		defer charge.settle()
 		sender := senderOf(r, item)
-		observePublicationContext(ctx, body.IdempotencyKey)
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		if item.Role != "" {
 			holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
@@ -1169,7 +1164,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
-				d.census.roleRequest(logger, r, d.dispatchPrincipal, "send_mark", item.SourceSession)
 				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
@@ -1309,7 +1303,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, d.delivery, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, logger) }()
 		} else {
 			connected <- hasEntry
 		}
@@ -1498,8 +1492,6 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 // this answer.
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		answer := &deregistrationWriter{ResponseWriter: w, request: r, series: d.census, caller: "session", result: "deleted"}
-		w = answer
 		if r.Method != http.MethodDelete {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
@@ -1513,9 +1505,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		// makes, so the stop it admits writes no line calling it another session's act. The moment
 		// is read once, so the check and the delete act on the same one.
 		moment, named, valid := notRegisteredAfter(r)
-		if daemonCleanStop(r, moment, valid, time.Now()) {
-			answer.caller = "daemon_clean_stop"
-		} else {
+		if !daemonCleanStop(r, moment, valid, time.Now()) {
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 				return
@@ -1577,21 +1567,17 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}
-		answer.result = "kept_lost_race"
 		switch outcome {
 		case session.EntryDeleted:
-			answer.result = "deleted"
 			recordStop()
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{Deleted: new(true)})
 			d.consumers.deleteAfterAnswer(deleting, d, sessionID)
 		case session.EntryKeptForAnotherInstance:
-			answer.result = "kept_another_instance"
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration belongs to another client instance",
 			})
 		case session.EntryKeptForALaterRegistration:
-			answer.result = "kept_later_registration"
 			writeJSON(w, http.StatusOK, listenerwire.DeleteSessionResponse{
 				Deleted: new(false),
 				Reason:  "the registration was written after the moment the delete belongs to",
@@ -1762,10 +1748,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// the real clock in production.
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
-		publication := d.publishes.BeginReadBack(bus.ProducerListenerPublish)
-		record.publication = publication
-		defer record.finishPublication()
-		r = r.WithContext(bus.WithPublishObserver(r.Context(), publication.Observer()))
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1946,7 +1928,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		observePublicationContext(ctx, request.IdempotencyKey)
 		if refuseTooLargeToPublish(ctx, w, d, record, item, request.IdempotencyKey != "") {
 			return
 		}

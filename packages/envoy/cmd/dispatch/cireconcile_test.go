@@ -121,7 +121,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if err := listener.Record(ctx, contracts.CIObservation{
+	if _, err := listener.Record(ctx, contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: "7", SHA: sha, CheckName: "ci-ok", CheckRunID: 901,
 		URL: "https://github.com/acme/widgets/runs/901", Status: "completed", Conclusion: "success", ObservedAt: completedAt,
 	}); err != nil {

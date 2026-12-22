@@ -177,7 +177,6 @@ func New(deps Deps) *Outbox {
 		deps.held = newHeldCopies(clock.Real())
 	}
 	deps.held.register(deps.Metrics)
-	deps.publications = newPublicationCounts(deps.Publishes)
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),
@@ -505,7 +504,6 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()
-	o.deps.publications.endHold()
 	deadline := hold.Deadline()
 	stopped, stoppedBy := deadline, deadline
 	if returned.Before(stopped) {

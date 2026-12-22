@@ -10,6 +10,7 @@ load(":test_groups.bzl", "GROUPS")  # keep
 
 # These go list tests are compiled only by listener_source_guards_test.
 # gazelle:exclude edge_link_guard_test.go
+# gazelle:exclude inbox_prefix_test.go
 
 # The listener's test of the event store (event_store_route_test.go): the listener on the NATS
 # server of an event store whose ClickHouse, NATS server and reader each run in a container of the
@@ -43,15 +44,11 @@ go_library(
         "absence_census.go",
         "api.go",
         "apiauth.go",
-        "binding_metric_evidence.go",
         "body_limit.go",
         "brokerauth.go",
-        "census_frontier.go",
         "census_record_hooks.go",
         "census_record_hooks_control.go",
         "census_records.go",
-        "census_series.go",
-        "census_store.go",
         "ci_lane.go",
         "ci_verify.go",
         "claim_wiring.go",
@@ -68,8 +65,6 @@ go_library(
         "edge_frames.go",
         "edge_nats.go",
         "edge_repositories.go",
-        "floor_checkpoint.go",
-        "floor_count.go",
         "followed_wake.go",
         "gap_notice.go",
         "issuer_health.go",
@@ -81,12 +76,9 @@ go_library(
         "merge_state.go",
         "missing_buckets.go",
         "nats_start.go",
-        "observation_api.go",
-        "observation_api_control.go",
         "observation_barriers.go",
         "observation_hooks.go",
         "observation_hooks_control.go",
-        "observation_publications_control.go",
         "presence_observer.go",
         "production_check_counters.go",
         "profile_server.go",
@@ -127,7 +119,6 @@ go_library(
         "shutdown_wait.go",
         "starting_gate.go",
         "stored_copy.go",
-        "stream_census.go",
         "unplaceable_delivery.go",
         "wake.go",
     ],
@@ -138,7 +129,6 @@ go_library(
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/census",
-        "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -171,7 +161,6 @@ go_library(
         "//packages/envoy/listenfd",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
-        "//packages/envoy/servicedurables",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -348,19 +337,15 @@ go_binary(
 # The observation builds the listener's tests ask cmdtest for (listenertest.Build with
 # listenertest.ObservationTag), each with the -X assignments its test gives listenertest.Binary, in
 # that order: the store wait of the delivery-outcome, relay-move and barrier tests, the census
-# records' process-record interval and short HTTP stop, the census pin of the census tests, none for
-# the census store and JetStream request tests, and the store wait and keep window of the role-keep
-# tests. The tag compiles observation_hooks_control.go and census_record_hooks_control.go into the
-# listener.
+# records' process-record interval and short HTTP stop, and the store wait and keep window of the
+# role-keep tests. The tag compiles observation_hooks_control.go and
+# census_record_hooks_control.go into the listener.
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
     "census_records": [
         ("main.censusProcessRecordIntervalBuild", "2s"),
         ("main.stopHTTPGraceBuild", "3s"),
     ],
-    "observation_census": [("main.censusPinnedTTLBuild", "3s")],
-    "observation_census_holes": [("main.censusPinnedTTLBuild", "15s")],
-    "observation_plain": [],
     "observation_role_keep": [
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "20s"),
@@ -389,103 +374,12 @@ go_binary(
 
 # keep
 go_binary(
-    name = "listener_test_observation_census",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_census"]},
-)
-
-# keep
-go_binary(
-    name = "listener_test_observation_census_holes",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_census_holes"]},
-)
-
-# keep
-go_binary(
-    name = "listener_test_observation_plain",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
-# keep
-go_binary(
     name = "listener_test_observation_role_keep",
     embed = [":listener_lib"],
     gotags = ["envoy_observation_test"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_role_keep"]},
-)
-
-# The builds of the listener that cmd/dispatch's live tests start besides
-# listener_test_observation_plain and :listener (its ENVOY_TEST_BINARIES).
-# keep
-go_binary(
-    name = "listener_test_dispatch_acks",
-    embed = [":listener_lib"],
-    race = "off",
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-    x_defs = {
-        "main.consumerMaxDeliverBuild": "3",
-        "main.durableRetryDelayBuild": "1s",
-    },
-)
-
-# keep
-go_binary(
-    name = "listener_test_observation_counts_off",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-    x_defs = {"github.com/sjawhar/envoy/internal/bus.apiObservationCountsBuild": "off"},
-)
-
-# keep
-go_binary(
-    name = "listener_test_observation_recipients",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-    x_defs = {
-        "github.com/sjawhar/envoy/internal/metrics.maxWindowBuild": "10s",
-        "main.censusPinnedTTLBuild": "3s",
-    },
-)
-
-# keep
-go_binary(
-    name = "listener_test_observation_traffic",
-    embed = [":listener_lib"],
-    gotags = ["envoy_observation_test"],
-    race = "off",
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-    x_defs = {"github.com/sjawhar/envoy/internal/metrics.maxWindowBuild": "10s"},
 )
 
 _LISTENER_BINARIES = [
@@ -502,10 +396,9 @@ _LISTENER_BINARIES = [
         "flags": [
             "-tags",
             "envoy_observation_test",
-        ] + ([
             "-ldflags",
             " ".join(["-X %s=%s" % (key, value) for key, value in defs]),
-        ] if defs else []),
+        ],
         "path": "$(rlocationpath :listener_test_%s)" % name,
     }
     for name, defs in _OBSERVATION_DEFS.items()
@@ -528,9 +421,6 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_observation",
-    ":listener_test_observation_census",
-    ":listener_test_observation_census_holes",
-    ":listener_test_observation_plain",
     ":listener_test_observation_role_keep",
     ":listener_test_prompt",
     ":listener_test_short_budget",
@@ -577,8 +467,6 @@ go_test(
         "away_past_resume_record_fresh_test.go",
         "away_past_resume_record_test.go",
         "bind_evidence_test.go",
-        "binding_gauges_live_test.go",
-        "binding_metric_evidence_test.go",
         "body_limit_test.go",
         "brokerauth_rig_test.go",
         "brokerauth_test.go",
@@ -586,14 +474,8 @@ go_test(
         "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
-        "census_frontier_live_test.go",
-        "census_frontier_test.go",
-        "census_full_reset_live_test.go",
-        "census_handover_live_test.go",
         "census_records_live_test.go",
         "census_records_test.go",
-        "census_series_test.go",
-        "census_store_test.go",
         "chunked_left_out_test.go",
         "ci_copies_line_test.go",
         "ci_copy_session_test.go",
@@ -633,7 +515,6 @@ go_test(
         "dispatch_role_route_test.go",
         "dotted_machine_id_test.go",
         "drain_watchers_test.go",
-        "durable_acks_test.go",
         "durable_private_row_test.go",
         "durable_skip_test.go",
         "durable_unbound_test.go",
@@ -673,8 +554,6 @@ go_test(
         "filtered_queries_property_test.go",
         "finished_role_handoff_test.go",
         "first_message_keep_test.go",
-        "floor_count_test.go",
-        "floor_live_test.go",
         "followed_topic_wake_test.go",
         "followed_wake_inventory_test.go",
         "forced_order_dedupe_window_test.go",
@@ -718,13 +597,11 @@ go_test(
         "interest_subject_query_test.go",
         "issuer_health_test.go",
         "jetstream_twins_test.go",
-        "jsapi_program_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",
-        "label_bounds_live_test.go",
         "left_out_cache_test.go",
         "legacy_record_test.go",
         "legacy_subjects_route_test.go",
@@ -777,7 +654,6 @@ go_test(
         "parallel_rule_test.go",
         "plain_role_handoff_reads_test.go",
         "plain_send_no_receiver_test.go",
-        "plugin_label_bound_test.go",
         "pod_grace_period_test.go",
         "pod_startup_probe_test.go",
         "port_refusal_test.go",
@@ -803,8 +679,6 @@ go_test(
         "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
-        "publishes_test.go",
-        "publishes_unresolved_test.go",
         "q1_held_reconnect_test.go",
         "reap_copy_behind_test.go",
         "reaper_bench_test.go",
@@ -898,7 +772,6 @@ go_test(
         "role_keep_handover_test.go",
         "role_keep_handover_warn_test.go",
         "role_keep_hour_test.go",
-        "role_keep_jsapi_test.go",
         "role_keep_lane_holdback_test.go",
         "role_keep_lanes_test.go",
         "role_keep_loss_test.go",
@@ -967,7 +840,6 @@ go_test(
         "send_state_test.go",
         "sender_limit_test.go",
         "sender_stamp_test.go",
-        "series_inventory_test.go",
         "served_series_test.go",
         "server_change_drain_test.go",
         "server_change_test.go",
@@ -1035,7 +907,6 @@ go_test(
         "stopped_agent_thread_reply_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
-        "stream_census_test.go",
         "stream_read_lost_test.go",
         "stream_replicas_test.go",
         "subject_not_deployed_routes_test.go",
@@ -1087,7 +958,6 @@ go_test(
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/config",
@@ -1127,7 +997,6 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
-        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
@@ -1321,7 +1190,10 @@ go_test_part(
 # keep
 go_test(
     name = "listener_source_guards_test",
-    srcs = ["edge_link_guard_test.go"],
+    srcs = [
+        "edge_link_guard_test.go",
+        "inbox_prefix_test.go",
+    ],
     data = [":guards_go_srcs"],
     embed = [":listener_lib"],
     race = "on",

@@ -123,9 +123,7 @@ func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string)
 // a stream the server does not hold, the server's *nats.APIError for any other refusal, a refusal
 // under the connection's grant as ErrPublishDenied when a client owns conn (refusedBy), and a
 // request made while conn reconnects as ErrReconnecting (namedOn). It ends with ctx, and at
-// RequestTimeout when ctx has no deadline. The read is a raw request of the caller
-// stream_subjects, counted at its send and its answer, with its operation, in the bank of the
-// client that owns conn (JetStreamAPIBankOn), as a context's StreamInfo counts its operation.
+// RequestTimeout when ctx has no deadline.
 func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamConfig, error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
@@ -133,18 +131,13 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		defer cancel()
 	}
 	subject := jsAPI("STREAM.INFO", stream)
-	bank := JetStreamAPIBankOn(conn)
-	config, err := refusedBy(clientOwning(conn), []string{subject}, func() (jetstream.StreamConfig, error) {
-		attempt := bank.RawAttempt(CallerStreamSubjects, subject)
+	return refusedBy(clientOwning(conn), []string{subject}, func() (jetstream.StreamConfig, error) {
 		answer, err := conn.RequestWithContext(ctx, subject, nil)
 		if err != nil {
-			attempt.Refused(err)
 			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
 		}
-		attempt.Answered(answer.Data, answer.Header)
 		return servedStreamConfig(answer.Data)
 	})
-	return countedOperation(bank, CallerStreamSubjects, config, err)
 }
 
 // servedStreamConfig decodes the configuration from a reply containing stream info,

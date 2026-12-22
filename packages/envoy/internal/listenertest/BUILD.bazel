@@ -4,12 +4,8 @@ go_library(
     name = "listenertest",
     srcs = [
         "buckets.go",
-        "census.go",
         "control.go",
-        "jsapi.go",
-        "jsapi_control.go",
         "listenertest.go",
-        "publications_control.go",
         "standin.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/listenertest",
@@ -20,7 +16,6 @@ go_library(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
@@ -28,7 +23,6 @@ go_library(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -37,7 +31,6 @@ go_test(
     srcs = [
         "buckets_test.go",
         "control_test.go",
-        "jsapi_test.go",
         "listenertest_test.go",
     ],
     data = [
@@ -60,7 +53,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",

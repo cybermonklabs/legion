@@ -90,7 +90,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // Runner runs a program with args and returns its standard output; an error carries what it wrote
@@ -113,18 +112,6 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 // code: 0 done, 1 refused or failed, 2 a usage error.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command(ctx, args, stdout, stderr, execRunner, http.DefaultClient)
-}
-
-// apiMetrics is the registry a run serves on ENVOY_METRICS_ADDR: the run's one lifetime and the
-// JetStream API bank its connection counts in (bus.WithJetStreamAPIBank), both made before it
-// connects.
-func apiMetrics() (*metrics.Registry, *bus.JetStreamAPIBank) {
-	process := metrics.NewProcessIdentity()
-	met := metrics.New()
-	metrics.RegisterProcessLifetime(met, process)
-	bank := bus.NewJetStreamAPIBank(process)
-	bank.Register(met)
-	return met, bank
 }
 
 // operatorEnvironment is the environment the command connects with: the process's own, but for
@@ -240,9 +227,6 @@ Until the auth service's cutover, create runs with a listener's credential inste
                        is judged and made as create does, and nothing is updated or deleted
   --operator NAME      who runs it, named in the line logged before each create; required with
                        --break-glass
-
-ENVOY_METRICS_ADDR, when set, is the address a run serves its JetStream API counts on, at /metrics,
-from before it connects until it exits.
 `
 
 // stringList is a repeatable flag.
@@ -379,26 +363,17 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 		fmt.Fprintf(stderr, "envoy-infra buckets: %v\n", err)
 		return 2
 	}
-	if action != "create" && len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
+	if action == "create" {
+		return createCommand(ctx, stdout, stderr, natsURL, inbox, breakGlass, operator, buckets, replicas)
+	}
+	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		fmt.Fprintln(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too")
 		return 2
-	}
-	met, apiBank := apiMetrics()
-	metricsServer, err := metrics.Serve(met, os.Getenv("ENVOY_METRICS_ADDR"))
-	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra buckets: %v\n", err)
-		return 1
-	}
-	if metricsServer != nil {
-		defer metricsServer.Close()
-	}
-	if action == "create" {
-		return createCommand(ctx, stdout, stderr, natsURL, inbox, breakGlass, operator, buckets, replicas, apiBank)
 	}
 	f.run, f.http, f.pid = run, client, os.Getpid()
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithJetStreamAPIBank(apiBank)}, inbox...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment)}, inbox...)...)
 	if nc == nil {
 		return 1
 	}
@@ -493,14 +468,13 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 // The connection logs no line for the server's refusal of a publish
 // (bus.WithPublishRefusalsUnlogged): each refused request answers that refusal, and the run sends
 // it again for up to refusalWait and says so once (untilGranted), so a line of the connection's
-// own would only repeat it. The connection counts its JetStream API requests in bank, the run's
-// one bank, as check's does (bus.WithJetStreamAPIBank).
-func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int, bank *bus.JetStreamAPIBank) int {
+// own would only repeat it.
+func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
 	name := connectionName
 	if breakGlass {
 		name += "-break-glass"
 	}
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged(), bus.WithJetStreamAPIBank(bank)}, inbox...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
 	if nc == nil {
 		return 1
 	}

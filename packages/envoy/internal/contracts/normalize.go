@@ -1450,8 +1450,8 @@ func mentionWord(ch rune) bool {
 }
 
 // SlackKind is a Slack event's kind: `mention` for an app_mention, and `message` for every other
-// event. Its subjects end in it (SlackSubject), its payload names it, and the webhook handler
-// counts a delivery's event by it (internal/webhook), so all three read one function.
+// event. Its subjects end in it (SlackSubject) and its payload names it, so both read one
+// function.
 func SlackKind(body map[string]any) string {
 	event := mapValue(body["event"])
 	if stringValue(event["type"]) == "app_mention" {

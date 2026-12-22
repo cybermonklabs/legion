@@ -91,11 +91,8 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 // same configuration, and refuses with jetstream.ErrConsumerExists, changing nothing, when one
 // holds another. nats.go's AddConsumer decides on its own read and then sends a create with no
 // action, which the server takes as an update of a durable made after that read. The declaration
-// goes over as its JSON, the API's configuration in both packages' types. The create is an SDK
-// request of a typed context with the client's trace (NewJetStreamOn), and one operation of the
-// caller durable, as a legacy context's AddConsumer is.
-func (c *Client) createClickHouseDurable(ctx context.Context, want nats.ConsumerConfig) (err error) {
-	defer func() { c.apiBank().operationReturned(CallerDurable, OperationAPI, err) }()
+// goes over as its JSON, the API's configuration in both packages' types.
+func (c *Client) createClickHouseDurable(ctx context.Context, want nats.ConsumerConfig) error {
 	body, err := json.Marshal(want)
 	if err != nil {
 		return err
@@ -104,7 +101,7 @@ func (c *Client) createClickHouseDurable(ctx context.Context, want nats.Consumer
 	if err := json.Unmarshal(body, &config); err != nil {
 		return err
 	}
-	js, err := NewJetStreamOn(c.Conn, c.jetStreamOptions()...)
+	js, err := jetstream.New(c.Conn, c.jetStreamOptions()...)
 	if err != nil {
 		return err
 	}

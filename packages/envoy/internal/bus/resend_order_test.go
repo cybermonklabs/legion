@@ -40,7 +40,7 @@ func TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T
 	held := rig.hold.Hold(stateSubject)
 	first := make(chan stateAnswer, 1)
 	go func() {
-		_, err := rig.client.requestConfirmed(ctx, CallerOther, stateSubject, nil)
+		_, err := rig.client.requestConfirmed(ctx, stateSubject, nil)
 		first <- stateAnswer{err: err}
 	}()
 	awaitBefore(t, first, held.Withheld(), "the hold to withhold the request's reply")
@@ -62,7 +62,7 @@ func TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T
 			again <- stateAnswer{err: fmt.Errorf("Reconnected reported false for %w", lost)}
 			return
 		}
-		reply, err := rig.client.requestConfirmed(ctx, CallerOther, stateSubject, nil)
+		reply, err := rig.client.requestConfirmed(ctx, stateSubject, nil)
 		if err != nil {
 			again <- stateAnswer{err: err}
 			return
