@@ -1717,9 +1717,10 @@ type Store interface {
 	// the highest of a message the listener took and FinishStateRows finished, 0 where none was. A
 	// state row the listener refused, and one not yet published, never raise it.
 	PublishedStateSeq(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	// RefreshQueuedTick says whether a tick of project's worker lane waits in the outbox
-	// (workerevent.Tick), and gives a waiting tick no run holds seq and at: the daemon queues no
-	// second tick behind one the lane has not published.
+	// RefreshQueuedTick gives each tick of project's worker lane that no run has ever claimed seq
+	// and at, and answers whether it gave one, by the statement's own count: the daemon queues a
+	// tick only where no such tick waits, so a claim or a finish racing it never drops a due tick,
+	// and a tick a run has claimed keeps its bytes for every attempt.
 	RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project string, seq int64, at time.Time) (bool, error)
 	// NameUndeliveredHookPrompt names paragraph (HookPrompt.Undelivered) in the message on issue
 	// that names role's undelivered hook prompts, inside tx, and answers when that message posts
