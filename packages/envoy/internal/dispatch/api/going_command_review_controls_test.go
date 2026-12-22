@@ -115,6 +115,13 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 			}
 			send := func(t *testing.T, caller http.Handler) *httptest.ResponseRecorder {
 				t.Helper()
+				if body == nil {
+					req := httptest.NewRequest(http.MethodPut, path+"/"+route, nil)
+					req.Header.Set(contracts.IdempotencyKeyHeader, key)
+					res := httptest.NewRecorder()
+					caller.ServeHTTP(res, req)
+					return res
+				}
 				return keyedRequest(t, caller, http.MethodPut, path+"/"+route, body, "", key)
 			}
 			first := send(t, w.alice)
