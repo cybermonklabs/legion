@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  WrittenIssueEventPayloadSchema accepts the optional acceptance_previous_status on a daemon's
+  issue.closed event. Dispatch uses it to restore the previous status if the daemon undoes that
+  acceptance close. It accepts the optional closed_by_person too, on a close whose writer held the
+  person scope and was no person's pod's token: the daemon's undo keeps such a close of an
+  ancestor. Older events and other closes
+  omit both fields. The bus reader ignores them.
+time: 2026-12-21T10:42:30Z
+custom:
+    Issue: INFRA-3570
