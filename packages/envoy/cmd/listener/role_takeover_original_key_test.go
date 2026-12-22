@@ -73,9 +73,9 @@ func TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove(t *testing.T) {
 // The claim route's warning for a refused takeover keeps a role only while its last line is
 // younger than takeoverWarningForget: the next warning forgets a role whose line is older, with the
 // lines it held back. The control is a role whose line is a minute old, which stays.
+//
+//nolint:paralleltest // it writes and asserts on entries of the package variable takeoverUnrecordedWarnings (warn-old, warn-recent, warn-now).
 func TestTheTakeoverWarningForgetsRolesItHasNotWarnedOfLately(t *testing.T) {
-	// Not parallel: it writes and asserts on entries of the package variable
-	// takeoverUnrecordedWarnings (warn-old, warn-recent, warn-now).
 	w := &takeoverUnrecordedWarnings
 	// The refusal's moment is the one the row hands warnTakeoverUnrecorded as its route's clock's
 	// now, and each line's age is set back from that same moment, so the two ages are the ones it
