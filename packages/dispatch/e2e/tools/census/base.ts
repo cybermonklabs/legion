@@ -12,26 +12,51 @@ type GitResult = {
   readonly stderr: string;
 };
 
-/** The variables that point git at another store, work tree or index, as `bazel/change-base.sh`
- *  names them: with one of them set, a census run in this checkout would read another
- *  repository, or this one through another index. */
-const repositoryVariables = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-]);
+/** The variables git names as local to a repository (`git rev-parse --local-env-vars`), less
+ *  GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which carry settings that git itself passes on to a
+ *  command it runs in another repository: with one of the others set, a census run in this
+ *  checkout would read another repository, or this one through another index or history. Read
+ *  once, by `repositoryVariables`. */
+let listedRepositoryVariables: ReadonlySet<string> | undefined;
+
+/** `listedRepositoryVariables`, read from git the first time. git prints the list without reading
+ *  a repository, so the variables it names do not change its answer. Throws, naming the read,
+ *  where git cannot give it. */
+function repositoryVariables(): ReadonlySet<string> {
+  if (listedRepositoryVariables === undefined) {
+    const listed = Bun.spawnSync(["git", "rev-parse", "--local-env-vars"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (listed.exitCode !== 0) {
+      throw gitError(
+        "list the variables local to a repository (git rev-parse --local-env-vars)",
+        listed.exitCode,
+        listed.stderr.toString("utf8")
+      );
+    }
+    listedRepositoryVariables = new Set(
+      listed.stdout
+        .toString("utf8")
+        .split("\n")
+        .filter(
+          (name) => name !== "" && name !== "GIT_CONFIG_PARAMETERS" && name !== "GIT_CONFIG_COUNT"
+        )
+    );
+  }
+  return listedRepositoryVariables;
+}
 
 /** `env` less each variable of `repositoryVariables` and each name with no value, so the working
  *  directory alone names the repository git reads. */
 export function withoutRepositoryVariables(
   env: Readonly<Record<string, string | undefined>>
 ): Record<string, string> {
+  const variables = repositoryVariables();
   const kept: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && !repositoryVariables.has(key)) kept[key] = value;
+    if (value !== undefined && !variables.has(key)) kept[key] = value;
   }
   return kept;
 }
