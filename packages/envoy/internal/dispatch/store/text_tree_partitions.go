@@ -303,7 +303,7 @@ func InsertTextTrees(ctx context.Context, pool *Pool, version int, insert func(c
 		return err
 	}
 	pool.textTreeVersions().forget(version)
-	if err := ensureTextTreePartition(ctx, pool, version, false); err != nil {
+	if err := ensureTextTreePartition(ctx, pool, version, true); err != nil {
 		return err
 	}
 	return insert(ctx)
@@ -315,7 +315,7 @@ func ensureTextTreePartitionOnce(ctx context.Context, pool *Pool, version int) e
 	if pool.textTreeVersions().holds(version) {
 		return nil
 	}
-	return ensureTextTreePartition(ctx, pool, version, false)
+	return ensureTextTreePartition(ctx, pool, version, true)
 }
 
 // errTextTreeNameHeld rolls an ensure's transaction back when a standalone table holds the name of
