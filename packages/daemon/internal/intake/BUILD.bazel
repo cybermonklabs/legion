@@ -26,6 +26,7 @@ go_library(
         "fact_issue.go",
         "facts.go",
         "fixed_names.go",
+        "github_catch_up.go",
         "giveup.go",
         "handoff.go",
         "kept.go",

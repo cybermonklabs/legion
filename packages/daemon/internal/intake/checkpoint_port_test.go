@@ -3,8 +3,8 @@ package intake
 import (
 	"context"
 	"errors"
-	"testing"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -115,22 +115,25 @@ func TestAFreshCheckpointSetsTheStartOfTheNextPhysicalReservation(t *testing.T) 
 	defer first.Close()
 	logical := WakeConsumerName(spec.Project)
 	old := selectionOf(t, pool, logical)
-	seqs := publishWakes(t, js, 5)
-	ackThrough(t, stream, old.Current, seqs[2])
+	prefix := publishWakes(t, js, 3)
+	if got := fetchSeqs(t, stream, old.Current); !slices.Equal(got, prefix) {
+		t.Fatalf("first physical durable delivered %v, want %v", got, prefix)
+	}
 	if err := first.checkpointConsumer(ctx, first.durables[wakeDurable]); err != nil {
 		t.Fatal(err)
 	}
 	if err := stream.DeleteConsumer(ctx, old.Current); err != nil {
 		t.Fatal(err)
 	}
+	tail := publishWakes(t, js, 2)
 	second := openIntake(t, js, pool, spec)
 	defer second.Close()
 	selected := selectionOf(t, pool, logical)
 	info := heldInfo(t, stream, selected.Current)
-	if selected.Current == old.Current || selected.Start != seqs[3] || info == nil || info.Config.OptStartSeq != selected.Start {
-		t.Fatalf("selection %+v and consumer %+v must both start at the next sequence %d on a new physical name", selected, info, seqs[3])
+	if selected.Current == old.Current || selected.Start != tail[0] || info == nil || info.Config.OptStartSeq != selected.Start {
+		t.Fatalf("selection %+v and consumer %+v must both start at the next sequence %d on a new physical name", selected, info, tail[0])
 	}
-	if got := fetchSeqs(t, stream, selected.Current); !slices.Equal(got, seqs[3:]) {
-		t.Fatalf("new physical durable delivered %v, want %v", got, seqs[3:])
+	if got := fetchSeqs(t, stream, selected.Current); !slices.Equal(got, tail) {
+		t.Fatalf("new physical durable delivered %v, want %v", got, tail)
 	}
 }

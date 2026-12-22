@@ -1130,7 +1130,7 @@ type DispatchConsumerPosition struct {
 	Gap            bool
 	Epoch          int64
 	Generation     int64
-	StreamCreated time.Time
+	StreamCreated  time.Time
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }

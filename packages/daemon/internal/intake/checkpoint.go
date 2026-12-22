@@ -2,8 +2,8 @@ package intake
 
 import (
 	"context"
-	"time"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
