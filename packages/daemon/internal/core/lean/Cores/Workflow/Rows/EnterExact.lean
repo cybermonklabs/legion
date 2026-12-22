@@ -1159,7 +1159,7 @@ theorem waitMember_shape (q : Stepping) (t : Task) (place : Int64) (step : LineS
       aa.owe = { (default : Owe) with
         claim := start.claim, role := step.role, task := t.id, place, phase := step.phase,
         movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
-        groupReports := start.groupReports } ∧
+        groupReports := start.groupReports, fresh := start.fresh } ∧
       OpenRight q.s.issue q.s.owner aa op ∧
       out.s.agentWaiters = put (q.s.agentWaiters.filter (fun w => !(w.task == t.id && w.place == place))) w cmp ∧
       (∀ y : AgentWaiter, y.task ≠ t.id → cmp y w ≠ .eq) ∧
@@ -1210,7 +1210,7 @@ theorem rowsIf_eq (X : Stepping) (t : Task) (step : LineStep) : ∃ rows, rowsIf
 member of a group starts on), drops the linked decisions at a reviewer's start, owes the task with its open (carrying
 the reports a group's move carries), and tells the move's phase-finished notice. -/
 def readyTail (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice) : Stepping :=
+    (ended : Notice) (fresh : Bool := false) : Stepping :=
   let entry := max (highestEntry X.s.runs step.role) (roleEntry X.s.entries step.role) + 1
   let X1 := { X with s.runs := putRun X.s.runs { (default : Run) with
     task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true,
@@ -1218,7 +1218,23 @@ def readyTail (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb :
   let X2 := if step.role == Reviewer then { X1 with s.linked := withoutLinkedDecisions X1.s.linked } else X1
   tellEnded (rememberRunningAgent (owe X2 EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
-    report := c, reason, failed := default, fromAgentWait := false, groupReports := X.carry }) t step claim) ended
+    report := c, reason, failed := default, fromAgentWait := false, groupReports := X.carry, fresh }) t step claim) ended
+
+private theorem enterReady_eq_withFresh (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) (fresh : Bool) :
+    enterReady q t step claim mb c reason ended false default fresh =
+      readyTail (mootOwed (rowsIf (if grouped t = true then mootAgentMember q t.id t.«at» Core.EntrySuperseded
+          else mootAgentTask q t.id Core.EntrySuperseded) t step)
+        (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
+        t step claim mb c reason ended fresh := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  unfold enterReady readyTail rowsIf
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, Bool.not_false]
+  by_cases h : (enteredRow (if grouped t = true then mootAgentMember q t.id t.«at» Core.EntrySuperseded
+      else mootAgentTask q t.id Core.EntrySuperseded).s t step).2 = true <;>
+    by_cases hrv : (step.role == Reviewer) = true <;>
+      simp only [h, hrv, Bool.false_eq_true, ↓reduceIte] <;> rfl
 
 /-- `enterReady` from a move (no hand-off), exactly. Its withdrawal of held starts is Go's `enterReady`
 (`core/workflow/step.go:473-479`): for an entry not from a wait, `if grouped(t) { st.mootAgentMember(t.ID, t.At, …) }
@@ -1245,21 +1261,8 @@ theorem enterReady_eq (q : Stepping) (t : Task) (step : LineStep) (claim : Strin
       readyTail (mootOwed (rowsIf (if grouped t = true then mootAgentMember q t.id t.«at» Core.EntrySuperseded
           else mootAgentTask q t.id Core.EntrySuperseded) t step)
         (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded)
-        t step claim mb c reason ended := by
-  have hm' : (step.phase == Merging) = false := by simpa using hm
-  unfold enterReady readyTail rowsIf
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
-    ↓reduceIte, Bool.not_false]
-  by_cases h : (enteredRow (if grouped t = true then mootAgentMember q t.id t.«at» Core.EntrySuperseded
-      else mootAgentTask q t.id Core.EntrySuperseded).s t step).2 = true
-  -- The reviewer's linked decisions are the one `if` left on both sides; the group's `if`s are the same on both.
-  all_goals
-    simp only [h, Bool.false_eq_true, ↓reduceIte]
-    by_cases hrv : (step.role == Reviewer) = true
-    · simp only [hrv, ↓reduceIte]
-      all_goals rfl
-    · simp only [hrv, Bool.false_eq_true, ↓reduceIte]
-      all_goals rfl
+        t step claim mb c reason ended :=
+  enterReady_eq_withFresh q t step claim mb c reason ended hm false
 
 /-- Of a wait of a task at another place than the task's own, either the member of the task's group at the wait's
 place stands (`memberStanding`, so `JoinRules.memberWait_valid` reads the wait valid where it names that member's
@@ -1844,7 +1847,7 @@ theorem enter_group_eq (st : Stepping) (t : Task) (c : Handoff) (reason : String
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   rw [show holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t true c reason ended = _ from
     holdsStart_working pre t true c reason ended hr hm, hidx]
-  simp only [hc', Bool.false_eq_true, ↓reduceIte, hre, hg]
+  simp only [hc', Bool.false_eq_true, ↓reduceIte, hre, hg] <;> rfl
 
 theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended : Notice) (k : Nat)
     (hkk : (taskIndex st.s.tasks t.id).1 = k) (hget : st.s.tasks.getD k default = t) (hG : grouped t = false)
@@ -1876,20 +1879,21 @@ theorem enter_cases (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     · rfl
 
 /-- The start a busy member's wait holds (`enterMember`'s second case): its claim at its place, moved back as the move
-says, the report and reason it carries, the input a failure returned it for, and the group's reports. -/
+says, the report and reason it carries, the input a failure returned it for, the group's reports, and the request for
+a fresh session. -/
 def memberWaitOwe (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (fd : FailedInput)
-    (carry : List GroupReport) : Owe :=
+    (carry : List GroupReport) (fresh : Bool := false) : Owe :=
   { (default : Owe) with
     claim := claimOf st.s (memberView t p) p, movedBack := mb, report := c, reason, failed := fd,
-    groupReports := carry }
+    groupReports := carry, fresh }
 
 /-- A member's entry where its agent is busy (`enterMember`'s second case): the row of its place, the withdrawals of
 the tasks owed there, the member's wait for its agent (`waitMember`), and the notice it is told. -/
 def memberBusyBlock (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String) (told : Notice)
-    (fd : FailedInput) : Stepping :=
+    (fd : FailedInput) (fresh : Bool := false) : Stepping :=
   let X := mootOwed (rowsIf st (memberView t p) (stepAt t p).1)
     (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
-  tellEnded (waitMember X t p (stepAt t p).1 (memberWaitOwe st t p mb c reason fd X.carry) X.«at») told
+  tellEnded (waitMember X t p (stepAt t p).1 (memberWaitOwe st t p mb c reason fd X.carry fresh) X.«at») told
 
 private abbrev acceptingPrefix (st : Stepping) (t : Task) (p : Int64) : Stepping :=
   mootOwed (mootAgentMember st t.id p Core.EntrySuperseded)
@@ -1934,8 +1938,8 @@ private theorem acceptingPrefix_frame (st : Stepping) (t : Task) (p : Int64) :
 /-- A member's entry by its cause: an accepting member gets its run and owner notice unless that hand-off already
 put the run; a busy member waits (`memberBusyBlock`); any other member starts at its place (`enterReady`). -/
 theorem enterMember_cases (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) :
-    enterMember st t p mb c reason told fa fd =
+    (told : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool := false) :
+    enterMember st t p mb c reason told fa fd fresh =
       if ((stepAt t p).1.phase == Accepting) = true then
         let B := acceptingPrefix st t p
         let run : Run := { (default : Run) with
@@ -1949,8 +1953,8 @@ theorem enterMember_cases (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
           (emit (tellEnded { Q with s.runs := putRun Q.s.runs run } told)
             { (default : Effect) with kind := EffectNotice, notice := notice }).2
       else if memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true then
-        memberBusyBlock st t p mb c reason told fd
-      else enterReady st (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) mb c reason told fa fd := by
+        memberBusyBlock st t p mb c reason told fd fresh
+      else enterReady st (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) mb c reason told fa fd fresh := by
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
@@ -2057,8 +2061,8 @@ theorem memberBusyBlock_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool
 /-- A busy member's entry, field by field: the withdrawals of the tasks owed at its place and of its own waits there,
 its `await_agent` at its place, its open, and the notice it is told; its wait in the agent queue; no task written. -/
 theorem memberBusyBlock_shape (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) :
-    let out := memberBusyBlock st t p mb c reason told fd
+    (told : Notice) (fd : FailedInput) (fresh : Bool := false) :
+    let out := memberBusyBlock st t p mb c reason told fd fresh
     ∃ ms aa op tail w cmp,
       out.effects = st.effects ++ ms ++ [aa] ++ [op] ++ tail ∧
       (∀ x ∈ ms, ∃ role : String, MootOf st (memberView t p) { (stepAt t p).1 with role := role } x) ∧
@@ -2066,7 +2070,7 @@ theorem memberBusyBlock_shape (st : Stepping) (t : Task) (p : Int64) (mb : Bool)
       aa.owe = { (default : Owe) with
         claim := claimOf st.s (memberView t p) p, role := (stepAt t p).1.role, task := t.id, place := p,
         phase := (stepAt t p).1.phase, movedBack := mb, report := c, reason, failed := fd,
-        groupReports := st.carry } ∧
+        groupReports := st.carry, fresh } ∧
       OpenRight st.s.issue st.s.owner aa op ∧ EndedTail told tail ∧
       out.s.agentWaiters = put (st.s.agentWaiters.filter (fun w => !(w.task == t.id && w.place == p))) w cmp ∧
       (∀ y : AgentWaiter, y.task ≠ t.id → cmp y w ≠ .eq) ∧
@@ -2083,10 +2087,10 @@ theorem memberBusyBlock_shape (st : Stepping) (t : Task) (p : Int64) (mb : Bool)
   obtain ⟨ms2, aa, op, w, cmp, e1, e2, e3, e4, e5, e6, hcmp, w1, w2, w3, w4, -, -, -, -, -, -, -, f1, -, f2, -⟩ :=
     waitMember_shape { st with
       s.rows := rows, s.owed := ow, s.lastEffect := L, effects := st.effects ++ ms1 } t p (stepAt t p).1
-      (memberWaitOwe st t p mb c reason fd st.carry) st.«at»
+      (memberWaitOwe st t p mb c reason fd st.carry fresh) st.«at»
   obtain ⟨tail, t1, t2, t3, t4, t5, -⟩ := tellEnded_shape (waitMember { st with
       s.rows := rows, s.owed := ow, s.lastEffect := L, effects := st.effects ++ ms1 } t p (stepAt t p).1
-      (memberWaitOwe st t p mb c reason fd st.carry) st.«at») told
+      (memberWaitOwe st t p mb c reason fd st.carry fresh) st.«at») told
   refine ⟨ms1 ++ ms2, aa, op, tail, w, cmp, ?_, fun x hx => ?_, e3, ?_, e5, t2, ?_, hcmp, w1, w2, w3, w4, ?_, ?_⟩
   · rw [t1, e1]
     simp only [List.append_assoc]
@@ -2137,18 +2141,20 @@ theorem enterMember_starts_at (st : Stepping) (t : Task) (p : Int64) (mb : Bool)
     let run : Run := { (default : Run) with
       task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p }
     let B := acceptingPrefix st t p
-    let q : Stepping := { B with s.runs := putRun B.s.runs run }
+    let C := clearSignOff B (memberView t p)
+    let q : Stepping := { C with s.runs := putRun C.s.runs run }
     let f : Effect := { (default : Effect) with
       kind := EffectNotice
       notice := { (default : Notice) with
-        to := B.s.owner, kind := "owner-step-start", task := t.id, place := p, role := (stepAt t p).1.role
+        to := C.s.owner, kind := "owner-step-start", task := t.id, place := p, role := (stepAt t p).1.role
         phase := (stepAt t p).1.phase, why := reason } }
     let f' : Effect := { f with id := (tellEnded q told).s.lastEffect + 1 }
     obtain ⟨tail, t1, t2, -⟩ := tellEnded_shape q told
     obtain ⟨-, -, -, extra, hb, -, hkind⟩ := acceptingPrefix_frame st t p
     refine ⟨extra ++ (tail ++ [f']), ?_, fun e he hs => ?_⟩
     · change (tellEnded q told).effects ++ [f'] = st.effects ++ (extra ++ (tail ++ [f']))
-      rw [t1, show q.effects = st.effects ++ extra from hb]
+      have hq : q.effects = st.effects ++ extra := (clearSignOff_effects B (memberView t p)).trans hb
+      rw [t1, hq]
       simp only [List.append_assoc]
     · rcases List.mem_append.mp he with he | he
       · exact absurd hs (not_isStartKind_of_kind (hkind e he) (by decide) (by decide) (by decide))
@@ -2223,11 +2229,11 @@ theorem enterGroup_effects (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) 
   exact enterMembers_starts_at { t with groupTaken := [], groupReturnTo := 0 } mb c reason
     (groupAfter t t.«at») _ default hm
 
-private theorem acceptingTail_counts (B : Stepping) (runs : List Run) (told : Notice) (f : Effect) :
-    let X : Stepping := (emit (tellEnded { B with s.runs := runs } told) f).2
+private theorem acceptingTail_counts (B : Stepping) (rows : List Row) (runs : List Run) (told : Notice) (f : Effect) :
+    let X : Stepping := (emit (tellEnded { B with s.rows := rows, s.runs := runs } told) f).2
     Grows B X ∧ X.effects.length ≤ B.effects.length + 2 ∧
       X.s.owed = B.s.owed ∧ X.s.agentWaiters = B.s.agentWaiters := by
-  let Y : Stepping := { B with s.runs := runs }
+  let Y : Stepping := { B with s.rows := rows, s.runs := runs }
   let Z := tellEnded Y told
   obtain ⟨tail, he, htail, _, hw, _, ho⟩ := tellEnded_shape Y told
   have hl : tail.length ≤ 1 := by
@@ -2242,19 +2248,19 @@ private theorem acceptingTail_counts (B : Stepping) (runs : List Run) (told : No
   rw [List.length_append, List.length_singleton]
   exact Nat.add_le_add_right hZ 1
 
-private theorem acceptingTail_waiters (B : Stepping) (runs : List Run) (told : Notice) (f : Effect) :
-    (emit (tellEnded { B with s.runs := runs } told) f).2.s.agentWaiters = B.s.agentWaiters :=
-  (acceptingTail_counts B runs told f).2.2.2
+private theorem acceptingTail_waiters (B : Stepping) (rows : List Row) (runs : List Run) (told : Notice) (f : Effect) :
+    (emit (tellEnded { B with s.rows := rows, s.runs := runs } told) f).2.s.agentWaiters = B.s.agentWaiters :=
+  (acceptingTail_counts B rows runs told f).2.2.2
 
 private theorem acceptingEntry_counts (st : Stepping) (t : Task) (p : Int64)
-    (runs : List Run) (told : Notice) (f : Effect) :
+    (rows : List Row) (runs : List Run) (told : Notice) (f : Effect) :
     let B := acceptingPrefix st t p
-    let X := (emit (tellEnded { B with s.runs := runs } told) f).2
+    let X := (emit (tellEnded { B with s.rows := rows, s.runs := runs } told) f).2
     Grows st X ∧ X.effects.length ≤ st.effects.length + st.s.owed.length + st.s.agentWaiters.length + 3 ∧
       X.s.owed.length ≤ st.s.owed.length + 1 ∧ X.s.agentWaiters.length ≤ st.s.agentWaiters.length + 1 := by
   let B := acceptingPrefix st t p
   obtain ⟨gb, hbo, hbw, extra, he, hle, -⟩ := acceptingPrefix_frame st t p
-  obtain ⟨g, l, ho, hw⟩ := acceptingTail_counts B runs told f
+  obtain ⟨g, l, ho, hw⟩ := acceptingTail_counts B rows runs told f
   have hbLen : B.effects.length ≤ st.effects.length + st.s.owed.length + st.s.agentWaiters.length := by
     change (acceptingPrefix st t p).effects.length ≤ _
     rw [he, List.length_append]
@@ -2278,8 +2284,8 @@ theorem enterMember_counts (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c
       (enterMember st t p mb c reason told false default).s.agentWaiters.length ≤ st.s.agentWaiters.length + 1 := by
   rw [enterMember_cases]
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
-  · rw [if_pos ha, if_neg (by simp)]
-    exact acceptingEntry_counts st t p _ told _
+  · rw [if_pos ha, if_neg (by simp), clearSignOff_s]
+    exact acceptingEntry_counts st t p _ _ told _
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
     by_cases hb : memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true
     · simp only [hb, ↓reduceIte]
@@ -2706,7 +2712,7 @@ theorem enterMember_waiters (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
   · rw [if_pos ha, if_neg (by simp)]
     obtain ⟨-, -, hw, -⟩ := acceptingPrefix_frame st t p
-    rw [acceptingTail_waiters, hw]
+    rw [clearSignOff_s, acceptingTail_waiters, hw]
     refine ⟨fun y hy hyt => List.mem_filter.2 ⟨hy, by simp [hyt]⟩, fun T hT => ?_⟩
     exact countP_filter_of _ _ _ (fun a ha => by simp only [beq_iff_eq] at ha; simp [ha, hT])
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
@@ -3009,7 +3015,8 @@ theorem mints_oweTail (Y : Stepping) (O : Owe) (t : Task) (step : LineStep) (cla
   mints_trans (mints_owe Y EffectOweTask O) (mints_trans (mints_remember _ t step claim) (mints_tellEnded _ ended))
 
 theorem mints_readyTail (X : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) : Mints X (readyTail X t step claim mb c reason ended) := by
+    (reason : String) (ended : Notice) (fresh : Bool := false) :
+    Mints X (readyTail X t step claim mb c reason ended fresh) := by
   unfold readyTail
   dsimp only
   split
@@ -3019,11 +3026,11 @@ theorem mints_readyTail (X : Stepping) (t : Task) (step : LineStep) (claim : Str
     exact mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
 
 theorem mints_enterReady (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) :
-    Mints q (enterReady q t step claim mb c reason ended false default) := by
-  rw [enterReady_eq q t step claim mb c reason ended hm]
+    (reason : String) (ended : Notice) (hm : step.phase ≠ Merging) (fresh : Bool := false) :
+    Mints q (enterReady q t step claim mb c reason ended false default fresh) := by
+  rw [enterReady_eq_withFresh q t step claim mb c reason ended hm fresh]
   refine mints_trans ?_ (mints_trans (mints_rowsIf _ t step) (mints_trans (mints_mootOwed _ _ _)
-    (mints_readyTail _ t step claim mb c reason ended)))
+    (mints_readyTail _ t step claim mb c reason ended fresh)))
   split
   · exact mints_mootAgentMember _ _ _ _
   · exact mints_mootAgentTask _ _ _
@@ -3060,37 +3067,42 @@ theorem mints_waitMember (q : Stepping) (t : Task) (place : Int64) (step : LineS
     · exact Or.inr ⟨ms.length + 1, by omega, by omega, by rw [h7, h3, ofNat_succ_add]⟩
 
 theorem mints_memberBusyBlock (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) : Mints st (memberBusyBlock st t p mb c reason told fd) := by
+    (told : Notice) (fd : FailedInput) (fresh : Bool := false) :
+    Mints st (memberBusyBlock st t p mb c reason told fd fresh) := by
   unfold memberBusyBlock
   dsimp only
   exact mints_trans (mints_rowsIf st _ _) (mints_trans (mints_mootOwed _ _ _)
     (mints_trans (mints_waitMember _ _ _ _ _ _) (mints_tellEnded _ told)))
 
 theorem mints_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (hm : (stepAt t p).1.phase ≠ Merging) :
-    Mints st (enterMember st t p mb c reason told false default) := by
-  rw [enterMember_cases]
+    (told : Notice) (hm : (stepAt t p).1.phase ≠ Merging) (fresh : Bool := false) :
+    Mints st (enterMember st t p mb c reason told false default fresh) := by
+  rw [enterMember_cases st t p mb c reason told false default fresh]
   split
   · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     let run : Run := { (default : Run) with
       task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p }
     let B := acceptingPrefix st t p
-    let q : Stepping := { B with s.runs := putRun B.s.runs run }
+    let C := clearSignOff B (memberView t p)
+    let q : Stepping := { C with s.runs := putRun C.s.runs run }
     have hB : Mints st B := mints_trans (mints_mootAgentMember st t.id p _) (mints_mootOwed _ _ _)
-    have hq : Mints B q := mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
+    have hq : Mints B q := by
+      unfold q C
+      rw [clearSignOff_s]
+      exact mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
     exact mints_trans hB (mints_trans (mints_trans hq (mints_tellEnded q told)) (mints_emit (tellEnded q told) _))
   · split
-    · exact mints_memberBusyBlock _ _ _ _ _ _ _ _
-    · exact mints_enterReady _ _ _ _ _ _ _ _ hm
+    · exact mints_memberBusyBlock _ _ _ _ _ _ _ _ fresh
+    · exact mints_enterReady _ _ _ _ _ _ _ _ hm fresh
 
 theorem mints_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
     ∀ (ps : List Int64) (st : Stepping) (told : Notice), (∀ q ∈ ps, (stepAt t q).1.phase ≠ Merging) →
-      Mints st (enterMembers st t mb c reason ps told)
-  | [], st, _, _ => by simp only [enterMembers]; exact mints_refl st
-  | p :: ps, st, told, hm => by
+      (fresh : Bool := false) → Mints st (enterMembers st t mb c reason ps told fresh)
+  | [], st, _, _, _ => by simp only [enterMembers]; exact mints_refl st
+  | p :: ps, st, told, hm, fresh => by
     simp only [enterMembers]
-    exact mints_trans (mints_enterMember st t p mb c reason told (hm p List.mem_cons_self))
-      (mints_enterMembers t mb c reason ps _ default fun q hq => hm q (List.mem_cons_of_mem _ hq))
+    exact mints_trans (mints_enterMember st t p mb c reason told (hm p List.mem_cons_self) fresh)
+      (mints_enterMembers t mb c reason ps _ default (fun q hq => hm q (List.mem_cons_of_mem _ hq)) fresh)
 
 theorem mints_endGroupEntryRuns (st : Stepping) (t : Task) (last : Int64) :
     Mints st (endGroupEntryRuns st t last) := by
@@ -3247,7 +3259,7 @@ theorem enterMember_own (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : 
   by_cases ha : ((stepAt t p).1.phase == Accepting) = true
   · rw [if_pos ha, if_neg (by simp)]
     obtain ⟨-, -, hw, -⟩ := acceptingPrefix_frame st t p
-    rw [acceptingTail_waiters, hw]
+    rw [clearSignOff_s, acceptingTail_waiters, hw]
     exact Nat.le_trans List.filter_sublist.countP_le (Nat.le_succ _)
   · simp only [ha, Bool.false_eq_true, ↓reduceIte]
     by_cases hb : memberBusy st.s (memberView t p) (stepAt t p).1 (claimOf st.s (memberView t p) p) = true
@@ -5303,7 +5315,7 @@ private theorem enterMember_runLedger (st : Stepping) (t : Task) (p : Int64) (mb
     runLedger (enterMember st t p mb c reason n false default) = runLedger st := by
   rw [enterMember_cases]
   split
-  · rw [if_neg (by simp), emit_runLedger, tellEnded_runLedger]
+  · rw [if_neg (by simp), emit_runLedger, tellEnded_runLedger, clearSignOff_s]
     change runLedger (acceptingPrefix st t p) = runLedger st
     simp only [acceptingPrefix, mootOwed_runLedger, mootAgentMember_runLedger]
   · split
