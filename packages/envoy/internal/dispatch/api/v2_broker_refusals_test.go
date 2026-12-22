@@ -228,11 +228,8 @@ func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 	}
 }
 
-// brokerRefusalsFile is the broker's coded refusals and the members of their bodies as its
-// reference generator prints them from the broker's source (cipher-refgen --refusals), committed
-// beside the generator, whose TestTheCommittedRefusalsAreWhatTheSourcePrints fails while the file
-// is stale. Reading the file, not the source, keeps every Go file the generator parses out of
-// this package's test inputs. The Bazel target holds it in its data.
+// brokerRefusalsFile is the output of cipher-refgen --refusals. The Bazel target reads this
+// fixture in place of the Go files the generator parses.
 const brokerRefusalsFile = "packages/envoy/cmd/cipher-refgen/testdata/refusals.json"
 
 // readBrokerReference reads the refusals and their bodies from brokerRefusalsFile, at the
