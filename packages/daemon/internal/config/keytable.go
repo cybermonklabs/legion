@@ -468,7 +468,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "prompt_failure_limit", RequiredBy: "no",
-			Description: "How many tasks in a row a worker may leave untaken past worker_rpc_timeout_seconds after the daemon published them, or have its working-copy adoption refused for, before the daemon retires and relaunches it.",
+			Description: "How many tasks in a row a worker may leave untaken past worker_rpc_timeout_seconds after the daemon published them before the daemon retires and relaunches it.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.PromptFailureLimit }},
 		},
 		{
