@@ -35,8 +35,8 @@
 //     lands between the outbox's read of the issue and its write: after the daemon's retry and
 //     Dispatch's echo of each status write the board took, Dispatch shows the child at testing, not
 //     done, and it stands in verifying at generation 1; the board must have made the refusal.
-//   - d: the held child's pull request merges and nobody writes done: it stands in verifying at
-//     status testing and generation 1 over liveSettle, and the daemon posts no done for it.
+//   - d: the held child's pull request merges and nobody writes done: with one check still owing it
+//     stays in verifying at status testing and generation 1, and the daemon posts no done for it.
 //   - f: a child implementing, its task running at step 1 and holding a slot, whose own pull request
 //     opens and merges before it reached merging, and on which the root's architect writes done:
 //     the daemon writes the child's earlier status, in_progress, back over the done, and the child
@@ -47,7 +47,7 @@
 // architect's done, the driver feeds Dispatch's echo of each one the board took, in the order the
 // board took them, under the daemon's own session, each the next event of the child's own
 // sequence, as production's Dispatch would publish them (echo); a write an echo makes is echoed in
-// turn. The board answers the results read of a, b, c, e and g with their one check, an
+// turn. The board answers the results read of a, b, c, d, e and g with their one check, an
 // after_merge check of the child's Verification document compared with the base branch at the
 // child's merge commit, which has a pass for b and no result for the others (verify), keeps the
 // close-wait.md the daemon uploads, and refuses g's first status write after its architect's done
@@ -162,7 +162,7 @@ func TestHeldMergeCloseLive(t *testing.T) {
 	r.run("c-a-check-with-no-pass-keeps-it-in-verifying-and-close-wait-md-names-it", r.checkWithNoPassKeepsItWaiting)
 	r.run("e-the-echoes-of-the-daemons-status-writes-leave-it-in-verifying", r.echoesLeaveItInVerifying)
 	r.run("g-a-refused-first-status-write-still-leaves-dispatch-at-testing", r.refusedWriteStillLeavesItAtTesting)
-	r.run("d-a-merge-with-no-done-stands-the-held-child-in-verifying", r.mergeAloneLeavesItHeld)
+	r.run("d-a-merge-with-no-done-stands-the-held-child-in-verifying", r.mergeAloneStandsItInVerifying)
 	r.run("f-the-done-on-a-merged-running-child-is-set-back", r.doneOnARunningChildIsSetBack)
 }
 
@@ -180,7 +180,7 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 			head: "hmc-" + scenario + "-head", merge: "hmc-" + scenario + "-merge", check: check, seq: 1}
 	}
 	r.entry, r.closes, r.waits, r.echoes = child(2, "a", "c-entry"), child(3, "b", "c-passes"), child(4, "c", "c-no-pass"), child(5, "e", "c-echoes")
-	r.alone, r.running, r.refused = child(6, "d", ""), child(7, "f", ""), child(8, "g", "c-refused")
+	r.alone, r.running, r.refused = child(6, "d", "c-merge-alone"), child(7, "f", ""), child(8, "g", "c-refused")
 	project := r.cfg.Projects[r.cfg.Project]
 	project.ProductionCheck = ""
 	r.cfg.Projects[r.cfg.Project] = project
@@ -206,7 +206,7 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 // scenarios seed one. The running child stands implementing at the status in_progress, holding a
 // slot of its own, task a running at its implementer's step, and its implementer's claim
 // mid-launch, serving run 1, as the package's proofs seed a running issue. Each child is on the
-// board under the root at its status, and the board answers the results read of a, b, c, e and g
+// board under the root at its status, and the board answers the results read of a, b, c, d, e and g
 // with their one check (verify). No child has a pull request yet: each one's opens and merges as
 // GitHub's envelopes say.
 func (r *heldMergeCloseLive) seed() {
@@ -262,12 +262,13 @@ func (r *heldMergeCloseLive) seed() {
 	r.board.verify(r.waits.key, r.waits.verification(), r.afterMerge(r.waits, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
 	r.board.verify(r.echoes.key, r.echoes.verification(), r.afterMerge(r.echoes, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
 	r.board.verify(r.refused.key, r.refused.verification(), r.afterMerge(r.refused, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
+	r.board.verify(r.alone.key, r.alone.verification(), r.afterMerge(r.alone, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult))
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, holding its slot, its design gate approved, its implementer and its architect mid-launch",
 		r.key, r.number, heldMergeCloseHead, r.base)
 	r.note("seeded: %s, %s, %s, %s, %s and %s held from admitted for their stopped task at todo under %s, and %s implementing under it with a slot, task a running at step 1",
 		r.entry.key, r.closes.key, r.waits.key, r.echoes.key, r.refused.key, r.alone.key, r.key, running.key)
-	r.note("seeded: the board answers the results read of %s, %s, %s and %s with one check of no result, and of %s with one check that passes",
-		r.entry.key, r.waits.key, r.echoes.key, r.refused.key, r.closes.key)
+	r.note("seeded: the board answers the results read of %s, %s, %s, %s and %s with one check of no result, and of %s with one check that passes",
+		r.entry.key, r.waits.key, r.echoes.key, r.refused.key, r.alone.key, r.closes.key)
 }
 
 // children is every child of the tree, in the order of the scenarios.
@@ -547,9 +548,9 @@ func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 }
 
 // Scenario d. The held child's own pull request opens and merges, and nobody writes done on it: its
-// merge alone stands it in verifying at the status testing and generation 1, the board takes no done
-// of it, and so it stays over liveSettle.
-func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {
+// merge alone stands it in verifying at the status testing and generation 1. Its one check has no
+// pass, so it stays in verifying over liveSettle and the board takes no done of it.
+func (r *heldMergeCloseLive) mergeAloneStandsItInVerifying() {
 	c := r.alone
 	r.opensAndMerges(c)
 	verifying := func(got api.Issue) string {

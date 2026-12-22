@@ -13,9 +13,10 @@
 # ISSUE_CHANGED, as it does where an event that changes no status lands between the write's read and
 # the write, after the daemon's retry and Dispatch's echoes Dispatch shows the child at testing, not
 # done, and it stands in verifying at generation 1, the refusal made; (d) a held child whose pull
-# request merges with no done stands in verifying, and the daemon posts no done for it; and (f) a
-# running child whose pull request merged before it reached merging has its architect's done set
-# back: the daemon writes its earlier status back, and it stays implementing, never in verifying,
+# request merges with no done stands in verifying at testing and generation 1, with one check
+# still owing, and the daemon posts no done for it; and (f) a running child whose pull request
+# merged before it reached merging has its architect's done set back: the daemon writes its earlier
+# status back, and it stays implementing, never in verifying,
 # after Dispatch's echoes too. The whole daemon is booted by the function `legion start`
 # calls, over a real PostgreSQL and a real nats-server, and driven only through Dispatch's and
 # GitHub's envelopes on the ENVOY_NOTIFICATIONS stream and the daemon's own HTTP routes; every
