@@ -324,6 +324,36 @@ func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
 	}
 }
 
+// A role block of the plan wins over the repository's role file of the same name: prober's file
+// gives it the type review, another model and another prompt, and the plan's block gives it the
+// type testing on planProberModel. The prober launches with the block's model and prompt and none of
+// the file's text, and its step record has the block's type and model.
+func TestAPlanRoleBlockShadowsARoleFileAtLaunch(t *testing.T) {
+	t.Parallel()
+	const fileModel, filePrompt = "file-prober-model", "# Prober by its file"
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Models = []string{planProberModel, fileModel}
+	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
+		servingRoleFile(planProber, func() string { return "---\ntype: review\nmodel: " + fileModel + "\n---\n" + filePrompt + "\n" }))
+	r.requirePlanRoleCreatable()
+	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
+		t.Fatalf("register_plan with prober's role block and prober.md in the repository = %d %s, want 200", status, body)
+	}
+	if err := r.walkImplementerProber(); err != nil {
+		t.Fatal(err)
+	}
+	spec := lastLaunch(t, r.rt, r.worker(planProber).token)
+	if composed, err := runtime.ComposePrompt(spec.Prompt); err != nil || strings.Contains(composed, filePrompt) {
+		t.Fatalf("the prober's launch prompt (error %v) holds the role file's text %q:\n%s", err, filePrompt, composed)
+	}
+	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
+		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
+		{kind: "step", step: 2, role: string(planProber), typ: "testing", model: planProberModel},
+		{kind: "retro", role: "implementer"},
+		{kind: "merge", role: "merger"},
+	})
+}
+
 // An issue that ran before a plan could define a role goes on under this release. The store holds
 // every migration below plan_roles, applied by hand (storeBelow), and the record of one issue
 // whose owner's plan `implementer tester reviewer` stands at step 2, the implementer's step done
