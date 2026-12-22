@@ -1,27 +1,14 @@
 package registry
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 )
 
-// ProcessStart names a process's start relative to the kernel boot.
-func ProcessStart(pid int) (string, error) {
-	start, _, err := readProcessStart(pid)
-	return start, err
-}
-
-func processMatches(pid int, want string) bool {
-	start, live, err := readProcessStart(pid)
-	return err == nil && live && start == want
-}
-
-func readProcessStart(pid int) (string, bool, error) {
-	if pid <= 0 {
-		return "", false, fmt.Errorf("invalid pid %d", pid)
-	}
+func readKernelProcessStart(pid int) (string, bool, error) {
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return "", false, fmt.Errorf("read boot id: %w", err)
@@ -30,16 +17,24 @@ func readProcessStart(pid int) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("read process %d start: %w", pid, err)
 	}
-	end := strings.LastIndexByte(string(stat), ')')
+	end := bytes.LastIndexByte(stat, ')')
 	if end < 0 {
 		return "", false, fmt.Errorf("process %d has malformed stat", pid)
 	}
-	fields := strings.Fields(string(stat[end+1:]))
-	if len(fields) <= 19 {
-		return "", false, fmt.Errorf("process %d stat has no start time", pid)
+	var state []byte
+	index := 0
+	for field := range bytes.FieldsSeq(stat[end+1:]) {
+		switch index {
+		case 0:
+			state = field
+		case 19: // The start time is field 22; this tail begins at field 3.
+			start := string(field)
+			if _, err := strconv.ParseUint(start, 10, 64); err != nil {
+				return "", false, fmt.Errorf("process %d start time: %w", pid, err)
+			}
+			return "linux:" + strings.TrimSpace(string(boot)) + ":" + start, string(state) != "Z" && string(state) != "X" && string(state) != "x", nil
+		}
+		index++
 	}
-	if _, err := strconv.ParseUint(fields[19], 10, 64); err != nil {
-		return "", false, fmt.Errorf("process %d start time: %w", pid, err)
-	}
-	return "linux:" + strings.TrimSpace(string(boot)) + ":" + fields[19], fields[0] != "Z" && fields[0] != "X" && fields[0] != "x", nil
+	return "", false, fmt.Errorf("process %d stat has no start time", pid)
 }

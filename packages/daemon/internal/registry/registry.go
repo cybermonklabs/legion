@@ -178,6 +178,24 @@ func RemoveIf(path string, want Entry) error {
 	})
 }
 
+// ProcessStart identifies a process by its kernel-recorded start.
+func ProcessStart(pid int) (string, error) {
+	start, _, err := readProcessStart(pid)
+	return start, err
+}
+
+func processMatches(pid int, want string) bool {
+	start, live, err := readProcessStart(pid)
+	return err == nil && live && start == want
+}
+
+func readProcessStart(pid int) (string, bool, error) {
+	if pid <= 0 {
+		return "", false, fmt.Errorf("invalid pid %d", pid)
+	}
+	return readKernelProcessStart(pid)
+}
+
 // Alive reports whether the process still matches the identity in the entry.
 func Alive(entry Entry) bool {
 	pid := entry.PID
@@ -195,7 +213,6 @@ func Alive(entry Entry) bool {
 	if err != nil {
 		return true
 	}
-	// The legacy rule checks argv[0], not another argument or a directory name.
 	argv0, _, _ := bytes.Cut(cmdline, []byte{0})
 	name := filepath.Base(string(argv0))
 	return name == "legion" || name == "legiond"

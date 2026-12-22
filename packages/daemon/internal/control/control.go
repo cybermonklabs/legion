@@ -39,6 +39,21 @@ type Server struct {
 	done     chan struct{}
 }
 
+func peerUID(conn *net.UnixConn) (uint32, error) {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var uid uint32
+	var peerErr error
+	if err := raw.Control(func(fd uintptr) {
+		uid, peerErr = socketPeerUID(int(fd))
+	}); err != nil {
+		return 0, err
+	}
+	return uid, peerErr
+}
+
 func acceptPeer(conn *net.UnixConn, want uint32) error {
 	uid, err := peerUID(conn)
 	if err != nil {

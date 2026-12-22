@@ -124,24 +124,18 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 
 	// A daemon that died without cleaning up leaves an entry naming a pid nothing holds: the
 	// stop is that record's repair, not an error.
-	if !registry.Alive(entry) {
-		legions, err := registry.UserPath()
+	gone := !registry.Alive(entry)
+	if gone {
+		if err := removeRegistration(entry); err != nil {
+			fmt.Fprintf(stderr, "legion stop: %v\n", err)
+			return 1
+		}
+	} else {
+		gone, err = stopRegistered(context.Background(), entry)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion stop: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "legion stop: %s: %v\n", cfg.Project, err)
 			return 1
 		}
-		if err := registry.RemoveIf(legions, entry); err != nil {
-			fmt.Fprintf(stderr, "legion stop: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n",
-			cfg.Project, entry.PID)
-		return 0
-	}
-	gone, err := stopRegistered(context.Background(), entry)
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "legion stop: %s: %v\n", cfg.Project, err)
-		return 1
 	}
 	if gone {
 		_, _ = fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n", cfg.Project, entry.PID)
@@ -1513,20 +1507,16 @@ func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 	}
 	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
 	if err := control.Stop(ctx, entry.Control, want); err != nil {
-		if errors.Is(err, control.ErrNotAnswering) {
-			if !registry.Alive(entry) {
-				path, err := registry.UserPath()
-				if err != nil {
-					return false, err
-				}
-				if err := registry.RemoveIf(path, entry); err != nil {
-					return false, err
-				}
-				return true, nil
-			}
+		if !errors.Is(err, control.ErrNotAnswering) {
+			return false, err
+		}
+		if registry.Alive(entry) {
 			return false, fmt.Errorf("pid %d is running and its control endpoint %s does not answer (%v); legion stop signals no process", entry.PID, entry.Control, err)
 		}
-		return false, err
+		if err := removeRegistration(entry); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	deadline := time.Now().Add(stopTimeout)
 	for registry.Alive(entry) {
@@ -1540,6 +1530,14 @@ func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func removeRegistration(entry registry.Entry) error {
+	path, err := registry.UserPath()
+	if err != nil {
+		return err
+	}
+	return registry.RemoveIf(path, entry)
 }
 
 func findLegion(team string) (registry.Entry, bool, error) {

@@ -293,7 +293,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 // reads is what boot read of this host for the runtime (readTmux): the daemon's own
 // environment, the tmux every command of the runtime runs and every pane's marker command names
 // (resolveTmux), and the pane user whole, nil for a deployment that names none. tmuxOptions
-// hands all of them over in one place. paneLegion is the legion every pane runs.
+// hands all of them over in one place.
 func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger, paneLegion string) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,

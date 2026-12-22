@@ -105,9 +105,6 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		return 1
 	}
 
-	// Taking the team is one step, not a read and then a write: two starts released together
-	// would both pass a separate check, and the loser's release would delete the winner's entry,
-	// leaving that daemon serving with nothing to stop or read it by.
 	held, claimed, err := registry.Claim(legions, registry.Entry{
 		Team:         cfg.Project,
 		ConfigPath:   absoluteConfig,
@@ -128,7 +125,6 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "legion start: %s is already running (pid %d)\n", cfg.Project, held.PID)
 		return 1
 	}
-	// Only this process's own entry: a daemon that replaced it owns the team now.
 	defer func() {
 		if err := registry.RemoveIf(legions, held); err != nil {
 			redact.PrintRefusal(stderr, "legion start", err)
