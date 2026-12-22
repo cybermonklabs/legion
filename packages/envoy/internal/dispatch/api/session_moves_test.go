@@ -101,6 +101,60 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 	requireRefused(t, reserved, http.StatusForbidden, "NOT_AUTHOR")
 }
 
+// Each of the three box tokens IAM named, of the source's own id and person, is refused on its own:
+// a second box of the same person, another key on the same box, and the box's own token once a pod
+// registered under the id. Each case has a rig of its own and makes the one reservation, so no case
+// rests on another's; the live box's own key, the control, reserves.
+func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
+	t.Parallel()
+	const (
+		boxMachine = "box@project.iam.gserviceaccount.com"
+		sandbox    = "019a0000-1234-7000-8000-000000000003"
+	)
+	box, pod := newBrokerCaller(t), newBrokerCaller(t)
+	for _, row := range []struct {
+		name       string
+		presenting *brokerCaller
+		machine    string
+		registered string
+		want       int
+	}{
+		{"a second box of the same person", newBrokerCaller(t), "second-box@project.iam.gserviceaccount.com", box.jkt, http.StatusForbidden},
+		{"another key on the same box", newBrokerCaller(t), boxMachine, box.jkt, http.StatusForbidden},
+		{"the box's old token after a pod took over", box, boxMachine, pod.jkt, http.StatusForbidden},
+		{"control: the live box's own key", box, boxMachine, box.jkt, http.StatusCreated},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession {
+					http.NotFound(w, r)
+					return
+				}
+				WriteJSON(w, http.StatusOK, map[string]string{
+					"session_id": brokerTestSession, "state": "live", "key_thumbprint": row.registered,
+				})
+			}))
+			t.Cleanup(listener.Close)
+			issuer := newServiceTokenIssuer(t)
+			rig := newBrokerTokenRigOn(t, testServerOptions{
+				envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
+			})
+			const token = "box-token-of-the-source"
+			answer := personScopedTokenAnswer(row.presenting.jkt)
+			answer.Machine = row.machine
+			rig.broker.Says(token, answer)
+			reserved := rig.serve(row.presenting.presenting(t, http.MethodPost, "/api/v2/session-moves", token,
+				map[string]string{"sandbox_uid": sandbox}))
+			if reserved.Code != row.want ||
+				row.want == http.StatusForbidden && !strings.Contains(reserved.Body.String(), "current Envoy registration") {
+				t.Fatalf("status=%d body=%s, want %d (a refusal naming the registration's key)", reserved.Code,
+					reserved.Body.String(), row.want)
+			}
+		})
+	}
+}
+
 // A box session reserves the move of its own id onto one staged Sandbox with its own box sign-in
 // token, and the session watch consumes it once, by that Sandbox's uid, learning the id to record:
 // the moving session's own. A pod's token, a person token minted from no box, a session that is
