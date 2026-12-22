@@ -1264,6 +1264,48 @@ func TestLean_Faults_PullRequestIgnored_refutes(t *testing.T) {
 	r3WorkflowFaultsPullRequestIgnored.Check(t, "Workflow.Faults.PullRequestIgnored.refutes")
 }
 
+var r3WorkflowFaultsPullRequestOwnRow = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.PullRequestOwnRow",
+	"Workflow.Faults.PullRequestOwnRow.routes",
+	"Workflow.Faults.PullRequestOwnRow.controls",
+	"Workflow.Faults.PullRequestOwnRow.refutes_atCommit",
+	"Workflow.Faults.PullRequestOwnRow.refutes_closed",
+	"Workflow.Faults.PullRequestOwnRow.refutes_mergedElsewhere",
+	"Workflow.Faults.PullRequestOwnRow.refusalRoute",
+	"Workflow.Faults.PullRequestOwnRow.refutes_closedOff",
+	"Workflow.Faults.PullRequestOwnRow.agrees_where_implementer_steps")
+
+func TestLean_Faults_PullRequestOwnRow_refusalRoute(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refusalRoute")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_closedOff(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_closedOff")
+}
+
+func TestLean_Faults_PullRequestOwnRow_routes(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.routes")
+}
+
+func TestLean_Faults_PullRequestOwnRow_controls(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.controls")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_atCommit(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_atCommit")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_closed(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_closed")
+}
+
+func TestLean_Faults_PullRequestOwnRow_refutes_mergedElsewhere(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.refutes_mergedElsewhere")
+}
+
+func TestLean_Faults_PullRequestOwnRow_agrees_where_implementer_steps(t *testing.T) {
+	r3WorkflowFaultsPullRequestOwnRow.Check(t, "Workflow.Faults.PullRequestOwnRow.agrees_where_implementer_steps")
+}
+
 var r3WorkflowProofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.returnPlace_eq", "Workflow.no_inputs_runs_its_step_again")
 
@@ -1286,7 +1328,9 @@ var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.PullRequestRules.covers_not_own",
 	"Workflow.PullRequestRules.covers_unjudged",
 	"Workflow.PullRequestRules.covers_untold",
+	"Workflow.PullRequestRules.stepRow_implementer",
 	"Workflow.pull_request_event_rule",
+	"Workflow.pull_request_moves_on_own_row",
 	"Workflow.rule_determines")
 
 func TestLean_PullRequestRules_covers_held_pass(t *testing.T) {
@@ -1331,6 +1375,14 @@ func TestLean_PullRequestRules_covers_untold(t *testing.T) {
 
 func TestLean_PullRequestRules_pull_request_event_rule(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.pull_request_event_rule")
+}
+
+func TestLean_PullRequestRules_pull_request_moves_on_own_row(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.pull_request_moves_on_own_row")
+}
+
+func TestLean_PullRequestRules_stepRow_implementer(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.stepRow_implementer")
 }
 
 func TestLean_PullRequestRules_rule_determines(t *testing.T) {

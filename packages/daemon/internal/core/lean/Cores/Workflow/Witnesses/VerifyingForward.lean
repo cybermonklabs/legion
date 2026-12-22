@@ -512,7 +512,7 @@ control is `TestLean_MergesOfMain_review_carried_moves`.
 theorem carried_review_refutes_old_moves_r3 :
     let s := MergesOfMain.reviewState MergesOfMain.carriedPair
     let t := MergesOfMain.approvedMerge MergesOfMain.carriedPair
-    let row := SettleAttest.stepRow s t
+    let row := stepRow s t
     SettleAttest.MovesOn s t ∧ row.decision.head = "h1" ∧ t.pullHead = "h2" ∧
     (row.decision.head == t.pullHead) = false ∧ carriedTo t row.decision.head = true ∧
     ((stepAt t t.«at»).1.phase == Reviewing && !onMain t &&

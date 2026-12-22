@@ -567,8 +567,8 @@ theorem KeepsPast.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsPast a x) 
   ok_unfold [Workflow.waitVerifying]
   repeat' kp_step
 
-theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsPast a x) :
-    KeepsPast a (rejoinAttester x ti) := by
+theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : KeepsPast a x) :
+    KeepsPast a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kp_step
 
