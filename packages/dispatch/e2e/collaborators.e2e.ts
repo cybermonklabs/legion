@@ -14,7 +14,7 @@ import {
   setLiveSessions,
 } from "./agents";
 import { createComment, createIssue, listComments } from "./api";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { composerField, composerForm } from "./issue-page-l";
@@ -422,14 +422,17 @@ test("an inline conversation reply keeps the active picker option visible as its
 
       // Native scrolling puts the active row just inside the page's clipping edge. Comments on
       // both sides of this thread leave room for that scroll in either conversation order.
-      await highlightedRow(list).evaluate((row) => {
-        row.scrollIntoView({ block: "end" });
+      const activeRow = highlightedRow(list);
+      await activeRow.evaluate((row) => row.scrollIntoView({ behavior: "instant", block: "end" }));
+      // Measure the correction after the first scroll and the resulting layout have settled.
+      await settledScrollTop(page);
+      await activeRow.evaluate((row) => {
         window.scrollBy({
           behavior: "instant",
           top: row.getBoundingClientRect().bottom - document.documentElement.clientHeight + 2,
         });
       });
-      await nextFrames(page);
+      await settledScrollTop(page);
       const before = await selectedPickerGeometry(list);
       const edge = await page.evaluate(() => document.documentElement.clientHeight);
       expect(Math.abs(edge - before.bottom - 2)).toBeLessThanOrEqual(1);
