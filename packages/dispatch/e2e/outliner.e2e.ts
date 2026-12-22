@@ -791,13 +791,15 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
     "Visible three"
   );
   await expect(page.locator(REVIEW_PROPERTIES)).toBeVisible();
+  const item = editor.locator("li", { hasText: "Item three" });
+  // The lead-in puts the fold below Review's properties, not necessarily on screen at load.
+  await item.scrollIntoViewIfNeeded();
   const { card, mark, region } = await commentOnQuote(
     page,
     issue,
     "target words",
     "A note on a folded item."
   );
-  const item = editor.locator("li", { hasText: "Item three" });
   const folded = editor.locator("h1", { hasText: "Folded" });
   const next = editor.locator("h1", { hasText: "Next" });
   const regionTop = await top(region);
