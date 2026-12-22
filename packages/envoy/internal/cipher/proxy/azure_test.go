@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -240,10 +240,11 @@ func TestASecondPodExchangesTheSlotForItself(t *testing.T) {
 }
 
 // secondPod is another broker pod: a Server of its own, with a cache of its own and no token in
-// it, given the same grants - and with them the same rules - and the same way out as the rig's.
-// Where the rig's proxy counts broker_airlock_github_calls_total, the second pod counts on the same
-// counter, as two pods' samples of one series add up in one reading, with a conditional cache and
-// repeat identities of its own. It answers the address this returns.
+// it, given the same grants the rig's proxy reads - and with them the same rules and the same
+// records - its GitHub API host, and the same way out as the rig's. Where the rig's proxy counts
+// broker_airlock_github_calls_total, the second pod counts on the same counter, as two pods'
+// samples of one series add up in one reading, with a conditional cache and repeat identities of
+// its own. It answers the address this returns.
 func secondPod(t *testing.T, r *rig) string {
 	t.Helper()
 	var calls *metrics.Counter
@@ -251,7 +252,8 @@ func secondPod(t *testing.T, r *rig) string {
 		calls = r.proxy.githubCalls.counter
 	}
 	second := New(Options{
-		Grants:         r.grants,
+		Grants:         r.proxy.grants,
+		GitHubAPIHost:  r.proxy.gitHubAPIHost,
 		CA:             r.authority,
 		Log:            slog.New(r.logs),
 		Dial:           r.dial,
@@ -261,7 +263,7 @@ func secondPod(t *testing.T, r *rig) string {
 		AzureAuthority: r.proxy.azureAuthority,
 		GitHubCalls:    calls,
 	})
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("bind the second pod's proxy port: %v", err)
 	}

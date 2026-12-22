@@ -395,8 +395,8 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 				if !unavailable(err) {
 					t.Fatalf("Verify of a validity of %s = %v, want ErrBrokerUnreachable", row.name, err)
 				}
-				if _, err := r.verifier.Live(t.Context(), caller.at(resourcePath, token)); !unavailable(err) || r.broker.Count() != 2 {
-					t.Fatalf("Live after it = %v after %d introspections, want ErrBrokerUnreachable from an introspection of its own: such an answer is never kept", err, r.broker.Count())
+				if _, _, err := r.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); !unavailable(err) || r.broker.Count() != 2 {
+					t.Fatalf("LiveUntil after it = %v after %d introspections, want ErrBrokerUnreachable from an introspection of its own: such an answer is never kept", err, r.broker.Count())
 				}
 			})
 		}
@@ -436,8 +436,8 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 				if decided, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, row.want) || errors.Is(err, row.notWant) {
 					t.Fatalf("Verify of a zero %s = %+v, %v; want %v and not %v", row.name, decided, err, row.want, row.notWant)
 				}
-				if _, err := r.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, row.want) || r.broker.Count() != 2 {
-					t.Fatalf("Live after it = %v after %d introspections, want %v from an introspection of its own: an answer of no time is never kept", err, r.broker.Count(), row.want)
+				if _, _, err := r.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, row.want) || r.broker.Count() != 2 {
+					t.Fatalf("LiveUntil after it = %v after %d introspections, want %v from an introspection of its own: an answer of no time is never kept", err, r.broker.Count(), row.want)
 				}
 			})
 		}
@@ -452,14 +452,9 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		var once sync.Once
 		r.whileInFlight(func() { once.Do(func() { <-release }) })
 		verifyRequest := caller.at(resourcePath+"/verify", token)
-		liveRequest := caller.at(resourcePath+"/live", token)
 		checks := []func() error{
 			func() error {
 				_, err := r.verifier.Verify(context.Background(), verifyRequest)
-				return err
-			},
-			func() error {
-				_, err := r.verifier.Live(context.Background(), liveRequest)
 				return err
 			},
 			func() error {
@@ -483,13 +478,13 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		r.mono.advance(time.Second)
 		close(release)
 		done.Wait()
-		for i, name := range []string{"Verify", "Live", "LiveUntil"} {
+		for i, name := range []string{"Verify", "LiveUntil"} {
 			if !unavailable(errs[i]) {
 				t.Errorf("%s of an answer that arrived at its deadline = %v, want ErrBrokerUnreachable", name, errs[i])
 			}
 		}
 		if r.broker.Count() != 1 {
-			t.Fatalf("the flight's three requests cost %d introspections, want 1", r.broker.Count())
+			t.Fatalf("the flight's two requests cost %d introspections, want 1", r.broker.Count())
 		}
 		if _, _, err := r.verifier.LiveUntil(t.Context(), presented(token)); err != nil || r.broker.Count() != 2 {
 			t.Fatalf("the request after it = %v after %d introspections, want a fresh introspection's answer: an answer expired on arrival is never kept", err, r.broker.Count())
@@ -603,16 +598,16 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 }
 
 // TestOneIntrospectionIsInFlightForEachToken: requests arriving at once with one cold token
-// share one introspection, Verify's, Live's and LiveUntil's alike, and two tokens have one flight
-// each, both on their way at once. Six requests a token, two of each check, all arrive while their
-// tokens' introspections are on their way: two introspections serve the twelve, and the requests
-// after them are served from the cache.
+// share one introspection, Verify's and LiveUntil's alike, and two tokens have one flight each, both
+// on their way at once. Four requests a token, two of each check, all arrive while their tokens'
+// introspections are on their way: two introspections serve the eight, and the requests after
+// them are served from the cache.
 //
 // Control: a flight keyed on anything wider than the token's digest (one flight for every token)
 // leaves one introspection on its way at a time, and one keyed on the request costs one
 // introspection each; either fails the counts.
 func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
-	const perToken = 6
+	const perToken = 4
 	r := newDeadlineRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Nanosecond, Burst: 100}
 	})
@@ -641,12 +636,10 @@ func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
 	}
 	var checks []check
 	for _, token := range tokens {
-		for i := range perToken / 3 {
+		for i := range perToken / 2 {
 			verify := caller.at(fmt.Sprintf("%s/%d", resourcePath, i), token)
-			live := caller.at(fmt.Sprintf("%s/live/%d", resourcePath, i), token)
 			checks = append(checks,
 				check{"Verify of " + token, func() error { _, err := r.verifier.Verify(context.Background(), verify); return err }},
-				check{"Live of " + token, func() error { _, err := r.verifier.Live(context.Background(), live); return err }},
 				check{"LiveUntil of " + token, func() error {
 					_, _, err := r.verifier.LiveUntil(context.Background(), presented(token))
 					return err
@@ -854,8 +847,8 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 				t.Fatalf("request %d to a strict holder of an old broker's answer = %v after %d introspections, want ErrBrokerUnreachable from an introspection of its own", request, err, r.broker.Count())
 			}
 		}
-		if _, err := r.verifier.Live(t.Context(), caller.at(resourcePath, token)); !unavailable(err) {
-			t.Fatalf("Live of the old broker's answer = %v, want ErrBrokerUnreachable", err)
+		if _, _, err := r.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); !unavailable(err) {
+			t.Fatalf("LiveUntil of the old broker's answer = %v, want ErrBrokerUnreachable", err)
 		}
 		r.broker.Says(token, answerFor(caller.jkt, 8))
 		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
