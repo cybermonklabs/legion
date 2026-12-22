@@ -199,3 +199,85 @@ process.exit(0);`,
   },
   rowLimit("short")
 );
+
+// The CI reconcile's head read lists a commit's check runs and then its check suites: a run
+// answers the commit asked and its pull requests as GitHub's minimal pull request, with a base
+// repository, and a suite answers its head branch and its pull requests the same way, a parent
+// repository's among them, each read counted by commit.
+test(
+  "the check-suites read answers a seeded suite and counts it by commit",
+  async () => {
+    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+    const run = await runBounded({
+      argv: [
+        process.execPath,
+        "--eval",
+        `import { strict as assert } from "node:assert";
+let origin = "";
+const log = console.log;
+console.log = (line) => {
+  const match = /fake github listener on (127\\.0\\.0\\.1:\\d+)/.exec(String(line));
+  if (match) origin = "http://" + match[1];
+  log(line);
+};
+// Static import would boot the side-effectful listener before its ready-line capture is installed.
+await import(${JSON.stringify(module)});
+assert.ok(origin, "fake GitHub did not report its address");
+const sha = "5".repeat(40);
+const bare = "6".repeat(40);
+const seed = {"acme/widgets": {
+  installation_id: 1, contents: "read", pull_requests: "read",
+  check_runs: {
+    [sha]: [{id: 1, name: "ci-ok", status: "completed", conclusion: "success", check_suite_id: 11, pull_requests: [5]}],
+    [bare]: [{id: 2, name: "ci-ok", status: "completed", conclusion: "success", check_suite_id: 12}]
+  },
+  check_suites: {[sha]: [
+    {id: 11, status: "completed", conclusion: "success", head_branch: "refs/pull/5/head"},
+    {id: 13, status: "completed", conclusion: "success", app_id: 777, pull_requests: [6], pull_requests_base: "upstream/widgets"}
+  ]}
+}};
+assert.equal((await fetch(origin + "/__fixture/repos", {
+  method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(seed)
+})).status, 200);
+const get = async (path) => {
+  const response = await fetch(origin + path);
+  assert.equal(response.status, 200, path);
+  return response.json();
+};
+const runs = await get("/repos/acme/widgets/commits/" + sha + "/check-runs");
+assert.equal(runs.check_runs[0].head_sha, sha);
+assert.equal(runs.check_runs[0].pull_requests[0].number, 5);
+assert.match(runs.check_runs[0].pull_requests[0].base.repo.url, /\\/repos\\/acme\\/widgets$/);
+const unlisted = await get("/repos/acme/widgets/commits/" + bare + "/check-runs");
+assert.deepEqual(unlisted.check_runs[0].pull_requests, []);
+const suites = await get("/repos/acme/widgets/commits/" + sha + "/check-suites");
+assert.equal(suites.total_count, 2);
+assert.equal(suites.check_suites[0].head_branch, "refs/pull/5/head");
+assert.equal(suites.check_suites[0].head_sha, sha);
+assert.deepEqual(suites.check_suites[0].pull_requests, []);
+assert.equal(suites.check_suites[0].repository.full_name, "acme/widgets");
+assert.equal(suites.check_suites[0].app.id, 15368);
+assert.equal(suites.check_suites[0].app.slug, "github-actions");
+assert.equal(suites.check_suites[1].app.id, 777);
+assert.equal(suites.check_suites[1].app.slug, "app-777");
+assert.equal(suites.check_suites[1].head_branch, null);
+assert.match(suites.check_suites[1].pull_requests[0].base.repo.url, /\\/repos\\/upstream\\/widgets$/);
+assert.equal(suites.check_suites[1].pull_requests[0].number, 6);
+assert.deepEqual((await get("/repos/acme/widgets/commits/" + bare + "/check-suites")).check_suites, []);
+assert.equal((await fetch(origin + "/repos/acme/gadgets/commits/" + sha + "/check-suites")).status, 404);
+const counters = await get("/__fixture/requests");
+assert.equal(counters.routes.check_suites["acme/widgets@" + sha].requests, 1);
+assert.equal(counters.routes.check_suites["acme/widgets@" + bare].requests, 1);
+console.log("PASS check-suites read, run commits and listed pull requests, counted by commit");
+process.exit(0);`,
+      ],
+      bound: "short",
+      env: withoutHarnessPort("fakeGithub"),
+      from: import.meta.url,
+    });
+    console.log(run.stdout);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("PASS check-suites read, run commits and listed pull requests");
+  },
+  rowLimit("short")
+);

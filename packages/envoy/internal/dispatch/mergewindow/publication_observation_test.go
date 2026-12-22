@@ -941,7 +941,7 @@ func TestAPassCutOffMidCreateLeavesItsHold(t *testing.T) {
 }
 
 // post sends a write only until PostSendBy after its reservation, counted from the reservation and
-// not from the send. Here the reservation waits on the installation's lock (reservePost) while the
+// not from the send. Here the reservation waits on the installation's lock (publicationJournal.reserveCheckWrite) while the
 // clock moves half of PostSendBy, then GitHub holds P's create unanswered: half of PostSendBy more
 // ends the request, and the pass ends with the create's attempt unresolved. Negative controls:
 // sending the create under the pass's own context, or counting PostSendBy from the send, leaves

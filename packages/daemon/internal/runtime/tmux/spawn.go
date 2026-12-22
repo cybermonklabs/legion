@@ -130,7 +130,7 @@ var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 // PATH rides no pair, so it is no runtimeOwned name; the operator's pane variable of that name is
 // theirs to set (`runtime.tmux.pane_env`).
 var ownedNames = func() map[string]bool {
-	owned := map[string]bool{"PATH": true}
+	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
@@ -624,7 +624,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -690,6 +690,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err
+	}
+	if promptArms != "" {
+		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
+		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
 	}
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,

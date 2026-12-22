@@ -911,7 +911,7 @@ func TestAServicePodsGrantIsOnNoPersonsList(t *testing.T) {
 			t.Errorf("GET /v1/grants?approver=%s = %v; want no grants, including automatic service pod grant %s", person, ids, *granted.GrantID)
 		}
 	}
-	live, err := ts.machine.LiveGrants(t.Context(), pod.enrollmentID)
+	live, _, err := ts.machine.EnrollmentRequests(t.Context(), pod.enrollmentID)
 	var ids []string
 	for _, g := range live {
 		ids = append(ids, g.ID)
