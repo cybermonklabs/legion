@@ -480,7 +480,7 @@ create_issue() {
 register_plan_and_gate() {
   local key=$opened_key session answer body try
   until_true 900 "the architect of $key to be live" sh -c "'$legion_b0' state --json --config '$work/legion.yaml' 2>/dev/null | jq -e --arg i '$key' '.issues[\$i].architect.session // empty' >/dev/null"
-  body="Call the legion tool twice, in this order, and nothing else: first {\"op\":\"register_plan\",\"issue\":\"$key\",\"artifactId\":\"$opened_plan\",\"version\":1}, then {\"op\":\"register_gate\",\"issue\":\"$key\",\"artifactId\":\"$opened_spec\",\"version\":1}. Then end your turn."
+  body="Call the legion tool twice, in this order, and nothing else: first {\"op\":\"register_plan\",\"issue\":\"$key\",\"artifactId\":\"$opened_plan\",\"version\":1}, then {\"op\":\"register_gate\",\"issue\":\"$key\",\"artifactId\":\"$opened_spec\",\"version\":1}. If register_plan is refused, do not call register_gate: reply with the refusal and end your turn. Do not edit the plan. Then end your turn."
   # A live claim's session may reach Dispatch's roster a little after the daemon records it: the
   # message is tried for up to ten minutes, each refusal kept in logs/person-calls.log.
   for try in $(seq 20); do
@@ -491,14 +491,17 @@ register_plan_and_gate() {
   done
   note "issue $key: plan $opened_plan, spec $opened_spec, architect session $session"
 }
-# task_block ID TEXT [NEEDS...]: a plan_task block of one implementer step; each need is a block of
-# the issue's own plan.md, by reference. Command substitution strips a block's trailing newlines,
-# so plan_of puts the blank line between blocks.
+# task_block ID TEXT [NEEDS...]: a plan_task block; each need is a block of the issue's own plan.md,
+# by reference. A block with no needs is one implementer step. A block with needs is the plan's
+# join: one reviewer step, which attests the work of each task it needs (a plan whose implementer
+# no step attests is refused) and never starts here, since no task it needs completes. Command
+# substitution strips a block's trailing newlines, so plan_of puts the blank line between blocks.
 task_block() {
-  local id=$1 text=$2 need refs=''
+  local id=$1 text=$2 need refs='' steps=implementer
   shift 2
   for need in "$@"; do refs+="${refs:+ }dispatch://@KEY@/artifact/plan-md#b-$need"; done
-  printf ':::plan_task{#%s%s steps="implementer"}\n%s\n:::\n' "$id" "${refs:+ needs=\"$refs\"}" "$text"
+  [ -z "$refs" ] || steps=reviewer
+  printf ':::plan_task{#%s%s steps="%s"}\n%s\n:::\n' "$id" "${refs:+ needs=\"$refs\"}" "$steps" "$text"
 }
 # plan_of BLOCK...: a plan.md of the blocks, a blank line between each two.
 plan_of() {
