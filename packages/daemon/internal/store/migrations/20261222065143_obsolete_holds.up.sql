@@ -184,12 +184,18 @@ begin
       v_fresh := false;
       select * into r from step_starts s where (s.issue,s.generation,s.task,s.kind,s.place) =
         (w.issue,w.generation,w.task,w.running_kind,m.position) order by s.starts desc limit 1;
-      v_has_run := found;
+      -- A step held before its start (step_wait 'agent') waits at a new visit, so no run at its place
+      -- is of the visit the wait stands for.
+      v_has_run := found and w.step_wait <> 'agent';
       if w.running_kind in ('merge','retro') and w.hold_reason='children' then
         select e.processed_at into v_wait_at from processed_events e where e.source='retro-held-entered'
           and e.event_id=format('%s:%s:%s:%s',w.issue,w.generation,w.task,coalesce(r.starts,0));
-        if v_has_run and r.run='ended' and v_wait_at is not null and v_wait_at>=r.started_at then
-          -- This is a hold before a later visit, not permission to resend the ended visit's entry.
+        if v_has_run and r.run='ended' then
+          -- A task held for its children at its retro or merge has no run of the visit the hold
+          -- stands for: the hold took the place of that start, and a retro done in this visit moved
+          -- the task past its retro. So an ended run there is an earlier visit's, marked or not
+          -- (releases before retro-held-entered held with no mark), and no permission to resend
+          -- that visit's entry. The mark's time, where one stands, still dates the wait.
           v_has_run := false;
         end if;
       else
@@ -203,7 +209,7 @@ begin
       -- can decide whether an open reviewer still has work.
       -- phases.completed_at is never null: a row not yet completed holds the zero time
       -- (migration 0026_phase_completed_at), so only a later time is a completion.
-      if not v_rejudge_review and (v_has_run or w.running_kind='step') and exists (
+      if not v_rejudge_review and (v_has_run or w.running_kind='step') and w.step_wait <> 'agent' and exists (
         select 1 from phases p where (p.issue,p.step_task,p.step_place,p.role) = (w.issue,w.task,m.position,m.role)
           and p.completed_at > '0001-01-01 00:00:00+00') then
         continue;
