@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch keeps issues with merged pull requests open until their Verification checks pass. If failed reads are the only reason it cannot close, Dispatch asks the caller to retry.
+time: 2026-12-22T16:54:42.274977875Z
+custom:
+    Issue: pr12216
