@@ -190,10 +190,10 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       brokerCredential(brokerEnv, ARCHITECT)
     );
     const daemonClient = new DispatchClient(database.url, brokerCredential(brokerEnv, DAEMON));
-    const checkIn = (session: string, change: Record<string, unknown>) =>
+    const checkIn = (target: string, session: string, change: Record<string, unknown>) =>
       runAs(session, "plan-update", [
         "--issue",
-        issue,
+        target,
         "--note",
         "Advance the plan.",
         "--change",
@@ -353,15 +353,17 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       );
 
       await upload(issue, "plan.md", PLAN);
-      printed(await checkIn(NEXT, { block_id: "review", revision: 1, holder_session: NEXT }));
+      printed(
+        await checkIn(issue, NEXT, { block_id: "review", revision: 1, holder_session: NEXT })
+      );
       const review = {
         block_id: "review",
         revision: 2,
         state: "done",
         evidence_url: `dispatch://${issue}/comment/${note.id}`,
       };
-      refused(await checkIn(HOLDER, review), "PLAN_ITEM_WRITER");
-      printed(await checkIn(NEXT, review));
+      refused(await checkIn(issue, HOLDER, review), "PLAN_ITEM_WRITER");
+      printed(await checkIn(issue, NEXT, review));
       const partial = await read();
       expect(partial).toMatchObject({
         goal: { goal_id: initial.goal_id },
@@ -369,7 +371,7 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       });
       expect(partial.goal?.ended_at ?? null).toBeNull();
       printed(
-        await checkIn(NEXT, {
+        await checkIn(issue, NEXT, {
           block_id: "ship",
           revision: 1,
           state: "dropped",
@@ -471,7 +473,7 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
 
       await upload(target, "plan.md", PLAN);
       printed(
-        await checkIn(HOLDER, {
+        await checkIn(target, HOLDER, {
           block_id: "review",
           revision: 1,
           state: "done",
@@ -536,7 +538,7 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       expect(delivered.filter(({ event }) => event === regrant?.id)).toEqual([]);
       await upload(other, "plan.md", PLAN);
       printed(
-        await checkIn(HOLDER, {
+        await checkIn(other, HOLDER, {
           block_id: "review",
           revision: 1,
           state: "done",
