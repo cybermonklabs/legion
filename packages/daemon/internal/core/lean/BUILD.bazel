@@ -54,6 +54,7 @@ lean_cores(
         "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
     sizes = {
+        "close-wait": "medium",
         "harness": "small",
         "models": "small",
         "step-daemon": "medium",
