@@ -1277,7 +1277,9 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- `record.PhaseAt`, and never raised the event for it).
   if stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  -- Read the standing step's row and run, not another step held by the same role (`core/workflow/held.go:53–68`).
+  let row := stepRow s t
+  let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -1288,18 +1290,17 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row entry
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row entry).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked

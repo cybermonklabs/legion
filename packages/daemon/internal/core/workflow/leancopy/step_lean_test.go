@@ -618,7 +618,7 @@ func generateChildrenHold(seed uint64) (workflow.State, []workflow.Event) {
 	case 2:
 		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}, {Key: "LEG-9", Status: "backlog", Cycle: genTree}}
 	}
-	return s, []workflow.Event{workflow.NewReport(200, caseReviewer())}
+	return s, []workflow.Event{workflow.NewReport(200, caseReviewer(""))}
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -3338,8 +3338,9 @@ func caseReport(key, role string, entry int64, verdict, summary, body string) wo
 	return r
 }
 
-func caseReviewer() workflow.Report {
-	r := caseReport("reviewer", workflow.Reviewer, 1, "", "reviewed", caseReviewBody)
+// The generated refusal case passes an empty verdict; taken fixtures name one (step.go:167–178).
+func caseReviewer(verdict string) workflow.Report {
+	r := caseReport("reviewer", workflow.Reviewer, 1, verdict, "reviewed", caseReviewBody)
 	r.Record = "rec-review"
 	return r
 }
@@ -3716,7 +3717,7 @@ func stepCases() []stepCase {
 	earlierPass.Read = failA.Read
 	earlierPass.Read.Entry = 2
 
-	reviewPull := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
+	reviewPull := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
 	linkedRejects := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
@@ -3726,7 +3727,7 @@ func stepCases() []stepCase {
 	draftRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
 
-	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
+	conflicting := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo,
 		Number: 42, ConflictingHead: "h2"}, false)
 	conflicting.Owed = []workflow.Owed{{Effect: 1, Claim: genClaim(workflow.Reviewer), Task: "a", Place: 4, Role: workflow.Reviewer, Entry: 1}}
 	conflicting.LastEffect = 1
@@ -3780,9 +3781,8 @@ func stepCases() []stepCase {
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	// Task a at its review, the reviewer asking for changes in words, a child of the issue open (admit's
 	// TestParentWaitsHoldsEveryPhaseStart at Go 59e7a828).
-	reviewOpen := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2",
-		Body: "rename the widget", Person: true}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2",
-		Repo: genRepo, Number: 42, MergeState: workflow.MergeStateClean}, false)
+	reviewOpen := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen,
+		Head: "h2", Repo: genRepo, Number: 42, MergeState: workflow.MergeStateClean}, false)
 	reviewOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	// ungivenAcceptance is caseWorkerAcceptance with task b, a's acceptance run never given.
 	ungivenAcceptance := func() workflow.State {
@@ -4003,28 +4003,29 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name:   "review_linked_changes_return",
+			// The completed verdict cannot adopt an old linked rejection; review.go:229–236
+			// requires the linked head and decision to belong to the reporting run.
+			name:   "review_linked_old_rejection_holds_for_read",
 			start:  linkedRejects,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer(workflow.VerdictPass))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the round a linked pull request rejects", effects[0], workflow.EffectOweTask, workflow.EffectOpen,
-					workflow.EffectNotice, workflow.EffectEndStep)
-				s, owed, ended := states[0], effects[0][0].Owe, effects[0][3].Step
-				if owed.Reason != "fix the linked one" || owed.Place != 2 || !owed.MovedBack || s.Tasks[0].Pass != linkedRejects.Tasks[0].Pass+1 ||
-					ended.Result != workflow.ResultFailed || ended.ReturnedTo != 2 {
-					t.Fatalf("the rejected round owed %+v, ended %+v and left Pass %d; want the implementer owed with the linked review's words, the reviewer's run ended failed to place 2, Pass raised by one",
-						owed, ended, s.Tasks[0].Pass)
+				s := states[0]
+				if s.Tasks[0].At != 4 || s.Tasks[0].Pass != linkedRejects.Tasks[0].Pass ||
+					!slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+						return f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeReviewStuck
+					}) {
+					t.Fatalf("unread linked head should hold the reviewer without returning work: state %+v, effects %+v", s.Tasks[0], effects[0])
 				}
 			},
 		},
 		{
 			name:   "review_linked_draft_left_out",
 			start:  draftRejects,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer(workflow.VerdictPass))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the round a linked draft's request for changes is left out of", effects[0], workflow.EffectOweTask,
-					workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
-				if s, owed := states[0], effects[0][0].Owe; owed.Place != 5 || owed.MovedBack || s.Tasks[0].At != 5 ||
+				wantKinds(t, "the round a linked draft's request for changes is left out of", effects[0], workflow.EffectBindApproval,
+					workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
+				if s, owed := states[0], effects[0][1].Owe; owed.Place != 5 || owed.MovedBack || s.Tasks[0].At != 5 ||
 					s.Tasks[0].Pass != draftRejects.Tasks[0].Pass {
 					t.Fatalf("the round with a linked draft owed %+v and left a at %d, Pass %d; want the retro owed at place 5, not moved back, Pass unchanged",
 						owed, s.Tasks[0].At, s.Tasks[0].Pass)
@@ -4034,11 +4035,11 @@ func stepCases() []stepCase {
 		{
 			name:   "techread_defers_stuck_notice",
 			start:  conflicting,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer(workflow.VerdictPass))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				// A round that waits on GitHub's merge state holds no obligation, so the completion asks
 				// no round (INFRA-6532 spec R7, revised 2026-12-19; the copy's witness_completion_waits).
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose,
+				wantKinds(t, "the approved completion at the conflicting head", effects[0], workflow.EffectClose,
 					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
 				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
@@ -4282,9 +4283,10 @@ func stepCases() []stepCase {
 			// Go 59e7a828 and 839b3874: the reviewer's request for changes returns a to its implementing
 			// step, and the open child holds that start. The wait's reason names the request's words
 			// (heldCause), and the await_children owe carries them (Owe.Reason).
-			name:   "review_changes_open_child_holds_start",
-			start:  reviewOpen,
-			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			name:  "review_changes_open_child_holds_start",
+			start: reviewOpen,
+			events: []workflow.Event{workflow.NewReport(200, caseReport("reviewer", workflow.Reviewer, 1, workflow.VerdictFail,
+				"reviewed", "rename the widget"))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				i := slices.IndexFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren })
 				if i < 0 {
@@ -5229,7 +5231,7 @@ func stepCases() []stepCase {
 					Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}}
 				return s
 			}(),
-			events: []workflow.Event{workflow.NewReport(300, caseReviewer())},
+			events: []workflow.Event{workflow.NewReport(300, caseReviewer(workflow.VerdictPass))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				for _, f := range effects[0] {
 					if f.Kind == workflow.EffectRefuse {
@@ -6388,7 +6390,7 @@ func firstJoinBeside(vState workflow.TaskState) workflow.State {
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.
 func lateReviewReport() workflow.Report {
 	return workflow.Report{Key: "rev-late", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3,
-		Entry: 1, Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
+		Entry: 1, Commit: "c1", Verdict: workflow.VerdictFail, Summary: "review", Body: `{"review":1}`, Record: "rec-rev",
 		Version: 1, Session: "s-rev"}
 }
 

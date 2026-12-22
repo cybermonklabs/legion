@@ -6,7 +6,14 @@
     "Owner": "LEG-1/architect",
     "Lingers": false,
     "MergerOwed": false,
-    "Receipts": [{ "Claim": "LEG-7/merger", "Commit": "m2", "Generation": 2, "Entry": 1 }],
+    "Receipts": [
+      {
+        "Claim": "LEG-7/merger",
+        "Commit": "m2",
+        "Generation": 2,
+        "Entry": 1
+      }
+    ],
     "Attests": false,
     "Evidence": null,
     "Told": null,
@@ -49,11 +56,30 @@
         "Body": "",
         "Person": false,
         "Refused": "",
-        "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+        "Deferred": {
+          "Repo": "",
+          "Number": 0,
+          "Head": "",
+          "Record": "",
+          "Version": 0
+        },
         "ToldHead": "",
         "ToldState": "",
-        "Told": null
+        "Told": null,
+        "Review": 0,
+        "Entry": 0,
+        "Base": "",
+        "Stuck": null
       },
+      "Base": "",
+      "SeenAt": 0,
+      "SeenID": 0,
+      "Approval": {
+        "Yes": false,
+        "Head": ""
+      },
+      "ResetWhy": "",
+      "MergerTold": "",
       "CommentReviews": false
     },
     "Implementer": "legion-infra-LEG-7-impl",
@@ -140,10 +166,20 @@
         "AgentHeldByChildren": false,
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
+        "Reruns": null,
+        "RerunWhy": "",
+        "MergePull": 0,
+        "MergePullHead": "",
+        "Round": 0,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
-        "PullNumber": 7
+        "PullNumber": 7,
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
       }
     ],
     "Runs": [
@@ -153,12 +189,16 @@
         "Role": "planner",
         "Claim": "LEG-7/planner",
         "Entry": 1,
+        "StepID": "",
         "MovedBack": false,
         "Given": true,
         "Reviewed": "",
         "Phase": "planning",
         "ReviewType": false,
-        "BeforeWait": false
+        "BeforeWait": false,
+        "RaisedAt": 0,
+        "PullRequest": 0,
+        "LinkedPulls": null
       },
       {
         "Task": "a",
@@ -166,12 +206,16 @@
         "Role": "tester",
         "Claim": "LEG-7/tester",
         "Entry": 1,
+        "StepID": "",
         "MovedBack": false,
         "Given": true,
         "Reviewed": "",
         "Phase": "step",
         "ReviewType": false,
-        "BeforeWait": false
+        "BeforeWait": false,
+        "RaisedAt": 0,
+        "PullRequest": 0,
+        "LinkedPulls": null
       },
       {
         "Task": "a",
@@ -179,12 +223,16 @@
         "Role": "tester",
         "Claim": "LEG-7/tester",
         "Entry": 2,
+        "StepID": "",
         "MovedBack": true,
         "Given": true,
         "Reviewed": "",
         "Phase": "step",
         "ReviewType": false,
-        "BeforeWait": false
+        "BeforeWait": false,
+        "RaisedAt": 0,
+        "PullRequest": 0,
+        "LinkedPulls": null
       },
       {
         "Task": "a",
@@ -192,12 +240,16 @@
         "Role": "architect",
         "Claim": "LEG-1/architect",
         "Entry": 0,
+        "StepID": "",
         "MovedBack": false,
         "Given": false,
         "Reviewed": "",
         "Phase": "",
         "ReviewType": false,
-        "BeforeWait": false
+        "BeforeWait": false,
+        "RaisedAt": 0,
+        "PullRequest": 0,
+        "LinkedPulls": null
       }
     ],
     "Rows": [
@@ -221,10 +273,20 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "",
           "ToldState": "",
-          "Told": null
+          "Told": null,
+          "Review": 0,
+          "Entry": 0,
+          "Base": "",
+          "Stuck": null
         },
         "Rating": 0,
         "Reason": "",
@@ -251,10 +313,20 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "",
           "ToldState": "",
-          "Told": null
+          "Told": null,
+          "Review": 0,
+          "Entry": 0,
+          "Base": "",
+          "Stuck": null
         },
         "Rating": 0,
         "Reason": "",
@@ -281,10 +353,20 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "",
           "ToldState": "",
-          "Told": null
+          "Told": null,
+          "Review": 0,
+          "Entry": 0,
+          "Base": "",
+          "Stuck": null
         },
         "Rating": 0,
         "Reason": "",
@@ -293,17 +375,37 @@
       }
     ],
     "Applied": [
-      { "Key": "k-1", "Report": "{\"verdict\":\"pass\"}" },
-      { "Key": "k-4", "Report": "" },
-      { "Key": "ké-2", "Report": "" },
-      { "Key": "ké-3", "Report": "{\"note\":\"é\"}" }
+      {
+        "Key": "k-1",
+        "Report": "{\"verdict\":\"pass\"}"
+      },
+      {
+        "Key": "k-4",
+        "Report": ""
+      },
+      {
+        "Key": "ké-2",
+        "Report": ""
+      },
+      {
+        "Key": "ké-3",
+        "Report": "{\"note\":\"é\"}"
+      }
     ],
     "Owed": null,
     "LastEffect": 11,
-    "PlanRoles": ["critic"],
+    "PlanRoles": [
+      "critic"
+    ],
     "OutOfWorkflow": false,
     "OwnArchitect": "LEG-7/architect",
-    "ChildrenWait": { "Owner": "", "Start": "", "Reason": "", "Since": 0, "Children": null },
+    "ChildrenWait": {
+      "Owner": "",
+      "Start": "",
+      "Reason": "",
+      "Since": 0,
+      "Children": null
+    },
     "ChildrenWaitedAt": 0,
     "OpenChildren": null,
     "Beneath": null,
@@ -348,11 +450,30 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "l2",
           "ToldState": "blocked",
-          "Told": null
+          "Told": null,
+          "Review": 0,
+          "Entry": 0,
+          "Base": "",
+          "Stuck": null
         },
+        "Base": "",
+        "SeenAt": 0,
+        "SeenID": 0,
+        "Approval": {
+          "Yes": false,
+          "Head": ""
+        },
+        "ResetWhy": "",
+        "MergerTold": "",
         "CommentReviews": false
       }
     ],
@@ -366,8 +487,30 @@
     "MergeCannotLand": false,
     "AwaitingPerson": false,
     "OwnState": "",
-    "OpenStep": { "Task": "", "Kind": "", "Place": 0, "Starts": 0 },
-    "LostWorkers": null
+    "OpenStep": {
+      "Task": "",
+      "Kind": "",
+      "Place": 0,
+      "Starts": 0
+    },
+    "LostWorkers": null,
+    "AttestationRun": {
+      "Task": "",
+      "Place": 0,
+      "Role": "",
+      "Claim": "",
+      "Entry": 0,
+      "StepID": "",
+      "MovedBack": false,
+      "Given": false,
+      "Reviewed": "",
+      "Phase": "",
+      "ReviewType": false,
+      "BeforeWait": false,
+      "RaisedAt": 0,
+      "PullRequest": 0,
+      "LinkedPulls": null
+    }
   },
   "before": {
     "Issue": "LEG-7",
@@ -376,7 +519,14 @@
     "Owner": "LEG-1/architect",
     "Lingers": false,
     "MergerOwed": false,
-    "Receipts": [{ "Claim": "LEG-7/merger", "Commit": "m2", "Generation": 2, "Entry": 1 }],
+    "Receipts": [
+      {
+        "Claim": "LEG-7/merger",
+        "Commit": "m2",
+        "Generation": 2,
+        "Entry": 1
+      }
+    ],
     "Attests": false,
     "Evidence": null,
     "Told": null,
@@ -419,7 +569,13 @@
         "Body": "",
         "Person": false,
         "Refused": "",
-        "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+        "Deferred": {
+          "Repo": "",
+          "Number": 0,
+          "Head": "",
+          "Record": "",
+          "Version": 0
+        },
         "ToldHead": "",
         "ToldState": "",
         "Told": null
@@ -585,7 +741,13 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "",
           "ToldState": "",
           "Told": null
@@ -615,7 +777,13 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "",
           "ToldState": "",
           "Told": null
@@ -645,7 +813,13 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "",
           "ToldState": "",
           "Told": null
@@ -657,9 +831,18 @@
       }
     ],
     "Applied": [
-      { "Key": "k-1", "Report": "{\"verdict\":\"pass\"}" },
-      { "Key": "ké-2", "Report": "" },
-      { "Key": "ké-3", "Report": "{\"note\":\"é\"}" }
+      {
+        "Key": "k-1",
+        "Report": "{\"verdict\":\"pass\"}"
+      },
+      {
+        "Key": "ké-2",
+        "Report": ""
+      },
+      {
+        "Key": "ké-3",
+        "Report": "{\"note\":\"é\"}"
+      }
     ],
     "Owed": [
       {
@@ -672,10 +855,18 @@
       }
     ],
     "LastEffect": 8,
-    "PlanRoles": ["critic"],
+    "PlanRoles": [
+      "critic"
+    ],
     "OutOfWorkflow": false,
     "OwnArchitect": "LEG-7/architect",
-    "ChildrenWait": { "Owner": "", "Start": "", "Reason": "", "Since": 0, "Children": null },
+    "ChildrenWait": {
+      "Owner": "",
+      "Start": "",
+      "Reason": "",
+      "Since": 0,
+      "Children": null
+    },
     "ChildrenWaitedAt": 0,
     "ExplicitPlan": false,
     "OpenChildren": null,
@@ -721,7 +912,13 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "l2",
           "ToldState": "blocked",
           "Told": null
@@ -771,7 +968,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -790,15 +988,32 @@
         "Verdict": "",
         "Topic": ""
       },
-      "Refuse": { "Status": 0, "Code": "", "Words": "", "Unspent": false },
-      "Open": { "Kind": "", "Subject": "", "Episode": 0, "Owner": "", "WorkLimit": "", "Until": 0 },
+      "Refuse": {
+        "Status": 0,
+        "Code": "",
+        "Words": "",
+        "Unspent": false
+      },
+      "Open": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "Owner": "",
+        "WorkLimit": "",
+        "Until": 0
+      },
       "Close": {
         "Kind": "step",
         "Subject": "LEG-7/a/2/tester/2",
         "Episode": 5,
         "Outcome": "advanced"
       },
-      "Moot": { "Kind": "", "Subject": "", "Episode": 0, "By": "" },
+      "Moot": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "By": ""
+      },
       "Step": {
         "Task": "",
         "Place": 0,
@@ -813,9 +1028,20 @@
         "Reason": "",
         "Generation": 0
       },
-      "Read": { "Repo": "", "Number": 0 },
-      "Merge": { "Repo": "", "Number": 0 },
-      "Tell": { "Claim": "", "Role": "", "Task": "", "Why": "" },
+      "Read": {
+        "Repo": "",
+        "Number": 0
+      },
+      "Merge": {
+        "Repo": "",
+        "Number": 0
+      },
+      "Tell": {
+        "Claim": "",
+        "Role": "",
+        "Task": "",
+        "Why": ""
+      },
       "Late": {
         "Claim": "",
         "Role": "",
@@ -834,7 +1060,12 @@
         "ReviewHead": "",
         "ReviewBody": ""
       },
-      "Inputs": { "Task": "", "Attempt": 0, "Position": 0, "Entry": 0 },
+      "Inputs": {
+        "Task": "",
+        "Attempt": 0,
+        "Position": 0,
+        "Entry": 0
+      },
       "Join": {
         "Task": "",
         "Attempt": 0,
@@ -845,8 +1076,28 @@
         "Reason": "",
         "Carried": false
       },
-      "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "AgentWait": {
+        "Generation": 0,
+        "Since": 0,
+        "Agent": "",
+        "ClaimAgent": ""
+      },
+      "Message": {
+        "To": "",
+        "Role": "",
+        "Body": ""
+      },
+      "Bind": {
+        "Task": "",
+        "Head": "",
+        "Entry": 0,
+        "PullRequest": 0
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
+      }
     },
     {
       "ID": 10,
@@ -878,7 +1129,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -897,10 +1149,32 @@
         "Verdict": "pass",
         "Topic": ""
       },
-      "Refuse": { "Status": 0, "Code": "", "Words": "", "Unspent": false },
-      "Open": { "Kind": "", "Subject": "", "Episode": 0, "Owner": "", "WorkLimit": "", "Until": 0 },
-      "Close": { "Kind": "", "Subject": "", "Episode": 0, "Outcome": "" },
-      "Moot": { "Kind": "", "Subject": "", "Episode": 0, "By": "" },
+      "Refuse": {
+        "Status": 0,
+        "Code": "",
+        "Words": "",
+        "Unspent": false
+      },
+      "Open": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "Owner": "",
+        "WorkLimit": "",
+        "Until": 0
+      },
+      "Close": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "Outcome": ""
+      },
+      "Moot": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "By": ""
+      },
       "Step": {
         "Task": "",
         "Place": 0,
@@ -915,9 +1189,20 @@
         "Reason": "",
         "Generation": 0
       },
-      "Read": { "Repo": "", "Number": 0 },
-      "Merge": { "Repo": "", "Number": 0 },
-      "Tell": { "Claim": "", "Role": "", "Task": "", "Why": "" },
+      "Read": {
+        "Repo": "",
+        "Number": 0
+      },
+      "Merge": {
+        "Repo": "",
+        "Number": 0
+      },
+      "Tell": {
+        "Claim": "",
+        "Role": "",
+        "Task": "",
+        "Why": ""
+      },
       "Late": {
         "Claim": "",
         "Role": "",
@@ -936,7 +1221,12 @@
         "ReviewHead": "",
         "ReviewBody": ""
       },
-      "Inputs": { "Task": "", "Attempt": 0, "Position": 0, "Entry": 0 },
+      "Inputs": {
+        "Task": "",
+        "Attempt": 0,
+        "Position": 0,
+        "Entry": 0
+      },
       "Join": {
         "Task": "",
         "Attempt": 0,
@@ -947,8 +1237,28 @@
         "Reason": "",
         "Carried": false
       },
-      "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "AgentWait": {
+        "Generation": 0,
+        "Since": 0,
+        "Agent": "",
+        "ClaimAgent": ""
+      },
+      "Message": {
+        "To": "",
+        "Role": "",
+        "Body": ""
+      },
+      "Bind": {
+        "Task": "",
+        "Head": "",
+        "Entry": 0,
+        "PullRequest": 0
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
+      }
     },
     {
       "ID": 11,
@@ -980,7 +1290,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -999,10 +1310,32 @@
         "Verdict": "",
         "Topic": ""
       },
-      "Refuse": { "Status": 0, "Code": "", "Words": "", "Unspent": false },
-      "Open": { "Kind": "", "Subject": "", "Episode": 0, "Owner": "", "WorkLimit": "", "Until": 0 },
-      "Close": { "Kind": "", "Subject": "", "Episode": 0, "Outcome": "" },
-      "Moot": { "Kind": "", "Subject": "", "Episode": 0, "By": "" },
+      "Refuse": {
+        "Status": 0,
+        "Code": "",
+        "Words": "",
+        "Unspent": false
+      },
+      "Open": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "Owner": "",
+        "WorkLimit": "",
+        "Until": 0
+      },
+      "Close": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "Outcome": ""
+      },
+      "Moot": {
+        "Kind": "",
+        "Subject": "",
+        "Episode": 0,
+        "By": ""
+      },
       "Step": {
         "Task": "a",
         "Place": 2,
@@ -1017,9 +1350,20 @@
         "Reason": "",
         "Generation": 0
       },
-      "Read": { "Repo": "", "Number": 0 },
-      "Merge": { "Repo": "", "Number": 0 },
-      "Tell": { "Claim": "", "Role": "", "Task": "", "Why": "" },
+      "Read": {
+        "Repo": "",
+        "Number": 0
+      },
+      "Merge": {
+        "Repo": "",
+        "Number": 0
+      },
+      "Tell": {
+        "Claim": "",
+        "Role": "",
+        "Task": "",
+        "Why": ""
+      },
       "Late": {
         "Claim": "",
         "Role": "",
@@ -1038,7 +1382,12 @@
         "ReviewHead": "",
         "ReviewBody": ""
       },
-      "Inputs": { "Task": "", "Attempt": 0, "Position": 0, "Entry": 0 },
+      "Inputs": {
+        "Task": "",
+        "Attempt": 0,
+        "Position": 0,
+        "Entry": 0
+      },
       "Join": {
         "Task": "",
         "Attempt": 0,
@@ -1049,8 +1398,28 @@
         "Reason": "",
         "Carried": false
       },
-      "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "AgentWait": {
+        "Generation": 0,
+        "Since": 0,
+        "Agent": "",
+        "ClaimAgent": ""
+      },
+      "Message": {
+        "To": "",
+        "Role": "",
+        "Body": ""
+      },
+      "Bind": {
+        "Task": "",
+        "Head": "",
+        "Entry": 0,
+        "PullRequest": 0
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
+      }
     }
   ],
   "event": {
@@ -1079,10 +1448,21 @@
       "Reason": "",
       "MustRate": true,
       "OwnClaim": false,
-      "Read": { "Task": "", "Position": 0, "Entry": 0, "Attempt": 0, "Head": "", "Inputs": null }
+      "Read": {
+        "Task": "",
+        "Position": 0,
+        "Entry": 0,
+        "Attempt": 0,
+        "Head": "",
+        "Inputs": null
+      }
     },
     "Effect": 0,
-    "Point": { "Kind": "", "Subject": "", "Episode": 0 },
+    "Point": {
+      "Kind": "",
+      "Subject": "",
+      "Episode": 0
+    },
     "PullRequest": {
       "Task": "",
       "PullRequest": {
@@ -1124,7 +1504,13 @@
           "Body": "",
           "Person": false,
           "Refused": "",
-          "Deferred": { "Repo": "", "Number": 0, "Head": "", "Record": "", "Version": 0 },
+          "Deferred": {
+            "Repo": "",
+            "Number": 0,
+            "Head": "",
+            "Record": "",
+            "Version": 0
+          },
           "ToldHead": "",
           "ToldState": "",
           "Told": null
@@ -1168,7 +1554,12 @@
       "FromAgentWait": false,
       "Accepted": 0
     },
-    "Starting": { "Task": "", "Place": 0, "Entry": 0, "Role": "" },
+    "Starting": {
+      "Task": "",
+      "Place": 0,
+      "Entry": 0,
+      "Role": ""
+    },
     "SignOffTask": ""
   }
 }
