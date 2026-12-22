@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -30,14 +31,14 @@ func TestBindingReadPreparesAnEarlierKeptReview(t *testing.T) {
 	stream := now.Add(-time.Hour)
 	review := PullRequestReview{Repo: repo, Number: number, ID: 10, Author: "writer"}
 	ctx := WithStreamPositionForTests(t.Context(), project, StreamPoint{Created: stream, Seq: 1}, now)
-	if _, err := ApplyFact(ctx, countedFixturePool(pool), "github", "review-before-bind", review); err != nil {
+	if _, err := ApplyFact(ctx, testpg.ForProject(pool), "github", "review-before-bind", review); err != nil {
 		t.Fatal(err)
 	}
 	handler := &holdDeliveryHandler{}
 	read := TaskPullRequestReadDone{Issue: "CAPTURE-1", PullRequestObservation: PullRequestObservation{
 		Repo: repo, Number: number, StreamAt: StreamPoint{Created: stream, Seq: 2},
 	}, Generation: 1, Task: "a"}
-	if _, err := ApplyFact(t.Context(), countedFixturePool(pool), "outbox", "bind", read, handler); err != nil {
+	if _, err := ApplyFact(t.Context(), testpg.ForProject(pool), "outbox", "bind", read, handler); err != nil {
 		t.Fatal(err)
 	}
 	if handler.reads != 1 {
@@ -504,7 +505,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		// A hang guard, not the subject, as in TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction:
 		// the row counts the fact lock's statements exactly, so no delivery may fall due again.
 		spec.AckWait = testwait.Remaining(t)
-		consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(counted), spec)
+		consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(counted), spec)
 		if err != nil {
 			t.Fatalf("OpenConsumers: %v", err)
 		}

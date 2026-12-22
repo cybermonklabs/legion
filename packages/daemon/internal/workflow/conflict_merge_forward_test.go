@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // firstConflictRead is when the first CONFLICTING read of these tests is made. Each later read is
@@ -618,7 +619,7 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		})
 		counted := &phasesReads{Store: engine.store}
 		engine.store = counted
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "ready", intake.ClaimReady{Issue: "LEGION-208", Role: role, Claim: token, Launch: 2}, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "ready", intake.ClaimReady{Issue: "LEGION-208", Role: role, Claim: token, Launch: 2}, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("apply the %s's ready: %+v, %v", role, result.Refusal, err)
 		}

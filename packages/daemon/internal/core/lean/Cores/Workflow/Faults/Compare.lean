@@ -133,7 +133,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -377,7 +378,7 @@ def settlePassMovedBack (st : Stepping) : Stepping := Id.run do
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                   head := row.commit, verdict := row.verdict, summary := row.summary,
-                                  body := row.report } ended worked
+                                  body := row.report, record := row.record } ended worked
   return st
 
 def settleRoundsMovedBack : Nat → Stepping → Stepping
@@ -432,7 +433,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
       let (ended, worked) := endingOf s t stands row entry
       st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                                    body := row.report } ended worked
+                                    body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
@@ -554,7 +555,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row

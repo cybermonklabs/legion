@@ -281,6 +281,7 @@ go_test(
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/pullrequestissue",

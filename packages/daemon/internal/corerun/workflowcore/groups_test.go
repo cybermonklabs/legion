@@ -11,10 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // openChild writes key as a Dispatch child of the issue that Dispatch shows open, in status.
@@ -187,7 +187,7 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	r.seedPullRequest(moved)
 	core := r.adapter()
 	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
 			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
 				State: record.PullRequestOpen}, true, r.clock.Now())
@@ -226,7 +226,7 @@ func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) 
 	r.apply(report.Key, workflow.NewReport(0, report))
 	core := r.adapter()
 	events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.t.Context(), r.facts, "the synchronize's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return events.PullRequest(ctx, tx, issueKey, "pull_request:synchronize:sjawhar/legion#42:c2:t1", "default",
 			record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 42, Task: "default", Branch: claim.IssueBranch(issueKey), HeadSHA: "c2",
 				State: record.PullRequestOpen}, true, r.clock.Now())

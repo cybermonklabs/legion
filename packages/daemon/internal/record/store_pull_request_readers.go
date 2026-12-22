@@ -685,7 +685,7 @@ func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, bas
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
+	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after, pr.stacked_check_base from pull_requests pr
 		join issues i on i.key = pr.issue
 		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
 		order by pr.issue, pr.branch`, project, repo, branch)
@@ -695,6 +695,19 @@ func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, re
 	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
 	if err != nil {
 		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
+	}
+	return waits, nil
+}
+
+func (s *Postgres) StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error) {
+	rows, err := tx.Query(ctx, `select issue, branch, stacked_check_after, stacked_check_base from pull_requests
+		where issue = $1 and lower(repo) = lower($2) and stacked_check_base <> '' order by branch`, issue, repo)
+	if err != nil {
+		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
+	}
+	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
+	if err != nil {
+		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
 	}
 	return waits, nil
 }

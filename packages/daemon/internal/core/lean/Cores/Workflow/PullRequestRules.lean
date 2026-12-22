@@ -109,12 +109,12 @@ instance (pr : PullRequest) : Decidable (Applies pr) := by unfold Applies; infer
 def recorded (s : State) (p : PullRequestEvent) : State := { s with pullRequest := p.pullRequest }
 
 /-- doc.go:670-671: "carrying row's report under the implement word"; a row's report is "that step's row's Version,
-Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:695-697). At a custom step (Main's
-replacement for legion #11578, `held.go:51` and `60`) the word is none: a custom step's phase ends with no handoff
-record (`handoffOf`, `step.go:586-600`). -/
+Role, Session, Commit as Head, Verdict, Summary and Report as Body" (doc.go:695-697), with the row's Record.
+At a custom step the word is none (`handoffOf`, `step.go:586-600`). -/
 def carried (T : Task) (row : Row) : Handoff :=
   { word := if CaseRules.phaseOf T = Implementing then "implement" else "", version := row.version, role := row.role,
-    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+    record := row.record }
 
 /-- doc.go:671, "telling Owner phase-finished": notice (phase-finished) tells Owner that T's step it left finished,
 "its role, the phase T stood in, and row's Summary and Verdict" (doc.go:558-559), at T's Task and Place (doc.go:276).

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // todaysStoredSteps is the steps of a project that names no default_steps, as the walk stores
@@ -765,7 +766,7 @@ func TestImportedPullRequestReplayUsesEachKeptObservationIdentity(t *testing.T) 
 			{4, "github-read", "sync-after-binding"},
 		} {
 			ctx := intake.WithStreamPositionForTests(t.Context(), f.issue.Project, point(event.seq), f.pull.UpdatedAt)
-			result, err := intake.ApplyFact(ctx, countedFixturePool(f.pool), event.source, event.id, intake.PullRequestSynchronized{
+			result, err := intake.ApplyFact(ctx, testpg.ForProject(f.pool), event.source, event.id, intake.PullRequestSynchronized{
 				Repo: f.pull.Repo, Number: f.pull.Number, Branch: f.pull.Branch, Base: f.pull.Base,
 				HeadSHA: f.pull.HeadSHA, UpdatedAt: f.pull.UpdatedAt,
 			}, f.engine, admissionStub{})
@@ -839,7 +840,7 @@ func (f importedReviewFixture) report(t *testing.T) {
 func (f importedReviewFixture) observe(t *testing.T, id string, fact intake.Fact) {
 	t.Helper()
 	bootBefore(t, f.pool, f.engine)
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(f.pool), "github", id, fact, f.engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(f.pool), "github", id, fact, f.engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", id, err)
 	}

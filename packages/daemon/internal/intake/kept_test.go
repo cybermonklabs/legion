@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A stream position read back from the store, whose creation time PostgreSQL keeps to the
@@ -76,7 +77,7 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 			}
 			stream := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			ctx := WithStreamPositionForTests(context.Background(), spec.Project, StreamPoint{Created: stream, Seq: 10}, kept)
-			if _, err := ApplyFact(ctx, countedFixturePool(pool), "github", "closed-7", PullRequestClosed{Repo: "sjawhar/legion", Number: 7, HeadSHA: "head", UpdatedAt: kept}); err != nil {
+			if _, err := ApplyFact(ctx, testpg.ForProject(pool), "github", "closed-7", PullRequestClosed{Repo: "sjawhar/legion", Number: 7, HeadSHA: "head", UpdatedAt: kept}); err != nil {
 				t.Fatalf("keep the close: %v", err)
 			}
 			clock.Set(kept.Add(tc.bound / 2))
@@ -174,7 +175,7 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 			attempts = append(attempts, a)
 			return Result{}, a.refused
 		})
-		if _, err := ApplyFact(context.Background(), countedFixturePool(pool), "github", eventID, PullRequestOpened{Repo: "sjawhar/legion", Number: 42}, handler); err != nil {
+		if _, err := ApplyFact(context.Background(), testpg.ForProject(pool), "github", eventID, PullRequestOpened{Repo: "sjawhar/legion", Number: 42}, handler); err != nil {
 			t.Fatalf("apply the fact: %v", err)
 		}
 		if len(attempts) != 2 {
