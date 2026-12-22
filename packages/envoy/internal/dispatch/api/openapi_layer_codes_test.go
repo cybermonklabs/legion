@@ -184,7 +184,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			request: func(t *testing.T) *http.Request {
 				issue := tour.issue(t)
 				project := tour.projectOf(t, issue)
-				if _, err := legion.RaiseFence(t.Context(), tour.database.Pool, project, 2, legionDaemonSessionPrefix+project, nil); err != nil {
+				if _, err := legion.RaiseFence(t.Context(), tour.database.Pool, project, 2, legionDaemonSessionPrefix+project, legion.RaiseHooks{}); err != nil {
 					t.Fatalf("raise %s's fence to 2: %v", project, err)
 				}
 				return daemonWrite(t, issue, project+"/1")

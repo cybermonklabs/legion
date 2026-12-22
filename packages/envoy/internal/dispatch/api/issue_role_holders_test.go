@@ -1083,7 +1083,9 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 // /api/v1 publication of the release before this one, which knows no revision, deletes and inserts
 // the whole set, so it raises the revision by one, also with the stored pairs, and the read
 // answers the pairs it stored. A republication of the stored pairs by this release, a change of
-// daemon_proven and an update that writes each pair as it was leave it. A cleared set keeps its
+// daemon_proven and an update that writes each pair as it was leave it. A write that changes the
+// answered fold where issue_role_holders does not move, as after a roll left a session in the
+// by-session set alone, raises it by one too. A cleared set keeps its
 // row, and an issue's delete takes the row with it and fails nothing. A PUT that names
 // expected_revision stores only at the stored revision: at another it answers 409
 // ROLE_HOLDERS_CHANGED and stores nothing, also with the stored pairs, and of two PUTs at once that
@@ -1260,6 +1262,25 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if again := stores(t, shared, issue, first); again != revision+2 {
 					t.Errorf("the repopulation answered revision %d, want %d", again, revision+2)
 				}
+			})
+
+			t.Run("a write that changes the answered fold where its stored copy does not move raises it by one", func(t *testing.T) {
+				// The state a roll leaves (TestRoleHolderV2ChecksRepairADriftedFold builds it through
+				// the routes): a session in the by-session set with no row in issue_role_holders, so
+				// the fold the routes answer names it and the copy the triggers count does not.
+				issue := rig.issue(t, nil, "", "")
+				execInOneTransaction(t, rig.database, issue, `
+					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
+					values ($1, 'tester', 'ses-o', '', false, now())`)
+				revision, pairs := read(t, issue)
+				if want := []issueRoleHolder{{Role: "tester", Session: "ses-o"}}; !slices.Equal(pairs, want) {
+					t.Fatalf("the drifted set reads %v, want %v", pairs, want)
+				}
+				if cleared := stores(t, shared, issue, []issueRoleHolder{}, revision); cleared != revision+1 {
+					t.Errorf("the PUT of no holder over the drifted fold answered revision %d, want %d", cleared, revision+1)
+				}
+				requireRefused(t, put(t, shared, issue, first, revision), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
+				requireRevision(t, issue, revision+1, "the refused PUT at the drifted fold's revision")
 			})
 
 			t.Run("a set stored before the migration reads 0", func(t *testing.T) {

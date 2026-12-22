@@ -1,7 +1,7 @@
 # go-step-reads-before-gate: TransactionStep takes the gate and reads the fence in one statement, whose snapshot is taken before it waits for the gate, so a write queued behind a raise compares its epoch with the fence the raise replaced, which violates fenceCodeAgrees.
 --- a/packages/envoy/internal/dispatch/legion/fence.go
 +++ b/packages/envoy/internal/dispatch/legion/fence.go
-@@ -182,7 +182,8 @@ const (
+@@ -185,7 +185,8 @@ const (
  	fenceStepGate = `
  		select state.wrote, state.isolation,
  			(case when state.wrote and state.isolation = 'read committed'
@@ -11,7 +11,7 @@
  		from (select txid_current_if_assigned() is not null as wrote,
  			current_setting('transaction_isolation') as isolation) as state`
  	fenceStepRead = `select coalesce((select epoch from legion_fences where project_key = $1), 0)`
-@@ -234,18 +235,13 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
+@@ -231,18 +232,13 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
  	return func(ctx context.Context, tx pgx.Tx) error {
  		batch := &pgx.Batch{}
  		batch.Queue(fenceStepGate, FenceGateNamespace, project)

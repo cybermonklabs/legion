@@ -21,7 +21,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(storetest.Run(m.Run))
+	os.Exit(storetest.Main(m))
 }
 
 // modelFile is fence.qnt, as modelreplay.RunOptions.Main names it from the repository's root.
@@ -39,10 +39,10 @@ const (
 )
 
 // TestTheFenceCodeAgreesWithItsModel generates traces of fence.qnt with the pinned Quint and
-// replays each against the fence's code on PostgreSQL: the raise's answer at once
-// (legion.RaiseAnswersAtOnce), a write's transaction that takes legion.TransactionStep before its
-// COMMIT through the store pool's fence slot (store.WithFenceStep), and legion.RaiseFence with its
-// gate. After each step it compares the model's state with what the database and the code answer.
+// replays each against the fence's code on PostgreSQL: a write's transaction that takes
+// legion.TransactionStep before its COMMIT through the store pool's fence slot
+// (store.WithFenceStep), and legion.RaiseFence, its answer at once and its gate, as the raise route
+// calls it. After each step it compares the model's state with what the database and the code answer.
 // A trace holds only the steps the model took, so wherever the model refuses a raise the gate, it
 // probes that the code also waits for it, and before each raise commits, it queues probes behind
 // it that must read what it wrote.
@@ -161,13 +161,17 @@ type write struct {
 	done       chan error
 }
 
-// raise is a raise as the code ran it: RaiseFence started at the model's gateRaise, held by its
-// hook (testAfterGate) between the gate and its commit until the model's commitRaise. release is
-// nil once closed.
+// raise is a raise as the code ran it: RaiseFence started at the model's ask, held by its hooks
+// before its first lock (queued, proceed) until the model's gateRaise, and between the gate and
+// its commit (reached, release) until the model's commitRaise. cancel ends a raise the trace left
+// before its first lock. proceed and release are nil once closed.
 type raise struct {
 	state   string
+	queued  chan struct{}
+	proceed chan struct{}
 	reached chan struct{}
 	release chan struct{}
+	cancel  context.CancelFunc
 	done    chan raised
 }
 
@@ -254,6 +258,14 @@ func (r *replay) close() {
 			}
 		}
 	}
+	for epoch, rs := range r.raises {
+		if rs.state == "waiting" {
+			rs.cancel()
+			if out := testwait.Receive(r.t, fmt.Sprintf("the raise to %d to end once cancelled after the trace", epoch), rs.done); out.err == nil {
+				r.t.Errorf("the raise to %d, held before its first lock when the trace ended, answered %+v once cancelled", epoch, out.result)
+			}
+		}
+	}
 	for _, q := range r.queuedWrites {
 		_ = testwait.Receive(r.t, fmt.Sprintf("the probe's write at epoch %d after the trace", q.epoch), q.done)
 	}
@@ -321,11 +333,12 @@ func (r *replay) writeStep(state modelreplay.State, epoch int64) error {
 // epoch.
 func (r *replay) open(epoch int64, w *write) error {
 	w.reached, w.release, w.done = make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	reached, release := w.reached, w.release
 	step := legion.TransactionStep(r.project, epoch,
 		func(outcome string, _ *legion.StaleEpochError) { w.outcomes = append(w.outcomes, outcome) },
 		func() {
-			close(w.reached)
-			<-w.release
+			close(reached)
+			<-release
 		})
 	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, step), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -421,29 +434,49 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 	rs := r.raises[epoch]
 	switch state.Action {
 	case "ask":
-		// The API's putLegionFence answers a raise at once where legion.RaiseAnswersAtOnce says so
-		// over its read of the fence, and calls RaiseFence for any other.
-		fence, err := r.fence()
-		if err != nil {
-			return err
-		}
-		if legion.RaiseAnswersAtOnce(epoch, fence) {
-			rs.state = "returned"
-			r.returned = max(r.returned, epoch)
-			r.covered.answeredBelow = r.covered.answeredBelow || epoch < fence
-			r.covered.answeredAtFence = r.covered.answeredAtFence || epoch == fence
-		} else {
-			rs.state = "waiting"
-		}
-	case "gateRaise":
-		rs.reached, rs.release, rs.done = make(chan struct{}), make(chan struct{}), make(chan raised, 1)
+		// The raise route hands every raise to RaiseFence, which answers one at or below the fence
+		// it reads at once; the replay holds any other at its hook before its first lock, where the
+		// model's raise waits.
+		ctx, cancel := context.WithCancel(r.ctx)
+		rs.queued, rs.proceed, rs.reached, rs.release = make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+		rs.cancel, rs.done = cancel, make(chan raised, 1)
+		queued, proceed, reached, release, done := rs.queued, rs.proceed, rs.reached, rs.release, rs.done
 		go func() {
-			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, func() {
-				close(rs.reached)
-				<-rs.release
+			defer cancel()
+			result, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{
+				BeforeLocks: func() {
+					close(queued)
+					select {
+					case <-proceed:
+					case <-ctx.Done():
+					}
+				},
+				AfterGate: func() {
+					close(reached)
+					<-release
+				},
 			})
-			rs.done <- raised{result, err}
+			done <- raised{result, err}
 		}()
+		held, out := reachedOrDone(r.t, fmt.Sprintf("the raise to %d to answer at once or stop before its first lock", epoch), queued, done)
+		if held {
+			rs.state = "waiting"
+			return nil
+		}
+		fence := out.result.Fence.Epoch
+		if out.err != nil || out.result.Raised || fence < epoch {
+			return fmt.Errorf("RaiseFence to %d answered %+v, %v at once: want the fence it read, at or above its epoch, and nothing raised", epoch, out.result, out.err)
+		}
+		rs.state, rs.proceed, rs.release = "returned", nil, nil
+		r.returned = max(r.returned, epoch)
+		r.covered.answeredBelow = r.covered.answeredBelow || epoch < fence
+		r.covered.answeredAtFence = r.covered.answeredAtFence || epoch == fence
+	case "gateRaise":
+		if rs.state != "waiting" {
+			return fmt.Errorf("the model grants the raise to %d the gate, which the code does not hold before its first lock", epoch)
+		}
+		close(rs.proceed)
+		rs.proceed = nil
 		held, out := reachedOrDone(r.t, fmt.Sprintf("the raise to %d to hold the gate", epoch), rs.reached, rs.done)
 		if !held {
 			return fmt.Errorf("the model grants the raise to %d the gate, and RaiseFence answered %+v, %v before it held it", epoch, out.result, out.err)
@@ -550,7 +583,9 @@ func (r *replay) compare(state modelreplay.State) error {
 
 // probe tries each raise the model refuses the gate because a passed write or another raise holds
 // it, where the code holds the gate too: it must queue for the gate in PostgreSQL rather than take
-// it. A write the model holds back from a raise's gate is probed by queueBehind.
+// it. A write the model holds back from a raise's gate is probed by queueBehind. The probe is a
+// RaiseFence of its own, which answers at once where the committed fence has reached its epoch, as
+// a raise the model asks then does, so only a raise above the committed fence is probed.
 func (r *replay) probe() error {
 	var holder string
 	for _, epoch := range epochs {
@@ -564,8 +599,12 @@ func (r *replay) probe() error {
 	if holder == "" {
 		return nil
 	}
+	fence, err := r.fence()
+	if err != nil {
+		return err
+	}
 	for _, epoch := range epochs {
-		if key := fmt.Sprintf("raise %d behind %s", epoch, holder); r.raises[epoch].state == "waiting" && !r.probed[key] {
+		if key := fmt.Sprintf("raise %d behind %s", epoch, holder); r.raises[epoch].state == "waiting" && epoch > fence && !r.probed[key] {
 			r.probed[key] = true
 			if err := r.probeRaise(epoch, holder); err != nil {
 				return err
@@ -587,10 +626,10 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 	defer cancel()
 	reached, done := make(chan struct{}), make(chan error, 1)
 	go func() {
-		_, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, func() {
+		_, err := legion.RaiseFence(ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{AfterGate: func() {
 			close(reached)
 			<-ctx.Done()
-		})
+		}})
 		done <- err
 	}()
 	var tookGate, answered bool
@@ -647,7 +686,7 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 		done := make(chan raised, 1)
 		r.queuedRaise = done
 		go func() {
-			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, nil)
+			result, err := legion.RaiseFence(r.ctx, r.database.Pool, r.project, epoch, "legion-daemon:"+r.project, legion.RaiseHooks{})
 			done <- raised{result, err}
 		}()
 	}

@@ -14,13 +14,15 @@
 -- there is no backfill: a set stored before the migration reads 0 until a write changes it. A
 -- cleared set keeps its row, and the row goes with its issue (on delete cascade).
 --
--- The triggers are the only writers of the table, so a write of the build before this one, which
--- knows no revision, raises it too while both builds serve. issue_role_holders_revise runs after
--- each row that a statement inserts or deletes, and after each update whose old and new pair differ
--- in role or session: Postgres fires an `update of role, session` trigger for `set session =
--- session` too, so the when clause is what keeps an update that leaves each pair as it was from
--- raising it. An update of daemon_proven alone names neither column and fires nothing. A
--- row-level trigger fires for each row a statement changed and for no row an
+-- The triggers keep the table for every write of issue_role_holders, so a write of the build
+-- before this one, which knows no revision, raises it too while both builds serve; a role-holder
+-- write of this build also raises it, by the same rule, where it changes the by-session set's fold
+-- and issue_role_holders does not move (api/issue_role_holders.go). issue_role_holders_revise
+-- runs after each row that a statement inserts or deletes, and after each update whose old and new
+-- pair differ in role or session: Postgres fires an `update of role, session` trigger for
+-- `set session = session` too, so the when clause is what keeps an update that leaves each pair as
+-- it was from raising it. An update of daemon_proven alone names neither column and fires nothing.
+-- A row-level trigger fires for each row a statement changed and for no row an
 -- `insert ... on conflict do nothing` skipped.
 --
 -- One transaction raises the revision once, however many rows and statements it changes: the
@@ -39,9 +41,14 @@
 -- The release before this one never reads the table and writes issue_role_holders as before, so
 -- the two run against this schema at once (cmd/dispatch/README.md, "Database migrations").
 --
--- Locks: the new table's foreign key takes issues SHARE ROW EXCLUSIVE, and each CREATE TRIGGER
--- takes issue_role_holders SHARE ROW EXCLUSIVE, until the commit, so a write of either waits for
--- the migration's short transaction while a read does not. Nothing existing is read or rewritten.
+-- Locks: the migration takes issue_role_holders SHARE ROW EXCLUSIVE first, then the new table's
+-- foreign key takes issues SHARE ROW EXCLUSIVE, and each CREATE TRIGGER keeps issue_role_holders,
+-- until the commit, so a write of either waits for the migration's short transaction while a read
+-- does not. That is the order a role-holder write of a serving build takes them (its delete and
+-- insert, then its event's update of issues), so the two cannot deadlock. Nothing existing is read
+-- or rewritten.
+lock table public.issue_role_holders in share row exclusive mode;
+
 create table public.issue_role_holder_revisions (
   issue_key text primary key references public.issues(key) on delete cascade,
   revision bigint not null check (revision >= 1),

@@ -69,7 +69,10 @@ const (
 	// trigger on server_processes takes it exclusively for the registration of such a process, one
 	// with no row in server_process_fence_protocols at 1 (public.legion_fence_activation,
 	// which spells the keys again), so the two never both pass on what the other has not
-	// committed, and raises of two projects do not wait on each other.
+	// committed. Raises of two projects take it shared together and wait on each other only where
+	// such a registration waits for it between them: PostgreSQL queues a new shared request behind
+	// a waiting exclusive one, so a raise that comes later waits behind that registration, which
+	// waits for the raise that holds the lock, and the later raise waits up to RaiseLockTimeout.
 	FenceActivationNamespace int32 = 0x46454E41
 	FenceActivationKey       int32 = 0
 )
@@ -197,13 +200,6 @@ const (
 	OutcomeIsolation  = "isolation"
 )
 
-// RaiseAnswersAtOnce reports whether a raise to epoch, beside the fence its caller read with no
-// lock, is answered at once with that fence and changes nothing: one at or below it, since a fence
-// it reads was written by a raise that had waited. Any other raise is RaiseFence's.
-func RaiseAnswersAtOnce(epoch, fence int64) bool {
-	return epoch <= fence
-}
-
 // TransactionStep is the step of the Legion fence that each transaction of a daemon write of
 // project at epoch takes before its COMMIT (store.WithFenceStep): epoch is the write's
 // Legion-Epoch, 0 for a write that names none. A transaction that wrote nothing, a read-only
@@ -273,10 +269,19 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 }
 
 // RaiseResult is what a raise did: whether it moved the fence, and the fence as the raise leaves
-// it.
+// it. A raise refused after its read at once answers that read's fence beside its error, for its
+// caller's log.
 type RaiseResult struct {
 	Raised bool
 	Fence  Fence
+}
+
+// RaiseHooks are a test's barriers in a raise (RaiseFence); each may be nil. BeforeLocks runs once
+// the raise's read at once has found its epoch above the fence, before the raise's transaction
+// takes its first lock; AfterGate runs once it holds the gate, between the gate and its commit.
+type RaiseHooks struct {
+	BeforeLocks func()
+	AfterGate   func()
 }
 
 // The raise's statements (RaiseFence).
@@ -297,35 +302,46 @@ const (
 )
 
 // RaiseFence raises project's fence to epoch, as the session by, and answers the fence as it leaves
-// it. Its caller answers a raise to an epoch at or below the fence from its own read of it before
-// it calls this, without waiting; RaiseFence reads the fence again under the gate all the same, and
-// changes nothing where epoch is at or below it, answering the fence as it stands (Raised false).
+// it. It first reads the fence with no lock: a raise to an epoch at or below it is answered at once
+// with that fence and changes nothing (Raised false), since a fence it reads was written by a raise
+// that had waited.
 //
-// One transaction at read committed, each of whose lock waits is bounded at RaiseLockTimeout, in
-// this order:
+// Any other raise runs one transaction at read committed, each of whose lock waits is bounded at
+// RaiseLockTimeout, in this order:
 //
 //   - the activation lock, shared (FenceActivationNamespace), and then the registry: any process
 //     of a build that does not check the fence (processes.EarlierFenceBuilds), live or not yet
 //     pruned, refuses the raise (*FenceNotCheckedError);
 //   - the project's gate, exclusively (FenceGateNamespace), which waits for every daemon write's
-//     transaction that holds it shared; testAfterGate, when not nil, runs once it is held, a test's
-//     barrier between the gate and the commit;
-//   - the fence, read again, and then the raised epoch, written where it is above it;
+//     transaction that holds it shared;
+//   - the fence, read again, and then the raised epoch, written where it is above it: where a raise
+//     to that epoch or above committed while this one waited, it changes nothing and answers the
+//     fence as it stands (Raised false);
 //   - the commit.
 //
 // A wait that outlasts its bound (55P03 lock_not_available) answers ErrFenceBusy, and the raise
 // changes nothing. A raise of one project takes no lock of another's, but a gate two projects'
 // keys share. RaiseFence is the one writer of legion_fences outside the migrations (the
 // fencewriter analyzer, under internal/lint).
-func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, testAfterGate func()) (RaiseResult, error) {
+func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, hooks RaiseHooks) (RaiseResult, error) {
+	read, err := ReadFence(ctx, pool, project)
+	if err != nil {
+		return RaiseResult{}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)
+	}
+	if epoch <= read.Epoch {
+		return RaiseResult{Fence: read}, nil
+	}
+	if hooks.BeforeLocks != nil {
+		hooks.BeforeLocks()
+	}
 	// failed is the raise's answer to err, which names the step that failed: ErrFenceBusy beside
 	// it where that step's lock wait outlasted RaiseLockTimeout.
 	failed := func(err error) (RaiseResult, error) {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-			return RaiseResult{}, fmt.Errorf("raise the Legion fence of %s to %d: %w: %w", project, epoch, ErrFenceBusy, err)
+			return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w: %w", project, epoch, ErrFenceBusy, err)
 		}
-		return RaiseResult{}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)
+		return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -344,13 +360,13 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 		return failed(err)
 	}
 	if len(earlier) > 0 {
-		return RaiseResult{}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
+		return RaiseResult{Fence: read}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
 	}
 	if _, err := tx.Exec(ctx, raiseGate, FenceGateNamespace, project); err != nil {
 		return failed(fmt.Errorf("take the fence's gate: %w", err))
 	}
-	if testAfterGate != nil {
-		testAfterGate()
+	if hooks.AfterGate != nil {
+		hooks.AfterGate()
 	}
 	fence, err := ReadFence(ctx, tx, project)
 	if err != nil {

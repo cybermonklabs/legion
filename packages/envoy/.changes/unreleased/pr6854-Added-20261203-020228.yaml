@@ -40,7 +40,8 @@ body: |-
 
   An issue's role-holder set carries a `revision` (`issue_role_holder_revisions`, migration
   `20261202231036_issue_role_holder_revisions`), kept by triggers on `issue_role_holders` across
-  builds (0 before any pair changes). `GET` and `PUT` of `/api/v1/issues/{key}/role-holders` and
+  builds, and raised by this build's write where it changes the answered set and that table does
+  not move (0 before any pair changes). `GET` and `PUT` of `/api/v1/issues/{key}/role-holders` and
   `/api/v2/issues/{key}/role-holder-set` return `revision`, and `PUT` accepts optional
   `expected_revision` (a named exception to the two-builds unknown-member rule, since no client
   sends it before this build serves everywhere), answering `409 ROLE_HOLDERS_CHANGED` with nothing

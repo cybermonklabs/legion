@@ -1,12 +1,12 @@
-# go-raise-at-fence-waits: RaiseAnswersAtOnce sends a raise at the fence's own epoch to RaiseFence, so the code waits where the model returns at once, which violates fenceCodeAgrees.
+# go-raise-at-fence-waits: RaiseFence answers at once only a raise below the fence it reads and sends one at the fence's own epoch on to its locks, so the code waits where the model returns at once, which violates fenceCodeAgrees.
 --- a/packages/envoy/internal/dispatch/legion/fence.go
 +++ b/packages/envoy/internal/dispatch/legion/fence.go
-@@ -201,7 +201,7 @@ const (
- // lock, is answered at once with that fence and changes nothing: one at or below it, since a fence
- // it reads was written by a raise that had waited. Any other raise is RaiseFence's.
- func RaiseAnswersAtOnce(epoch, fence int64) bool {
--	return epoch <= fence
-+	return epoch < fence
- }
- 
- // TransactionStep is the step of the Legion fence that each transaction of a daemon write of
+@@ -328,7 +328,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
+ 	if err != nil {
+ 		return RaiseResult{}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)
+ 	}
+-	if epoch <= read.Epoch {
++	if epoch < read.Epoch {
+ 		return RaiseResult{Fence: read}, nil
+ 	}
+ 	if hooks.BeforeLocks != nil {

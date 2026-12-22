@@ -20,7 +20,9 @@ export const LEGION_EPOCH_HEADER = "Legion-Epoch";
 
 /** The code of the `409` for a daemon write whose `LEGION_EPOCH_HEADER` names an epoch below its
  *  project's fence, or that names none once the fence is above 0: a newer daemon leader raised the
- *  fence, and the write changed nothing. The daemon ends the write's intent as superseded. */
+ *  fence. A write refused at its first check changed nothing; one refused at a later transaction's
+ *  commit keeps the transactions that committed before it. The daemon ends the write's intent as
+ *  superseded. */
 export const STALE_EPOCH_CODE = "STALE_EPOCH";
 
 /** The code of the `409` for a daemon write whose `LEGION_EPOCH_HEADER` names an epoch above its

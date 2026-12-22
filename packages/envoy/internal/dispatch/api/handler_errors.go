@@ -162,13 +162,17 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// another isolation level than read committed, where the step cannot hold, is the server's own
 	// fault: 500. The step logs each refusal, the stale epoch through the count the API hands it
 	// (legion.TransactionStep, judgedTransaction), so nothing read out of err, whose text a
-	// caller's input can reach, is logged here.
+	// caller's input can reach, is logged here. A document room that another write's refused
+	// commit failed hands that refusal to the next transaction of any caller as the cause of
+	// docs.ErrServiceUnavailable (docs.failStarted, awaitRoomRecovery): that request's own write
+	// was not refused, so it answers the room's 503 DOC_SERVICE_UNAVAILABLE below.
+	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
 	var staleEpoch *legion.StaleEpochError
-	if errors.As(err, &staleEpoch) {
+	if !roomFailed && errors.As(err, &staleEpoch) {
 		writeError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
 		return
 	}
-	if errors.Is(err, legion.ErrFenceIsolation) {
+	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
 		writeError(w, r, apicode.InternalError, "internal server error")
 		return
 	}

@@ -147,7 +147,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	const daemonToken = "the-fence-walk-daemon-token"
 	rig.broker.Says(daemonToken, fenceDaemonToken(caller.jkt, fenceTestProject))
 	fixture := seedCheckResult(t, rig, seedProject(t, rig, fenceTestProject, "Fence A"))
-	if _, err := legion.RaiseFence(t.Context(), rig.database.Pool, fenceTestProject, 2, fenceTestDaemon, nil); err != nil {
+	if _, err := legion.RaiseFence(t.Context(), rig.database.Pool, fenceTestProject, 2, fenceTestDaemon, legion.RaiseHooks{}); err != nil {
 		t.Fatalf("raise %s's fence to 2: %v", fenceTestProject, err)
 	}
 

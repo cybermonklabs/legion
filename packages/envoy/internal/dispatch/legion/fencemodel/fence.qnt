@@ -84,8 +84,8 @@ module fence {
     raises' = raises,
   }
 
-  // The raise's request (putLegionFence, legion.RaiseAnswersAtOnce) reads the fence with no lock: a
-  // raise to an epoch at or below it returns at once, and any other calls RaiseFence, which waits
+  // The raise (putLegionFence, legion.RaiseFence) first reads the fence with no lock: a raise to an
+  // epoch at or below it returns at once, and any other goes on to wait
   // for the gate. A raise that returned may be sent again, as a daemon repeats a raise, and the
   // fence is at or above its epoch then, so it returns at once.
   action ask(r: int): bool = all {

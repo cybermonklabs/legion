@@ -156,10 +156,11 @@ var Stops = []Exception{
 // transaction).
 var Allowed = []Exception{
 	// The display trees of a text a committed write stored, written after that write's fenced
-	// transaction committed (api's storeDisplayTrees), and the trees a read made for itself,
-	// written after its answer (api's displayTreeReader): the reading of a text, keyed by the text
-	// itself and inserted `on conflict do nothing`, so a row never written costs a reader one
-	// markdown parse; a failure is only logged, and no write is undone for it.
+	// transaction committed (api's storeDisplayTrees), and the trees a read made for itself, which
+	// the server's background work stores beside its answer (api's displayTreeReader.storeOf,
+	// storeTreesDetached): the reading of a text, keyed by the text itself and inserted `on conflict
+	// do nothing`, so a row never written costs a reader one markdown parse; a failure is only
+	// logged, and no write is undone for it.
 	{Function: Function{File: "internal/dispatch/texttrees/texttrees.go", Name: "Table.storeTrees"}, Reason: "the display trees of a text a committed write stored, after its fenced commit"},
 	// This process's count of a document's queued conditional edits, written again as an edit leaves
 	// the queue: the queue's own bookkeeping, never the daemon's change, and a failure is only
@@ -177,10 +178,12 @@ var Allowed = []Exception{
 	// removal), on a context of its own since the room must close whatever the request does.
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.refuseClosedIssueAppend"}, Reason: "closes a closed issue's room after a refused append that changed nothing"},
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.refuseDeletedDocumentAppend"}, Reason: "removes a deleted document's room after a refused append that changed nothing"},
-	// A timer's settlement of a room: it saves a version of the updates the room has stored, each
-	// committed by a transaction of its own write, a daemon's under the fence's step, so it adds no
-	// change of a daemon's write that its fence check did not pass.
-	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: each update it saves was committed by a fenced write of its own"},
+	// A timer's settlement of a room: it stores the room's updates not yet stored, a browser's among
+	// them (flushThrough), and saves a version of what the room holds. Each update of a daemon's
+	// write in the room was committed by that write's own transaction under the fence's step, and a
+	// browser's update is no daemon's write, so it adds no change of a daemon's write that its fence
+	// check did not pass.
+	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: a daemon's updates it saves were committed by fenced writes of their own, and the rest are browsers'"},
 	// The claim of a comment's queued mention delivery, which a keyed repeat of a comment POST makes
 	// in its Replay (replayComment): delivery bookkeeping that completes a write that was fenced and
 	// committed, by a repeat that passed the fence's first check itself.

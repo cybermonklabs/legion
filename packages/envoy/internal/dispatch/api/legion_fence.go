@@ -401,48 +401,38 @@ const (
 // layers in front of it have checked (refuseFenceRaiseByAnother, refuseFenceInput), and at
 // /api/v2 behind the keyed layer, whose repeat of a key answers the first call's answer.
 //
-// The fence is read first, and a raise to an epoch at or below it answers 200 with the fence at
-// once and changes nothing: a fence it reads was written by a raise that had waited. Any other
-// raise is legion.RaiseFence's, which returns only once every transaction of the project that
-// passed its check under an older epoch has committed or rolled back, and answers 200 with the
-// fence as it leaves it; 503 FENCE_BUSY with Retry-After 1 where that wait, or its wait for the
-// activation lock, outlasted its bound (legion.ErrFenceBusy), and
-// 503 FENCE_NOT_CHECKED with Retry-After 30, naming each process, where a server process of a
-// build that does not check the fence may still serve. Neither 503 changes the fence, and the
-// raise keeps no failure in the keyed layer (keepKeyedFailure), so a repeat of either runs again.
-// Each raise that gets one of those answers is logged with the project, the epoch and the fence,
-// and counted; one whose read of the fence or of its caller fails is answered that failure alone.
+// legion.RaiseFence answers a raise to an epoch at or below the fence it reads at once, with that
+// fence, and changes nothing; it runs any other raise, which returns only once every transaction of
+// the project that passed its check under an older epoch has committed or rolled back. Either
+// answers 200 with the fence as the raise leaves it. A raise answers 503 FENCE_BUSY with
+// Retry-After 1 where its wait for the gate, or for the activation lock, outlasted its bound
+// (legion.ErrFenceBusy), and 503 FENCE_NOT_CHECKED with Retry-After 30, naming each process, where
+// a server process of a build that does not check the fence may still serve. Neither 503 changes the
+// fence, and the raise keeps no failure in the keyed layer (keepKeyedFailure), so a repeat of
+// either runs again. Each raise that gets one of those answers is logged with the project, the
+// epoch and the fence the raise read, and counted; one whose read of the fence or of its caller
+// fails is answered that failure alone.
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	epoch := int64(v2Body[putLegionFenceInput](r).Epoch)
-	fence, err := legion.ReadFence(r.Context(), s.deps.Store.Pool, project)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if legion.RaiseAnswersAtOnce(epoch, fence.Epoch) {
-		s.judgedRaise(project, raiseOutcomeUnchanged, "epoch", epoch, "fence", fence.Epoch)
-		WriteJSON(w, http.StatusOK, answerLegionFence(fence))
-		return
-	}
 	// The caller check proved the session the raise records (refuseFenceRaiseByAnother).
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	raised, err := legion.RaiseFence(r.Context(), s.deps.Store.Pool, project, epoch, caller.ID, s.afterRaiseGate)
+	raised, err := legion.RaiseFence(r.Context(), s.deps.Store.Pool, project, epoch, caller.ID, legion.RaiseHooks{AfterGate: s.afterRaiseGate})
 	var notChecked *legion.FenceNotCheckedError
 	switch {
 	case errors.As(err, &notChecked):
-		s.judgedRaise(project, raiseOutcomeNotChecked, "epoch", epoch, "fence", fence.Epoch,
+		s.judgedRaise(project, raiseOutcomeNotChecked, "epoch", epoch, "fence", raised.Fence.Epoch,
 			"processes", len(notChecked.Processes), "error", err)
 		refusal := errorf(apicode.FenceNotChecked, "%s", notChecked.Error())
 		refusal.retryAfter = fenceNotCheckedRetryAfter
 		s.writeHandlerError(w, r, refusal)
 		return
 	case errors.Is(err, legion.ErrFenceBusy):
-		s.judgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", fence.Epoch, "error", err)
+		s.judgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", raised.Fence.Epoch, "error", err)
 		refusal := errorf(apicode.FenceBusy,
 			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction holding the fence's gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
 			project, epoch, legion.RaiseLockTimeout)

@@ -57,7 +57,9 @@
 -- registration of an earlier build and a raise cannot both pass on what the other has not
 -- committed: the registration waits for each raise that holds the lock and then reads the fence it
 -- committed, a raise waits for a registration that holds it and then reads its row, and raises of
--- two projects do not wait on each other. The read is a statement after the lock, which at read
+-- two projects take it together, waiting on each other only where such a registration waits for
+-- it between them: PostgreSQL queues a later raise's shared request behind that registration's
+-- exclusive one. The read is a statement after the lock, which at read
 -- committed reads what committed during the wait. Only raises hold the lock shared, and each bounds
 -- each of its own lock waits at 5 seconds (lock_timeout), so a registration waits for it about that
 -- long at most, as the owner lock gate's registration (migration 20261115200014) is bounded at 5.
