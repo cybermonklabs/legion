@@ -48,7 +48,7 @@ fail() {
 }
 
 version=
-if [ "$#" -ge 2 ]; then
+if [ "$#" -ge 2 ] && [[ $2 != */go.mod ]]; then
   read -r _ version _ <"$runfiles/$2" || fail "cannot read the row file $2"
   [ -n "$version" ] || fail "the row file $2 names no version"
 fi
@@ -305,6 +305,20 @@ case $tool in
     listed=$(cd "$TEST_TMPDIR" && gofmt -l unformatted.go formatted.go) || fail "gofmt -l failed: $listed"
     [ "$listed" = unformatted.go ] || fail "gofmt -l listed '$listed', want unformatted.go alone"
     echo "tools.test.sh $tool: gofmt -l lists the unformatted file alone"
+    ;;
+  go_licenses)
+    [ "$#" -eq 2 ] || fail "want the go.mod go-licenses is built from"
+    case ${GO_LICENSES:-} in "$runfiles"/*) ;; *) fail "GO_LICENSES is '${GO_LICENSES:-}', which is no runfile" ;; esac
+    pinned=$(sed -n 's|^[[:space:]]*github\.com/google/go-licenses/v2 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no github.com/google/go-licenses/v2"
+    line=$(printf '(mod|dep)\tgithub\\.com/google/go-licenses/v2\t%s(\t|$)' "${pinned//./\\.}")
+    grep -aqE "$line" "$GO_LICENSES" ||
+      fail "$GO_LICENSES links no github.com/google/go-licenses/v2 $pinned, the release $2 pins"
+    out=$("$GO_LICENSES" help 2>&1) || fail "$GO_LICENSES help exited $?: $out"
+    case $out in
+      *report*) echo "tools.test.sh $tool: go-licenses $pinned runs" ;;
+      *) fail "$GO_LICENSES help names no report command: $out" ;;
+    esac
     ;;
   *) fail "no control for this tool" ;;
 esac

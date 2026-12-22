@@ -166,7 +166,7 @@ go_binary(
     ],
 )
 
-# These binaries are the exact builds requested by cmdtest in the sandboxed listener tests.
+# These binaries are the exact builds that cmdtest requests in the sandboxed listener tests.
 _PROMPT_DEFS = [
     ("main.promptReconnectBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
@@ -204,6 +204,7 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "held_request_wait": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "2h0m0s")],
+    "relay_check": [("main.relaySocketCheckBuild", "1s")],
 }
 
 # keep
@@ -313,6 +314,26 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
+# keep
+go_binary(
+    name = "listener_test_relay_check",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["relay_check"]},
+)
+
+_ABSENCE_CENSUS_DEFS = [("main.absenceCensusTickBuild", "500ms")]
+
+# keep
+go_binary(
+    name = "listener_test_absence_census",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _ABSENCE_CENSUS_DEFS},
+)
+
 _LISTENER_BINARIES = [
     {
         "flags": [
@@ -330,6 +351,17 @@ _ENVOY_TEST_BINARIES = json.encode({
     "binaries": _LISTENER_BINARIES,
 })
 
+_NATSLIVE_BINARIES = json.encode({
+    "command": "envoy-listener",
+    "binaries": _LISTENER_BINARIES + [{
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % (key, value) for key, value in _ABSENCE_CENSUS_DEFS]),
+        ],
+        "path": "$(rlocationpath :listener_test_absence_census)",
+    }],
+})
+
 # listener_test's data, which event_store_containers_test takes too, beside the store image
 # helper: a part given data takes none of its base's (go_test_part).
 _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
@@ -340,6 +372,7 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
     ":listener_test_prompt",
+    ":listener_test_relay_check",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
     ":listener_test_silent_cut",
@@ -915,16 +948,18 @@ go_test(
     ],
 )
 
-# The tests of listener_test's //go:build natslive files, in its build with that tag. They test
-# the deployed NATS image through the host Docker daemon, so they run outside the sandbox and start
-# no server of listener_test's: they read the job's Postgres, and cmdtest builds the listener with
-# the host go (no ENVOY_TEST_BINARIES).
+# The natslive tests take the listener from ENVOY_TEST_BINARIES, including the absence census
+# build that ticks every 500ms. They test the deployed NATS image (testnats.HubImage, pulled from
+# its registry) through the host Docker daemon, and the real broker on the job's Postgres
+# (BROKER_TEST_DATABASE_URL), so they need the network and start none of listener_test's servers.
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
+    size = "large",
     of = "listener_test",
+    data = _LISTENER_TEST_DATA + [":listener_test_absence_census"],
     deadline = 600,
-    env = {},
+    env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     services = [],
     tag = "natslive",

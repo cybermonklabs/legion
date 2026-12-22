@@ -638,16 +638,16 @@ with_tools_test(
     ],
 )
 
-# Job test-x86_64: scripts/pack-envoy-binaries.sh, run from this directory: for each envoy target of
-# .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
-# THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
-# does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
+# Package the declared listener build and write its license notices under each release architecture.
 # keep
-step_test(
+with_tools_test(
     name = "pack_envoy_binaries",
+    size = "large",
     timeout = "long",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "bash",
         "scripts/pack-envoy-binaries.sh",
         "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
@@ -655,40 +655,43 @@ step_test(
     data = [
         ":listener_go_srcs",
         "//:.github/go-release-targets.json",
+        "//:bazel_pins",
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
-        # go-third-party-notices.sh builds go-licenses from it.
+        # The notices script checks the declared go-licenses version against this pin.
         "//tools:pinned_go_licenses",
     ],
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "go_licenses",
+        "source_tree",
     ],
 )
 
-# Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
-# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go.
+# Check that Dispatch links the packages declaring operating limits, from a declared source tree.
 # keep
-step_test(
+with_tools_test(
     name = "operating_limits_linked",
-    command = [
+    size = "medium",
+    args = [
+        "--",
         "bash",
         ".github/scripts/check-operating-limits-linked.sh",
     ],
     data = [
         ":tree",
+        "//:bazel_pins",
         "//.github/scripts:check-operating-limits-linked.sh",
         "//:go_work",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "source_tree_git",
     ],
 )
 
@@ -880,7 +883,7 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# The listener, which pack_envoy_binaries builds with the host go for each release target.
+# The listener sources that pack_envoy_binaries builds with the declared Go SDK.
 # keep
 go_srcs(
     name = "listener_go_srcs",

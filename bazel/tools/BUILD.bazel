@@ -118,6 +118,15 @@ go_module_command(
     x_defs = {"main.Version": "0.24.0"},
 )
 
+# The release-notices tool built from the pinned Go module.
+go_module_command(
+    name = "go-licenses",
+    srcs = ["//tools:pinned_go_licenses"],
+    package = "github.com/google/go-licenses/v2",
+    proxy = "@go_module_proxy_go_licenses//:proxy",
+    visibility = ["//visibility:public"],
+)
+
 # The declared tools of defs.bzl's TOOLS, each the repository MODULE.bazel fetches for the target
 # platform's CPU, and each with a <name>_row, the line naming the release that repository holds.
 linux_tool(
@@ -298,7 +307,10 @@ linux_tool(
     target = "watchman",
 )
 
-_PINS = {"clustered_hub": ["//tools:pinned/nats-server-config-reloader/go.mod"]}
+_PINS = {
+    "clustered_hub": ["//tools:pinned/nats-server-config-reloader/go.mod"],
+    "go_licenses": ["//tools:pinned/go-licenses/go.mod"],
+}
 
 # Each tool's control: under with-tools.sh, the program its name answers to is the declared runfile
 # (a program of that name first on the PATH the test is given answers nothing), it runs, and it
@@ -338,6 +350,7 @@ _PINS = {"clustered_hub": ["//tools:pinned/nats-server-config-reloader/go.mod"]}
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
         "gh": ["gh"],
         "go": [],
+        "go_licenses": [],
         "gofmt": [],
         "helm": ["helm"],
         "jj": ["jj"],

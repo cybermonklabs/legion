@@ -35,11 +35,13 @@ exports_files(
     ],
 )
 
-# The go.mod the clustered_hub tool's reloader is built from, which that tool's control reads to
-# find the release it pins (//bazel/tools:tool_clustered_hub_test).
+# The tool controls read the go.mod of the reloader and go-licenses to find their versions.
 # keep
 exports_files(
-    ["pinned/nats-server-config-reloader/go.mod"],
+    [
+        "pinned/go-licenses/go.mod",
+        "pinned/nats-server-config-reloader/go.mod",
+    ],
     visibility = ["//bazel/tools:__pkg__"],
 )
 
@@ -67,6 +69,7 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel/tools:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "@go_module_proxy_go_licenses//:__pkg__",
