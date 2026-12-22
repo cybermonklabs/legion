@@ -2840,10 +2840,8 @@ func NamedClaim(c supervise.Claim) claim.Token {
 // lost its memory looks like one that is merely slow; the controller gets no copy (#4065).
 //
 // Cause is why the claim forgot the session; empty reads as gone (supervise.SessionLossGone).
-// Two causes are told as forgotten and never as lost, since a store may still hold the session:
-// a launcher that could not look it up by its id (supervise.SessionLossNotResumedByID), and a kept
-// pod that cannot show its Oh My Pi takes --resume-in-cwd
-// (supervise.SessionLossResumeDirectoryUnknown). Session is the session the claim forgot
+// A session that cannot be resumed by ID, in the required workspace, or on the new backend or
+// Claude Code role is told as forgotten; the daemon did not delete it. Session is what the claim forgot
 // (supervise.AbandonedSession.Session), which the workflow names in the words of a cause whose
 // message does not quote Detail.
 type SessionLost struct {

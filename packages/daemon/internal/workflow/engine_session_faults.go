@@ -33,6 +33,7 @@ import (
 // it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
 // has a kind of its own.
+// A session incompatible with the next backend or Claude Code role uses the same forgotten notice.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is
@@ -114,6 +115,13 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 			"The daemon deleted nothing of that session or of the workspace. The %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.",
 			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
 		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+	case supervise.SessionLossBackendChanged, supervise.SessionLossClaudeRoleChanged:
+		kind = "session-forgotten"
+		told = fmt.Sprintf("%s forgot the session it recorded, %s: %s. "+
+			"The daemon did not delete the transcript. %s starts a fresh session with no earlier turns.",
+			subject, strconv.Quote(fact.Session), strconv.Quote(fact.Detail), runner)
+		line = "workflow: a worker forgot a session incompatible with its next launch"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {

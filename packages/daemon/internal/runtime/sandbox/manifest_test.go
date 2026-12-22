@@ -3568,14 +3568,13 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 		t.Fatalf("prepare resuming %s = %q (resume %v), %v; want the transcript's session id %s",
 			transcript, l.claude.session, l.claude.resume, err, claudeTranscriptID)
 	}
-	for name, file := range map[string]string{
-		"a transcript of another role's directory": claudeTranscript(claim.RolePlanner),
-		"an Oh My Pi session file":                 resumeSession,
-	} {
-		if _, err := resuming(file); err == nil || !strings.Contains(err.Error(), file) ||
-			!strings.Contains(err.Error(), "the role's backend changed since it was recorded") {
-			t.Errorf("prepare of a Claude claim resuming %s (%s) = %v, want a refusal naming it and the backend change", name, file, err)
-		}
+	otherRole := claudeTranscript(claim.RolePlanner)
+	if _, err := resuming(otherRole); !errors.Is(err, runtime.ErrClaudeTranscriptDirectory) || !strings.Contains(err.Error(), otherRole) {
+		t.Errorf("prepare resuming the transcript at %s = %v, want the other Claude Code directory error naming the file", otherRole, err)
+	}
+	if _, err := resuming(resumeSession); err == nil || !strings.Contains(err.Error(), resumeSession) ||
+		!strings.Contains(err.Error(), "the role's backend changed since it was recorded") || errors.Is(err, runtime.ErrClaudeTranscriptDirectory) {
+		t.Errorf("prepare resuming the Oh My Pi session at %s = %v, want the backend mismatch naming the file", resumeSession, err)
 	}
 	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
 	if _, err := resuming(named); err == nil ||

@@ -205,6 +205,10 @@ type RepositoryCacheSweeper interface {
 // sessions are found, never what a session found nowhere means.
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
+// ErrClaudeTranscriptDirectory reports a valid Claude Code transcript outside the claim's launch
+// directory. Nothing was started.
+var ErrClaudeTranscriptDirectory = errors.New("the Claude Code transcript is outside this claim's configuration directory")
+
 // ErrSessionStore is a Resume whose session store could not be asked: the table does not exist, or
 // the store did not answer. It says nothing about the claim's session, so it is neither a missing
 // session nor the claim's own failure: the caller keeps the session, charges nothing, and starts

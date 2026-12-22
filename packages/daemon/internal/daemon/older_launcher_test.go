@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -612,6 +613,131 @@ func (r *olderLauncherRig) publishedOn(topic string) []outboxPublish {
 		}
 	}
 	return on
+}
+
+func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
+	t.Parallel()
+	const claudeDir = "/legion/scratch/state/implementer/claude"
+	const claudeFile = claudeDir + "/projects/-workspaces/11111111-2222-4333-8444-555555555555.jsonl"
+	for _, tc := range []struct {
+		name, file   string
+		backend      runtime.Backend
+		previousRole claim.Role
+		fresh        bool
+	}{
+		{"Oh My Pi to Claude Code", olderLauncherSessionFile, runtime.BackendClaude, "", true},
+		{"Claude Code to Oh My Pi", claudeFile, runtime.BackendOmp, "", true},
+		{"Claude Code in another claim directory", "/legion/scratch/state/tester/claude/projects/-workspaces/11111111-2222-4333-8444-555555555555.jsonl", runtime.BackendClaude, "", true},
+		{"Claude Code changes role but keeps its claim directory", claudeFile, runtime.BackendClaude, claim.RoleTester, true},
+		{"unchanged Claude Code", claudeFile, runtime.BackendClaude, "", false},
+		{"unchanged Oh My Pi", olderLauncherSessionFile, runtime.BackendOmp, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newOlderLauncherRig(t, 0)
+			c := r.stored()
+			c.SessionFile = tc.file
+			c.SessionRun.Profile = runtime.RebuiltRoleProfile
+			if id, ok := claudelaunch.Transcript(tc.file); ok {
+				c.Session = id
+			}
+			if err := r.st.PutClaim(r.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			r.specs.backendFor = func(claim.Role) runtime.Backend { return tc.backend }
+			var refused error
+			r.rt.OnResume = func(context.Context) error {
+				if tc.backend == runtime.BackendClaude {
+					resumes := r.rt.CallsOf("Resume")
+					_, refused = claudelaunch.ResumeSession(claudeDir, resumes[len(resumes)-1].Spec.ResumeSessionFile)
+					return refused
+				}
+				return nil
+			}
+			if tc.previousRole != "" {
+				before := c
+				before.Role, before.Session, before.SessionFile = tc.previousRole, "", ""
+				if err := r.st.PutClaim(r.ctx, before); err != nil {
+					t.Fatal(err)
+				}
+				r.restart()
+				r.spawnAfterBoot()
+				if err := r.registerAs(c.Session, tc.file, api.DaemonAPIVersion()); err != nil {
+					t.Fatalf("register the first role's session: %v", err)
+				}
+				r.must(supervise.RequestReady{Claim: r.token, Generation: r.claim().Generation, Session: c.Session})
+				r.must(supervise.StreamTurnStart{Claim: r.token})
+				r.must(supervise.StreamTurnEnd{Claim: r.token})
+				r.must(supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByOperator})
+				c = r.stored()
+				c.Role, c.State, c.SuspendedBy = claim.RoleImplementer, supervise.StateQueued, ""
+				if err := r.st.PutClaim(r.ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.restart()
+			from := len(r.rt.Calls())
+			r.spawnAfterBoot()
+			starts := r.starts(from)
+			if !tc.fresh {
+				if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSessionFile != tc.file || r.claim().Session != c.Session {
+					t.Fatalf("launch made %s (refusal: %v); want one resume of %s", olderLauncherStarts(starts), refused, tc.file)
+				}
+				r.wantNothingForgotten()
+				return
+			}
+			if len(starts) == 2 && starts[0].Method == "Resume" && refused != nil {
+				starts = starts[1:]
+			}
+			if len(starts) != 1 || starts[0].Method != "Spawn" {
+				t.Fatalf("launch made %s (refusal: %v); want one fresh spawn", olderLauncherStarts(starts), refused)
+			}
+			spec := starts[0].Spec
+			if runtime.Of(spec.Backend) != tc.backend || spec.ResumeSessionFile != "" || spec.ResumeSessionID != "" || spec.ResumeSession != "" || spec.ResumeByAgent {
+				t.Fatalf("fresh launch named backend %q, session %q, id %q, file %q, ResumeByAgent %t",
+					spec.Backend, spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile, spec.ResumeByAgent)
+			}
+			if stored := r.stored(); stored.Session != "" || stored.SessionFile != "" || stored.Abandoned.Session != c.Session || stored.Budgets.LaunchFailures != 0 {
+				t.Fatalf("stored session %q, file %q, abandoned %q and %d launch failures; want only %q abandoned, at no charge",
+					stored.Session, stored.SessionFile, stored.Abandoned.Session, stored.Budgets.LaunchFailures, c.Session)
+			}
+			testwait.Eventually(t, "a notice for the forgotten session", func() bool {
+				return len(r.rows(record.OutboxKindNotice)) != 0
+			})
+			r.wantToldOnce()
+			architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
+			r.notices.holds(string(architect), "ses_architect")
+			r.notices.holds(legionController, "ses_controller")
+			r.drain()
+			got := r.publishedOn(notify.RoleTopicPrefix + string(architect))
+			if len(got) != 1 {
+				t.Fatalf("architect got %d notices, want one", len(got))
+			}
+			if notice, ok := got[0].payload.(record.Notice); !ok || notice.Kind != sessionForgottenKind || !strings.Contains(notice.Reason, c.Session) {
+				t.Errorf("architect got %#v, want session-forgotten naming %s", got[0].payload, c.Session)
+			}
+			if len(r.publishedOn(controllerRoleTopic)) != 0 {
+				t.Error("the controller received a notice for the forgotten session")
+			}
+			id, file := olderLauncherFresh, olderLauncherFreshFile
+			if tc.backend == runtime.BackendClaude {
+				id = "33333333-2222-4333-8444-555555555555"
+				file = claudeDir + "/projects/-workspaces/" + id + ".jsonl"
+			}
+			if err := r.registerAs(id, file, api.DaemonAPIVersion()); err != nil || r.stored().Session != id {
+				t.Fatalf("the fresh session %s did not register: %v", id, err)
+			}
+		})
+	}
+}
+
+func (r *olderLauncherRig) spawnAfterBoot() {
+	r.t.Helper()
+	if r.claim().State == supervise.StateLaunchUncertain {
+		if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	r.must(supervise.RequestSpawn{Claim: r.token})
 }
 
 // Through a launcher that has not said it can look a session up by its id, the claim's launch has

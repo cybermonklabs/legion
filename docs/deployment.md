@@ -1200,13 +1200,9 @@ state file, one per session,
 and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>` and seeds the transcript.
 A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
 The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
-A role moved to Claude Code since its session was
-recorded is refused rather than resumed, naming the Oh My Pi session file. A role moved back to Oh
-My Pi gets its recorded Claude Code transcript passed to `omp --resume`, as every recorded session
-file is; the pinned Oh My Pi refuses it, exiting 1 with `Cannot resume session "<file>": the
-session header is missing or malformed. The file was not modified.`, and leaves its bytes as they
-were, so the launch fails loudly rather than starting a fresh agent
-(`packages/daemon/internal/runtime/tmux/resume_omp_test.go` holds the real binary to this).
+If a role switches between Oh My Pi and Claude Code, the next launch starts a fresh session.
+The same applies when Claude Code would resume a session from another role, because it would keep that role's instructions.
+Legion leaves the old transcript in place and sends one `session-forgotten` notice to the issue's architect.
 
 tmux's boot resolves three things from the daemon's environment, and `legion config check`
 makes the same refusals:

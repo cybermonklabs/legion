@@ -652,7 +652,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSessionFile != "" {
 			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
-				return launch{}, refuse("%v", err)
+				return launch{}, refuse("%w", err)
 			}
 			l.claude.session, l.claude.resume = session, true
 		}
