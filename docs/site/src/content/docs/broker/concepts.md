@@ -698,10 +698,11 @@ marked with tags or annotations:
   ServiceAccount (`system:serviceaccount:cipher-azure:<secret name>`, while `BROKER_AZURE_ISSUER`
   is set), or, for the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`, with the
   broker's own projected Azure token at human tier alone, `google-service-account` for one Google
-  service account the broker mints a token as, or `anthropic-federation` for an Anthropic token
-  the broker gets by federation as one Google service account. For each of the last two, the
-  account is the one the deployment binds the secret to (`BROKER_SERVICE_ACCOUNT_SECRETS`). A
-  secret with a type must have a current value.
+  service account the broker mints a token as, `anthropic-federation` for an Anthropic token
+  the broker gets by federation as one Google service account, or `userdata` for a person's own
+  prefix of a Cloud Storage bucket ([A person's user data](#a-persons-user-data)). For each of the
+  last three, the account is the one the deployment binds the secret to
+  (`BROKER_SERVICE_ACCOUNT_SECRETS`). A secret with a type must have a current value.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
   Writers use `type` on both stores. Deploy this reader before changing production tags; then
@@ -737,6 +738,8 @@ marked with tags or annotations:
   type. A human-tier one may name registered services beside that owner, so a service's pod can
   ask and the owner approves each request; an agent-tier one may not, and neither may a secret the
   deployment binds to a `dev-<name>` account, at either tier, since that token is one person's own.
+  A `userdata` secret names a list, and no service in it, since its token is the asking person's
+  own and a service's pod acts for no person; it is refused `requesters-not-owner` otherwise.
   Set the list with `agent-secrets secret create|retag --requesters "<email> <service>"`.
 - **`scopes`** is optional, read on a `google-service-account` secret and on a `google-login`
   secret whose owner is a person, and refused on any other secret (`scopes-type`). It lists OAuth
@@ -1000,7 +1003,8 @@ cannot read (`requesters-malformed`), an `admin` tag set to anything but `true`
 (`type-human-tier`), an `admin`, `google-service-account` or `anthropic-federation` secret with no
 `max-grant` or one longer than an hour (`max-grant-required`), a `google-service-account` or
 `anthropic-federation` secret whose `requesters` do not name its owner once, person or group, or
-that lists a service where it may not (`requesters-not-owner`), a `scopes` list the broker cannot
+that lists a service where it may not, or a `userdata` secret that names no `requesters` or names a
+service among them (`requesters-not-owner`), a `scopes` list the broker cannot
 read (`scopes-malformed`), a `scopes` tag on any other type (`scopes-type`), a `dispatch-project`
 tag that is no project key (`project-malformed`), any `dispatch-project` tag on a broker that
 cannot ask Dispatch about projects (`project-unchecked`), a `project-channels` tag set to anything
@@ -1469,6 +1473,33 @@ A container goes behind its kind, so each container kind is also a kind of the p
 word of the letters a to z, and the broker refuses to start on a container kind the file does not
 declare, or on a store it does not write (only Google Secret Manager and the memory store are).
 
+### A person's user data
+
+A deployment can give each person a prefix of their own in one Cloud Storage bucket, with no grant
+to any person: a `userdata` secret. Its stored value names a Google service account, the bucket
+and the domain whose people it serves,
+`{"service_account": "<id>@<project>.iam.gserviceaccount.com", "bucket": "<bucket>", "domain": "<domain>"}`,
+and `BROKER_SERVICE_ACCOUNT_SECRETS` binds the secret to that same account. The account holds the
+objects of every person's prefix, `users/<email>/`; the deployment grants it nothing more.
+
+At each release, the broker mints the account's access token, as for a `google-service-account`
+secret, and trades it at Google's Security Token Service for a token with a Credential Access
+Boundary. The boundary makes `roles/storage.objectUser` available on the bucket only where the
+object's name starts with `users/<email>/`, or where a list names that prefix. `<email>` is the
+address of the person the releasing session acts for, in lower case, and never a value the session
+sends. So the token reads, writes, lists and deletes that person's objects and no other person's,
+and a list with no prefix is refused. Each release mints a new token. Its lifetime is counted from
+before the exchange, not from the answer, and its recorded expiry is no later than the account
+token's end or one hour, even when an expiry field is absent. The exchange follows no redirect:
+its request carries the account's token, which must reach no other endpoint.
+
+The broker refuses the release, before any call to Google, of a session that acts for no person,
+such as a service's pod or a machine's own session, and of a person whose address is not of the
+value's domain or holds a character other than lowercase letters, digits, `.`, `_` and `-` before
+its `@`. A `userdata` secret names its `requesters`, and no service among them, so who may hold a
+prefix is a decision of the secret's writer. A list that names a group admits each member's own
+sessions, and each gets their own prefix.
+
 ### A group's secret
 
 A secret's owner may be a Google group, written `group:` and the group's lowercase email, and so
@@ -1559,10 +1590,10 @@ The broker evaluates every name
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
-  `type=google-login`, `type=azure-login`, `type=google-service-account` or
-  `type=anthropic-federation`, and a current stored value. A GitHub App value holds an App
-  identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
-  version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
+  `type=google-login`, `type=azure-login`, `type=google-service-account`,
+  `type=anthropic-federation` or `type=userdata`, and a current stored value. A GitHub App value
+  holds an App identifier and private key, or, for `github-app-kms`, an App identifier and a
+  Cloud KMS key version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
   To use a `github-app` App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token); a `github-app-kms` App's never leaves the broker.
   An installation-token release holds one token for each account in effect: the profile's
@@ -2271,8 +2302,9 @@ credential of it may go and how it goes in, for every secret of the kind:
 
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
-pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`, `github-installations`,
-`google-login`, `google-service-account` and `anthropic-federation` take `mint`; `azure-login`
+pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
+`github-installations`, `google-login`, `google-service-account`, `anthropic-federation` and
+`userdata` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets
@@ -3262,7 +3294,7 @@ Three things the log does not say, which a reviewer has to be told:
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
   `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
-  answer gave it, and a
+  answer gave it, a `userdata` token for no longer than the account token and at most one hour, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker
