@@ -310,7 +310,7 @@ var closeDoorSites = map[string]string{
 	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
 	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
-	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
+	`transition: leave("done")`:                                 "n: the shared task writer found no merge or open change",
 	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
 	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 
@@ -321,6 +321,7 @@ var closeDoorSites = map[string]string{
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
+	"workflowcore.Load: OwnState: string(issue.OwnState)":       "n: the core's load copies the stored own state into its state; it writes nothing",
 
 	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
 	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
