@@ -257,7 +257,7 @@ for (const [id, name] of TYPED_MARKS) {
       [1440, 26, 0, 18],
       [1024, 26, 0, 18],
       [390, 22, -4, 24],
-    ]) {
+    ] as const) {
       await openRows(page, width);
       const host = page.getByTestId(`fold-${id}`);
       const mark = part(host, "mark");
@@ -278,6 +278,10 @@ for (const [id, name] of TYPED_MARKS) {
         const words = await box(title);
         const target = await box(fold);
         const place = await box(mark);
+        const outline = await fold.evaluate((node) => {
+          const { outlineColor, outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(node);
+          return { outlineColor, outlineOffset, outlineStyle, outlineWidth };
+        });
         return {
           wordStart: words.x - frame.x,
           foldStart: target.x - frame.x,
@@ -285,6 +289,7 @@ for (const [id, name] of TYPED_MARKS) {
           foldWidth: target.width,
           foldHeight: target.height,
           markWidth: place.width,
+          outline,
         };
       };
       const closed = await geometry();
@@ -292,6 +297,11 @@ for (const [id, name] of TYPED_MARKS) {
       expect(closed.foldStart).toBeCloseTo(foldStart, 0);
       expect(closed.foldWidth).toBeCloseTo(foldWidth, 0);
       expect(closed.foldHeight).toBe(24);
+      expect(closed.outline).toMatchObject({
+        outlineOffset: "2px",
+        outlineStyle: "solid",
+        outlineWidth: "2px",
+      });
       expect(closed.foldStart + closed.foldWidth).toBeLessThan(closed.wordStart);
 
       await page.keyboard.press("Space");

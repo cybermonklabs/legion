@@ -124,7 +124,7 @@ function MarkedExample({ id, mark }: { readonly id: string; readonly mark: RowMa
   const expanded = presses % 2 === 1;
   return (
     <div data-testid={`fold-${id}`}>
-      <button type="button">Before {id}</button>
+      <Button>{`Before ${id}`}</Button>
       <Row
         fold={{
           expanded,
@@ -135,7 +135,7 @@ function MarkedExample({ id, mark }: { readonly id: string; readonly mark: RowMa
         mark={mark}
         title={`Read ${id}`}
       >
-        {expanded && <p>Open {id}</p>}
+        {expanded && <p className="pt-2">{`Open ${id}`}</p>}
       </Row>
       <p data-testid="fold-presses">Fold presses: {presses}</p>
     </div>
@@ -369,7 +369,11 @@ export function Page() {
         <MarkedExample id="status" mark={{ domain: "issue", state: "done" }} />
         <MarkedExample id="kind" mark={{ kind: "decision", word: "Decision" }} />
         <MarkedExample id="bullet" mark={{ bullet: true }} />
-        <Row data-testid="leaf-status" mark={{ domain: "issue", state: "done" }} title="Done leaf" />
+        <Row
+          data-testid="leaf-status"
+          mark={{ domain: "issue", state: "done" }}
+          title="Done leaf"
+        />
         <Row
           data-testid="leaf-kind"
           mark={{ kind: "decision", word: "Decision" }}
