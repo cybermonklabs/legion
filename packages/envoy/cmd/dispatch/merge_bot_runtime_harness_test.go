@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
@@ -31,8 +32,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -371,6 +374,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			t.Fatal(err)
 		}
 	}
+	h.seedAcceptances()
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
 	}
@@ -619,6 +623,51 @@ func (h *mergeBotRuntime) pushTriggers(branch string) bool {
 		return branch == pattern
 	})
 }
+
+// Seed the acceptance of each exact head. Only the design-gate scenario uses daemon runs:
+// the bot reads that gate for Legion pull requests, not for pull requests accepted by a person.
+func (h *mergeBotRuntime) seedAcceptances() {
+	h.t.Helper()
+	ctx, at := h.t.Context(), time.Now().UTC()
+	if err := pgx.BeginFunc(ctx, h.database.Pool, func(tx pgx.Tx) error {
+		for _, pull := range h.pulls {
+			number := pull.Number
+			if h.scenario.OneIssue {
+				number = 1
+			}
+			issue := fmt.Sprintf("ACME-%d", number)
+			step := workflowstore.StepWrite{
+				ID:    workflowstore.AcceptanceStepID(issue, runtimeRepo, pull.Number, pull.Head),
+				Issue: issue, Task: new(contracts.AssigneeAcceptanceTask), Place: new(contracts.AssigneeAcceptancePlace),
+				Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+				EndedAt: new(at), Result: new(workflowstore.ResultPassed), EndCommit: new(pull.Head),
+				PullRequest: &workflowstore.StepPullRequest{Repo: runtimeRepo, Number: pull.Number},
+			}
+			if len(h.scenario.Gates) == 0 {
+				_, _, err := workflowstore.PutOwnAcceptance(ctx, tx, step, model.Actor{Kind: "user", ID: "alice"}, at)
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			actor := model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}
+			if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+				ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+				Tasks: []workflowstore.PlanTask{{ID: "build", Steps: []string{"acceptance:owner"}}},
+			}, actor, at); err != nil {
+				return err
+			}
+			step.ID, step.Task, step.StartedAt = uuid.NewString(), new("build"), new(at)
+			if _, _, err := workflowstore.PutStep(ctx, tx, step, actor, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		h.t.Fatalf("seed runtime pull request acceptances: %v", err)
+	}
+}
+
 func (h *mergeBotRuntime) publishPull(p runtimePull) {
 	h.publishPullAction(p, "opened")
 }
