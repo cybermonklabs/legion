@@ -530,7 +530,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// Only a daemon with the workflow configured has issue records to read a step or a tree
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
-		plan.stepStands, plan.rootHears, plan.rootRun, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.rootRun, workflow.treeClosable
+		plan.stepStands, plan.rootHears, plan.rootRunHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.rootRunHears, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds

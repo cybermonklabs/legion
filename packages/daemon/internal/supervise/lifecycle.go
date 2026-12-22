@@ -586,22 +586,19 @@ func (m *Machine) rootTaskOfRun(d Delivery) bool {
 }
 
 // rootRunHolds is whether d, a root architect's task of a run (rootTaskOfRun), is of the tree's
-// run its architect runs on (Deps.RootRun), which a root's next change leaves, and the root has an
-// architect to hear it (rootHears), so a launch for it starts an architect of that run that is sent
-// it. A task of an earlier run waits for the root's next start, which may supersede it
-// (supersedes). The error is a read's.
+// run its architect runs on, which a root's next change leaves, and the root has an architect to
+// hear it, both read from one read of the root (Deps.RootRunHears), so a launch for it starts an
+// architect of that run that is sent it. A task of an earlier run waits for the root's next start,
+// which may supersede it (supersedes). The error is the read's.
 func (m *Machine) rootRunHolds(ctx context.Context, d Delivery) (bool, error) {
-	if m.deps.RootRun == nil {
+	if m.deps.RootRunHears == nil {
 		return false, nil
 	}
-	run, err := m.deps.RootRun(ctx, m.claim)
+	holds, err := m.deps.RootRunHears(ctx, m.claim, d)
 	if err != nil {
-		return false, fmt.Errorf("read the run the root of %s stands in: %w", m.claim.Token, err)
+		return false, fmt.Errorf("read whether the root of %s stands in run %d and has an architect to hear its task: %w", m.claim.Token, d.Generation, err)
 	}
-	if run != d.Generation {
-		return false, nil
-	}
-	return m.rootHears(ctx, d)
+	return holds, nil
 }
 
 // admitForOpenRun admits the claim at the tree's open epoch for start, the work of the task of the

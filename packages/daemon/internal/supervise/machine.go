@@ -1506,15 +1506,18 @@ type Deps struct {
 	// asked only about a root architect's task of a run — never a phase worker's, never a task of
 	// no run such as an operator's or a production check's. nil sends every delivery.
 	RootHears func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	// RootRun is the run the root's architect of c's tree runs on, the tree's run
-	// (record.Issue.ArchitectGeneration), which a root architect's task is stamped with and a
-	// root's next change leaves; 0 where the daemon records no issue for the tree
-	// (internal/daemon's workflowRuntime.rootRun). It is asked only about a root architect's task
-	// of a run held by a launch that waited across its tree's close and reopen (openRunTask): such a
-	// task is of the run that reopened only where its generation is this one, and a task of an
-	// earlier run is held for the root's next start, which may supersede it (supersedes). nil
-	// answers no run, so no such task launches the claim.
-	RootRun func(ctx context.Context, c Claim) (uint64, error)
+	// RootRunHears says whether d, a root architect's task of a run, is of the run the root's
+	// architect of c's tree runs on, the tree's run (record.Issue.ArchitectGeneration), which a
+	// root architect's task is stamped with and a root's next change leaves, and the root has an
+	// architect to hear it now, as RootHears reads it. Both come from one read of the root
+	// (internal/daemon's workflowRuntime.rootRunHears): a re-admission that commits between two
+	// reads raises the tree's run, so two reads could pair the run before it with the answer of
+	// the run after it. It answers false where the daemon records no issue for the tree. It is
+	// asked only about a root architect's task of a run held by a launch that waited across its
+	// tree's close and reopen (openRunTask): such a task is of the run that reopened only where its
+	// generation is the tree's run, and a task of an earlier run is held for the root's next start,
+	// which may supersede it (supersedes). nil answers false, so no such task launches the claim.
+	RootRunHears func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// RootTask is what a root architect's held task of a run says now: its text, what it names of
 	// the decisions a person made while nobody in the root's tree could hear them (Delivery.Kept),
 	// and what it carries of news of the approved design (Delivery.News), re-read from the record at

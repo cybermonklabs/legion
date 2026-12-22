@@ -443,11 +443,12 @@ const reopenedRun, closedRun = 2, 1
 // kept for that agent: the start that left it is spent, and nothing else would bring the claim
 // back. The task may be of a phase of the reopened run or of no phase: a retro after the close,
 // whose start reopened the lifecycle, a retro's wake, a production check look, or a root
-// architect's task of the tree's run, the run its architect runs on (Deps.RootRun, which
-// internal/daemon's TestRootRunAnswersTheRunTheTreesRootStandsIn holds to the record across a
-// root's next change). Where the task is another agent's than the one whose session the claim
-// holds, the launch leaves that session and starts the task's agent
-// in a session of its own, as the reopened run's own start would have; and where that leave waits
+// architect's task of the tree's run, the run its architect runs on, while the root has an
+// architect to hear it (Deps.RootRunHears, which internal/daemon's
+// TestRootRunHearsReadsTheTreesRootOnce holds to one read of the record across a root's next
+// change and a re-admission between two reads). Where the task is another agent's than the one
+// whose session the claim holds, the launch leaves that session and starts the task's agent in a
+// session of its own, as the reopened run's own start would have; and where that leave waits
 // for the Envoy listener to free the claim's role, the relaunch waits for it at the probe interval
 // and launches once it is freed. The run before is over for the claim, so the admission starts its
 // budgets afresh, as the retry a start of a queued claim makes does: the prompt retirement that
@@ -556,9 +557,9 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 			h.m.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) { return true, nil }
 			h.m.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
 			// The tree's run, which its root's architect runs on and a root architect's task is
-			// stamped with (claim.StartGeneration).
-			h.m.deps.RootRun = func(_ context.Context, c Claim) (uint64, error) {
-				return claim.StartGeneration(claim.RoleArchitect, c.Tree, c.Tree, reopenedRun, reopenedRun), nil
+			// stamped with (claim.StartGeneration), with a root that hears.
+			h.m.deps.RootRunHears = func(_ context.Context, c Claim, d Delivery) (bool, error) {
+				return d.Generation == claim.StartGeneration(claim.RoleArchitect, c.Tree, c.Tree, reopenedRun, reopenedRun), nil
 			}
 			roleHeld := tc.roleHeld
 			h.m.deps.RoleHolder = func(context.Context, string) (string, string, error) {
