@@ -2,9 +2,11 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,9 +67,76 @@ func TestAWindowQueryCountsItsPriceItsTimeAndItsSlotWaitApart(t *testing.T) {
 	}
 }
 
+func TestWindowGraphQLRetryCountsEachRequestAndStopsAtAnUnsentSlotError(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		slotErr    error
+		queries    int
+		points     int64
+		http, wait time.Duration
+	}{
+		{name: "gateway timeout then success", queries: 2, points: 7, http: 2 * time.Second, wait: 10 * time.Second},
+		{name: "local slot deadline", slotErr: context.DeadlineExceeded, wait: 5 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			pace := newWindowPace(time.Second)
+			var sent atomic.Int32
+			fake := newFakeGitHub(t)
+			fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+				pace.query()
+				if sent.Add(1) == 1 {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
+				}
+				_, _ = fmt.Fprint(w, `{"data":{"rateLimit":{"cost":7}}}`)
+			})
+			limits := windowTestSlot{Limits: ratelimit.New(pool), clock: pace.Fake, err: row.slotErr}
+			client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
+			r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"acme/widgets"}, nil)
+			r.clock = pace
+			ctx, cancel := pace.WithTimeout(ctx, windowPassTimeout)
+			defer cancel()
+			var cost windowPassCost
+			var data any
+			_, err := r.query(ctx, windowRepo{owner: "acme", name: "widgets"}, "query { rateLimit { cost } }", nil, &data, &cost)
+			if !errors.Is(err, row.slotErr) {
+				t.Fatalf("query returned %v, want %v", err, row.slotErr)
+			}
+			if int(sent.Load()) != row.queries || cost.queries != row.queries || cost.points != row.points ||
+				cost.github != row.http || cost.wait != row.wait {
+				t.Fatalf("requests sent=%d, counted=%d, points=%d, HTTP=%s, slot wait=%s; want %d sent and counted, %d points, HTTP=%s, slot wait=%s",
+					sent.Load(), cost.queries, cost.points, cost.github, cost.wait, row.queries, row.points, row.http, row.wait)
+			}
+		})
+	}
+}
+
+func TestSearchGraphQLPageDoesNotRetryALocalSlotDeadline(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	pace := newWindowPace(time.Second)
+	fake := newFakeGitHub(t)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("a search page reached GitHub after failing to take a local slot")
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	var takes int
+	limits := windowTestSlot{Limits: ratelimit.New(pool), clock: pace.Fake, err: context.DeadlineExceeded, takes: &takes}
+	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
+	_, err := SearchMergedPullRequests(ctx, pace, client, "acme", "widgets", []string{"octocat"}, windowTestStart.Add(-time.Hour), windowTestStart)
+	if !errors.Is(err, context.DeadlineExceeded) || takes != 1 {
+		t.Fatalf("search returned %v after %d slot attempts, want deadline after one attempt", err, takes)
+	}
+}
+
 type windowTestSlot struct {
 	githubapp.Limits
 	clock *clocktest.Fake
+	err   error
+	takes *int
 }
 
 func (s windowTestSlot) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
@@ -76,6 +145,12 @@ func (s windowTestSlot) Wait(ctx context.Context, scope string) (time.Duration, 
 }
 
 func (s windowTestSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {
+	if s.takes != nil {
+		*s.takes++
+	}
 	s.clock.Advance(5 * time.Second)
+	if s.err != nil {
+		return nil, s.err
+	}
 	return func() {}, nil
 }
