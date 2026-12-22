@@ -891,12 +891,14 @@ type Issue struct {
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
 	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
 	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), and `children` while a parent whose task's last step is not
+	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not
 	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren). A hold of either of
-	// the last two is no architect's to retry or escalate: a later version of the plan
-	// starts a stopped task again, and a parent's retro starts once none of those holds it. A
-	// caller below OwnerPlanContract is served no reason for those two (withoutUnadmittedHoldReason).
+	// on its approval or its open Dispatch children (record.HoldForChildren), and `plan-sinks` while
+	// its plan of two or more tasks records no needs (record.HoldPlanSinks). A hold of any but
+	// the first is no architect's to retry or escalate: a later version of the plan
+	// starts a stopped task again and ends a plan-sinks hold, and a parent's retro starts once none
+	// of those holds it. A caller below the contract a reason arrived at is served no reason for it
+	// (withoutUnadmittedHoldReason).
 	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
 	// reason, and the view shows it again once the tree is re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
@@ -1204,7 +1206,10 @@ type Issue struct {
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
-// counts. A task that has not started names no place, and a branch only once one was given to it.
+// counts. A task whose rejoin or return the verifying of the task that merges holds (a passed task,
+// or a running one that waited for its attestation) waits for that verifying: Wait is "verifying"
+// and WaitsFor names that task (AgentStepView.Task). A task that has
+// not started names no place, and a branch only once one was given to it.
 // Needs is empty when it has none. Claim is the token of the claim that works the task's current
 // step: the claim its open run names, else the claim its start takes (record.StepRunClaim). It is
 // not Agent's where the step is of another role than its agent's own (record.PlaceAgents), and a
@@ -1246,9 +1251,11 @@ type TaskView struct {
 	Counts         TaskCountsView   `json:"counts"`
 }
 
-// AgentStepView names the agent a task waits for and its delivered step, if it has one.
+// AgentStepView names the agent a task waits for and its delivered step, if it has one. For a task
+// that waits for a verifying (Wait "verifying") it names no agent, and Task is the task whose
+// verifying holds it, the task that merges.
 type AgentStepView struct {
-	Agent    string `json:"agent"`
+	Agent    string `json:"agent,omitempty"`
 	Task     string `json:"task,omitempty"`
 	Position int    `json:"position,omitempty"`
 }

@@ -22,7 +22,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	if err != nil {
 		t.Fatalf("agent token for %s: %v", agent, err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {

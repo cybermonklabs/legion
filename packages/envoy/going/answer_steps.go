@@ -40,13 +40,12 @@ type runEnding struct {
 // (Run).
 const answerCallRoom = contracts.GoingModelCallMax
 
-// answerStepRoom is how many steps a run keeps before its slice grows: its model calls, its
-// searches and its reads.
-const answerStepRoom = answerCallRoom + contracts.GoingSearchMax + readMax
+// answerStepRoom is how many steps a run keeps before its slice grows: its model calls and its
+// one search.
+const answerStepRoom = answerCallRoom + contracts.GoingSearchMax
 
 // answerStep is one step of a run, with its start and end from the run's start: the seeding
-// search, a model call, a tool call by its tool's name, or the pacer's wait before an HTTP
-// attempt.
+// search, a model call, or the pacer's wait before an HTTP attempt.
 type answerStep struct {
 	name       string
 	start, end time.Duration
@@ -105,16 +104,6 @@ func (s *answerSteps) seedingSearch(begun, ended time.Time) {
 	s.add(answerStep{name: seedingSearchStep, start: begun.Sub(s.started), end: ended.Sub(s.started)})
 }
 
-// toolCall adds the call of the tool named name, from begun to ended. One that returned while the
-// run's calls go on is followed by the attempt's next model call; one that returned once they had
-// ended (stopped) is followed by none.
-func (s *answerSteps) toolCall(name string, begun, ended time.Time, stopped bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.add(answerStep{name: name, start: begun.Sub(s.started), end: ended.Sub(s.started)})
-	s.out = !stopped
-}
-
 // paced adds the pacer's hold of an HTTP attempt of the model call that is out, held long and
 // ending at ended, so that call starts after it.
 func (s *answerSteps) paced(held time.Duration, ended time.Time) {
@@ -125,7 +114,7 @@ func (s *answerSteps) paced(held time.Duration, ended time.Time) {
 }
 
 // modelCall adds, under mu, the attempt's next model call, from the mark to ended: the end of what
-// came before it, the run's seeding search, a tool call, the pacer's wait or the call before it.
+// came before it, the run's seeding search, the pacer's wait or the call before it.
 // It is the call that asks again where check refused the reply before it. It answers the step it
 // added, which a call that left no step marks so (attemptEnded).
 func (s *answerSteps) modelCall(ended time.Time) *answerStep {
@@ -151,24 +140,16 @@ func (s *answerSteps) beginAttempt() {
 	s.called, s.stepped, s.out = 0, 0, true
 }
 
-// toolBegins answers when a tool call begins, which ends the model call whose step called it:
-// agentloop runs a step's tool calls once its reply has streamed whole, and gives OnStep the step
-// only once they have returned.
-func (s *answerSteps) toolBegins() time.Time {
-	now := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.callEnds(now)
-	return now
-}
-
-// stepGiven is OnStep given a model call's step at ended, which ends that call where no tool call
-// of its step ended it first (toolBegins).
-func (s *answerSteps) stepGiven(ended time.Time) {
+// stepGiven is OnStep given a model call's step at ended, which ends that call. A step that ended
+// in tool calls - the card is offered none, so agentloop answers each as a tool it does not have -
+// is followed by the attempt's next model call, which is out from here (more), so a refusal of
+// that call, which leaves no step, still counts among the run's calls (attemptEnded).
+func (s *answerSteps) stepGiven(ended time.Time, more bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.callEnds(ended)
 	s.stepped++
+	s.out = s.out || more
 }
 
 // settled keeps the charge of a model call that left a step, in the order the calls were settled
@@ -224,14 +205,12 @@ func (s *answerSteps) attemptEnded(result agentloop.Result, err error, ended tim
 // log says the run's steps in one line as Run returns, however it ended: each step in order, with
 // its start and end in milliseconds from the run's start, each model call with what the pacer drew
 // for it and, where it left a step, what it spent, and the model call that asks again and one that
-// left no step marked; the run's total; its model calls and reads, the reads its tools made;
-// what the pacer drew and the calls spent in all, and the share of tokens a minute of pacer, nil
-// where the run is not paced; whether it asked again; and how it ended (ending). A tool call is
-// named by its tool alone, so the line carries no credential, none of the question's or the
-// answer's words, and no tool's arguments, which may quote the question. The model calls that
-// left a step are settled in the order they ended (answerRun.settle), so the n-th of them is
-// given the n-th charge.
-func (s *answerSteps) log(ending runEnding, reads int, pacer *modelpace.Caller) {
+// left no step marked; the run's total; its model calls; what the pacer drew and the calls spent
+// in all, and the share of tokens a minute of pacer, nil where the run is not paced; whether it
+// asked again; and how it ended (ending). The line carries no credential and none of the
+// question's or the answer's words. The model calls that left a step are settled in the order
+// they ended (answerRun.settle), so the n-th of them is given the n-th charge.
+func (s *answerSteps) log(ending runEnding, pacer *modelpace.Caller) {
 	total := time.Since(s.started).Milliseconds()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -271,7 +250,7 @@ func (s *answerSteps) log(ending runEnding, reads int, pacer *modelpace.Caller) 
 			calls++
 		}
 	}
-	attrs := []any{"steps", string(line), "total_ms", total, "calls", calls, "reads", reads,
+	attrs := []any{"steps", string(line), "total_ms", total, "calls", calls,
 		"drew", drawn, "spent", spent}
 	if pacer != nil {
 		attrs = append(attrs, "pacer_tokens_a_minute", pacer.PerMinute())

@@ -1532,7 +1532,7 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 	// The sweep a sweep interval later tells the controller, and then marks the round told on the
 	// implementer's claim, which waits for the held decision: it runs beside the test until release.
 	rig.clockAt(podUpdateBound.Add(orphanSweepInterval))
-	claims, err := rig.st.EveryClaimOfProject(rig.ctx, rig.sup.project)
+	claims, err := snapshotClaims(rig.ctx, rig.st, rig.sup.project)
 	if err != nil {
 		t.Fatalf("read the claims for the sweep: %v", err)
 	}

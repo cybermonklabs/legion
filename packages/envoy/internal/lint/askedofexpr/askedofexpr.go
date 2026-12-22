@@ -51,7 +51,7 @@ const expressionName = "askedOfPersonExpression"
 // reads are the seven reads that name a person an ask waits on, each by its declaration in package
 // api: a package-level value by its name, a function by its name and "'s query".
 var reads = []string{
-	"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
+	"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesNotOpenAsk",
 	"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
 }
 
