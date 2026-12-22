@@ -25,7 +25,7 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
   · rcases hP with h | h
     · exact Or.inl (Or.inl h)
     · exact Or.inl (Or.inr (Or.inl h))
-  by_cases hI : Case.stands s r = Implementing
+  by_cases hI : reportImplements s r = true
   · by_cases hh : r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit
     · exact Or.inr (Or.inl ⟨hI, hh.1, hh.2.1, hh.2.2⟩)
     · cases hl : appliesImplementation s.pullRequest
@@ -33,7 +33,7 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
       · exact Or.inl (Or.inr (Or.inr (Or.inl ⟨hI, hl, hh⟩)))
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase
   · by_cases hp : r.verdict = VerdictPass
-    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, hp⟩))))
+    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, hp, Bool.eq_false_iff.mpr hI⟩))))
     by_cases hf : r.verdict = VerdictFail
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inl ⟨hT, hf⟩)))))
     · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl ⟨hT, hp, hf⟩))))
@@ -48,7 +48,9 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr ⟨hR, RoundRules.rule_outcome ho, hj⟩)))))
     · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, rfl⟩)))
   · refine Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr ?_)))))
-    exact ⟨fun h => hP (Or.inl h), fun h => hP (Or.inr h), hI, fun h => hT (Or.inl h), fun h => hT (Or.inr h), hR⟩
+    exact ⟨fun h => hP (Or.inl h), fun h => hP (Or.inr h),
+      fun h => hI (by simp [reportImplements, implementationCompletion, h]),
+      fun h => hT (Or.inl h), fun h => hT (Or.inr h), hR⟩
 
 /-- A fail on an attesting plan falls under clause 31 (a normal return: the task implements, or its step attests no
 input), 32 (the inputs it returns, wherever some input failed: LEGION's decision of 2026-12-16 16:46Z) or 33. -/

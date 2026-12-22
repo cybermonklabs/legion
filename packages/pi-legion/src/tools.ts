@@ -693,7 +693,7 @@ function toolSchema(pi: PiApi): unknown {
     place: z
       .number()
       .describe(
-        "sign_off's place: the place, from 1, of the acceptance step you sign off, the step number your acceptance's task names (`Step <place> of <steps>`). A task can name acceptance:owner more than once; a sign-off whose place is not the acceptance the task stands at is refused SIGNOFF_STALE_ENTRY and changes nothing"
+        "sign_off's place: the place, from 1, of the acceptance step you sign off, the step number your acceptance's task names (`Step <place> of <steps>`). A task can name acceptance:owner more than once, and then a sign-off must name its place: one that names none is refused PLACE_REQUIRED, naming the step the task stands at. A sign-off whose place is not the acceptance the task stands at is refused SIGNOFF_STALE_ENTRY, and a place below 1 INVALID_PLACE; each changes nothing"
       )
       .optional(),
     to: phaseOp.to,
@@ -1186,7 +1186,9 @@ export function createLegionTool(deps: {
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
         "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
-        "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. The daemon refuses, changing nothing, a " +
+        "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. place names the step of the acceptance you sign off; " +
+        "where the task names acceptance:owner more than once, a sign-off that names none is refused PLACE_REQUIRED, naming the step " +
+        "the task stands at, and one of another step than the task stands at SIGNOFF_STALE_ENTRY. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +
@@ -1852,7 +1854,9 @@ export function createLegionTool(deps: {
           }
           case "sign_off": {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
-            // step, in merging, or in retro on a run that started before this release, and changes nothing.
+            // step, in merging, or in retro on a run that started before this release, or at a later
+            // acceptance of its task, where the daemon refuses the place the repeat names
+            // (SIGNOFF_STALE_ENTRY) or a repeat that names none (PLACE_REQUIRED); it changes nothing.
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
             const place = parameters.place;

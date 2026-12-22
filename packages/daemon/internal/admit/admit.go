@@ -3394,13 +3394,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
 	// A started parent an open Dispatch child holds stops, one whose last open child has gone comes
-	// back as the step its return takes (workflow's Walk.returnPlace: the start it held, or for a held
-	// testing, reviewing or accepting the first step of its walk after the implementer's that stands
-	// at or before that start), and one held before its retro that nothing holds any longer starts
-	// its retro (childrenWaits). Each is written before the releases and read again where any was,
-	// so a stopped parent's slot is freed on this pass by the release below (awaiting_children
-	// keeps none), and a returned parent's start stands in this pass's line among the issues whose
-	// work came back, at the moment its wait ended.
+	// back as the step its return takes (workflow's Walk.returnPlace), and one held before its
+	// retro that nothing holds any longer starts its retro (childrenWaits). Each is written before
+	// the releases and read again where any was, so a stopped parent's slot is freed on this pass by
+	// the release below (awaiting_children keeps none), and a returned parent's start stands in this
+	// pass's line among the issues whose work came back, at the moment its wait ended.
 	waited, err := a.childrenWaits(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
 		return 0, nil, err

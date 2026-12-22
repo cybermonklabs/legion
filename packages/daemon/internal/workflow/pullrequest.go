@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -2769,25 +2770,52 @@ func leftMergingAt(s TaskScope, lingers bool, pr record.PullRequest, own *record
 // lookup is reserved for scopes without a task row.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
-	if err != nil || !ok || s.at() != phase.Implementing {
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	role, waits := implementationRole(s)
+	if !waits {
+		return intake.Result{}, nil
+	}
 	issue := s.issue
-	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
-	if err != nil || row.HandoffCommit != fact.HandoffCommit {
+	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, role)
+	// A failed step returns its work rather than waiting for a pull request.
+	if err != nil || row.HandoffCommit != fact.HandoffCommit || role != claim.RoleImplementer && row.Verdict != "pass" {
 		return intake.Result{}, err
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
+	worker, err := e.taskWorkerOf(ctx, tx, s, role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
+	var reason string
+	if role == claim.RoleImplementer {
+		reason = fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
 			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)
+	} else {
+		reason = fmt.Sprintf("Task %s of %s stays at its %s step: the %s passed at %s, and GitHub shows no open pull request on %s %s. "+
+			"Tell the %s (envoy_publish to `%s%s`) to open the task's pull request from %s; the daemon records it and moves the task to its next step once it is open at %s. "+
+			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
+			s.walk.Task, issue.Key, role, role, fact.HandoffCommit, fact.Repo, fact.Branch, role, notify.RoleTopicPrefix, worker, fact.Branch, fact.HandoffCommit, issue.Key)
+	}
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: reason})
+}
+
+// implementationRole is the role whose pass s's task waits on for the task's own pull request
+// where the task stands: the implementer in implementing, or the role of a step of the type
+// implementation; false anywhere else.
+func implementationRole(s TaskScope) (claim.Role, bool) {
+	switch s.at() {
+	case phase.Implementing:
+		return claim.RoleImplementer, true
+	case phase.Step:
+		step, found := s.walk.stepAt(s.walk.Place)
+		return claim.Role(step.Role), found && step.Type == plan.TypeImplementation
+	}
+	return "", false
 }

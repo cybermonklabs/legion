@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -238,23 +239,24 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	return after, nil
 }
 
-// tellMissing tells the architect of recorded's issue that the implementer of the task the read
-// judges completed and GitHub lists no open pull request on that task's branch, with none open or
-// merged recorded for that task either (intake.PullRequestMissing, which the workflow decides and
-// tells: workflow's pullRequestMissing, which reads the task from the branch the fact names). The
-// per-issue read reaches it where the pass once did: an implementer's completion queues the read
-// of its own task's pull request (handoffCompleted), and the daemon's start reads each task whose
-// implementer completed with no pull request recorded (readIssuesAtStart). A task in any other
-// phase, a held one, or one whose record lets the implementation move, is told nothing, and only
-// then is the handoff commit read, in a read-only transaction of its own, off the row of the
-// implementer's step the task runs (issueRecords.implementing, record.StepRowOf). The selected
+// tellMissing tells the architect of recorded's issue that the step of the type implementation the
+// task the read judges stands at passed and GitHub lists no open pull request on that task's
+// branch, with none open or merged recorded for that task either (intake.PullRequestMissing, which
+// the workflow decides and tells: workflow's pullRequestMissing, which reads the task from the
+// branch the fact names). The step is the implementer's in implementing or a step of the plan's own
+// role of that type. The per-issue read reaches it where the pass once did: such a completion
+// queues the read of its own task's pull request (handoffCompleted), and the daemon's start reads
+// each task whose step of that type completed with no pull request recorded (readIssuesAtStart). A
+// task at any other step, a held one, or one whose record lets the implementation move, is told
+// nothing, and only then is the handoff commit read, in a read-only transaction of its own, off the
+// row of the step the task runs (issueRecords.implementing, record.StepRowOf). The selected
 // task's standing is computed from its plan and the issue's own waits, not the copied phase.
-// An implementer that has recorded no handoff commit there is
+// A step that has recorded no handoff commit there is
 // told nothing either. The event id names the issue's generation and the handoff commit, so the
 // architect is told once per handoff commit, whichever read finds it, and again only for a
 // completion at another commit. A failed apply is logged, and the next read of the issue tells it.
 func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords, pr *record.PullRequest) {
-	step, implementing := recorded.implementing()
+	step, role, implementing := recorded.implementing()
 	if !implementing || record.LetsImplementationMove(pr) {
 		return
 	}
@@ -270,14 +272,14 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 		}
 		return
 	}
-	implementer, _ := record.StepRowOf(rows, claim.RoleImplementer, step.Task, step.Place)
+	implementer, _ := record.StepRowOf(rows, role, step.Task, step.Place)
 	commit := implementer.HandoffCommit
 	if commit == "" {
 		return
 	}
 	branch := recorded.branch
 	eventID := fmt.Sprintf("pull-request-missing:%s:%s:%d:%s", w.dispatchProject, issue.Key, issue.Generation, commit)
-	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementer completed; telling its architect",
+	w.log.Warn("workflow: GitHub lists no open pull request on the branch of a task whose implementation step completed; telling its architect",
 		"repo", issue.GitHubRepo, "issue", issue.Key, "task", recorded.task, "branch", branch, "handoff", commit)
 	fact := intake.PullRequestMissing{Issue: issue.Key, Repo: issue.GitHubRepo, Branch: branch, HandoffCommit: commit}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
@@ -359,19 +361,29 @@ func (r issueRecords) numbered(repo string, number int) *record.PullRequest {
 	return &r.prs[at]
 }
 
-// implementing is the place of the selected task's implementation step, if it stands there
-// unheld and waiting for no agent. StandingOfTask reads its authoritative state and issue waits,
-// so a stale copied issue phase or hold cannot suppress a missing-pull-request notice.
-func (r issueRecords) implementing() (record.StepPlace, bool) {
+// implementing is the place of the selected task's step of the type implementation and its role,
+// if it stands there unheld and waiting for no agent: the implementer's in implementing, or a step
+// of the plan's own role of that type. StandingOfTask reads its authoritative state and issue
+// waits, so a stale copied issue phase or hold cannot suppress a missing-pull-request notice.
+func (r issueRecords) implementing() (record.StepPlace, claim.Role, bool) {
 	if r.plan == nil {
-		return record.StepPlace{}, false
+		return record.StepPlace{}, "", false
 	}
 	task, found := r.plan.TaskOf(r.task)
 	if !found || task.StepWait != record.StepWaitNone {
-		return record.StepPlace{}, false
+		return record.StepPlace{}, "", false
 	}
-	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], r.plan.MergesTask(task.Task)))
-	return task.Place.StepPlace(task.Task), at == phase.Implementing
+	steps := r.plan.Steps[task.Task]
+	at, _ := record.StandingOfTask(*r.issue, task, record.Line(steps, r.plan.MergesTask(task.Task)))
+	place := task.Place.StepPlace(task.Task)
+	switch at {
+	case phase.Implementing:
+		return place, claim.RoleImplementer, true
+	case phase.Step:
+		step, found := record.StepOfPlace(steps, task.Place)
+		return place, claim.Role(step.Role), found && step.Type == stepplan.TypeImplementation
+	}
+	return place, "", false
 }
 
 // judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the

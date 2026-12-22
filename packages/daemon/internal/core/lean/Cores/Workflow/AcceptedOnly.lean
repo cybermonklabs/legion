@@ -485,8 +485,8 @@ theorem AccIn.endOverRuns {x : Stepping} {starting : Option StartPlace} (h : Acc
   acc_unfold [Workflow.endOverRuns]
   repeat' acc_step
 
-theorem AccIn.tellPullRequestAtAnotherHead {x : Stepping} {t : Task} {c : String} {pr : PullRequest}
-    (h : AccIn s x) : AccIn s (tellPullRequestAtAnotherHead x t c pr) := by
+theorem AccIn.tellPullRequestAtAnotherHead {x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    (h : AccIn s x) : AccIn s (tellPullRequestAtAnotherHead x t row pr) := by
   acc_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' acc_step
 

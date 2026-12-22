@@ -145,7 +145,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// issue on to testing.
 	now = at(6)
 	applyMovement(t, pool, admission, engine, "api", "implementer-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleImplementer, Claim: roleToken(t, movedIssue, claim.RoleImplementer), Generation: 1, Commit: "c1", HandoffRecord: "handoff-implement", Summary: "written"})
+		Role: claim.RoleImplementer, Claim: roleToken(t, movedIssue, claim.RoleImplementer), Generation: 1, Commit: "a1", HandoffRecord: "handoff-implement", Summary: "written"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the implementer's completion, want testing: the completion must be the one that ends a phase", movedIssue, got)
 	}

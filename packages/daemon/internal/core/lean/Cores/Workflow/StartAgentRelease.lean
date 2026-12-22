@@ -552,11 +552,11 @@ theorem pullRequest_keeps_of
   · exact hc _ rfl rfl rfl rfl rfl
   rename_i hfound
   have hf : (taskIndex s.tasks p.task).2 = true := by
-    cases hb : (taskIndex s.tasks p.task).2
-    · rw [hb] at hfound
-      exact (hfound rfl).elim
-    · rfl
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Decidable.not_not] at hfound
+    simpa only [Bool.not_eq_false] using hfound.1
   have hti := (C5Frames.taskIndex_found hf).1
+  split
+  · exact hc _ rfl rfl rfl rfl rfl
   split
   · exact hc _ rfl rfl rfl rfl rfl
   split
