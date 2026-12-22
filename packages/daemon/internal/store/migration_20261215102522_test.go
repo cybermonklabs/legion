@@ -21,7 +21,7 @@ const generationBoundsVersion = 20261215102522
 const generationBoundsRelease = "the release that bounds the generation of a run and of a plan"
 
 // migrateGenerationBounds is Migrate over the embedded migrations through this one alone
-// (Store.migrate), the set the release that ships it deploys, and answers how many it applied. A
+// (pg.Pool.Migrate), the set the release that ships it deploys, and answers how many it applied. A
 // migration a later release adds is never applied here, so the upgrade's count is of this
 // migration alone, whatever lands above it.
 func migrateGenerationBounds(t *testing.T, store *Store) (int, error) {
