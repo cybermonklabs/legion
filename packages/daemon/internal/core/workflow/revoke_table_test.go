@@ -179,3 +179,33 @@ func TestRevokeTable_UnmergedInputTold(t *testing.T) {
 		t.Errorf("the failure owes %s then %s, want a then c", effects[1].Owe.Task, effects[3].Owe.Task)
 	}
 }
+
+// An input whose work was on main by a fact that has since fallen (WasOnMain) is told to nobody, as
+// merged work is (TestRevokeTable_MergedInputToldToNobody): no failure returns it (revocable reads
+// neverReturns), so a tell of its failed head would ask d to wait for a repair that never comes. The
+// tell reads neverReturns too (CHECK's ruling of 2026-12-22 16:13Z). The control is a never on main,
+// told to d and returned as before (TestRevokeTable_UnmergedInputTold).
+//
+// The fault it catches: the tell reading only today's on-main facts, so d hears that a failed while a
+// stays where it is.
+func TestRevokeTable_InputThatWasOnMainToldToNobody(t *testing.T) {
+	for _, was := range []bool{true, false} {
+		start := revokeWithD(PullRequestOpen)
+		start.Tasks[0].WasOnMain = was
+		got, effects := Step(start, NewReport(200, failsAC()))
+		want := []EffectKind{EffectTell, EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep}
+		if was {
+			want = []EffectKind{EffectOweTask, EffectOpen, EffectEndStep}
+		}
+		if k := effectKinds(effects); !slices.Equal(k, want) {
+			t.Errorf("WasOnMain %t: effects %v, want %v", was, k, want)
+			continue
+		}
+		if was && (effects[0].Owe.Task != "c" || !reflect.DeepEqual(got.Tasks[0], start.Tasks[0])) {
+			t.Errorf("WasOnMain %t: the failure owes %s and leaves a %+v; want c owed and a as it was", was, effects[0].Owe.Task, got.Tasks[0])
+		}
+		if !was && (effects[0].Tell.Task != "d" || effects[1].Owe.Task != "a") {
+			t.Errorf("WasOnMain %t: the failure tells %s and owes %s first; want d told and a owed", was, effects[0].Tell.Task, effects[1].Owe.Task)
+		}
+	}
+}

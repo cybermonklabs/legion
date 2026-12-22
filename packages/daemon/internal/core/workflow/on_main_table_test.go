@@ -170,12 +170,16 @@ func TestOnMainTable(t *testing.T) {
 	}
 }
 
-// The late review (tellLateReview) tells no input on main, and tells an input whose work was on main
-// by a fact that has since fallen (WasOnMain alone) as one never on main: the tell moves no work
-// back, so it is not of the return rule (neverReturns) and reads onMain alone. c's late review fails
-// a, its own pull request open, and b, returned and running again: b is told in each case, and a
-// unless the fact stands.
-func TestALateReviewReadsTheOnMainFactAlone(t *testing.T) {
+// The late review (tellLateReview) tells the worker of an input's last implementation step that the
+// review failed the work it took back, so it tells no input whose work no return takes back
+// (neverReturns, CHECK's ruling of 2026-12-22 16:13Z): one on main, or one whose work was on main by
+// a fact that has since fallen (WasOnMain alone), which no failure returned. c's late review fails a,
+// its own pull request open, and b, returned and running again: b is told in each case, and a only
+// where its work was never on main, the control.
+//
+// The fault it catches: the tell reading only today's on-main facts, so a's worker hears of a return
+// that never happened.
+func TestALateReviewTellsNoInputWhoseWorkWasOnMain(t *testing.T) {
 	t.Parallel()
 	report := msReviewerReport("c", "c1", "rev-1")
 	report.FailedTasks = []string{"a", "b"}
@@ -185,7 +189,7 @@ func TestALateReviewReadsTheOnMainFactAlone(t *testing.T) {
 		told      []string
 	}{
 		{name: "on main", fact: true, told: []string{"b"}},
-		{name: "WasOnMain alone", was: true, told: []string{"a", "b"}},
+		{name: "WasOnMain alone", was: true, told: []string{"b"}},
 		{name: "never on main", told: []string{"a", "b"}},
 	} {
 		start := msLateTwo()
