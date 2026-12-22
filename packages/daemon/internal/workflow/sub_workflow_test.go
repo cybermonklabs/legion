@@ -212,6 +212,55 @@ func TestInlineViewClosesOnlyOnceItsTaskAndChecksPass(t *testing.T) {
 	}
 }
 
+// Taking a merge stores the declaring task done even though the issue still verifies.
+// The merge must ask for the view's checks against the new task state, not the old one.
+func TestTakingAnInlineGroupsMergeQueuesItsViewChecks(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	ctx := t.Context()
+	const taskID, blockID = "group", "group-block"
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.DeletePlan(ctx, tx, waitRoot, waitGeneration); err != nil {
+			return err
+		}
+		owner, err := claim.NewToken("legion", waitRoot, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: waitRoot, Generation: waitGeneration, Version: 2, Source: record.PlanSourceOwner,
+			ArtifactID: "plan-parent", GivenBy: owner, GivenAt: rig.now}
+		task := record.PlanTask{Issue: waitRoot, Generation: waitGeneration, Task: taskID, BlockID: blockID, PlanVersion: 2,
+			Owner: "architect", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}, Branch: claim.IssueBranch(waitRoot)}
+		step := record.PlanStep{Issue: waitRoot, Generation: waitGeneration, Task: taskID, Position: 1,
+			Role: string(claim.RoleSubOwner), Agent: claim.Agent(claim.RoleSubOwner)}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step})
+	})
+	rig.fact(intake.SubWorkflowBound{Issue: waitRoot, Generation: waitGeneration, Task: taskID, BlockID: blockID,
+		Child: waitChild, Revision: 1, View: true})
+	const closeRead = string(record.OutboxKindCloseRead)
+	if got := rig.rows(waitChild, closeRead); got != 0 {
+		t.Fatalf("view check reads before the merge = %d, want none", got)
+	}
+	rig.mergeRoot()
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		stored, err := record.NewStore().Plan(ctx, tx, waitRoot, waitGeneration)
+		if err != nil {
+			return err
+		}
+		task, found := stored.TaskOf(taskID)
+		if !found || task.State != record.TaskDone {
+			t.Fatalf("declaring task after the merge = %+v, want a recorded done task", task)
+		}
+		return nil
+	})
+	if got := rig.rows(waitChild, closeRead); got != 1 {
+		t.Fatalf("view check reads after the merge moved its task to done = %d, want one", got)
+	}
+}
+
 // A report pinned only to a head would survive a return at that same head. A containing merge
 // accepted from that old report would give the child's verification the wrong attempt.
 func TestContainingMergeUsesOnlyTheCurrentBoundChildReport(t *testing.T) {
