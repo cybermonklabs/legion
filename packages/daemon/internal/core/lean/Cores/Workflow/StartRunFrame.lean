@@ -431,7 +431,7 @@ theorem Rf.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : Li
   ok_unfold [Workflow.tellClarification]
   repeat' rf_step
 
-theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
+theorem Rf.openRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' rf_step
 
@@ -449,6 +449,20 @@ theorem Rf.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {b
       · exact Rf.tellClarification h
       · exact h
     · exact Rf.tellReviewerOnce h
+  · exact h
+
+theorem Rf.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Rf X G st) :
+    Rf X G (tellStuck st t row r by_) := by
+  unfold Workflow.tellStuck
+  split
+  · exact Rf.tellStuckMergeState h
+  · exact Rf.stuckRound h
+
+theorem Rf.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Rf X G st) :
+    Rf X G (tellDeferredReviewExpired st t row at') := by
+  unfold Workflow.tellDeferredReviewExpired
+  split
+  · exact Rf.tellStuck h
   · exact h
 
 theorem Rf.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Rf X G st) :
@@ -497,7 +511,7 @@ theorem Rf.waitVerifying {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (wa
   ok_unfold [Workflow.waitVerifying]
   repeat' rf_step
 
-theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
+theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Rf X G st) : Rf X G (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
 
@@ -540,10 +554,13 @@ theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' rf_step
 
-theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
-    Rf X G (moveOn st ti c n w) := by
-  ok_unfold [Workflow.moveOn]
+theorem Rf.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : Rf X G st) : Rf X G (moveOnWithApproval st ti c n w head pull) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' rf_step
+
+theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
+    Rf X G (moveOn st ti c n w) := Rf.moveOnWithApproval h
 
 theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Rf X G st) : Rf X G (returnInput st id place why c) := by
@@ -577,7 +594,9 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
 theorem Rf.clearReruns {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearReruns st ti) := h
 
 /-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti) := h
+theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti).2 := by
+  unfold Workflow.clearRound
+  split <;> exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Rf.endRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (endRound st ti) := by
@@ -592,8 +611,8 @@ theorem Rf.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' rf_step
 
-theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Rf X G st) :
-    Rf X G (roundOpens st ti by_ w) := by
+theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Rf X G st) :
+    Rf X G (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Rf.openRound h
@@ -610,7 +629,8 @@ theorem Rf.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
   repeat' rf_step
 
 theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Rf X G st) : Rf X G (settleRound st ti row by_ at' c n w) := by
+    {n : Notice} {w : StepRecord} {back : Int64} (h : Rf X G st) :
+    Rf X G (settleRound st ti row by_ at' c n w back) := by
   ok_unfold [Workflow.settleRound]
   repeat' rf_step
 
@@ -733,7 +753,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | rows _ _ ih => exact ih
   | moveOn _ _ _ _ _ ih => exact Rf.moveOn ih
   | returnWork _ _ _ _ _ _ _ ih => exact Rf.returnWork ih
-  | settleRound _ _ _ _ _ _ _ _ ih => exact Rf.settleRound ih
+  | settleRound => exact Rf.settleRound (by assumption)
   | clearRound _ _ ih => exact Rf.clearRound ih
   | rerunPassed _ _ _ _ ih => exact Rf.rerunPassed ih
   | clearReruns _ _ ih => exact Rf.clearReruns ih
@@ -775,8 +795,11 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     · rw [hw]; exact runsKept_refuse (Rf.spend h0)
     · rw [hw]; exact runsKept_refuse h0
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
-    rw [hout]
-    exact runsKept_of (Rf.settleAttestations hR.rf)
+    rcases hout with hout | ⟨f, -, hout⟩
+    · rw [hout]
+      exact runsKept_of (Rf.settleAttestations hR.rf)
+    · rw [hout]
+      exact runsKept_of (rf_emit (Rf.settleAttestations hR.rf))
 
 /-- A stepping whose open runs and generation are the input's keeps the frame. -/
 theorem rf_of_fields {s : State} {st : Stepping} (hr : st.s.openRuns = s.openRuns) (hg : st.s.generation = s.generation) :
@@ -814,6 +837,7 @@ theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
   all_goals first
     | with_reducible exact runsKept_same s
     | with_reducible exact pullRequestEvent_runsKept s t p
+    | with_reducible exact runsKept_of (Rf.tellDeferredReviewExpired h0)
     | with_reducible exact runsKept_of (Rf.reviewOn h0)
     | with_reducible exact runsKept_of (Rf.changeOn h0)
     | with_reducible exact runsKept_of (Rf.roundAfter (Rf.reviewOn h0))
