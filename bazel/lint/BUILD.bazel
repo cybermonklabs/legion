@@ -4,14 +4,17 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":defs.bzl", "lint_baseline_test", "lint_tracked_paths")
 
-exports_files(["run-tool.sh", "update.sh"])
+exports_files([
+    "run-tool.sh",
+    "update.sh",
+])
 
 all_files()  # keep
 
 tree_files(
     name = "gitattributes",
-    paths = [".gitattributes"],
     srcs = ["//:tree"],
+    paths = [".gitattributes"],
     visibility = ["//visibility:public"],
 )
 
@@ -36,16 +39,16 @@ tool_harness_test(
 
 lint_baseline_test(
     name = "lint_baseline_test_fixture",
-    tool = "fixture",
+    size = "small",
+    timeout = "short",
     baseline = "fixture-baseline.json",
-    files_class = "yaml",
-    flags = "fixture-flags.txt",
     data = [
         "fixture.sh",
         "//tools/lintbaseline:testdata/shellcheck.stdout",
     ],
-    size = "small",
-    timeout = "short",
+    files_class = "yaml",
+    flags = "fixture-flags.txt",
+    tool = "fixture",
 )
 
 # The cache proof builds both targets, changes one shell file or unrelated text,
@@ -57,23 +60,23 @@ filegroup(
 
 tree_files(
     name = "cache_fixture_shell_files",
-    name_suffixes = [".sh"],
     srcs = [":cache_fixture_tree"],
+    name_suffixes = [".sh"],
 )
 
 shellcheck_results(
     name = "cache_fixture_independent",
     srcs = [":cache_fixture_shell_files"],
-    tree = ":cache_fixture_tree",
     flags = "testdata/shellcheck.flags",
     tags = ["manual"],
+    tree = ":cache_fixture_tree",
 )
 
 shellcheck_results(
     name = "cache_fixture_sourced",
     srcs = [":cache_fixture_shell_files"],
-    tree = ":cache_fixture_tree",
     flags = "testdata/shellcheck.flags",
     sources = ":cache_fixture_shell_files",
     tags = ["manual"],
+    tree = ":cache_fixture_tree",
 )
