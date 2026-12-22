@@ -157,26 +157,44 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		return made
 	}
 
-	child := create("Shared input still needs review", "in_progress", map[string]string{"parent": parent.Issue})
-	done := create("Completed project cleanup", "done", nil)
-	admitted := create("Admitted boundary sample", "in_progress", nil)
-	waiting := create("Human decision about fallback", "in_progress", nil)
-	r.walkIssue = walkIssue{key: waiting.Key, number: 11900}
-	r.seedAdmitted(waiting.Rank, waiting.LastSeq)
-	// A root waits on a person only while it holds its slot (record.CanWaitOnPerson): this
-	// release's own slot writer gives the started root the next free one, as admission does.
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		slots, err := records.Slots(ctx, tx)
-		if err != nil {
-			return err
+	// On a copy of a real project, the candidate's census names each case the copy already holds
+	// (LEGION_E2E_COMPOSED_V87_PRESENT, case to key) and each claim state it holds
+	// (LEGION_E2E_COMPOSED_V87_PRESENT_STATES); this release writes only the others.
+	present := map[string]string{}
+	if raw := os.Getenv("LEGION_E2E_COMPOSED_V87_PRESENT"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &present); err != nil {
+			t.Fatalf("read the copy's present cases: %v", err)
 		}
-		index := 0
-		for _, slot := range slots {
-			index = max(index, slot.Index+1)
+	}
+	presentStates := strings.Split(os.Getenv("LEGION_E2E_COMPOSED_V87_PRESENT_STATES"), ",")
+	held := func(name, title, status string, fields map[string]string) (createdIssue, bool) {
+		if key := present[name]; key != "" {
+			return createdIssue{Key: key}, false
 		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: waiting.Key, Index: index, AdmittedAt: time.Now().UTC()})
-	}); err != nil {
-		t.Fatalf("earlier slot writer for the waiting root: %v", err)
+		return create(title, status, fields), true
+	}
+	child, _ := held("open-child", "Shared input still needs review", "in_progress", map[string]string{"parent": parent.Issue})
+	done, wroteDone := held("already-done", "Completed project cleanup", "done", nil)
+	admitted, wroteAdmitted := held("admitted", "Admitted boundary sample", "in_progress", nil)
+	waiting, wroteWaiting := held("waiting-person", "Human decision about fallback", "in_progress", nil)
+	if wroteWaiting {
+		r.walkIssue = walkIssue{key: waiting.Key, number: 11900}
+		r.seedAdmitted(waiting.Rank, waiting.LastSeq)
+		// A root waits on a person only while it holds its slot (record.CanWaitOnPerson): this
+		// release's own slot writer gives the started root the next free one, as admission does.
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			slots, err := records.Slots(ctx, tx)
+			if err != nil {
+				return err
+			}
+			index := 0
+			for _, slot := range slots {
+				index = max(index, slot.Index+1)
+			}
+			return records.PutSlot(ctx, tx, record.Slot{Issue: waiting.Key, Index: index, AdmittedAt: time.Now().UTC()})
+		}); err != nil {
+			t.Fatalf("earlier slot writer for the waiting root: %v", err)
+		}
 	}
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	controller, architect := claim.ControllerToken(r.project), r.token(claim.RoleArchitect)
@@ -191,14 +209,18 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		t.Fatalf("keep the earlier controller's secret for its paused copy: %v", err)
 	}
 	t.Logf("seal unpaused: controller=%s registered as %s and ready", controller, v87ControllerSession)
-	waitV87SealLaunch(t, r, waiting.Key, architect, true)
-	t.Logf("seal unpaused: register waiting issue architect=%s", architect)
-	owner := r.worker(claim.RoleArchitect)
-	t.Logf("seal unpaused: registered waiting issue architect=%s session=%s", architect, owner.session)
-	askV87SealQuestion(t, r.dispatch, owner.session, waiting.Key)
-	t.Logf("seal unpaused: wait for issue=%s to enter %s", waiting.Key, phase.AwaitingPerson)
-	r.waitPhaseOf(waiting.Key, phase.AwaitingPerson)
-	t.Logf("seal unpaused: issue=%s entered %s; stop old daemon", waiting.Key, phase.AwaitingPerson)
+	var ownerSession string
+	if wroteWaiting {
+		waitV87SealLaunch(t, r, waiting.Key, architect, true)
+		t.Logf("seal unpaused: register waiting issue architect=%s", architect)
+		owner := r.worker(claim.RoleArchitect)
+		ownerSession = owner.session
+		t.Logf("seal unpaused: registered waiting issue architect=%s session=%s", architect, owner.session)
+		askV87SealQuestion(t, r.dispatch, owner.session, waiting.Key)
+		t.Logf("seal unpaused: wait for issue=%s to enter %s", waiting.Key, phase.AwaitingPerson)
+		r.waitPhaseOf(waiting.Key, phase.AwaitingPerson)
+		t.Logf("seal unpaused: issue=%s entered %s; stop old daemon", waiting.Key, phase.AwaitingPerson)
+	}
 	r.d.stop()
 	t.Logf("seal unpaused: old daemon stopped; read the stopped project")
 	if _, ok, err := r.st.ReadClaim(ctx, controller); err != nil || !ok {
@@ -237,13 +259,17 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		}
 		for _, v := range []struct {
 			issue  createdIssue
+			wrote  bool
 			phase  phase.Phase
 			status string
 			title  string
 		}{
-			{done, phase.Done, "done", "Completed project cleanup"},
-			{admitted, phase.Admitted, "in_progress", "Admitted boundary sample"},
+			{done, wroteDone, phase.Done, "done", "Completed project cleanup"},
+			{admitted, wroteAdmitted, phase.Admitted, "in_progress", "Admitted boundary sample"},
 		} {
+			if !v.wrote {
+				continue
+			}
 			if err := records.PutIssue(ctx, tx, record.Issue{Key: v.issue.Key, Tree: v.issue.Key, Project: prior.Project,
 				Title: v.title, Phase: v.phase, Generation: 1, Status: v.status, DispatchStatus: v.status,
 				Rank: v.issue.Rank, LastDispatchSeq: v.issue.LastSeq, HandedOver: v.phase == phase.Admitted,
@@ -256,8 +282,11 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 		t.Fatalf("earlier typed issue writers: %v", err)
 	}
 	writeV87Receipt(t, filepath.Join(os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE"), "v87-human-question.json"),
-		map[string]string{"issue": waiting.Key, "ask": openAsk, "session": owner.session})
+		map[string]string{"issue": waiting.Key, "ask": openAsk, "session": ownerSession})
 	for _, state := range supervise.States() {
+		if slices.Contains(presentStates, string(state)) {
+			continue
+		}
 		name := claim.Agent("fixture-" + strings.ReplaceAll(string(state), "_", "-"))
 		token, err := claim.AgentToken(r.project, done.Key, name)
 		if err != nil {
@@ -282,7 +311,12 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 			t.Fatalf("earlier claim store refused state %s: %v", state, err)
 		}
 	}
-	return map[string]string{"open-child": child.Key, "already-done": done.Key, "admitted": admitted.Key, "waiting-person": waiting.Key}
+	written := map[string]string{"open-child": child.Key, "already-done": done.Key, "admitted": admitted.Key, "waiting-person": waiting.Key}
+	writeV87Receipt(t, filepath.Join(os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE"), "v87-early-unpaused-writers.json"), map[string]any{
+		"writer": obsoleteHoldsLoadedRevision, "wrote": map[string]bool{"already-done": wroteDone, "admitted": wroteAdmitted,
+			"waiting-person": wroteWaiting, "open-child": present["open-child"] == ""},
+	})
+	return written
 }
 
 func waitV87SealLaunch(t *testing.T, r *ownerStepsRig, issue string, token claim.Token, allowResume bool) {

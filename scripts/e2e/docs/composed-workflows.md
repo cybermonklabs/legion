@@ -188,12 +188,15 @@ The receipt and archive records identify the loaded commits and executable diges
 `real-copy` restores a copy of a real project's database off production, which a private Job names in `LEGION_E2E_COMPOSED_V87_COPY` (an absolute path or a `file://` URI) and which `pg_restore` restores with no owner, privilege or comment.
 The name and the copy's records never reach a tracked file, a commit, a pull request, a GitHub comment or a public run.
 The script refuses `real-copy` in a hosted run (`GITHUB_ACTIONS=true`), writes `PRIVATE-DO-NOT-UPLOAD` into the evidence directory, and the receipts say `"private": true`; keep that evidence in the private Job's output.
-The route brings the copy to `legion-v28.13.1`'s schema with that release's own `Store.Migrate` first (`TestComposedWorkflowsSealV87` with seal `migrate`).
-The archived v28.13.1 Dispatch then imports each issue of the copy's project at the status the copy stores, through Dispatch's own routes, in key order; a number the copy holds no issue at is an issue of its own, which the import closes.
-`v87-copy-census.json` lists which named case the copy holds and which writer makes each one it lacks.
-A named case the copy lacks is added only by a writer of the earlier release.
-No copy of the daemon's database holds the planner's blocks, which Dispatch's plan document holds, and only the planner before cybermonklabs/legion#6097 writes them, a release older than the schema the copy is brought to first.
-So the route stops at the census, naming that case and any other that no writer of `legion-v28.13.1` makes, until the owner lets the older writers into the copy.
+The route runs in this order, and no statement of the harness writes a row:
+
+1. The Dispatch of `0031d913`, the oldest release that serves the copy, imports each issue of the copy's project at the status the copy stores, through Dispatch's own routes, in key order. A number the copy holds no issue at is an issue of its own, which the import closes.
+2. Each named case the copy cannot carry is written by the oldest release whose own writer produced it in production. `0031d913` writes the four pre-plan forms into the copy's project: the walk takes each to done on the stand-in GitHub, which serves the walk's own repository alone, so no issue of the copy, whose repositories are real, can be one of them. `a1d9a820` writes the planner's blocks with no parent into the plan document of the scratch Dispatch's copy of that issue.
+3. `legion-v28.13.1`'s own `Store.Migrate` brings the copy to that release's schema (`TestComposedWorkflowsSealV87` with seal `migrate`).
+4. That release's own writers add what it produces: the two unattested plans, and each boundary issue and claim state the copy lacks. A boundary issue of the copy counts where the checks can read it as one (its phase, generation 1, no plan and no step start).
+
+`v87-copy-writers.json` names, for each case, the commit whose writer put it into the copy, or `copy` where the copy holds it; it holds no key, title or row of the copy.
+`v87-copy-census.json`, which is private, also holds the copy's keys, the imported issues and the count of the copy's own issues in each phase, which every step carries and the record and claim checks read but the walk does not take to done.
 
 Run each negative case separately with `--control NAME` and a fresh evidence directory:
 

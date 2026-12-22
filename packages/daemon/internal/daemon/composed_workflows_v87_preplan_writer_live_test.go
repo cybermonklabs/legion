@@ -5,14 +5,19 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -64,7 +69,21 @@ func TestComposedWorkflowsCapturePrePlan(t *testing.T) {
 	}
 
 	forms := []string{"legacy-implementing", "legacy-reviewing", "legacy-parent", "held-early"}
-	r := newStepRecordsRigWith(t, p, board, len(forms))
+	var r *stepRecordsRig
+	if project := os.Getenv("LEGION_E2E_COMPOSED_V87_COPY_PROJECT"); project != "" {
+		// A copy of a real project: this release writes only the forms the copy lacks, into the
+		// copy's own project.
+		absent := strings.Split(os.Getenv("LEGION_E2E_COMPOSED_FORMS"), ",")
+		for i, form := range absent {
+			if !slices.Contains(forms, form) || slices.Contains(absent[:i], form) {
+				t.Fatalf("the pre-plan writer cannot add form %q to the copy", form)
+			}
+		}
+		forms = absent
+		r = newV87CopyPrePlanRig(t, p, board, project, len(forms))
+	} else {
+		r = newStepRecordsRigWith(t, p, board, len(forms))
+	}
 	type saved struct {
 		Form       string      `json:"form"`
 		Issue      string      `json:"issue"`
@@ -128,4 +147,45 @@ func TestComposedWorkflowsCapturePrePlan(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "v87-preplan-writer.json"), append(out, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// newV87CopyPrePlanRig is newStepRecordsRigWith on the copy's own project, which the copy's
+// Dispatch already holds with its issues: this release's walk files issues new to that project,
+// seeds each as this release admits it, and boots on the copy.
+func newV87CopyPrePlanRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, project string, issues int) *stepRecordsRig {
+	t.Helper()
+	proof.cfg.Project = project
+	proof.cfg.Projects = map[string]config.Project{project: {}}
+	proof.cfg.AdmissionCap = 16
+	var err error
+	if proof.project, err = claim.ProjectToken(project); err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{},
+		waits: make(chan claim.Token, 16)}
+	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
+		t.Fatalf("write the Dispatch token file: %v", err)
+	}
+	r.cfg.DispatchURL = r.dispatch.base
+	r.person(http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	for place := range issues {
+		var created createdIssue
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": walkTitles[place]}, http.StatusCreated, &created)
+		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
+		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
+		r.on(created.Key)
+		r.github.open("legion/"+r.key, r.number)
+		r.seed(created.Rank, created.LastSeq)
+	}
+	r.boot()
+	for _, issue := range r.issues {
+		r.on(issue.key)
+		r.worker(claim.RoleArchitect)
+	}
+	r.on(r.issues[0].key)
+	return r
 }
