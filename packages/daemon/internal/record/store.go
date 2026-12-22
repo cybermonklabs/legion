@@ -789,14 +789,16 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 // keptCounts is the validity rule as SQL. A start or catch-up claims the decision for the root
 // named by its outbox row, even if that root later moves. A task holds it for its claim's tree
 // and its exact pending delivery. Neither blocks the architect of a different lifecycle tree.
+// Look up the held token before comparing its tree; scanning the tree would read other claims.
 func keptCounts(row string) string {
 	return `(` + row + `.claimed_by is null or not exists (
 		select 1 from outbox claimer where claimer.id = ` + row + `.claimed_by
 		and claimer.issue = $1))
 		and (` + row + `.held_by_claim is null or not exists (
-		select 1 from claims holder join pending_task_deliveries held on held.claim_token = holder.token
-		where holder.token = ` + row + `.held_by_claim and held.delivery_id = ` + row + `.held_by_delivery
-		and held.confirmed_at is null and holder.tree = $1))`
+		select 1 from pending_task_deliveries held
+		where held.claim_token = ` + row + `.held_by_claim and held.delivery_id = ` + row + `.held_by_delivery
+		and held.confirmed_at is null
+		and (select holder.tree from claims holder where holder.token = ` + row + `.held_by_claim) = $1))`
 }
 
 // keptNameable and approvalNameable are keptCounts for a kept decision and a readmitted approval.

@@ -149,6 +149,43 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	}
 }
 
+func TestATakeoverWriteNeedsTheExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, fenceSeed); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	// Move management of A-1 in tree A to parent B-1 in tree B. Holding both tree keys
+	// is still not the project barrier: the reservation and its authority can span other trees.
+	trees, exclusive := treelock.ForTrees("A", "B"), treelock.Exclusive()
+	const operation = "'3ae6dd72-0c24-4408-b826-fc10ba2f3d93'"
+	for _, tc := range []struct {
+		table string
+		write string
+	}{
+		{"issue_managers", `insert into issue_managers (issue, tree, managed_away, operation)
+			values ('A-1', 'B', true, ` + operation + `)`},
+		{"take_ins", `insert into take_ins (operation, issue, tree, parent, session, task, block_id, include_children, issues, state, kind)
+			values (` + operation + `, 'A-1', 'B', 'B-1', 'session-b', '', '', false, array['A-1'], 'pending', 'takeover')`},
+		{"takeover_acknowledgements", `insert into takeover_acknowledgements (operation, session, issue, tree, parent, revision)
+			values (` + operation + `, 'session-a', 'A-1', 'B', 'B-1', 0)`},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			drop := fmt.Sprintf("drop trigger if exists %s_tree_fence on %s", tc.table, tc.table)
+			if err := writeUnder(ctx, st, &trees, drop, tc.write); err != nil {
+				t.Fatalf("control: writing A-1's transfer to B-1 without the row fence: %v", err)
+			}
+			if verdict := fenceVerdict(writeUnder(ctx, st, &trees, "", tc.write), false); verdict != "" {
+				t.Errorf("writing A-1's transfer to B-1 with both tree keys: %s", verdict)
+			}
+			if verdict := fenceVerdict(writeUnder(ctx, st, &exclusive, "", tc.write), true); verdict != "" {
+				t.Errorf("writing A-1's transfer to B-1 under the exclusive barrier: %s", verdict)
+			}
+		})
+	}
+}
+
 func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -223,9 +260,9 @@ insert into claim_capabilities (claim_token, generation, incarnation, locator, m
 	('claim-a', 1, 'i', '{}', now(), now(), '{}'), ('claim-b', 1, 'i', '{}', now(), now(), '{}');
 insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now());
 insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at) values ('claim-a', 'd-1', 't', now());
-insert into design_news_told (issue, audience, agent) values ('A-1', 'holder', 'agent-a');
-insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
-	values ('A-1', 'holder', 'agent-a', 'claim-a', now(), '{}');
+insert into design_news_told (issue, audience, agent, lifecycle_tree) values ('A-1', 'holder', 'agent-a', 'A');
+insert into design_news_inherited (issue, audience, agent, lifecycle_tree, claim_token, confirmed_at, carried)
+	values ('A-1', 'holder', 'agent-a', 'A', 'claim-a', now(), '{}');
 insert into pull_request_settled_heads (kind, position, head, fence, repo, number)
 	values ('pull_request', 0, 'h', '{}', 'acme/widgets', 1);
 insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'C-1', '{}', 0, now(), '');

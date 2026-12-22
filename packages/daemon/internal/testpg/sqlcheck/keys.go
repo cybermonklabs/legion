@@ -76,8 +76,8 @@ func (lv *level) keysOf(q qual) map[*relation]statementKeys {
 }
 
 // keysIn is the keys node, a condition, gives targets: every key of an AND's arguments; only the
-// keys every branch of an OR gives a relation; none under a NOT; a key column of a relation
-// compared to a bound value (`c.token = $1`, `i.key = c.issue` once c is keyed, `key = any($1)`);
+// keys every branch of an OR gives a relation; none under a NOT; a key expression compared to
+// a bound value (`c.token = $1`, `i.key = c.issue` once c is keyed, `key = any($1)`);
 // a key column IN a subquery whose one output is a bound value; and a key column an EXISTS
 // compares to a value its subquery binds (semijoin).
 func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKeys {
@@ -115,8 +115,8 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 	}
 	keys := map[*relation]statementKeys{}
 	for _, side := range equality(node, true) {
-		if r, column := lv.column(side[0], targets); r != nil && r.keyOf(column) != (statementKeys{}) && lv.boundValue(side[1]) {
-			keys[r] = keys[r].and(r.keyOf(column))
+		if r, key := lv.expressionKey(side[0], targets); r != nil && key != (statementKeys{}) && lv.boundValue(side[1]) {
+			keys[r] = keys[r].and(key)
 		}
 	}
 	if link := asMap(typed["SubLink"]); link != nil {
@@ -136,6 +136,23 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 		}
 	}
 	return keys
+}
+
+// expressionKey includes the indexed recipient selector for a retro wake. It bounds one
+// recipient's rows even when their workers ran in a different physical tree.
+func (lv *level) expressionKey(node any, targets []*relation) (*relation, statementKeys) {
+	if r, column := lv.column(node, targets); r != nil {
+		return r, r.keyOf(column)
+	}
+	args := asList(asMap(asMap(node)["CoalesceExpr"])["args"])
+	if len(args) == 2 && asMap(args[0])["ColumnRef"] != nil && asMap(args[1])["ColumnRef"] != nil {
+		r, recipient := lv.column(args[0], targets)
+		fallback, tree := lv.column(args[1], targets)
+		if r != nil && r == fallback && r.table == "run_retros" && recipient == "recipient_root" && tree == "tree" {
+			return r, statementKeys{column: true}
+		}
+	}
+	return nil, statementKeys{}
 }
 
 // semijoin is the keys an EXISTS gives targets through query, its subquery: a key column of a

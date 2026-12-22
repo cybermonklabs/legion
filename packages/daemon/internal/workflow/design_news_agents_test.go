@@ -135,7 +135,11 @@ func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 3, true, nil, nil)
+		root, err := engine.store.Issue(ctx, tx, gatedRoot)
+		if err != nil {
+			return err
+		}
+		return engine.tellGateMoved(ctx, tx, root, record.DesignStepSpec, "artifact-208", 3, 3, true, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the opening of version 3: %v", err)
 	}
@@ -237,7 +241,7 @@ func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 3, true, nil, nil)
+		return engine.tellGateMoved(ctx, tx, issue, record.DesignStepSpec, "artifact-208", 3, 3, true, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the opening of version 3: %v", err)
 	}
@@ -265,7 +269,7 @@ func TestTwoTasksOfOneRoleAreEachToldTheOpeningOnTheirOwnClaim(t *testing.T) {
 	}
 
 	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return engine.tellGateMoved(ctx, tx, gatedRoot, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
+		return engine.tellGateMoved(ctx, tx, issue, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the close at version 4: %v", err)
 	}
@@ -303,7 +307,7 @@ func TestAGateMoveTellsASharedKeyedClaimOnce(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return engine.tellGateMoved(ctx, tx, root.Key, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
+		return engine.tellGateMoved(ctx, tx, &root, record.DesignStepSpec, "artifact-208", 3, 4, false, nil, nil)
 	}); err != nil {
 		t.Fatalf("tell the close at version 4: %v", err)
 	}

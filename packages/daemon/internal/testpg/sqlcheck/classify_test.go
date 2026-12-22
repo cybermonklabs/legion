@@ -43,3 +43,32 @@ func TestMutationDoesNotHideAnIndependentRead(t *testing.T) {
 		})
 	}
 }
+
+func TestRetroWakeRecipientKeysOnlyItsOwnRelation(t *testing.T) {
+	t.Parallel()
+	s := &schema{
+		tables:          map[string]bool{"run_retros": true, "other_retros": true},
+		relationColumns: map[string][]string{"run_retros": {"issue", "recipient_root", "tree"}, "other_retros": {"issue", "recipient_root", "tree"}},
+	}
+	for _, tc := range []struct {
+		name, query string
+		projectWide bool
+	}{
+		{"indexed recipient", `select exists (select 1 from run_retros rw where coalesce(rw.recipient_root, rw.tree) = $1)`, false},
+		{"renamed alias and reversed equality", `select 1 from run_retros saved where $1 = coalesce(saved.recipient_root, saved.tree)`, false},
+		{"unqualified recipient", `select 1 from run_retros where coalesce(recipient_root, tree) = $1`, false},
+		{"not a bound recipient", `select 1 from run_retros rw where coalesce(rw.recipient_root, rw.tree) = 'A'`, true},
+		{"unbounded alternative", `select 1 from run_retros rw where $1 is null or coalesce(rw.recipient_root, rw.tree) = $1`, true},
+		{"wrong fallback", `select 1 from run_retros rw where coalesce(rw.recipient_root, rw.issue) = $1`, true},
+		{"wrapped fallback", `select 1 from run_retros rw where coalesce(rw.recipient_root, lower(rw.tree)) = $1`, true},
+		{"wrong relation", `select 1 from other_retros rw where coalesce(rw.recipient_root, rw.tree) = $1`, true},
+		{"mixed aliases", `select 1 from run_retros rw, run_retros other
+			where other.issue = $2 and coalesce(rw.recipient_root, other.tree) = $1`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := classify(tc.query, nil, "", s, nil); err != nil || got != tc.projectWide {
+				t.Fatalf("classify project-wide = %t, %v; want %t and no error", got, err, tc.projectWide)
+			}
+		})
+	}
+}

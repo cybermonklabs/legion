@@ -42,6 +42,10 @@ var listedFencedReads = []string{
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 }
 
+const baselineAgentToldSeed = `insert into design_news_told
+	(issue, audience, agent, session, lifecycle_tree, versions, opening_owed, opening_seq, told_at)
+	values ('A-1', 'holder', '', '', 'A', '{}'::jsonb, false, 0, now())`
+
 // argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
 // not reach (it returns first on an empty key, list or session, or refuses the argument), by its
 // package and name, with arguments that reach its SQL: methodCalls calls every other with zero
@@ -65,9 +69,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			// before it reads, and the write fence would refuse the rows, so they are written only
 			// where the read runs.
 			if treelock.ProjectRead(ctx) == nil {
-				if _, err := tx.Exec(ctx, fenceSeed+`;
-					insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
-					values ('A-1', 'holder', '', '', '{}'::jsonb, false, 0, now())`); err != nil {
+				if _, err := tx.Exec(ctx, fenceSeed+";\n"+baselineAgentToldSeed); err != nil {
 					return err
 				}
 			}
@@ -77,8 +79,19 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
 		},
+		"record Postgres.Attestations": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.Attestations(ctx, tx, "A-1", 1)
+			return err
+		},
 		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
+			return err
+		},
+		"record Postgres.DeleteIssueManagers": func(ctx context.Context, tx pgx.Tx) error {
+			return records.DeleteIssueManagers(ctx, tx, []string{"A-1"})
+		},
+		"record Postgres.IssueManagers": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.IssueManagers(ctx, tx, []string{"A-1"})
 			return err
 		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
@@ -194,6 +207,18 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.MarkPauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now())
+			return err
+		},
+		"record Postgres.TakeInHolds": func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := records.TakeInHolds(ctx, tx, []Issue{{Key: "A-1", Tree: "A", Generation: 1}})
+			return err
+		},
+		"record Postgres.TakeoversWaitingFor": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.TakeoversWaitingFor(ctx, tx, []string{"A-1"})
+			return err
+		},
+		"record Postgres.TreeTakesRetroWake": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.TreeTakesRetroWake(ctx, tx, "A", time.Now())
 			return err
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
@@ -555,6 +580,157 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		}
 	}
 	t.Logf("called %d functions; %d of them read tree state across the project", len(calls), len(reading))
+}
+
+func TestTakeoverReadFenceSelectors(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	trace := &sqlcheck.Tracer{All: true}
+	st, err := store.OpenTraced(ctx, testpg.Clone(t, "legion_record_test"), trace)
+	must(t, err)
+	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
+	records := NewStore()
+	_, err = st.Pool().Exec(ctx, fenceSeed+";\n"+baselineAgentToldSeed+`;
+		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('A-1', 1, 1, 'owner', 'plan-a', 'architect', now()),
+			('A-1', 2, 1, 'owner', 'plan-a2', 'architect', now()),
+			('B-1', 1, 1, 'owner', 'plan-b', 'architect', now());
+		insert into plan_tasks (issue, generation, task, plan_version, block_text, state, block_id)
+		select issue, generation, named.task, version, named.task, 'waiting', named.task || '-block'
+		from issue_plans cross join (values ('build'), ('review')) named(task);
+		insert into task_attestations (issue, generation, task, attester, position, entry, attempt,
+			source_head, read_head, verdict, task_block_id, attester_block_id)
+		values ('A-1', 1, 'build', 'review', 1, 1, 1, 'a-head', 'read-head', 'pass', 'build-block', 'review-block'),
+			('A-1', 1, 'build', 'review', 1, 1, 1, 'old-block-head', 'read-head', 'pass', 'old-build-block', 'review-block'),
+			('A-1', 1, 'build', 'review', 1, 1, 1, 'old-attester-head', 'read-head', 'pass', 'build-block', 'old-review-block'),
+			('A-1', 2, 'build', 'review', 1, 1, 1, 'another-run', 'read-head', 'pass', 'build-block', 'review-block'),
+			('B-1', 1, 'build', 'review', 1, 1, 1, 'another-issue', 'read-head', 'pass', 'build-block', 'review-block');
+		insert into issue_managers (issue, tree, managed_away, operation) values
+			('A-1', 'B', true, '00000000-0000-4000-8000-000000000001'),
+			('A', 'D', false, '00000000-0000-4000-8000-000000000002'),
+			('B-1', 'E', true, '00000000-0000-4000-8000-000000000003'),
+			('E', 'D', false, '00000000-0000-4000-8000-000000000004');
+		update issues set phase = 'admitted' where key = 'B-1';
+		insert into take_ins (operation, issue, tree, session, task, block_id, include_children, issues, state, moved)
+		values ('00000000-0000-4000-8000-000000000005', 'A-1', 'B', 'session-b', '', '', false, array['A-1'], 'pending', '{}'),
+			('00000000-0000-4000-8000-000000000006', 'B-1', 'B', 'session-b', '', '', false, array['B-1'], 'taken', '{"B-1":1}')`)
+	must(t, err)
+	now := time.Now().UTC()
+	_, err = st.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, recipient_root, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by)
+		values ('B-1', 1, 'B', 'A', $1, $1, $1, $1, 'claim-b', null, '', ''),
+			('A-1', 1, 'C', null, $1, $1, $1, $1, 'claim-a', $1, 'passed', 'report')`, now.Add(-30*time.Minute))
+	must(t, err)
+
+	a, ab, exclusive := treelock.ForTrees("A"), treelock.ForTrees("A", "B"), treelock.Exclusive()
+	keyed := func(t *testing.T, scope treelock.Scope, read readCall) {
+		t.Helper()
+		mark := trace.Mark()
+		if sent, err := readUnder(st, trace, &scope, read); sent == 0 || err != nil {
+			t.Fatalf("sent %d statements and returned %v; want a successful keyed call", sent, err)
+		}
+		for _, read := range trace.Since(mark) {
+			if read.Taken {
+				t.Fatalf("keyed call sent a project-wide or unclassified statement: %s", read)
+			}
+		}
+	}
+	t.Run("attestations of one issue and run", func(t *testing.T) {
+		keyed(t, a, func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := records.Attestations(ctx, tx, "A-1", 1)
+			must(t, err)
+			if len(rows) != 1 || rows[0].SourceHead != "a-head" {
+				t.Errorf("attestations = %+v; want only the current verdict for A-1 run 1", rows)
+			}
+			return nil
+		})
+	})
+	t.Run("retro recipient and legacy tree", func(t *testing.T) {
+		for _, tc := range []struct {
+			tree string
+			at   time.Time
+			want bool
+		}{{"A", now, true}, {"B", now, false}, {"C", now, true}, {"C", now.Add(2 * time.Hour), false}} {
+			keyed(t, treelock.ForTrees(tc.tree), func(ctx context.Context, tx pgx.Tx) error {
+				takes, err := records.TreeTakesRetroWake(ctx, tx, tc.tree, tc.at)
+				if err == nil && takes != tc.want {
+					t.Errorf("retro wake for %s at %s = %t; want %t", tc.tree, tc.at, takes, tc.want)
+				}
+				return err
+			})
+		}
+	})
+	t.Run("take-in holds by issue", func(t *testing.T) {
+		keyed(t, ab, func(ctx context.Context, tx pgx.Tx) error {
+			pending, taken, err := records.TakeInHolds(ctx, tx, []Issue{{Key: "A-1"}, {Key: "B-1"}})
+			must(t, err)
+			if !maps.Equal(pending, map[string]string{"A-1": "B"}) || !maps.Equal(taken, map[string]struct{}{"B-1": {}}) {
+				t.Errorf("take-in holds = %v pending, %v taken; want A-1 pending in B and only B-1 taken", pending, taken)
+			}
+			pending, taken, err = records.TakeInHolds(ctx, tx, []Issue{{Key: "A-1"}})
+			if err == nil && (!maps.Equal(pending, map[string]string{"A-1": "B"}) || len(taken) != 0) {
+				t.Errorf("A-1 take-in holds = %v pending, %v taken; want only A-1 pending in B", pending, taken)
+			}
+			return err
+		})
+	})
+	op := func(id int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", id) }
+	t.Run("takeovers by issue, destination, and both roots", func(t *testing.T) {
+		for _, tc := range []struct {
+			keys []string
+			want []string
+		}{
+			{[]string{"A-1"}, []string{op(1), op(2)}},      // a reservation on the issue and one on its physical root
+			{[]string{"B"}, []string{op(1)}},               // the receiving tree has no matching issue row
+			{[]string{"B-1"}, []string{op(3), op(4)}},      // a reservation on the issue and one on its managing root
+			{[]string{"A-1", "B"}, []string{op(1), op(2)}}, // both selectors find operation 1 but return it once
+		} {
+			keyed(t, ab, func(ctx context.Context, tx pgx.Tx) error {
+				ops, err := records.TakeoversWaitingFor(ctx, tx, tc.keys)
+				if err == nil && !slices.Equal(ops, tc.want) {
+					t.Errorf("takeovers waiting for %v = %v; want %v", tc.keys, ops, tc.want)
+				}
+				return err
+			})
+		}
+	})
+	t.Run("manager reads and deletes by issue", func(t *testing.T) {
+		keyed(t, a, func(ctx context.Context, tx pgx.Tx) error {
+			got, err := records.IssueManagers(ctx, tx, []string{"A-1"})
+			if err == nil && !maps.Equal(got, map[string]Manager{"A-1": {Tree: "B", ManagedAway: true, Operation: op(1)}}) {
+				t.Errorf("managers of A-1 = %v; want its manager in B on operation 1", got)
+			}
+			return err
+		})
+		keyed(t, exclusive, func(ctx context.Context, tx pgx.Tx) error {
+			must(t, records.DeleteIssueManagers(ctx, tx, []string{"A-1"}))
+			got, err := records.IssueManagers(ctx, tx, []string{"A-1", "B-1"})
+			if err == nil && !maps.Equal(got, map[string]Manager{"B-1": {Tree: "E", ManagedAway: true, Operation: op(3)}}) {
+				t.Errorf("managers after deleting A-1's = %v; want only B-1's", got)
+			}
+			return err
+		})
+	})
+	t.Run("a fresh agent's standing-credit scan", func(t *testing.T) {
+		call := func(ctx context.Context, tx pgx.Tx) error {
+			return records.BaselineAgentTold(ctx, tx, "A-1", ToldAgent{Name: "agent-a", Session: "session-a"}, "A", now)
+		}
+		if sent, err := readUnder(st, trace, &a, call); sent != 0 || !errors.Is(err, treelock.ErrNeedsExclusive) {
+			t.Errorf("baseline under A sent %d statements and returned %v; want refusal before SQL", sent, err)
+		}
+		for _, scope := range []*treelock.Scope{&exclusive, nil} {
+			mark := trace.Mark()
+			_, err := readUnder(st, trace, scope, call)
+			must(t, err)
+			if !slices.ContainsFunc(trace.Since(mark), func(read sqlcheck.Read) bool {
+				return read.Err == nil && !read.Refused && read.Taken == (scope != nil) &&
+					strings.Contains(read.SQL, "from design_news_standing()")
+			}) {
+				t.Error("baseline did not reach the authorized project-wide standing-credit scan")
+			}
+		}
+	})
 }
 
 // readUnder calls read in a transaction of st after taking scope where it is set, and answers how

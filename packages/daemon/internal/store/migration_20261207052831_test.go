@@ -31,6 +31,9 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
+const takeoverFencesVersion = 20261222181108
+const takeoverFencesRelease = "the exclusive fences on takeover writes"
+
 // notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
 // applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
@@ -38,10 +41,11 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
 // either; 20261221115720_experiment_owner_plan_selections and 20261221211005_attestation_block_identity,
-// whose backfills read columns the step runs add; and the tree fence, which protects the tables.
+// whose backfills read columns the step runs add; the tree fence, which protects the tables; and
+// the takeover fences, which call the function the tree fence creates.
 // A test of main's order migrates every other embedded migration first, then applies these.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
-	AttestationBlockIdentityVersion, treeFenceVersion}
+	AttestationBlockIdentityVersion, treeFenceVersion, takeoverFencesVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

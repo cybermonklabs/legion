@@ -421,11 +421,12 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 	return s.Enqueue(ctx, tx, row)
 }
 
+// Each scalar issue equality carries the attestation's issue key into its task join.
 const currentAttestationTasks = `
-	join plan_tasks target on (target.issue, target.generation, target.task, target.block_id) =
-		(a.issue, a.generation, a.task, a.task_block_id)
-	join plan_tasks attester on (attester.issue, attester.generation, attester.task, attester.block_id) =
-		(a.issue, a.generation, a.attester, a.attester_block_id)`
+	join plan_tasks target on target.issue = a.issue and target.generation = a.generation
+		and target.task = a.task and target.block_id = a.task_block_id
+	join plan_tasks attester on attester.issue = a.issue and attester.generation = a.generation
+		and attester.task = a.attester and attester.block_id = a.attester_block_id`
 
 // A legacy local verdict refers to live task rows through foreign keys. Registration deletes
 // replaced tasks before inserting new ones, so only surviving tasks can acquire block IDs here.
