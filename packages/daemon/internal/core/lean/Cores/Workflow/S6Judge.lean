@@ -205,8 +205,6 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
   split at h
   · exact absurd h (by simp)
   split at h
-  · exact absurd h (by simp)
-  split at h
   · rename_i hw
     split at h
     · exact absurd h (by simp)
@@ -241,8 +239,6 @@ theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {los
       o.task = (s.tasks.getD (retryScope s r) default).id := by
   unfold retryJudge at h
   dsimp only at h
-  split at h
-  · simp at h
   split at h
   · simp at h
   split at h
@@ -290,8 +286,6 @@ theorem retryJudge_enter {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {f
   split at h
   · exact absurd h (by simp)
   rename_i h2
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h
@@ -346,8 +340,6 @@ theorem retryJudge_awaitChildren {s : State} {at_ : Core.Time} {r : Retry} {ti :
   split at h
   · exact absurd h (by simp)
   rename_i h2
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h

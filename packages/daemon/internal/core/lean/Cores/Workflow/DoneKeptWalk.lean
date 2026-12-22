@@ -850,7 +850,7 @@ theorem KeepsPast.releaseHeldRetro {a x : Stepping} (h : KeepsPast a x) : KeepsP
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
 
-theorem attests_of_guard {s : State} (h : ¬ (!s.attests = true)) : s.attests = true := by
+theorem attests_of_guard {s : State} (h : ¬ ((!s.attests) = true)) : s.attests = true := by
   simpa using h
 
 theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by

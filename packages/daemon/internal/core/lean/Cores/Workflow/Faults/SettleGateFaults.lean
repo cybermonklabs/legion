@@ -50,7 +50,7 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
 /-- The settle's pass (`settlePass`) with its move on `move`. -/
 def settleWith (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → Stepping) (st : Stepping) :
     Stepping :=
-  if !st.s.attests = true then st
+  if !st.s.attests then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (body move (finishAttested st).s))
 
 /-- Holds the task wherever the merge's gate is read. -/

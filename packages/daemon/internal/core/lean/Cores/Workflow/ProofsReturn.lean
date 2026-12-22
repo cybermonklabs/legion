@@ -905,7 +905,7 @@ def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   else p
 
 theorem returnLacking_eq (st : Stepping) :
-    returnLacking st = if !st.s.attests = true then st
+    returnLacking st = if (!st.s.attests) = true then st
       else Id.run (forIn st.s.tasks st fun t p => pure (ForInStep.yield (lackingStep st.s t p))) := by
   unfold returnLacking
   simp only [Id.run_bind, Id.run_pure]

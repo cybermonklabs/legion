@@ -126,7 +126,7 @@ def passedRejoinPass (st : Stepping) : Stepping := Id.run do
   return st
 
 theorem passedRejoinPass_eq (st : Stepping) :
-    passedRejoinPass st = if !st.s.attests = true then st
+    passedRejoinPass st = if (!st.s.attests) = true then st
       else Id.run (forIn st.s.tasks st fun t p => pure (ForInStep.yield (passedRejoinStep st.s t p))) := by
   unfold passedRejoinPass
   simp only [Id.run_bind, Id.run_pure]
@@ -145,7 +145,7 @@ theorem returnLacking_gate_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks 
     (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
     returnLacking st = passedRejoinPass st := by
   rw [returnLacking_eq, passedRejoinPass_eq]
-  by_cases hg : !st.s.attests = true
+  by_cases hg : (!st.s.attests) = true
   · simp only [hg, ↓reduceIte]
   · simp only [hg, ↓reduceIte]
     refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)

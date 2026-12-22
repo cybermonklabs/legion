@@ -1350,7 +1350,7 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
 /-! ## The stepping at a task's move -/
 
 theorem settlePass_eq (st : Stepping) :
-    settlePass st = if !st.s.attests = true then st
+    settlePass st = if (!st.s.attests) = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)) := by
   unfold settlePass
   rfl

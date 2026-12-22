@@ -71,7 +71,7 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
 
 /-- The copy's `settleAttestations` at 324e7d84. -/
 def settleOld (st : Stepping) : Stepping :=
-  if !st.s.attests = true then st
+  if !st.s.attests then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (bodyOld (finishAttested st).s))
 
 def testStep : LineStep :=

@@ -60,7 +60,7 @@ def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppi
 
 /-- Today's settle of the attestations (first-start-guard 225183f7). -/
 def skipSettle (st : Stepping) : Stepping :=
-  if !st.s.attests = true then st
+  if !st.s.attests then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (bodySkip (finishAttested st).s))
 
 def testStep : LineStep :=

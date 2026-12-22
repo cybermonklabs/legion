@@ -66,7 +66,7 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
 
 /-- One pass of the settle of the attestations with `guardBody`, the waiting rejoin that excludes `onMain` tasks. -/
 def guardSettle (st : Stepping) : Stepping :=
-  if !st.s.attests = true then st
+  if !st.s.attests then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (guardBody (finishAttested st).s))
 
 /-- The whole `Settle` with the plant's settle of the attestations (`settle`, Step.lean). -/
