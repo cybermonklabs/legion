@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A merge into a join branch puts the change on no base of the issue, whose join branch it is or
@@ -49,7 +50,7 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 			pool, engine := childInMergingOn(t, tc.base)
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
-			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact merged = %+v, %v", result.Refusal, err)
 			}
 			notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice)
@@ -308,7 +309,7 @@ func stackedJoinTree(t *testing.T, tasks ...planTask) (*pgxpool.Pool, func(strin
 	engine := New(record.NewStore(), cfg, nil, testCore)
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked-join", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "stacked-join", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 		}
 	}
