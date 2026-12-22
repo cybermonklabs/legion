@@ -117,23 +117,25 @@ run_case() {
       set -euo pipefail
       root=$1 name=$2 test_name=$3 expect=$4 prebuilt=$5
       . "$root/scripts/e2e/lib/live-rig.sh"
-      if [ -n "$prebuilt" ] && [ "$name" != first-message ]; then
-        export LIVE_RIG_PREBUILT="$prebuilt" LEGION_E2E_NATS_BIN="$prebuilt/nats-server"
+      if [ -n "$prebuilt" ]; then
+        if [ "$name" = first-message ]; then
+          LIVE_RIG_SAVE_BUILDS="$prebuilt"
+        else
+          export LIVE_RIG_PREBUILT="$prebuilt" LEGION_E2E_NATS_BIN="$prebuilt/nats-server"
+        fi
       fi
-      live_rig_proof "$name rig" "$name" "^$test_name\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" "$expect" standin
-      if [ -n "$prebuilt" ] && [ "$name" = first-message ]; then
-        # Keep the builds before the rig removes its work directory at exit.
-        ln "$driver" "$prebuilt/driver"
-        ln "$work/envoy-listener" "$work/bin/nats-server" "$prebuilt/"
-        cp "$evidence/grants.json" "$prebuilt/grants.json"
-      fi
+      (
+        live_rig_proof "$name rig" "$name" "^$test_name\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" "$expect" standin
+      )
     ' first-message-pod "$root" "$name" "$test_name" "$expect" "$prebuilt"
   if [ "$expect" = fail ]; then
-    grep -qxF FAIL "$out/proof.log" &&
+    if grep -qxF FAIL "$out/proof.log" &&
       grep -qE -- "^--- FAIL: $test_name \(" "$out/proof.log" &&
-      grep -qE '^[[:blank:]]+released_goal_wake_kind_live_test\.go:[[:digit:]]+: wrong goal wake reached the continued session: item ' "$out/proof.log" ||
+      grep -qE '^[[:blank:]]+released_goal_wake_kind_live_test\.go:[[:digit:]]+: wrong goal wake reached the continued session: item ' "$out/proof.log"; then
+      note "$name: expected assertion failed (wrong goal wake reached the continued session)"
+    else
       fail "$name did not fail at the wrong goal wake assertion; see $out/proof.log"
-    note "$name: expected assertion failed (wrong goal wake reached the continued session)"
+    fi
   fi
   count=$(kind_broker_registrations)
   [ "${count:-0}" -gt "$registrations" ] ||

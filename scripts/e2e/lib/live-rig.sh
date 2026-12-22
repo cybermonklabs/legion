@@ -44,6 +44,8 @@
 #                   names a directory a build Job filled at the same pins with the same commands
 #                   (envoy-listener, grants.json and driver), the run fetches and builds nothing
 #                   and takes the listener and the grants from it, held to the same pins.
+#                   A caller that runs more cases on the same filesystem can name an empty
+#                   LIVE_RIG_SAVE_BUILDS directory; saving the builds is part of the verdict.
 #   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
 #                   or LIVE_RIG_PREBUILT's driver where that is set. LEGION_E2E_RACE=1 requires
 #                   a driver built with -race and records its build information.
@@ -527,6 +529,18 @@ EOF
   if [ -n "$live_rig_proof_failed" ]; then
     check=proof
     exit 1
+  fi
+  if [ -n "${LIVE_RIG_SAVE_BUILDS:-}" ]; then
+    begin "save builds"
+    ln "$driver" "$LIVE_RIG_SAVE_BUILDS/driver" ||
+      fail "could not save the driver in $LIVE_RIG_SAVE_BUILDS"
+    ln "$work/envoy-listener" "$LIVE_RIG_SAVE_BUILDS/envoy-listener" ||
+      fail "could not save the listener in $LIVE_RIG_SAVE_BUILDS"
+    ln "$nats_bin" "$LIVE_RIG_SAVE_BUILDS/nats-server" ||
+      fail "could not save nats-server in $LIVE_RIG_SAVE_BUILDS"
+    cp "$evidence/grants.json" "$LIVE_RIG_SAVE_BUILDS/grants.json" ||
+      fail "could not save the grants in $LIVE_RIG_SAVE_BUILDS"
+    pass
   fi
   run_end
 }
