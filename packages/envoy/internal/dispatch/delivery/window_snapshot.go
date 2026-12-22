@@ -33,7 +33,7 @@ var windowIssueFactsQuery = `
 // bot's issue revision also digests (merge_bot_claimed_heads, migration 20261221220000): $1 the
 // repository, $2 the issue, $3 the broader attribution's open heads and $4 the requested pull
 // request.
-const windowClaimedHeads = `select repo, number, head_sha, head_ref, checked_at, event_at
+const windowClaimedHeads = `select repo, number, head_sha, head_ref, checked_at, event_at, in_repo
 	from merge_bot_claimed_heads($1, $2, $3::int[], $4) order by number`
 
 // MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
@@ -53,7 +53,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	var heads []AttributedHead
 	for rows.Next() {
 		h := AttributedHead{Open: true}
-		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt); err != nil {
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo); err != nil {
 			return nil, err
 		}
 		heads = append(heads, h)
@@ -92,7 +92,8 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 
 // LoadEveryWindowSnapshot is LoadWindowSnapshot for a repository whose merge bot is on, which
 // judges every open pull request that is not a draft, approved or not (readWindow's every).
-// The bot and its window use explicit claims for both rank and issue readiness.
+// The bot and its window use explicit claims for both rank and issue readiness
+// (WindowSnapshotInput).
 func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, true)
 }
@@ -164,23 +165,19 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 			in.Issues[key] = facts
 		}
 	}
-	if every {
-		for i := range in.PullRequests {
-			p := &in.PullRequests[i]
-			if !p.LinkReadOwed && ranks.Unread[p.IssueKey].Code == deliveryrank.RankInputMissing {
-				p.ClaimIssueMissing, p.IssueKey = true, ""
-			}
-		}
-	}
 	return mergewindow.BuildSnapshot(in, now), nil
 }
 
 // WindowSnapshotInput is read, ReadWindow's answer for repo, as the snapshot's rules take it,
-// with no issue ranked yet (SnapshotInput.Issues empty). The issue key (windowIssueKey), its
-// checked time, whether a link's read of it is owed and the selected in-repository stack layer
-// come from that read; this adapter neither rereads a head's issue link nor chooses a different
-// stack branch. A queue stay comes from the same row as the pull request's queue facts, and the
-// merge queue from the last read of it recorded. The approval check is the read's, and each pull
+// with no issue ranked yet (SnapshotInput.Issues empty). The issue key (windowIssueKey, or, where
+// the read takes claims alone, the claims resolver's answer), its checked time, whether a link's
+// read of it is owed and the selected in-repository stack layer come from that read; this adapter
+// neither rereads a head's issue link nor chooses a different stack branch. A claim read that
+// found no claim the pull request can take, where its body declares a key, marks the pull request
+// ClaimIssueMissing, whether the key names no issue or one of another repository: the bot leaves
+// both out alike, and no reader of the check can tell them apart. A queue stay comes from the
+// same row as the pull request's queue facts, and the merge queue from the last read of it
+// recorded. The approval check is the read's, and each pull
 // request's approval check is read only where the repository is in check mode for it
 // (mergewindow.ApprovalCheck.CheckMode): in review mode, and with no approval check, no approval
 // check is read, and a pull request holds none and no mark of one unread (windowPullRequest). Each
@@ -191,6 +188,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
+		in.Private = r.Private
 		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
 			check = read.ApprovalCheck
 		}
@@ -209,6 +207,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 			pr.CheckedAt = nil
 		default:
 			pr.IssueKey = *p.claimIssue
+			pr.ClaimIssueMissing = pr.IssueKey == "" && p.claimDeclared && !p.LinkReadOwed
 		}
 		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
 		in.PullRequests = append(in.PullRequests, pr)
@@ -285,7 +284,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
-	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
+	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.CheckRuns = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.CheckRuns
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.StatusContexts
 	if f.Draft != nil {
 		pr.Draft = *f.Draft

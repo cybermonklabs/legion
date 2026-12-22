@@ -384,7 +384,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
 				conclusion = extra
 			}
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			observation := contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+			if check == "ci-ok" || check == "pr-title" {
+				observation.AppID = contracts.GithubActionsAppID
+			}
+			if err := ci.Record(t.Context(), observation); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -393,9 +397,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
 	// The bot's writes reach the stand-in through the broker's airlock proxy, which swaps each
-	// grant's placeholder for its profile's token.
+	// grant's placeholder for its profile's token. The proxy finds an upstream by host and port and
+	// hands it the request as sent, so it gets the fake's own handler, which strips the fake's own
+	// path as a direct request's is (githubtest.Serve).
 	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
-	h.broker.Upstream(strings.TrimPrefix(github.URL, "http://"), http.HandlerFunc(h.serveGitHub))
+	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
 		worker = cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
