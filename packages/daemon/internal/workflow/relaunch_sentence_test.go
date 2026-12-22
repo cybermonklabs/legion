@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The catch-up a relaunched root architect's ready writes opens with the sentence of what the last
@@ -45,7 +46,7 @@ func TestARelaunchSentenceOpensTheRootArchitectsCatchUp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("claim token: %v", err)
 		}
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
 			intake.ClaimReady{Issue: "LEGION-1", Role: claim.RoleArchitect, Launch: uint64(launch), Relaunch: relaunch}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the ready of launch %d: %v", launch, err)
 		}

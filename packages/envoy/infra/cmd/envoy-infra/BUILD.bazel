@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -39,13 +40,14 @@ go_test(
     ],
     # TestRolesGenerationCommandNeedsNoNATS's go list -deps of package roles runs the declared go
     # with its module proxy in the tree of the files declared here (source_tree, testcheckout): this
-    # module's every file, the sources of the Envoy packages roles imports (listed_go_srcs) and the
-    # workspace and module files (the go tool's //:go_work).
+    # module's Go files and go.mod files (infra_go_files), the sources of roles and of the Envoy
+    # packages it imports (listed_go_srcs) and the workspace and module files (the go tool's
+    # //:go_work).
     data = [
         ":envoy-infra",  # keep
         ":envoy-infra_test_stamped",  # keep
+        ":infra_go_files",  # keep
         ":listed_go_srcs",  # keep
-        "//packages/envoy/infra:tree",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":envoy-infra_lib"],
@@ -101,4 +103,19 @@ go_test(
 go_srcs(
     name = "listed_go_srcs",
     deps = ["//packages/envoy/infra/roles"],
+)
+
+# The infra module's Go files and its go.mod and go.sum (bazel/tree_files.bzl), which
+# TestRolesGenerationCommandNeedsNoNATS's go list -deps reads; the embedded files of the packages
+# it lists are in listed_go_srcs. Its other files go list does not read, so an edit to one leaves
+# envoy-infra_test cached.
+# keep
+tree_files(
+    name = "infra_go_files",
+    srcs = ["//packages/envoy/infra:tree"],
+    name_suffixes = [".go"],
+    names = [
+        "go.mod",
+        "go.sum",
+    ],
 )

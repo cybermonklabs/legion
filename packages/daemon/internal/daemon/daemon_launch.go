@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,10 +62,14 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 // live issue records and of the launches since their last read (workflowRuntime.cacheRepositories;
 // none without a workflow). The rename rule every role's gh bundle resolves a configured pair by,
 // one repository at a time (appauth.GitHubCredential, repositories.servesRepository), is the
-// repository state's own and is given to the factory where it is built. openSupervision hands it
-// the plan the workflow completed, so no factory reads a field the workflow sets after prepare.
+// repository state's own and is given to the factory where it is built. held is whether the
+// daemon's project release holds every pod now (projectRelease.held), which the Sandbox runtime
+// reads at every act that would make one (sandbox.Options.ProjectReleaseHolds); a runtime that
+// runs no pod takes it and reads nothing of it. openSupervision hands it the plan the workflow
+// completed, so no factory reads a field the workflow sets after prepare.
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
-	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
+	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+	held func() bool) (runtime.Runtime, error)
 
 // writeOnIssue posts one message on the issue, with the document it links when it links one,
 // through the outbox's Dispatch message row that the plan's enqueue writes, and answers whether
@@ -79,40 +82,6 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 		return false, fmt.Errorf("write on %s: this deployment has no workflow to write through", issue)
 	}
 	return p.enqueue(ctx, issue, post)
-}
-
-// adoptionBackgroundStalled queues an architect notice for a turn, send or running report holding
-// adoption. The holding claim need not own the phase or be owed a prompt. A background notice
-// names when the holder's session first reported the work running in the stretch of reports that
-// have each said it runs (AdoptionBackgroundHold.Since), and its identity carries that moment, so
-// one stretch is one notice for the held task, however many reports it holds and whatever
-// restarts come between.
-func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
-	if p.enqueueOnce == nil {
-		return false, nil
-	}
-	var id, reason string
-	if stall.Turn {
-		// A delivery gets one turn-hold notice, even if its holder changes or a daemon restart
-		// starts its in-memory wait clock again. Background notices keep their report identity.
-		id = fmt.Sprintf("adoption-turn:%s:%s", waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s still cannot adopt after waiting %s. %s currently holds adoption with a turn or send in flight. The task still waits. Let that turn or send finish, or ask the controller to stop or retry the holding claim.",
-			stall.DeliveryID, waiting.Token, stall.Age.Round(time.Second), stall.Holder)
-	} else {
-		// The kinds are the newest report's, which need not be what ran when the stretch began.
-		kinds := "Its newest report names no kind of work."
-		if len(stall.Kinds) > 0 {
-			kinds = "Its newest report names " + strings.Join(stall.Kinds, ", ") + "."
-		}
-		id = fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
-			stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
-		reason = fmt.Sprintf("Phase task %s for %s cannot adopt. %s has reported background work running since %s, %s ago, and no report since has said that nothing runs. %s End the job in that session, or ask the controller to stop or retry the claim.",
-			stall.DeliveryID, waiting.Token, stall.Holder, stall.Since.UTC().Format(time.RFC3339), stall.Age.Round(time.Second), kinds)
-	}
-	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
-		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
-		Reason: reason,
-	})
 }
 
 // launchVariants is the one reader a launch's arms come from: the experiments the project
@@ -282,11 +251,12 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 }
 
 // podStarts is the gate the machines of this daemon start their roles' processes through
-// (supervise.Deps.PodStarts): one per daemon, on the machines' own clock,
-// under the Kubernetes runtime alone, where every role of an issue runs in the issue's one pod
-// under one memory limit. tmux runs each role in a pane of the host's, with no pod for two loads
-// to meet in, so it gets none and no start waits. settle, where it is not zero, is how long after
-// its agent's registration a load holds the pod (overrides.podLoadSettle).
+// (supervise.Deps.PodStarts): one per daemon, on clock, the machines' own unless a test names the
+// gate's (overrides.podStartClock), under the Kubernetes runtime alone, where every role of an
+// issue runs in the issue's one pod under one memory limit. tmux runs each role in a pane of the
+// host's, with no pod for two loads to meet in, so it gets none and no start waits. settle, where
+// it is not zero, is how long after its agent's registration a load holds the pod
+// (overrides.podLoadSettle).
 func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *supervise.PodStarts {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil
@@ -310,24 +280,4 @@ func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayC
 	}
 	marks, ok := rt.(runtime.GatewayClassWriter)
 	return marks, ok
-}
-
-// adoptIdentity is the supervisor's identity for a working copy's adoption (supervise.Deps.Identity)
-// over identity, for the repository the claim's issue works (repository): its record's, or, for an
-// issue the workflow does not record, the one kept for it at its first launch, or read from
-// Dispatch where none is (workflowRuntime.issueRepository), and on the claim's issue, whose plan
-// can define the role. The owner the lease is minted for is identity's own to decide, since a
-// record written before a transfer names an owner whose installation no longer holds the
-// repository. nil without a workflow.
-func adoptIdentity(identity func(context.Context, string, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error), repository func(context.Context, string) (ghrepo.Repository, string, error)) func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-	if identity == nil || repository == nil {
-		return nil
-	}
-	return func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error) {
-		repo, _, err := repository(ctx, issue)
-		if err != nil {
-			return runtime.GitIdentity{}, err
-		}
-		return identity(ctx, issue, role, repo)
-	}
 }
