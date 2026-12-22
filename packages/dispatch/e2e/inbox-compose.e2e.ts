@@ -23,6 +23,7 @@ import {
   listComments,
   queuedEnvelopesOf,
   replyToMessageDelivery,
+  slowWrites,
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
@@ -275,6 +276,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
       (request) =>
         request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/broadcasts"
     );
+    await slowWrites("POST", "/api/v1/broadcasts", 12_000);
     await composer.getByRole("button", { name: "Send to 3" }).click();
     const agentsManyInput = keyedWrite(await agentsMany).input;
     // Both writes land before the page goes: the Inbox's load takes a write still out up again
@@ -343,6 +345,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await pickRecipients(page, [builder.title, checker.title, scribe.title]);
     await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(many);
     writes.length = 0;
+    await slowWrites("POST", "/api/v1/broadcasts", 0);
     await dialog.getByRole("button", { name: "Send to 3" }).click();
     // The send settles one way or the other - its outcomes drawn, or its refusal beside Send -
     // and the writes are read there, so a send other than the one broadcast fails here, naming
@@ -573,6 +576,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
       ).toBeLessThanOrEqual(INBOX_TOP);
     }
   } finally {
+    await slowWrites("POST", "/api/v1/broadcasts", 0);
     await alice.close();
   }
 });
