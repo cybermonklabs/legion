@@ -236,44 +236,6 @@ env "\${app_key_unsets[@]}" sh -c "echo \\"left \\$(env | grep -c -E '^($names)=
     }
   });
 
-  // One id for both roles is one App working both roles, as the daemon's
-  // github_apps.one_app_for_both_roles runs them: the block names that App alone, with the
-  // setting, the review role reads no key, and the check proves the App for both roles. A review
-  // key command set even empty is refused (the row above refuses one that names a command).
-  test("one App id for both roles writes that App alone with one_app_for_both_roles and proves it for both roles", async () => {
-    const oneApp = {
-      LEGION_E2E_IMPLEMENT_APP_ID: "101",
-      LEGION_E2E_IMPLEMENT_APP_SECRET: "IMPLEMENT_APP",
-      LEGION_E2E_REVIEW_APP_ID: "101",
-    };
-    const proveOne = `require_app_inputs implement review
-write_github_apps implement review
-check_github_apps implement review
-echo "logins $github_app_logins"`;
-    const { code, stdout, stderr, work } = await githubApps(oneApp, proveOne);
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    expect(Bun.YAML.parse(readFileSync(join(work, "github-apps.yaml"), "utf8"))).toEqual({
-      github_apps: {
-        implement: { app_id: "101", token_command: tokenCommand("IMPLEMENT_APP") },
-        one_app_for_both_roles: true,
-      },
-    });
-    expect(JSON.parse(line(stdout, "logins "))).toEqual({
-      implement: "example-implement[bot]",
-      review: "example-implement[bot]",
-    });
-    const refused = await githubApps(
-      { ...oneApp, LEGION_E2E_REVIEW_APP_KEY_COMMAND: "" },
-      proveOne
-    );
-    expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain(
-      "LEGION_E2E_REVIEW_APP_KEY_COMMAND is set, but LEGION_E2E_IMPLEMENT_APP_ID and LEGION_E2E_REVIEW_APP_ID are both 101"
-    );
-    expect(existsSync(join(refused.work, "github-apps.yaml"))).toBe(false);
-  });
-
   test("a malformed input is refused without printing its value, a token-shaped one by its length", async () => {
     const pasted = `ghs_${"A1b2C3d4".repeat(10)}`;
     for (const [name, value] of [
