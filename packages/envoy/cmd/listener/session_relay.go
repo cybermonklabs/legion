@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -429,9 +430,14 @@ type sessionRelays struct {
 	handOverBegins func(sessionID string, reason relayCancelReason)
 	// repositories is the edge listener's repository reader (edge_repositories.go), which holds
 	// each GitHub frame to its session's projects (relayNATS); nil on every listener but an edge
-	// one, which relays every frame as it always has. Set before the first relay starts and
-	// read-only after.
+	// one. Set before the first relay starts and read-only after.
 	repositories *edgeRepositories
+	// private is, on every listener but an edge one, the copy of the private projects the relay
+	// holds each frame of a private project to (privateWithholds), and privateWithheld counts the
+	// frames it drops; nil relays every frame. Set before the first relay starts and read-only
+	// after.
+	private         *privateProjects
+	privateWithheld *metrics.Counter
 	// repositoryGapsMu guards repositoryGaps: each session owed the gap mark of GitHub events
 	// the edge withheld while no fresh repository answer stood (relayNATS), as this process noted
 	// it, with the mark this process wrote on the session's entry (noteRepositoryGap). It is kept
@@ -1554,15 +1560,16 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	}
 }
 
-// pruneAdmissions forgets, as of now, the admission of each session the cache holds no entry of
-// (session.SessionRegistry.Get) that this replica admitted more than edgeAdmissionGrace ago
-// (edgeAdmissions.prune): a session that deregistered, or whose entry lapsed, keeps no list here.
-// Every listener that is no edge records no admission, and this forgets nothing there.
+// pruneAdmissions forgets, as of now, the edge admission of each session the cache holds no entry
+// of (session.SessionRegistry.Get) that this replica admitted more than edgeAdmissionGrace ago
+// (edgeAdmissions.prune): a session that deregistered, or whose entry lapsed, keeps no admission
+// here.
 func (m *sessionRelays) pruneAdmissions(now time.Time) {
-	m.delivery.admissions.prune(now.Add(-edgeAdmissionGrace), func(sessionID string) bool {
+	gone := func(sessionID string) bool {
 		_, err := m.sessions.Get(sessionID)
 		return err != nil
-	})
+	}
+	m.delivery.admissions.prune(now.Add(-edgeAdmissionGrace), gone)
 }
 
 // stopAll stops every relay, each cancelled for reason: the listener is stopping, or the machine's
@@ -2502,13 +2509,10 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	verdict := m.edgeWithholds(run.sessionID, msg)
-	if verdict.action != framePass {
-		return rewind(relayRewindEdgeWithheld)
-	}
-	if taken := m.takeOverFrame(callCtx, run.sessionID, msg, func() bool {
+	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, func() bool {
 		return m.reserveProbeTakeover(run, frame)
-	}); taken.handled {
+	})
+	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
 		}
@@ -2518,6 +2522,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		}
 		m.framesMu.Unlock()
 		return rewind(relayRewindRoleTakenOver)
+	}
+	if verdict.action != framePass {
+		return rewind(relayRewindEdgeWithheld)
 	}
 	if ctx.Err() != nil {
 		return relayEnded
@@ -2743,12 +2750,33 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// entry that could not be marked has the event given back to the server, as takeOverFrame
 		// gives back a frame whose copy did not store, so a redelivery marks the entry and a move
 		// or a restart before the session's next frame still sends the mark.
-		verdict := m.edgeWithholds(sessionID, msg)
+		//
+		// A role message whose role another session holds, or none does, is copied to the role's
+		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
+		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
+		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
+		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
+		verdict, taken := m.judgeFrame(ctx, sessionID, msg, nil)
+		if taken.handled {
+			if taken.ended {
+				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
+			}
+			continue
+		}
 		switch verdict.action {
 		case frameHold:
 			// A frame of a session this replica admitted no registration of is left
 			// unacknowledged, for the consumer to deliver it again once the session registers
 			// here; never acknowledged away.
+			continue
+		case frameGiveBack:
+			// A frame of a private project the listener cannot yet place for the session
+			// (privateWithholds) is handed back with the relay's delay, uncounted, and judged
+			// again at its redelivery.
+			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet; the consumer delivers it again once its ack wait has passed",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
+			}
 			continue
 		case frameAnswerUnknown:
 			mark, err := m.noteRepositoryGap(ctx, sessionID)
@@ -2765,17 +2793,6 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
 			m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason)
-			continue
-		}
-		// A role message whose role another session holds, or none does, is copied to the role's
-		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
-		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
-		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
-		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
-		if taken := m.takeOverFrame(ctx, sessionID, msg, nil); taken.handled {
-			if taken.ended {
-				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
-			}
 			continue
 		}
 		if owed == "" {
@@ -2979,18 +2996,47 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 	delete(m.repositoryGaps, sessionID)
 }
 
+// judgeFrame is the relay's verdict on msg for sessionID (edgeWithholds), and the role takeover it
+// made of the frame (takeOverFrame), whose handled frame the relay neither sends nor judges again.
+// A frame the edge or the private rule withholds is judged before the takeover, so a withheld frame
+// is never copied to a role's lane, with one exception: on a listener that holds private projects,
+// a frame on an agent subject is judged after it. Such a frame may be a role message forwarded to
+// the session while it held the role; one whose role another session holds now is moved to that
+// holder rather than dropped, and the private rule judges a role message the session still holds
+// by the list as it stands once the claim read has answered, so a project made private while that
+// read waited holds the frame. reserve is takeOverFrame's: the probe's reservation of the frame's
+// reply token, nil for a frame the relay loop pulled.
+func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) (frameVerdict, roleFrameResult) {
+	afterTakeover := m.private != nil && strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
+	// A passing verdict carries what the relay does beside sending the frame - an edge's answer
+	// that ends a run of give-backs (frameVerdict.answered) - so it is the one returned.
+	verdict := framePasses()
+	if !afterTakeover {
+		if verdict = m.edgeWithholds(sessionID, msg); verdict.action != framePass {
+			return verdict, roleFrameResult{}
+		}
+	}
+	if taken := m.takeOverFrame(ctx, sessionID, msg, reserve); taken.handled {
+		return verdict, taken
+	}
+	if afterTakeover {
+		verdict = m.edgeWithholds(sessionID, msg)
+	}
+	return verdict, roleFrameResult{}
+}
+
 // edgeWithholds reports whether an edge listener withholds msg from sessionID, and why: a frame
 // reaches the session only for a project of the token it was admitted on, as its own message, or
 // as a GitHub event whose own repository a fresh answer of its token's projects names
 // (edgeFrameVerdict). The projects are the token's this replica admitted the session's
 // registration on (edgeAdmissions), never the session's stored record, so no record the bus can
 // forge widens them; a session this replica admitted no registration of withholds every frame
-// unacknowledged (withheldNotAdmitted). Every other listener withholds nothing. A withheld message
-// is acknowledged (acknowledgeWithheld) or given back (giveBackWithheld) by the relay loop, which
-// decides which.
+// unacknowledged (withheldNotAdmitted). Every other listener holds a frame of a private project
+// alone (privateWithholds). A withheld message is acknowledged (acknowledgeWithheld) or given back
+// (giveBackWithheld) by the relay loop, which decides which.
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
 	if m.repositories == nil {
-		return framePasses()
+		return m.privateWithholds(sessionID, msg)
 	}
 	projects, admitted := m.delivery.admissions.of(sessionID)
 	if !admitted {
@@ -2999,20 +3045,30 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	return edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
 }
 
-// acknowledgeWithheld acknowledges msg, a frame the edge withholds from sessionID for
-// reason, undelivered, counts it and logs it: the consumer holds it no longer, and nothing else is
-// ever sent for it, so a refusal of it the relay holds ends there, with its line naming
-// edge_withheld (endRefusal; streamID is the stream msg was pulled from). One whose
-// acknowledgement failed keeps that refusal, since the consumer delivers it again.
+// acknowledgeWithheld acknowledges msg, a frame withheld from sessionID for reason, undelivered,
+// counts it and logs it: the consumer holds it no longer, and nothing else is ever sent for it, so
+// a refusal of it the relay holds ends there, with its line naming edge_withheld (endRefusal;
+// streamID is the stream msg was pulled from). One whose acknowledgement failed keeps that refusal,
+// since the consumer delivers it again. The count is the edge's
+// (envoy_edge_github_withheld_total) at the edge and the private rule's
+// (envoy_private_frames_withheld_total) on every other listener.
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) {
-	m.repositories.withheld.Inc([2]string{"reason", reason})
+	who := "edge listener"
+	if m.repositories != nil {
+		m.repositories.withheld.Inc([2]string{"reason", reason})
+	} else {
+		who = "listener"
+		if m.privateWithheld != nil {
+			m.privateWithheld.Inc([2]string{"reason", reason})
+		}
+	}
 	if err := msg.Ack(); err != nil {
-		m.logger.Warn("edge listener could not acknowledge a frame it withholds; the consumer delivers it again",
+		m.logger.Warn(who+" could not acknowledge a frame it withholds; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 		return
 	}
 	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
-	m.logger.Info("edge listener withheld a frame from a session",
+	m.logger.Info(who+" withheld a frame from a session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 }
 

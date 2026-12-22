@@ -30,6 +30,23 @@ type streamInfoLookup interface {
 	StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error)
 }
 
+// refuseHiddenSend answers a send the private rule refuses for its target (privateHold): the 404 of
+// a session no listener has heard of for errHiddenAgent, as the edge answers a target it does not
+// show; the retryable 503 private_projects_unknown while the listener cannot tell; and the
+// bus-unavailable 503 for a read the decision needed that did not answer.
+func refuseHiddenSend(w http.ResponseWriter, record *requestRecord, targetSession string, err error) {
+	switch {
+	case errors.Is(err, errHiddenAgent):
+		record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
+	case errors.Is(err, errPrivateProjectsUnknown):
+		refusal := privateProjectsUnknownRefusal()
+		w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
+		record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
+	default:
+		record.refuseBusUnavailable(w, err)
+	}
+}
+
 // optedOutOfHandoff reports whether body carried "handoff": false
 // (listenerwire.MessageBody.Handoff), which keeps its message from being handed to a stopped
 // Legion agent's daemon (handOffToLegion).
@@ -57,13 +74,14 @@ func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry se
 
 // noLiveSessionLookup is the full registry lookup's 404 for sessionID in state (noLiveSession),
 // with handoff set where a send to the session would now be handed to its Legion daemon
-// (legionHandoff.handsOffSession, which reads nothing on a listener with no hand-off). The send
-// route's own 404 is noLiveSession alone: that send was offered to the daemon before it was
-// refused. So is view=registration's (writeSessionRegistration), which makes no read but the
-// session bucket's.
-func noLiveSessionLookup(ctx context.Context, d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
+// (legionHandoff.handsOffSession, which reads nothing on a listener with no hand-off), and never
+// for an agent the request's hold hides (privateHold.agentRefusal), whose answer is then the one a
+// session no listener has heard of gets. The send route's own 404 is noLiveSession alone: that send
+// was offered to the daemon before it was refused. So is view=registration's
+// (writeSessionRegistration), which makes no read but the session bucket's.
+func noLiveSessionLookup(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := noLiveSession(d.sessions, sessionID, entry, state)
-	refusal.Handoff = d.handoff.handsOffSession(ctx, sessionID, state)
+	refusal.Handoff = d.handoff.handsOffSession(ctx, sessionID, state, hold)
 	return refusal
 }
 
@@ -1278,6 +1296,33 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
+		// On any other listener a broker token sends to no session of private projects its token
+		// does not name alone (privateHold.hidesScope), live or stopped: a live target is judged by
+		// its entry, and one with no live entry by one registration's scope, its gone entry's or
+		// its known-session record's (privateHold.hidesStopped), and not here where neither store
+		// holds it, which the Legion hand-off and the 404 below judge. Such a target is answered as
+		// a session no listener has heard of, as the edge answers one it does not show, before
+		// anything is stored, handed off to a Legion daemon or woken; while the listener cannot
+		// tell, the send is the retryable 503, and a known-session store that does not answer is the
+		// bus-unavailable 503.
+		var known session.KnownSession
+		var recorded bool
+		var hidden bool
+		var hideErr error
+		switch hold := d.privateProjects.holdOf(r); {
+		case err == nil:
+			hidden, hideErr = hold.hidesScope(entryScope(target))
+		case errors.Is(err, nats.ErrKeyNotFound):
+			known, recorded = d.known.Get(targetSession)
+			hidden, hideErr = hold.hidesStopped(d.known, targetSession, target, false)
+		}
+		if hidden {
+			hideErr = errHiddenAgent
+		}
+		if hideErr != nil {
+			refuseHiddenSend(w, record, targetSession, hideErr)
+			return
+		}
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
 			if !live {
@@ -1286,7 +1331,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			target, recipientState, err = result.Entry, result.HolderState, nil
 		}
 		hasEntry := err == nil
-		var known session.KnownSession
 		// wakeOwed is a send whose target has no entry and whose message no daemon took: it owes
 		// the target's agent wake, which wake reports at each answer from the point the wake is
 		// owed, before the answer is written (the request's line names the sender of a charge that
@@ -1316,11 +1360,30 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// (handedOffSendResponse). An agent whose idle issue pod the daemon released is handed
 			// off too, and its daemon decides whether the message wakes it. A connected-only send
 			// is not handed off: it asks for a stopped target to be refused, and a daemon answering
-			// in the agent's place is not the agent connected.
+			// in the agent's place is not the agent connected. A broker token's send is held to the
+			// project the agent works for, as one to a session with a record is above: an agent of
+			// a private project the token does not name is answered as a session no listener has
+			// heard of, with nothing handed off or woken (privateHold.agentRefusal).
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+				hold: d.privateProjects.holdOf(r),
 			}, record, sender, &item)
+			if errors.Is(handoffErr, errHiddenAgent) || errors.Is(handoffErr, errPrivateProjectsUnknown) {
+				refuseHiddenSend(w, record, targetSession, handoffErr)
+				return
+			}
+			if errors.Is(handoffErr, errLegionEntryUnread) {
+				// The registry read's own failure - a refused read among them, which the bus answer
+				// would map to 403 - is the log's: the send is the retryable 503 whatever it was,
+				// since the entry that says whose agent the target is could not be read.
+				logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
+					slog.String("target_session", targetSession), slog.String("error", handoffErr.Error()))
+				w.Header().Set("Retry-After", "1")
+				record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable,
+					listenerwire.APIError{Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
+				return
+			}
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
 				return
@@ -1332,8 +1395,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
 				return
 			}
-			var recorded bool
-			known, recorded = d.known.Get(targetSession)
 			// A send to a stopped session the bus would refuse before sending anything, because
 			// the deployed stream does not capture the target's agent subject, is answered that
 			// refusal here, before the wake: a sender sends it again at Retry-After: 1 for as long
@@ -1574,13 +1635,26 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 // That keeps the route's form, not a narrower power: a stop dated now removes any registration
 // standing when it arrives (daemonCleanStopSkew).
 //
+// The stop reads the live entry at the bucket's leader and judges its conditions on that revision.
+// Only for a revision they admit does it copy that revision's credential - its projects, a role
+// claim's that landed on it included - and its admission token onto the session's known-session
+// record, at the record's leader revision (session.KnownSessions.RecordStopScopeWithin), and then
+// delete that same revision, fenced on it (session.SessionRegistry.StopWithin): a write landing
+// between the copy and the delete makes the delete lose, and the stop reads, judges, copies and
+// deletes the newer revision once more. So the record holds the scope of the revision deleted, the
+// only scope a stopped session is read by, and a broker claim whose record write comes after the
+// delete writes its scope only where the record names its own registration's token. A stop its
+// conditions keep never reads the record. A copy that failed answers the stop's retryable failure,
+// as a delete that failed does, and deletes nothing; a stop naming no condition whose deletes both
+// lost is the retryable 503 (session.ErrWriteConflict).
+//
 // A delete that removed an entry this listener's cache held moves the session's known-session
-// record on, keeping its topics (session.KnownSessions.TouchWithin, which writes whatever the
-// refresh-age throttle would say): the session stopped cleanly, and a publish on a topic it
-// followed still counts it as a recipient, since Envoy keeps its messages for 72 hours and it can
-// run again under the same id. A delete that removed nothing leaves the record alone, and a known
-// store whose bucket this listener has not opened does nothing at all; neither outcome changes
-// this answer.
+// record on, keeping its topics and its scope (session.KnownSessions.TouchWithin, which writes
+// whatever the refresh-age throttle would say): the session stopped cleanly, and a publish on a
+// topic it followed still counts it as a recipient, since Envoy keeps its messages for 72 hours
+// and it can run again under the same id. A delete that removed nothing leaves the record alone,
+// and a known store whose bucket this listener has not opened does nothing at all; neither outcome
+// changes this answer.
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -1635,27 +1709,51 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 					slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			}
 		}
+		// The stop reads the live entry at the bucket's leader, judges its conditions on that
+		// revision, and only for a revision it admits copies that revision's credential - a
+		// claim's that landed on it included - with its admission token onto the known-session
+		// record (session.KnownSessions.RecordStopScopeWithin), then deletes that same revision,
+		// fenced on it (session.SessionRegistry.StopWithin). A write that lands between the copy
+		// and the delete - a registration, a claim's credential - makes the delete lose, and the
+		// stop reads, judges, copies and deletes the newer revision; a revision that moved before
+		// the copy wrote - a newer registration that registered, or registered and stopped, while
+		// the stop paused - is read again the same way, and a stop that then finds no live entry
+		// has nothing left to stop. So the record holds the scope of the revision deleted, the
+		// only scope a stopped session is read by, never written over a newer registration's,
+		// and a claim whose record write comes after the delete writes it only where the record
+		// names its registration's token; and a stop whose conditions keep the entry never reads
+		// the record. A copy that failed answers the stop's retryable failure, and nothing is
+		// deleted.
+		copyScope := func(ctx context.Context, stopping session.Stopping) error {
+			err := d.known.RecordStopScopeWithin(ctx, sessionID, stopping, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop"))
+			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) {
+				logger.Warn("listener could not copy a stopping session's scope onto its known-session record; the stop is answered as failed and deletes nothing",
+					slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			}
+			return err
+		}
+		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
+		if err != nil {
+			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+			return
+		}
 		// The consumer's delete is made outside the request's own context, and after the
 		// answer: the entry is gone whatever the caller does next, a plugin that goes away as
 		// its deregistration answers - the shutdown this route mostly serves - must not leave
 		// the consumer behind for the sweep, and no caller waits on it.
 		deleting := context.WithoutCancel(r.Context())
 		if conditions == (session.DeleteConditions{}) {
-			// A session the registry no longer holds (nats.ErrKeyNotFound) is the success this
-			// route has always answered, and it leaves no registration standing either, so its
-			// consumer goes too.
-			if err := d.sessions.Delete(ctx, sessionID); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+			// A session the registry no longer holds is the success this route has always
+			// answered, and it leaves no registration standing either, so its consumer goes too.
+			// A stop with no condition keeps the entry only where both its fenced deletes lost
+			// to writes landing under them: it stopped nothing, and the caller stops again.
+			if outcome != session.EntryDeleted {
+				writeStoreError(ctx, w, fmt.Errorf("delete session %s: the registration changed under each delete: %w", sessionID, session.ErrWriteConflict), listenerwire.FaultStatus)
 				return
 			}
 			recordStop()
 			w.WriteHeader(http.StatusOK)
 			d.consumers.deleteAfterAnswer(deleting, d, sessionID)
-			return
-		}
-		outcome, err := d.sessions.DeleteIf(ctx, sessionID, conditions)
-		if err != nil {
-			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}
 		switch outcome {
@@ -1908,8 +2006,17 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// At the edge a session publishes a role subject of its project and nothing else
 		// (edgePublishRefusal), decided before any other rule of this route so that what it may
-		// not publish is refused with the edge's reason whatever else is wrong with it.
+		// not publish is refused with the edge's reason whatever else is wrong with it. On any other
+		// listener a broker token publishes no subject of a private project it does not name
+		// (privateHold.publishRefusal), decided at the same place for the same reason.
 		if refusal := edgePublishRefusal(r, request.Topic); refusal != nil {
+			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
+			return
+		}
+		if refusal := d.privateProjects.holdOf(r).publishRefusal(request.Topic); refusal != nil {
+			if refusal.retryAfter > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
+			}
 			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
 			return
 		}
@@ -2080,7 +2187,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// (daemonSendsAsItself, bus.Keep.Receipts).
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
 			keep.Receipts = daemonSendsAsItself(r, item)
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
 		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
@@ -2351,8 +2458,10 @@ func sessionQueryIDs(selector string) (ids []string, ok bool) {
 // 503. While either copy cannot be served it answers the refilling 503 (writeListRefilling),
 // never a list that could be missing a live agent.
 // repositories is the edge listener's repository reader, nil on every other listener: at the edge
-// a row shows only the topics of the token's projects (edgeShownTopics).
-func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
+// a row shows only the topics of the token's projects (edgeShownTopics). private is the listener's
+// copy of the private projects (listenerDeps.privateProjects), nil on an edge listener and in a
+// test's deps built without it, which holds no request.
+func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, private *privateProjects) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2402,12 +2511,24 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 		// roles and the topics of those projects alone (edgeScope), each session shown confirmed by
 		// its stored record (edgeScope.showsConfirmed), every read inside one bound, so a list the
 		// leader did not answer is this route's bus-unavailable 503 inside that bound, never a
-		// session silently dropped from the list.
-		scope := edgeScopeOf(r, repositories)
+		// session silently dropped from the list. On any other listener a broker token's list
+		// holds no session of private projects the token does not name alone, nor one whose scope
+		// nothing recorded while such a project exists, and no role or topic of such a project
+		// (privateHold); a row the hold cannot judge without a list makes the whole list the 503
+		// private_projects_unknown, for the same reason.
+		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
+				continue
+			}
+			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
+			if err != nil {
+				writePrivateHoldError(w, err)
+				return
+			}
+			if hidden {
 				continue
 			}
 			shown, err := scope.showsConfirmed(ctx, sessions, entry.SessionID, entry.SessionEntry)
@@ -2418,8 +2539,16 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			if !shown {
 				continue
 			}
-			info := listedSessionInfo(registry, entry, scope.roles(held[entry.SessionID]))
-			info.Topics = scope.topics(entry.SessionID, info.Topics)
+			roles, err := hold.roles(scope.roles(held[entry.SessionID]))
+			if err != nil {
+				privateProjectsUnknownRefusal().write(w)
+				return
+			}
+			info := listedSessionInfo(registry, entry, roles)
+			if info.Topics, err = hold.topics(entry.SessionID, scope.topics(entry.SessionID, info.Topics)); err != nil {
+				privateProjectsUnknownRefusal().write(w)
+				return
+			}
 			result = append(result, info)
 		}
 		writeJSON(w, http.StatusOK, result)
@@ -2480,6 +2609,11 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
+		// On any other listener a broker token reads no session of private projects its token
+		// does not name alone (privateHold.hidesScope).
+		if hidden, err := d.privateProjects.holdOf(r).hidesScope(entryScope(entry)); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+			return
+		}
 		writeJSON(w, http.StatusOK, listenerwire.SessionRegistration{
 			SessionID:        sessionID,
 			State:            d.sessions.EntryState(entry),
@@ -2508,6 +2642,51 @@ func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edge
 		return true
 	}
 	return false
+}
+
+// writeHiddenPrivateSession answers a read of sessionID by the private rule's verdict on it, hidden
+// with err (privateHold.hidesScope, hidesStopped, hidesSession): the 404 of a session no listener
+// has heard of where the rule hides it, as the edge answers one it does not show, and a decision
+// the rule could not make as writePrivateHoldError answers it. It reports whether it wrote the
+// answer.
+func writeHiddenPrivateSession(w http.ResponseWriter, sessionID string, hidden bool, err error) (written bool) {
+	switch {
+	case err != nil:
+		writePrivateHoldError(w, err)
+	case hidden:
+		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
+	default:
+		return false
+	}
+	return true
+}
+
+// writePrivateHoldError answers err, a decision of the private rule that could not be made: the
+// 503 private_projects_unknown while the listener cannot read which projects are private
+// (errPrivateProjectsUnknown), and the bus-unavailable 503 for a read the decision needed that did
+// not answer, a known-session store that does not answer among them (stoppedScopes).
+func writePrivateHoldError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errPrivateProjectsUnknown) {
+		privateProjectsUnknownRefusal().write(w)
+		return
+	}
+	writeBusUnavailable(w, err)
+}
+
+// holderNamed reports whether an answer of the claim route may name holderID, the holder of a role
+// it refused: the edge's rule (edgeScope.namesHolderConfirmed) and, on every other listener, the
+// private rule's for a broker token (privateHold.hidesSession), which reads the holder's
+// known-session record where its entry is gone, so a lapsed holder of a private project the token
+// does not name is no more named than a live one. A holder the edge's rule names is the only one
+// the private rule reads, and no holder at all reads nothing past the edge's rule. A decision
+// either could not make is its error, which writePrivateHoldError answers.
+func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
+	named, err := edgeScopeOf(r, nil).namesHolderConfirmed(ctx, d.sessions, holderID)
+	if err != nil || !named || holderID == "" {
+		return named, err
+	}
+	hidden, err := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, holderID)
+	return !hidden, err
 }
 
 // sessionEntryHandler answers GET /v1/registry/<session_id>, the one question a caller holding a
@@ -2587,7 +2766,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout), accept, d.sessions.Refresh)
 		// At the edge a session of none of the token's projects is answered as one no listener
 		// has heard of, and a shown session's roles and topics are those projects' alone.
-		scope := edgeScopeOf(r, d.repositories)
+		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
 		switch {
 		case errors.Is(err, bus.ErrRefused):
 			// Refresh reports a refused key as a missing one too, so this test comes first:
@@ -2597,16 +2776,31 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			// refusal however often the same bytes are sent.
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
-			// A stopped session's record names no project, so the edge answers none.
+			// A stopped session's record names no project the edge reads, so the edge answers
+			// none. Every other listener holds it to the scope of its last registration, read from
+			// the gone entry the registry still holds and its known-session record
+			// (privateHold.hidesStopped), and answers a session the rule hides, with a record or
+			// without, as one no listener has heard of; one neither store holds is the Legion
+			// hand-off's to judge (noLiveSessionLookup).
+			if scope == nil {
+				if hidden, err := hold.hidesStopped(d.known, sessionID, entry, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+					return
+				}
+			}
 			if scope == nil && includes(query.Get("include"), sessionStateStopped) {
 				if known, recorded := d.known.Get(sessionID); recorded {
+					topics, err := hold.topics(sessionID, known.Topics)
+					if err != nil {
+						writePrivateHoldError(w, err)
+						return
+					}
 					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
 						SessionID:    sessionID,
 						State:        sessionStateStopped,
 						LastSeen:     stoppedLastSeen(d.sessions, sessionID, entry, known),
 						Title:        known.Title,
 						Capabilities: append([]string{}, known.Capabilities...),
-						Topics:       append([]string{}, known.Topics...),
+						Topics:       append([]string{}, topics...),
 					})
 					return
 				}
@@ -2614,7 +2808,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			writeJSON(w, http.StatusNotFound, noLiveSessionLookup(ctx, d, sessionID, entry, state))
+			writeJSON(w, http.StatusNotFound, noLiveSessionLookup(ctx, d, hold, sessionID, entry, state))
 		case err != nil:
 			// The 503, its Retry-After: 1 and the busUnansweredPrefix body are written in one
 			// place for every route that answers a bus that did not answer, so the string a
@@ -2624,13 +2818,23 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		default:
 			// At the edge a session of none of the token's projects is answered as one no listener
 			// has heard of, and a shown session's roles and topics are those projects' alone. A
-			// confirmation read that did not answer is the bus-unavailable 503, never that 404.
+			// confirmation read that did not answer is the bus-unavailable 503, never that 404. On
+			// any other listener a broker token is held so to the private projects it names
+			// (privateHold).
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
+			if hidden, err := hold.hidesScope(entryScope(entry)); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+				return
+			}
 			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
-			info.Roles = scope.roles(info.Roles)
-			info.Topics = scope.topics(sessionID, info.Topics)
+			roles, rolesErr := hold.roles(scope.roles(info.Roles))
+			topics, topicsErr := hold.topics(sessionID, scope.topics(sessionID, info.Topics))
+			if holdErr := errors.Join(rolesErr, topicsErr); holdErr != nil {
+				writePrivateHoldError(w, holdErr)
+				return
+			}
+			info.Roles, info.Topics = roles, topics
 			switch {
 			case errors.Is(err, store.ErrMalformedInterest):
 				writeInterestRecordUnreadable(w, sessionID, err)
@@ -2679,14 +2883,21 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 // either is that 503 too (refollow).
 //
 // A DELETE presenting a broker access token may remove only the interests of the session that
-// token names, and is refused 403 for any other (sessionNotBound). The GET and the list are not
-// narrowed by the token: reading another session's record is what those are for. The edge listener
-// is the exception (edgeInterestReadRefusal): a session there reads its own record alone, with
-// the topics of its token's projects alone (edgeShownTopics, through repositories, the edge's
-// repository reader, nil on every other listener), before any narrowing by subject. Its GET and
-// DELETE budgets run on clk, which registerV1Routes gives as the routes' clock (listenerDeps.clk):
-// the real clock in production.
-func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger, checkCounters productionCheckCounters) http.HandlerFunc {
+// token names, and is refused 403 for any other (sessionNotBound). A GET and the list read other
+// sessions' records, which is what they are for, held to what the token may see: on the edge
+// listener a session reads its own record alone (edgeInterestReadRefusal), with the topics of its
+// token's projects alone (edgeShownTopics, through repositories, the edge's repository reader, nil
+// on every other listener), before any narrowing by subject. On every other listener a broker
+// token reads no row of a session the private rule hides - one that is private projects' alone its
+// token does not name, or one whose scope nothing recorded while such a project exists
+// (privateHold.hidesSession, through private, the listener's copy, and known, whose record says
+// which projects a stopped session's token listed) - which the single read answers as the 404 of a
+// session the registry holds no row for, and no topic of such a project, before any narrowing by
+// subject. A row the hold cannot judge without a list is the 503 private_projects_unknown, and one
+// whose known-session record the store did not answer for is the bus-unavailable 503, never a list
+// or a row short of what it holds. Its GET and DELETE budgets run on clk, which
+// registerV1Routes gives as the routes' clock (listenerDeps.clk): the real clock in production.
+func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories, removed func(ctx context.Context, sessionID string) error, logger *logging.Logger, checkCounters productionCheckCounters, private *privateProjects, known *session.KnownSessions) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
@@ -2713,7 +2924,19 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				return
 			}
 			rows := make([]listenerwire.InterestRow, 0, len(items))
+			hold := private.holdOf(r)
 			for _, item := range items {
+				hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+				if err == nil && !hidden {
+					item.Topics, err = hold.topics(item.SessionID, item.Topics)
+				}
+				if err != nil {
+					writePrivateHoldError(w, err)
+					return
+				}
+				if hidden {
+					continue
+				}
 				if subject != "" {
 					item.Topics = store.MatchingTopics(item.Topics, subject)
 					if len(item.Topics) == 0 {
@@ -2730,6 +2953,18 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 		case http.MethodGet:
 			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
+			// A session the private rule hides is answered as one the registry holds no row for,
+			// before its row is read, so neither the row nor a fault reading it says it is there.
+			hold := private.holdOf(r)
+			hidden, err := hold.hidesSession(sessions, known, sessionID)
+			if err != nil {
+				writePrivateHoldError(w, err)
+				return
+			}
+			if hidden {
+				writeJSONError(w, http.StatusNotFound, nats.ErrKeyNotFound.Error())
+				return
+			}
 			item, err := registry.Get(ctx, sessionID)
 			// Only a session the registry holds no key for is unknown; a read NATS did not
 			// serve is the listener's failure, which a caller must not take for "no topics".
@@ -2745,7 +2980,10 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				writeBusUnavailable(w, err)
 				return
 			}
-			item.Topics = edgeScopeOf(r, repositories).topics(sessionID, item.Topics)
+			if item.Topics, err = hold.topics(sessionID, edgeScopeOf(r, repositories).topics(sessionID, item.Topics)); err != nil {
+				privateProjectsUnknownRefusal().write(w)
+				return
+			}
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
@@ -3029,10 +3267,15 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusBadRequest, "role must match "+roles.PatternString+", after its project and a dot when it names one", "role")
 			return
 		}
-		// At the edge a claim works for one of the token's projects (edgeRoleRefusal), which is
-		// decided before the rule below, so a claim of another project's role is refused for its
-		// project whatever form it names that role in.
+		// At the edge a claim works for one of the token's projects (edgeRoleRefusal), and on any
+		// other listener a broker token claims no role of a private project it does not name
+		// (privateHold.roleRefusal); both are decided before the rule below, so a claim of another
+		// project's role is refused for its project whatever form it names that role in.
 		if refusal := edgeRoleRefusal(r, body.Role); refusal != nil {
+			refusal.write(w)
+			return
+		}
+		if refusal := d.privateProjects.holdOf(r).roleRefusal(body.Role); refusal != nil {
 			refusal.write(w)
 			return
 		}
@@ -3117,13 +3360,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// in between is no write this one overwrites: it loses, and the next pass reads and decides
 		// again. That read decides what is written. The session's own writer's record is written
 		// back with only the machine, the self-subscription and the port changed and its UpdatedAt
-		// stamped, so the newer host another listener stored is kept, and so are its projects and
-		// the client instance id the registration carries: this write names none of its own. A
-		// record an earlier build wrote, naming no key, is written back the same way, but its
-		// projects become the claim token's (registeringProjects) and the keys this build does not
-		// know are dropped, as it may be another session's record the server copied here.
+		// stamped, so the newer host another listener stored is kept, and so is the client instance
+		// id the registration carries: this write names none of its own. It keeps the record's
+		// credential too: the claim may yet be refused, and only a claim that lands writes its own
+		// (below, ClaimCredentialWithin). A record an earlier build wrote, naming no key, is written
+		// back with no credential recorded, and the keys this build does not know are dropped, as it
+		// may be another session's record the server copied here.
 		// Any other - a record the server wrote, a copy of another key's, a marker or none - is
-		// cleared to the machine, the self-subscription and the claim token's projects, with its
+		// cleared to the machine and the self-subscription, with no credential recorded and its
 		// UpdatedAt stamped: a RePublish could set its own session's title, a non-consumer delivery
 		// that pauses its relay until the next registration, a display field or a gap mark, and none
 		// of them is written back as the session's own registration. The port is written out because
@@ -3135,9 +3379,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// wants a registration of its own registers (POST /v1/sessions/subscribe). A leader read that
 		// did not answer is the bus-unavailable 503, so a hiccup never wipes a session's projects.
 		//
-		// registeredAt is the registration time the refresh left on the session's record, and the
-		// claim below is stamped at it (store.RoleClaimRequest.RegisteredAt says why).
-		prior, own, registeredAt, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r))
+		// registration is the registration the refresh left on the session's record, its
+		// admission token and registration time, and the claim below is stamped at that time
+		// (store.RoleClaimRequest.RegisteredAt says why).
+		_, brokerToken := brokerCaller(r)
+		prior, own, registration, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true)
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
@@ -3298,10 +3544,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				// prevents that worker from taking a third session's role by mistake; a caller
 				// can already make an unconditional set through the original route.
 				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID && standing.HolderSessionID != replaced {
-					scope := edgeScopeOf(r, nil)
-					named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, standing.HolderSessionID)
+					named, namedErr := holderNamed(ctx, r, d, standing.HolderSessionID)
 					if namedErr != nil {
-						writeBusUnavailable(w, namedErr)
+						writePrivateHoldError(w, namedErr)
 					} else if !named {
 						writeJSON(w, http.StatusConflict, roleHeldElsewhere(body.Role))
 					} else {
@@ -3321,9 +3566,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				switch {
 				case verdict == roleHolderUnread:
 					// A read that did not answer, or a role claim view that cannot be
-					// served, takes nothing from a holder. At the edge a read of the holder's
-					// session is answered in the listener's own words (edgeScope.unresolved).
-					writeBusUnavailable(w, edgeScopeOf(r, nil).unresolved(body.Role, decideErr, logger))
+					// served, takes nothing from a holder. At the edge, and for a broker token
+					// the private rule may hide a session from, a read of the holder's session is
+					// answered in the listener's own words (unresolvedHolder).
+					writeBusUnavailable(w, unresolvedHolder(edgeScopeOf(r, nil), d.privateProjects.holdOf(r), body.Role, decideErr, logger))
 					return
 				case verdict == roleGrantGuarded:
 					// The bus answered, and this listener still cannot vouch that the
@@ -3359,7 +3605,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				SessionID:           body.SessionID,
 				MachineID:           machineID,
 				ClientInstanceID:    claimantInstanceID,
-				RegisteredAt:        registeredAt,
+				RegisteredAt:        registration.UpdatedAt,
 				Role:                body.Role,
 				PreviousSessionID:   previous,
 				Soft:                body.Soft,
@@ -3370,15 +3616,20 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				Sent:                sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
 			})
 			// Neither wrote a claim, and both are the client's to make again: every try met a
-			// conflict until the deadline, or a try's takeover record did not store.
+			// conflict until the deadline, or a try's takeover record did not store, whose error
+			// names the holder the try read (takeoverRefusalText).
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
-				message := err.Error()
+				named := true
 				if errors.Is(err, errTakeoverUnrecorded) {
 					warnTakeoverUnrecorded(logger, d.clk().Now(), body.Role, body.SessionID, err)
-					if takeoverRecordUnanswered(err) {
-						message = fmt.Sprintf("%s: %s", busUnansweredPrefix, err)
+					var unrecorded takeoverUnrecordedError
+					if errors.As(err, &unrecorded) {
+						var namedErr error
+						named, namedErr = holderNamed(ctx, r, d, unrecorded.previous)
+						named = named && namedErr == nil
 					}
 				}
+				message := takeoverRefusalText(err, named)
 				w.Header().Set("Retry-After", "1")
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
 				return
@@ -3414,9 +3665,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			// At the edge a 409 names no holder the scope does not show, nor the revision of
 			// that holder's claim, as its role read names neither (edgeScope.namesHolderConfirmed,
-			// roleHeldElsewhere); a 409 of a holder the scope shows keeps the revision, so the
-			// caller can claim against the record that stands.
-			scope := edgeScopeOf(r, nil)
+			// roleHeldElsewhere), and on every other listener none the private rule hides from a
+			// broker token, live or lapsed (holderNamed); a 409 of a holder the caller may see
+			// keeps the revision, so the caller can claim against the record that stands.
 			if mismatch {
 				answer := map[string]any{
 					"error":          err.Error(),
@@ -3424,8 +3675,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"holder":         stale.Holder,
 					"claim_revision": stale.Actual,
 				}
-				if named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, stale.Holder); namedErr != nil {
-					writeBusUnavailable(w, namedErr)
+				if named, namedErr := holderNamed(ctx, r, d, stale.Holder); namedErr != nil {
+					writePrivateHoldError(w, namedErr)
 					return
 				} else if stale.Holder != "" && !named {
 					answer = roleHeldElsewhere(stale.Role)
@@ -3440,8 +3691,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"role":   held.Role,
 					"holder": held.Holder,
 				}
-				if named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, held.Holder); namedErr != nil {
-					writeBusUnavailable(w, namedErr)
+				if named, namedErr := holderNamed(ctx, r, d, held.Holder); namedErr != nil {
+					writePrivateHoldError(w, namedErr)
 					return
 				} else if !named {
 					answer = roleHeldElsewhere(held.Role)
@@ -3454,6 +3705,35 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
+			// The claim landed, so its credential is the session's where it is a broker token's,
+			// and where the refresh found no registration of the session's own to keep one of: its
+			// projects and broker-token mark on the live entry (ClaimCredentialWithin), which the
+			// relay and every read hold the session to, and for a broker token its projects on the
+			// known-session record too (RecordClaimScopeWithin), which a stopped session is judged
+			// by. Both are fenced to the registration the claim's refresh left (registration, its
+			// admission token and registration time): a registration admitted since keeps its own
+			// credential and scope, and neither write lands over it, whatever millisecond it was
+			// stamped in. The record's write reads the record before it reads the live entry, so a
+			// registration landing between the two is caught by one or the other; and where the
+			// session stopped cleanly since, its stop recorded the admission token of the entry it
+			// removed on the record, which the write reads instead of the live entry. A refused claim
+			// (the 409s above) wrote neither. A write that did not land is the 503 its client
+			// claims again on: the claim stands, and the next one writes them.
+			if brokerToken || !own {
+				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
+					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)
+					return
+				}
+			}
+			if brokerToken {
+				live := func(ctx context.Context) (session.SessionEntry, bool, error) {
+					return d.sessions.StoredByWriter(ctx, body.SessionID)
+				}
+				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")); err != nil {
+					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's scope on its known-session record: %w", err), http.StatusServiceUnavailable)
+					return
+				}
+			}
 			// A claim that names the session it replaces writes that session's handover record
 			// before the claim's own handover reads the role's records (claimHandover), so the
 			// first pass runs there: the warning is the claim's answer where nothing of that
@@ -3557,7 +3837,13 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// which store.Registry.ReadRole answers). A path naming a valid role in the old form is
 		// counted (store.Registry.ReadRole): a caller that looks a role up by its name alone is
 		// still on the old form, though this answer, a holder's record, carries no warning of it.
+		// A role is read under the rules a claim of it is held to (edgeRoleRefusal,
+		// privateHold.roleRefusal).
 		if refusal := edgeRoleRefusal(r, name); refusal != nil {
+			refusal.write(w)
+			return
+		}
+		if refusal := d.privateProjects.holdOf(r).roleRefusal(name); refusal != nil {
 			refusal.write(w)
 			return
 		}
@@ -3571,17 +3857,31 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			writeBusUnavailable(w, scope.unresolved(role, err, logger))
+			writeBusUnavailable(w, unresolvedHolder(scope, d.privateProjects.holdOf(r), role, err, logger))
 			return
 		}
 		// At the edge a holder the scope does not show, live or lapsed, is no holder the answer
-		// names: the role reads as one no claim holds (edgeScope.holderConfirmed).
+		// names: the role reads as one no claim holds (edgeScope.holderConfirmed). Every other
+		// listener answers a broker token so for a holder the private rule hides, whatever project
+		// the role works for, since a role of no project or of a public project can be held by a
+		// session of a private project the token does not name: a live holder by its entry, and a
+		// lapsed one whose entry is gone by its known-session record (privateHold.hidesHolder).
 		confirmed, confErr := scope.holderConfirmed(ctx, d.sessions, result)
 		if confErr != nil {
 			writeBusUnavailable(w, confErr)
 			return
 		}
 		result = confirmed
+		if result.State != roles.Unclaimed {
+			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
+			if err != nil {
+				writePrivateHoldError(w, err)
+				return
+			}
+			if hidden {
+				result = roles.Resolution{State: roles.Unclaimed}
+			}
+		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))
 			return
@@ -4017,7 +4317,7 @@ func (d *listenerDeps) registerSession(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, planned, projects []string,
+	body listenerwire.SubscribeRequest, planned, projects []string, brokerToken bool,
 	hold *edgeTopicHold,
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
@@ -4101,7 +4401,7 @@ func (d *listenerDeps) registerSession(
 		// out of the row this pass filters on and writes, an earlier build's row's own included.
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -4234,7 +4534,7 @@ func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
+	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, brokerToken bool,
 ) (registeredSession, bool, *deliveryRefusal, error) {
 	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped)
 	defer func() { unlock() }()
@@ -4289,7 +4589,7 @@ func (d *listenerDeps) registerPass(
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry. The
 	// registration time the write stamped is kept for the renewal (registeredSession.registeredAt).
-	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, session.SessionEntry{})
+	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken = id.New()
 	written, registeredAt, err := d.sessions.PutWithin(locked, body.SessionID, entry, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
 	if err != nil {
@@ -4451,7 +4751,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 		}
 		for _, topic := range registered.dropped {
-			warnings = append(warnings, edgeDroppedWarning(topic, hold.projects))
+			warnings = append(warnings, hold.droppedWarning(topic))
 		}
 		if len(warnings) > 0 {
 			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
@@ -4525,9 +4825,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// handed-back claim and a role with no claim record are none: the record said what
 		// stands.
 		//
-		// At the edge the renewal is held to the token's projects as a new claim is
-		// (edgeTopicHold.holdsRole, which holds every role off the edge): a claim of a role of
-		// none of them was released above, and one granted since is not renewed.
+		// The renewal is held as a new claim is (edgeTopicHold.holdsRole): at the edge to the
+		// token's projects, and on any other listener, for a broker token, to the private
+		// projects it names; a claim the hold refuses was released above, and one granted since
+		// is not renewed. A request neither rule holds renews every claim.
 		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.holdsRole)
 		level := registrationLogLevel(registered.unchanged)
 		for _, dropped := range renewal.Dropped {
@@ -4546,7 +4847,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("error", err.Error()))
 		}
 		for _, role := range released {
-			warnings = append(warnings, edgeReleasedRoleWarning(role, hold.projects))
+			warnings = append(warnings, hold.releasedRoleWarning(role))
 		}
 		// A registration that returns its session hands that session the kept lane of each role
 		// whose claim record the renewal read for it, renewed or not: such a holder claims nothing
@@ -4639,8 +4940,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// At the edge each topic the registration names is held to the token's projects, and a
 		// GitHub topic to the repositories their issues resolve to, read fresh for it within this
 		// route's budget, before anything is planned or stored; each plan's topics, the stored
-		// row's among them, are held the same way below (edgeTopicHold).
-		hold := newEdgeTopicHold(r, d.repositories, body.SessionID, logger, clk, budgetEnds)
+		// row's among them, are held the same way below (edgeTopicHold). On any other listener a
+		// registration made with a broker token is held the same way to the private projects its
+		// token names (privateHold.refusedTopics).
+		hold := newEdgeTopicHold(r, d.repositories, d.privateProjects, body.SessionID, logger, clk, budgetEnds)
 		if hold != nil {
 			hold.checkCounters = d.checkCounters
 		}
@@ -4650,7 +4953,18 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		if topicRefusal != nil {
-			logger.Warn("edge listener refused a registration", slog.String("session_id", body.SessionID),
+			line := "edge listener refused a registration"
+			if hold.private != nil {
+				line = "listener refused a registration following a topic of a private project its token does not name"
+				// The session's stored topics and role claims are held to the rule at every
+				// registration, a refused one included, so a client that drops the refused topics
+				// and never registers again holds none of them (dropRefusedStored).
+				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
+					refusal(w)
+					return
+				}
+			}
+			logger.Warn(line, slog.String("session_id", body.SessionID),
 				slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused))
 			topicRefusal.write(w)
 			return
@@ -4689,7 +5003,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// At the edge every claim the session holds of a role of none of the token's projects,
 		// which another listener granted it or a token that listed more did, is released before
 		// anything of the registration is stored, and the answer's warnings name it
-		// (store.Registry.ReleaseRefusedRoleClaims). A release that fails refuses the registration
+		// (store.Registry.ReleaseRefusedRoleClaims); on any other listener, every claim of a role of
+		// a private project a broker token does not name, one taken before the project was private
+		// among them. A release that fails refuses the registration
 		// with the retryable 503 (writeEdgeReleaseRefusal): the claim stands, and nothing else
 		// frees it while the session lives. The roles weighed are the stored row's role lanes and
 		// the claim copy's, and the role bucket's own claims while that copy cannot be served.
@@ -4701,7 +5017,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 		}()
 		if err != nil {
-			logger.Warn("edge listener could not release a role claim of a project the session's token does not list; the registration is refused 503",
+			logger.Warn("listener could not release a role claim of a project the session's token does not list; the registration is refused 503",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 			writeEdgeReleaseRefusal(ctx, w, err)
 			return
@@ -4740,6 +5056,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (uncapturedTopics, below, which names such a topic in a warning once the registration is
 		// stored).
 		projects := registeringProjects(r)
+		// The broker mark is part of the credential the entry records (session.SessionEntry's
+		// BrokerToken), so a heartbeat that presents another kind of token with the same projects
+		// is a change, and takes the full path.
+		_, brokerToken := brokerCaller(r)
 		// The registration writes the session's entry under the lock it holds, and a write the
 		// session registry did not answer is the registration's failure in that registry's own
 		// words and not the interest row's: the row is stored, and nothing tells another reader
@@ -4757,10 +5077,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// role whose renewal this listener could not make (store.Registry.RecordRenewalFailures,
 		// roleOwnSessionVerdict).
 		answerFailure := func(err error) {
-			// Only the edge's hold of a plan's topics reads repositories (edgeTopicHold.holdPlan):
-			// a stored GitHub topic whose answer could not be read is the edge's own 503, answered
+			// Only a hold reads past the bus here (edgeTopicHold.holdPlan): a stored GitHub topic
+			// whose answer the edge could not read, or a stored topic of a project the token does
+			// not name while the private projects cannot be read, is the hold's own 503, answered
 			// as the body's is.
-			if errors.Is(err, errRepositoriesUnknown) {
+			if holdOutage(err) {
 				hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
 				return
 			}
@@ -4782,7 +5103,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// once it has written its entry, takes the full path below in the same request, once, on
 		// the route's own budget and admission. A session lock it could not take within the
 		// consumer call's budget refuses the registration as the full path's would.
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, principal, admission, hold)
+		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, admission, hold)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4823,7 +5144,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, hold, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4846,10 +5167,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		stored := answerRegistration(w, r, d, budgetEnds, admission, session.KnownSession{
 			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
 			Topics: registered.row.Topics, Principal: principal,
+			Scope: session.NewKnownScope(principal, projects),
 		}, answer, &body, logger)
 		accepted = stored
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {
-			d.keepRegistration(body, projects, principal, machineID, generation, registered, uncaptured)
+			d.keepRegistration(body, projects, brokerToken, principal, machineID, generation, registered, uncaptured)
 		}
 	}
 }
@@ -4942,15 +5264,16 @@ func knownRecordUnsettled(err error) bool {
 //
 //   - session.ErrPrincipalUnrecorded that the bucket answered - the compare-and-swap a record
 //     written since the admission beat (session.ErrRecordWrittenSince), or a write the bucket
-//     refused after which its leader names another principal - is answered 503 with Retry-After:
-//     1 naming it: the handover gate would read another principal as the one this session last
-//     registered as, so the client registers again until the record names the principal it
-//     registers as.
+//     refused after which its leader names another principal, or this one with other projects -
+//     is answered 503 with Retry-After: 1 naming it: the handover gate would read another
+//     principal as the one this session last registered as, or a stopped session's read and send
+//     would be held to a scope its token did not list, so the client registers again until the
+//     record names the registration it makes.
 //   - session.ErrRecordStands over a write the bucket refused, while its leader holds the
-//     session's record naming this registration's principal, recorded, is the first exception:
-//     the write's WARN beside the 200. The session is recorded as the principal it registers as,
-//     the failure cost the record only its topics and last_seen, and a retry would meet the same
-//     refusal.
+//     session's record naming this registration's principal, recorded, with its projects, is the
+//     first exception: the write's WARN beside the 200. The session is recorded as the
+//     registration it makes, the failure cost the record only its topics and last_seen, and a
+//     retry would meet the same refusal.
 //   - Every other failure is answered as the store error it is (writeStoreError). A write that
 //     nothing answered, and a leader read after a failed write that nothing answered, are the
 //     bus-unavailable 503 with Retry-After: 1, whatever the leader holds: ErrRecordStands and
@@ -5137,7 +5460,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.HandleFunc("/v1/roles/set-if-holder", roleSetHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))
 	v1.HandleFunc("/v1/registry/", sessionEntryHandler(d))
-	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d))
+	v1.HandleFunc(sessionSuccessorsPattern, sessionSuccessorsHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents", legionAgentsHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/sessions/", legionAgentSessionHandler(d, logger))
 	v1.HandleFunc("/v1/legion/agents/roles/", legionAgentRoleHandler(d))
@@ -5152,8 +5475,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle("/v1/interests/", adminInterestsHandler(routesTimeouts{d}, d.registry, d.sessions, d.repositories, func(ctx context.Context, sessionID string) error {
 		recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "interest_admin_delete"), logger)
 		return d.consumers.refollow(ctx, d, sessionID)
-	}, logger, d.checkCounters))
-	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
+	}, logger, d.checkCounters, d.privateProjects, d.known))
+	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories, d.privateProjects))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
