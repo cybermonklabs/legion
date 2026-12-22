@@ -57,10 +57,12 @@ func (r *ciRecordRig) w() *cieventstest.Writer {
 }
 
 // applyCIEnvelopes applies envelopes, the CI lane's messages, to Dispatch's CI record in pool as the
-// CI-lane intake applies a batch it takes off the stream (cieventstest.Apply): each at the next
-// sequence of seq in the stream epoch epoch, published a second after the one before.
+// CI-lane intake applies a batch it takes off the stream (cieventstest.Apply), on a lane activated
+// long before them (cieventstest.ActivateLongAgo): each at the next sequence of seq in the stream
+// epoch epoch, published a second after the one before.
 func applyCIEnvelopes(t *testing.T, pool *store.Pool, epoch int64, seq *atomic.Uint64, envelopes ...contracts.Envelope) {
 	t.Helper()
+	cieventstest.ActivateLongAgo(t, pool)
 	published := time.Now().UTC().Truncate(time.Second)
 	raws := make([]cievents.Raw, len(envelopes))
 	for index, item := range envelopes {
