@@ -81,7 +81,15 @@ type branchRule struct {
 	Type       string `json:"type"`
 	RulesetID  int64  `json:"ruleset_id"`
 	Parameters struct {
-		RequiredChecks []requiredCheck `json:"required_status_checks,omitempty"`
+		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
+		StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
+		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+
+		// A pull_request rule's approving-review count (nil when the rule records none), whether it
+		// requires a code owner's review, and the reviewers it requires by name.
+		RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
+		RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
+		RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
 	} `json:"parameters"`
 }
 
@@ -148,6 +156,19 @@ type pullRequest struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	MergedAt       *time.Time `json:"merged_at"`
 	MergeCommitSHA string     `json:"merge_commit_sha"`
+}
+
+type checkRun struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status,omitempty"`
+	Conclusion  string    `json:"conclusion"`
+	CompletedAt time.Time `json:"completed_at"`
+	HeadSHA     string    `json:"head_sha"`
+	App         struct {
+		ID   int64  `json:"id"`
+		Slug string `json:"slug,omitempty"`
+	} `json:"app"`
 }
 
 // goalStack is the stack a pull request is a layer of: its number and its trunk, the branch the
