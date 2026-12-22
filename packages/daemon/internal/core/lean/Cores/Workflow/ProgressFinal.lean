@@ -37,7 +37,7 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
 
 /-- **Guarantee 1 over every fact of #10082's core.** -/
 theorem fact_keeps_progress_step : FactKeepsProgress step := by
-  intro reaches s acts tm mid post h hk hF hm hR
+  intro reaches s acts tm mid post h hk hF hR
   by_cases hH : AtWrites NoHolds s acts mid post
   · by_cases hA : AtWrites OwesApart s acts mid post
     · by_cases hS : Writes.ReadmitStalls s
@@ -47,7 +47,7 @@ theorem fact_keeps_progress_step : FactKeepsProgress step := by
         -- `Workflow.Progress.Stalls.readmit_start_stalls` (ProgressStalls.lean)
         sorry
       · obtain ⟨hI, hK, hP⟩ := fact_keeps_inv_step reaches s acts tm mid post (inv_of_L h hH.1 hS hA.1) hk
-          (factActs_of_L hF fun s' hs => ⟨hH.2 s' hs, hA.2 s' hs⟩) hm hR
+          (factActs_of_L hF fun s' hs => ⟨hH.2 s' hs, hA.2 s' hs⟩) hR
         exact ⟨invL_of hI, hK, hP⟩
     · -- SHARED stall: Re-admission carrying open runs (OwesApart): an owe beside an open run of its task, role and
       -- entry at another place or generation, at the fact's first state or after a write. After-cutover PR:

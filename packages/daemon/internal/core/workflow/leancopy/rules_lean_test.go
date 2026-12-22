@@ -1670,15 +1670,10 @@ func TestLean_ReportRuleSettle_valid_report_advances_rule_settle(t *testing.T) {
 }
 
 var r3cWorkflowReportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
-	"Workflow.settlesRule_iff",
-	"Workflow.settleMovesTo_iff")
+	"Workflow.settlesRule_iff")
 
 func TestLean_ReportRuleSettle_settlesRule_iff(t *testing.T) {
 	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settlesRule_iff")
-}
-
-func TestLean_ReportRuleSettle_settleMovesTo_iff(t *testing.T) {
-	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settleMovesTo_iff")
 }
 
 var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleDetermined",

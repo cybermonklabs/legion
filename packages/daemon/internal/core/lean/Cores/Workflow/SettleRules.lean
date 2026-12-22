@@ -4,9 +4,11 @@ import Cores.Workflow.AgentWaitRules
 /-!
 # The run end of a `Settle`, and a `SettleStart`, read from doc.go
 
-`Workflow.settle_passes` states the ordered passes of a `Settle`. A `SettleStart` runs only the run-end pass.
-This module states that pass (`RunsEnded`) and proves `endOverRuns` meets it. The plant in
-[Faults/RunEndOwnEnds.lean](Faults/RunEndOwnEnds.lean) mistakes the pass's own stopped `end_step` for a move's.
+doc.go's "A Settle at time t" settles in the passes `Workflow.settle_passes` (SettlePasses.lean) states, in that
+order; "A SettleStart at time t" runs its run-end pass alone. This module states the run-end pass (`RunsEnded`) from
+the rule, proves the copy's `endOverRuns` meets it, and states the `SettleStart` with it. The planted fault
+[Faults/RunEndOwnEnds.lean](Faults/RunEndOwnEnds.lean) puts back the reading that took the pass's own stopped
+`end_step`s for a move's.
 -/
 
 namespace Workflow
@@ -33,24 +35,13 @@ def Restarts (starting : Option StartPlace) (r : OpenRun) : Prop :=
 instance (starting : Option StartPlace) (r : OpenRun) : Decidable (Restarts starting r) := by
   cases starting <;> unfold Restarts <;> infer_instance
 
-/-- The task `t` stands at its merge and runs the first of its stale steps, at `p`, again in place there (S3; Go
-`settle.go`'s `runOver` at CoreDeletions-2's fa84a527, `rerunsAt`; INFRA-3570 spec R13). -/
-def RerunsAt (t : Task) (p : Int64) : Prop :=
-  StandsAt t t.«at» ∧ (stepAt t t.«at»).1.phase = Merging ∧ t.reruns.head? = some p
-
-instance (t : Task) (p : Int64) : Decidable (RerunsAt t p) := by unfold RerunsAt; infer_instance
-
 /-- doc.go: of a run of the issue's Generation, its task is no task of the state, stands in no step at its Place, or
-stands there while Lingers, unless that step is the task's merge and MergeCannotLand is false. Restated for S3 (old
-form: `¬ StandsAt t r.place ∨ s.lingers = true ∧ ¬ ((stepAt t r.place).1.phase = Merging ∧ s.mergeCannotLand =
-false)`): the run of the first stale step of a task that stands at its merge is not left, since the task runs that
-step again in place there (`RerunsAt`; Go `settle.go`'s `runOver` at CoreDeletions-2's fa84a527), and the lingering
-clause reads the step the task stands at, which is the run's own where it stands at the run's place. -/
+stands there while Lingers, unless that step is the task's merge and MergeCannotLand is false. -/
 def LeftItsStep (s : State) (r : OpenRun) : Prop :=
   match taskWithId s r.task with
   | none => True
-  | some t => ¬ (StandsAt t r.place ∨ RerunsAt t r.place) ∨
-      s.lingers = true ∧ ¬ ((stepAt t t.«at»).1.phase = Merging ∧ s.mergeCannotLand = false)
+  | some t => ¬ StandsAt t r.place ∨
+      s.lingers = true ∧ ¬ ((stepAt t r.place).1.phase = Merging ∧ s.mergeCannotLand = false)
 
 instance (s : State) (r : OpenRun) : Decidable (LeftItsStep s r) := by
   unfold LeftItsStep; split <;> infer_instance
@@ -182,21 +173,32 @@ theorem runOver_true_iff (s : State) (r : OpenRun) (starting : Option StartPlace
         · simp
         · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
           generalize s.tasks.getD (taskIndex s.tasks r.task).1 default = T
+          rw [← stepStanding_iff]
           rcases hst : stepStanding T with ⟨place, stands⟩
-          have hS : ∀ q, StandsAt T q ↔ stands = true ∧ place = q := fun q => by
-            rw [← stepStanding_iff, hst]
-          simp only [RerunsAt, hS]
-          cases stands
-          · simp
-          · have hat : T.«at» = place := ((hS place).mpr ⟨rfl, rfl⟩).2.2.1
-            subst hat
-            by_cases hp : T.«at» = r.place
-            · simp [hp, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne]
-              intro _
-              by_cases hA : (stepAt T r.place).1.phase = Merging <;> simp [hA]
-            · by_cases hm : (stepAt T T.«at»).1.phase = Merging <;>
-                by_cases hh : T.reruns.head? = some r.place <;>
-                simp [hp, hm, hh, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne]
+          simp only
+          by_cases hb : (!stands || place != r.place) = true
+          · simp only [hb, ↓reduceIte, true_iff]
+            left
+            simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq] at hb
+            rintro ⟨h1, h2⟩
+            rcases hb with hb | hb
+            · rw [hb] at h1; exact absurd h1 (by decide)
+            · exact hb h2
+          · simp only [hb, Bool.false_eq_true, ↓reduceIte]
+            simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not,
+              Bool.not_eq_false] at hb
+            obtain ⟨hs, hp⟩ := hb
+            subst hp
+            simp only [hs, and_self, not_true_eq_false, false_or, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne,
+              ne_eq, not_and, Bool.not_eq_false]
+            constructor
+            · rintro ⟨hl, hm⟩
+              exact ⟨hl, fun hme => hm.resolve_left fun h => h hme⟩
+            · rintro ⟨hl, hm⟩
+              refine ⟨hl, ?_⟩
+              by_cases hme : (stepAt T r.place).1.phase = Merging
+              · exact Or.inr (hm hme)
+              · exact Or.inl hme
       · simp only [bne_iff_ne, ne_eq, hg, not_false_eq_true, ↓reduceIte, true_or]
     · simp
 
@@ -205,23 +207,6 @@ theorem runOver_iff (s : State) (r : OpenRun) (starting : Option StartPlace) :
   by_cases h : RunOver s starting r
   · rw [decide_eq_true h]; exact (runOver_true_iff s r starting).mpr h
   · rw [decide_eq_false h]; exact Bool.eq_false_iff.mpr fun h' => h ((runOver_true_iff s r starting).mp h')
-
-/-- A settle with no start keeps the run of the first stale step of a task that stands at its merge (S3; INFRA-3570 spec
-R13: that step runs again in place there; Go `settle.go`'s `runOver` at CoreDeletions-2's fa84a527, `rerunsAt`): a run
-of the state's generation and no retro run, the tree not lingering, whose task runs that step again in place
-(`RerunsAt`) is not over. -/
-def RerunRunKept (over : State → OpenRun → Option StartPlace → Bool) : Prop :=
-  ∀ (s : State) (r : OpenRun) (t : Task), r.retroOpen = false → r.generation = s.generation → s.lingers = false →
-    taskWithId s r.task = some t → RerunsAt t r.place → over s r none = false
-
-/-- The copy's run end keeps the run of the stale step that runs again at the merge. -/
-theorem rerun_run_kept : RerunRunKept runOver := by
-  intro s r t hro hg hl ht hr
-  rw [runOver_iff]
-  simp only [decide_eq_false_iff_not]
-  unfold RunOver LeftItsStep
-  rw [ht]
-  simp [Restarts, hro, hg, hl, hr]
 
 theorem forIn_yield_mem {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β))
     (P : List α → β → Prop) (h0 : P [] init)
@@ -513,8 +498,6 @@ theorem settle_start_gen0_coverage :
 #guard_msgs in #print axioms runsEnded_endOverRuns
 /-- info: 'Workflow.SettleRules.runOver_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms runOver_iff
-/-- info: 'Workflow.SettleRules.rerun_run_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerun_run_kept
 /-- info: 'Workflow.step_settleStart_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_settleStart_at
 /-- info: 'Workflow.step_settleStart_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/

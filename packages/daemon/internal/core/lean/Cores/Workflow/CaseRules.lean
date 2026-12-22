@@ -820,7 +820,7 @@ instance (s : State) (t : Task) (place : Int64) (entry : Run) : Decidable (Revie
 theorem rerunEntryRaised_iff (s : State) (t : Task) (place : Int64) (entry : Run) :
     rerunEntryRaised s t place entry = true ↔ ReviewEntryRaised s t place entry := by
   simp only [rerunEntryRaised, ReviewEntryRaised, Bool.and_eq_true, Bool.not_eq_true',
-    Bool.eq_false_iff, ne_eq, List.any_eq_true, beq_iff_eq, decide_eq_true_eq, not_exists, not_and, and_assoc]
+    Bool.eq_false_iff, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, not_exists, not_and]
 
 /-- A review of a stale step must name the pull request to which the merge is bound. -/
 def ReviewBasisBound (t : Task) (entry : Run) (pr : PullRequest) (rerun : Bool) : Prop :=
@@ -835,7 +835,8 @@ theorem reviewBasisBound_eq (t : Task) (entry : Run) (pr : PullRequest) (rerun :
     decide (ReviewBasisBound t entry pr rerun) =
       (!rerun || t.mergePull == 0 || entry.pullRequest == t.mergePull && taskOwnsApproval t pr) := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff]
-  simp only [ReviewBasisBound, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, or_assoc]
+  simp only [ReviewBasisBound, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq]
+  tauto
 
 /-! ## The place a report is of (doc.go rule 9a) -/
 

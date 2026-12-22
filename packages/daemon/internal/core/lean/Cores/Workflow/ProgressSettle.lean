@@ -178,7 +178,7 @@ theorem not_runOver {P : List (String × Int64)} {s : State} {starting : Option 
     rw [hrt, taskWithId_self h.1.1.1 ht] at hL
     dsimp only at hL
     rcases hL with hL | ⟨hl, -⟩
-    · exact hL (Or.inl ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩)
+    · exact hL ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩
     · rw [h.2.1.1] at hl
       exact absurd hl (by decide)
 
@@ -307,115 +307,6 @@ theorem eventKeeps_settleStart : EventKeeps step EventSettleStart := by
   have h1 := endOverRuns_keeps (Q := P ++ [(e.starting.task, e.starting.place)]) (starting := some e.starting) h0
     (fun x hx => List.mem_append_left _ hx) (fun p hp => by cases hp; simp)
   exact h1.invAt hid
-
-namespace SettleStartExemptCx
-
-def LedgerOld (P : List (String × Int64)) (s : State) : Prop :=
-  ∀ t ∈ s.tasks, (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
-    (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
-    ((t.id, t.«at») ∉ P → Carried s t)
-
-def exImplStep : LineStep :=
-  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "ci", implements := true }
-def exTestStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "ct" }
-def exMergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "cm" }
-
-def exemptTask : Task :=
-  { (default : Task) with
-    id := "t", line := [exImplStep, exTestStep, exMergeStep], «at» := 3, state := TaskRunning,
-    pullState := PullRequestOpen, reruns := [2] }
-
-def exRerunRun : OpenRun :=
-  { (default : OpenRun) with
-    generation := 1, task := "t", place := 2, role := Tester, claim := "ct", entry := 1, retroOpen := true }
-def exRerunRow : Run :=
-  { (default : Run) with task := "t", place := 2, role := Tester, claim := "ct", entry := 1, phase := Testing }
-
-def exemptPre : State :=
-  { (default : State) with
-    issue := "LEG-1", generation := 1, tasks := [exemptTask], runs := [exRerunRow], runningAgentsKnown := true,
-    openRuns := [exRerunRun] }
-
-def exemptStart : Event := NewSettleStartAgain 300 "t" 2 0 ""
-def exemptPost : State := { exemptPre with openRuns := [], lastEffect := 1 }
-
-private theorem exPost_eq : (step exemptPre exemptStart).1 = exemptPost := by decide +kernel
-private theorem exPend_eq : pendAfter [] exemptStart = [("t", 2)] := by decide +kernel
-
-private theorem exRerun_at {p : Int64} (h : MergeRerunAt exemptTask p) : p = 2 := by
-  have hh := h.2.2
-  have hr : exemptTask.reruns.head? = some (2 : Int64) := rfl
-  rw [hr] at hh
-  exact (Option.some.inj hh).symm
-
-private theorem exPost_not_carried : ¬ MergeRerunCarried exemptPost exemptTask 2 := by
-  rintro (h | h | ⟨i, hi, -⟩ | h)
-  · exact absurd h (by decide +kernel)
-  · exact absurd h (by decide +kernel)
-  · have hl : exemptPost.agentWaiters.length = 0 := by decide +kernel
-    rw [hl] at hi
-    exact Nat.not_lt_zero _ hi
-  · exact h (by decide +kernel)
-
-private theorem exPre_inv : InvAt [] exemptPre := by
-  refine ⟨?_, by unfold NoHolds; decide +kernel, ?_, by unfold Occupants; decide +kernel⟩
-  · unfold Contract
-    refine ⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, rfl, by decide +kernel,
-      ⟨fun _ => 0, by decide +kernel⟩,
-      ⟨by unfold OneMerge; decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-        by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
-      by decide +kernel, by unfold OwesApart; decide +kernel, by unfold EntriesBelow; decide +kernel,
-      ⟨by unfold RunsApart; decide +kernel, by decide +kernel⟩, by decide +kernel⟩
-  · intro t ht
-    change t ∈ [exemptTask] at ht
-    obtain rfl := List.mem_singleton.mp ht
-    refine ⟨by decide +kernel, fun _ hw => absurd hw (by decide +kernel), fun _ => ?_⟩
-    refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-      by decide +kernel, by decide +kernel, fun _ => by unfold IdleCarried; decide +kernel,
-      fun _ hw => absurd hw (by decide +kernel), fun p hra _ => ?_⟩
-    rw [exRerun_at hra]
-    exact Or.inr (Or.inl (by decide +kernel))
-
-private theorem exPost_ledger : Ledger [("t", 2)] exemptPost := by
-  intro t ht
-  change t ∈ [exemptTask] at ht
-  obtain rfl := List.mem_singleton.mp ht
-  refine ⟨by decide +kernel, fun _ hw => absurd hw (by decide +kernel), fun _ => ?_⟩
-  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, fun _ => by unfold IdleCarried; decide +kernel,
-    fun _ hw => absurd hw (by decide +kernel),
-    fun p hra hp => (hp (by rw [exRerun_at hra]; decide +kernel)).elim⟩
-
-/-- The old ledger rejects the gap between ending a stale run and starting its replacement. -/
-theorem exempt_needed :
-    InvAt [] exemptPre ∧ EventOK exemptPre exemptStart ∧ IdsPositive (step exemptPre exemptStart).2 ∧
-      Ledger (pendAfter [] exemptStart) (step exemptPre exemptStart).1 ∧
-      exemptTask ∈ (step exemptPre exemptStart).1.tasks ∧
-      (exemptTask.id, exemptTask.«at») ∉ pendAfter [] exemptStart ∧ MergeRerunAt exemptTask 2 ∧
-      ¬ Carried (step exemptPre exemptStart).1 exemptTask ∧
-      ¬ LedgerOld (pendAfter [] exemptStart) (step exemptPre exemptStart).1 := by
-  have hok : EventOK exemptPre exemptStart := by
-    refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> exact absurd h (by decide +kernel)
-  have hids : IdsPositive (step exemptPre exemptStart).2 := by unfold IdsPositive; decide +kernel
-  rw [exPost_eq, exPend_eq]
-  have hnc : ¬ Carried exemptPost exemptTask := fun h =>
-    exPost_not_carried (h.2.2.2.2.2.2.2.2.2 2 (by decide +kernel))
-  refine ⟨exPre_inv, hok, hids, exPost_ledger, by decide +kernel, by decide +kernel, by decide +kernel, hnc,
-    fun h => ?_⟩
-  exact hnc ((h exemptTask (by decide +kernel)).2.2 (by decide +kernel))
-
-/-- Without an exemption for either relevant place, the same missing start still breaks the ledger. -/
-theorem exempt_control :
-    ¬ Ledger [] (step exemptPre exemptStart).1 ∧
-      ∀ P : List (String × Int64), (exemptTask.id, exemptTask.«at») ∉ P → (exemptTask.id, (2 : Int64)) ∉ P →
-        ¬ Ledger P (step exemptPre exemptStart).1 := by
-  rw [exPost_eq]
-  have hall : ∀ P : List (String × Int64), (exemptTask.id, exemptTask.«at») ∉ P →
-      (exemptTask.id, (2 : Int64)) ∉ P → ¬ Ledger P exemptPost := fun P hq hp h =>
-    exPost_not_carried (Ledger.rerun h (by decide +kernel) hq (by decide +kernel) hp)
-  exact ⟨hall [] List.not_mem_nil List.not_mem_nil, hall⟩
-
-end SettleStartExemptCx
 
 /-! ## The join of the carried joins -/
 
@@ -643,9 +534,5 @@ theorem eventKeeps_settle_of
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settle_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settle_of
-/-- info: 'Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleStartExemptCx.exempt_needed
-/-- info: 'Workflow.ProgressSettle.SettleStartExemptCx.exempt_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleStartExemptCx.exempt_control
 
 end Workflow.ProgressSettle

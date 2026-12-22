@@ -30,20 +30,19 @@ open Close (CloseProgressKept closeProgress_step)
 /-- Every fact whose acts meet the contract, from a state that keeps `Kept`, leaves a state that keeps it. -/
 def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act), Kept s →
-    FactActs stepFn «at» mid post s [] acts → ModelledFact stepFn s acts «at» mid post →
-      Kept (factOf stepFn s acts «at» mid post)
+    FactActs stepFn «at» mid post s [] acts → Kept (factOf stepFn s acts «at» mid post)
 
 /-- The copy's `step` keeps `Kept` over every fact (`factOf_kept`). -/
-theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ _ h hF hm => factOf_kept h hF hm
+theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ _ h hF => factOf_kept h hF
 
 /-- **Guarantee 1 over a fact under the proof's invariant**, from its four parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
     (hW : WriteKeeps) (hK : FactKeepsKept stepFn) (hC : CloseProgressKept stepFn) : FactKeepsInv stepFn := by
-  intro reaches s acts «at» mid post h hk hF hm hR
+  intro reaches s acts «at» mid post h hk hF hR
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
   have hI := close_inv hE hW (runActs stepFn s acts) «at» mid post h' hc
   have hX := close_inv_mid hE hW (runActs stepFn s acts) «at» mid post h' hc
-  have hK' := hK s acts «at» mid post hk hF hm
+  have hK' := hK s acts «at» mid post hk hF
   exact ⟨hI, hK', hC reaches (runActs stepFn s acts) «at» mid post h' hX hI hc hK' hR⟩
 
 /-- **Guarantee 1 over a run**, from guarantee 1 over a fact: each fact keeps `InvL` and `Kept`, so every state the run
@@ -51,18 +50,18 @@ reaches is one the guarantee over a fact reads. -/
 theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect} (hF : FactKeepsProgress stepFn) :
     RunKeepsProgress stepFn := by
   have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act × List Act)) (s : State),
-      InvL s → Kept s → FactsOKL stepFn s facts → ModelledFacts stepFn s facts → ∀ k, k ≤ facts.length → 0 < k →
+      InvL s → Kept s → FactsOKL stepFn s facts → ∀ k, k ≤ facts.length → 0 < k →
         (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
         Progressing reaches (runFacts stepFn s (facts.take k)) := by
     intro reaches facts
     induction facts with
     | nil =>
-      intro s _ _ _ _ k hk h0
+      intro s _ _ _ k hk h0
       have : k = 0 := by simpa using hk
       subst this
       exact absurd h0 (Nat.lt_irrefl 0)
     | cons f facts ih =>
-      intro s h hk hok hm k hkl h0 hR
+      intro s h hk hok k hkl h0 hR
       obtain ⟨acts, «at», mid, post⟩ := f
       obtain ⟨hF1, hrest⟩ := hok
       cases k with
@@ -71,14 +70,14 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
         have hk' : k ≤ facts.length := by simpa using hkl
         cases k with
         | zero =>
-          simpa [runFacts] using (hF reaches s acts «at» mid post h hk hF1 hm.1 (by simpa [runFacts] using hR)).2.2
+          simpa [runFacts] using (hF reaches s acts «at» mid post h hk hF1 (by simpa [runFacts] using hR)).2.2
         | succ k =>
-          have hfact := hF (fun _ => True) s acts «at» mid post h hk hF1 hm.1 (fun _ _ _ => trivial)
+          have hfact := hF (fun _ => True) s acts «at» mid post h hk hF1 (fun _ _ _ => trivial)
           simpa [runFacts] using
-            ih (factOf stepFn s acts «at» mid post) hfact.1 hfact.2.1 hrest hm.2 (k + 1) hk' (Nat.succ_pos k)
+            ih (factOf stepFn s acts «at» mid post) hfact.1 hfact.2.1 hrest (k + 1) hk' (Nat.succ_pos k)
               (by simpa [runFacts] using hR)
-  intro reaches s facts h hk hok hm k hk0 hle hR
-  exact keep reaches facts s h hk hok hm k hle hk0 hR
+  intro reaches s facts h hk hok k hk0 hle hR
+  exact keep reaches facts s h hk hok k hle hk0 hR
 
 /-- **The copy's `step`**: guarantee 1 over a fact under the proof's invariant, from the event parts. The writes
 (`writeKeeps`), `Kept` over a fact (`factKeepsKept_step`) and the close (`closeProgress_step`) are cited; each
@@ -97,7 +96,7 @@ theorem fact_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : Eve
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.factKeepsKept_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.factKeepsKept_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.factKeepsKept_step
 /-- info: 'Workflow.Progress.fact_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_of

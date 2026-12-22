@@ -897,47 +897,6 @@ theorem rerunAgain_keeps (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} 
         (fun hnp => hidle hnp hid hat (supersedeReruns st T) rfl f2 f3 f4) why
   · exact hA P st ti why stale newCommit h hi hstale (by rw [hTdef]; exact hm) (by rw [hTdef]; exact hid)
 
-/-- The standing-merge rerun path used by `resetOn` and approval recovery
-(`core/workflow/approval.go:457–472,583–589`). The held-merge path has a separate admission and does not start a run. -/
-theorem rerunAgain_keeps_of (hA : SiteA) (hC : SiteC) {P : List (String × Int64)} {st : Stepping}
-    (h : ProgressEntry.Keeps P st) {ti : Nat} (hi : ti < st.s.tasks.length) (why : String) {stale : List Int64}
-    (hstale : StaleOf st ti stale) (newCommit : Bool)
-    (hm : standing (st.s.tasks.getD ti default) = Merging) :
-    ProgressEntry.Keeps P (rerunAgain st ti why stale newCommit) :=
-  rerunAgain_keeps hA hC h hi why hstale hm newCommit
-
-/-- Binding a rerun to a held task does not admit its start (`core/workflow/approval.go:115–124`). -/
-theorem oweRerun_held (st : Stepping) (ti : Nat) (why : String)
-    (held : (st.s.tasks.getD ti default).state = TaskHeld) :
-    oweRerun st ti why = st := by
-  unfold oweRerun
-  cases h : (st.s.tasks.getD ti default).reruns.head? <;> simp [h, standing, held, TaskHeld, TaskRunning, TaskPassed,
-    TaskHeldForChildren, Held, Merging]
-
-private def rerunFenceTask (state : String) (place : Int64) : Task :=
-  { (default : Task) with
-    id := "a", state, «at» := place
-    line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer },
-             { (default : LineStep) with phase := Retro, role := Implementer },
-             { (default : LineStep) with phase := Merging, role := Merger }] }
-
-/-- The raw bookkeeping helper is not an off-merge invariant-preserving transition. -/
-theorem offMerge_rerun_cannot_preserve_standing :
-    let s : State := { (default : State) with tasks := [rerunFenceTask TaskRunning 2] }
-    let st : Stepping := { s, effects := [], «at» := 300 }
-    let t := (rerunAgain st 0 "new head" [1] true).s.tasks.getD 0 default
-    t.reruns = [1] ∧ standing t ≠ Merging := by
-  decide +kernel
-
-/-- Binding stale review work on a held merge leaves the task held without a start. -/
-theorem heldMerge_rerun_binds_without_start :
-    let s : State := { (default : State) with tasks := [rerunFenceTask TaskHeld 3] }
-    let st : Stepping := { s, effects := [], «at» := 300 }
-    let out := rerunAgain st 0 "new head" [1] true
-    (out.s.tasks.getD 0 default).reruns = [1] ∧ (out.s.tasks.getD 0 default).state = TaskHeld ∧
-      out.effects = [] := by
-  decide +kernel
-
 /-! ## The reset of the approval and the reset event -/
 
 /-- The approval reset: its answer and why it reset, which the invariant does not read. -/
@@ -1192,8 +1151,6 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : Si
 #guard_msgs in #print axioms putStart_keeps
 /-- info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rerunAgain_keeps
-/-- info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerunAgain_keeps_of
 /-- info: 'Workflow.ProgressRoundEvent.resetOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetOn_keeps
 /-- info: 'Workflow.ProgressRoundEvent.changeOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
