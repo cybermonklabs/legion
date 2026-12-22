@@ -36,6 +36,16 @@ go_library(
     ],
 )
 
+# keep
+filegroup(
+    name = "sources_for_close_census",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
+)
+
 go_test(
     name = "workflowcore_test",
     timeout = "eternal",  # keep
@@ -91,8 +101,10 @@ go_test(
         "stop_test.go",
         "sweep_error_test.go",
         "take_keeps_move_test.go",
+        "tree_fence_test.go",
         "wait_end_test.go",
         "workflowcore_test.go",
+        "write_move_test.go",
     ],
     deadline = 900,  # keep
     embed = [":workflowcore"],
@@ -126,6 +138,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

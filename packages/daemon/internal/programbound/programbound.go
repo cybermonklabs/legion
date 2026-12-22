@@ -4,13 +4,14 @@
 // starts (Of).
 //
 // In a legion binary that is all: Of answers the variable. A test binary of this module that runs
-// these waits on stand-ins gives them its own deadline instead (SetDeadline), because each product
-// bound is sized for the real program, and on a loaded machine a stand-in, or a git behind a
-// script, can take longer to start and answer than the real program's bound allows: at a box load
-// of about 1,100 a git behind a one-line script ran past `legion gh`'s 30 s for its configuration
-// read, and the row read the kill as a refusal. A program that never answers still fails its row by
-// name, at the deadline less a margin. A binary such a test builds and runs carries the deadline in
-// at link time (linkedDeadline), which no environment or flag of a released binary can set.
+// these waits on stand-ins gives them its own deadline and a span instead (SetDeadline), because
+// each product bound is sized for the real program, and on a loaded machine a stand-in, or a git
+// behind a script, can take longer to start and answer than the real program's bound allows: at a
+// box load of about 1,100 a git behind a one-line script ran past `legion gh`'s 30 s for its
+// configuration read, and the row read the kill as a refusal. A program that never answers still
+// fails its row by name, at the end of the span from the moment its wait starts, or at the deadline
+// less a margin where that comes first. The standalone CLI and pre-push test fixtures read their
+// deadlines and spans from files that only their test builds know how to read.
 package programbound
 
 import (
@@ -25,33 +26,16 @@ import (
 // test's alarm panics the binary. It is testwait.Receive's.
 const Margin = 30 * time.Second
 
-// linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
-// nanoseconds, linked in by the tests that build `legion` alone (`-ldflags "-X
-// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`): cmd/legion's
-// (legionLinkFlags); empty in every
-// other build, release and image builds included.
-var linkedDeadline string
-
 var (
 	mu sync.RWMutex
 	// registered is each registered bound and the value it held when it was registered.
 	registered = map[*time.Duration]time.Duration{}
 	// deadline is the test binary's deadline, zero in a legion binary.
 	deadline time.Time
+	// span is how long each wait that starts under deadline takes at most, positive wherever
+	// deadline is set.
+	span time.Duration
 )
-
-// init reads linkedDeadline. A value that is set and does not parse is a broken link of the
-// tests' build, which would quietly give the built binary the product bounds back, so it panics.
-func init() {
-	if linkedDeadline == "" {
-		return
-	}
-	linked, err := time.Parse(time.RFC3339Nano, linkedDeadline)
-	if err != nil {
-		panic(fmt.Sprintf("programbound: linkedDeadline %q is no RFC 3339 time: %v", linkedDeadline, err))
-	}
-	deadline = linked
-}
 
 // Register records each of bounds, with the value it holds now as the product's own. A package
 // registers its bounds in an init, before any test can set one.
@@ -64,31 +48,37 @@ func Register(bounds ...*time.Duration) {
 }
 
 // Of is the bound a wait that starts now takes: *bound, unless a test binary's deadline is set
-// and *bound is registered and still holds its registered value, when it is what is left of that
-// deadline less Margin. A bound a test has set to a value of its own, to read its stop, keeps that
-// value.
+// and *bound is registered and still holds its registered value, when it is the span, or what is
+// left of that deadline less Margin where that is shorter. A bound a test has set to a value of its
+// own, to read its stop, keeps that value.
 func Of(bound *time.Duration) time.Duration {
 	mu.RLock()
 	defer mu.RUnlock()
 	if product, ok := registered[bound]; !ok || deadline.IsZero() || *bound != product {
 		return *bound
 	}
-	return time.Until(deadline) - Margin
+	return min(time.Until(deadline)-Margin, span)
 }
 
-// SetDeadline gives every registered bound no test has set the deadline end (Of), and the zero
-// time takes it away. Only a test binary calls it: from its TestMain, before any test runs, or
-// from a serial test, which sets back what it found before the parallel tests run. Anywhere else
-// it panics, so no production caller can stretch every bound (testing.Testing).
-func SetDeadline(end time.Time) {
+// SetDeadline gives every registered bound no test has set the deadline end and the span within
+// (Of), and the zero time takes them away. A non-zero end with a span of zero or less panics. Only
+// a test binary calls it: from its TestMain, before any test runs, or from a serial test, which
+// sets back what it found before the parallel tests run. Anywhere else it panics, so no production
+// caller can stretch every bound (testing.Testing).
+func SetDeadline(end time.Time, within time.Duration) {
 	if !testing.Testing() {
 		panic("programbound: SetDeadline outside a test binary")
 	}
-	setDeadline(end)
+	setDeadline(end, within)
 }
 
-func setDeadline(end time.Time) {
+// setDeadline is SetDeadline's work, which the pre-push fixture build reaches too
+// (SetPrepushFixtureDeadline). A non-zero end with a span of zero or less panics.
+func setDeadline(end time.Time, within time.Duration) {
+	if !end.IsZero() && within <= 0 {
+		panic(fmt.Sprintf("programbound: a deadline of %s is given no positive span (%s)", end.Format(time.RFC3339Nano), within))
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	deadline = end
+	deadline, span = end, within
 }

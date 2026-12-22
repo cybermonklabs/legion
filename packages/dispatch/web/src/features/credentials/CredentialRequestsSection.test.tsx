@@ -114,6 +114,29 @@ test("renders every pending credential request, linking a secret row to its brok
   expect(screen.getAllByText("No session named.")).toHaveLength(2);
 });
 
+test("shows a separate reason beside each secret request for the same name", async () => {
+  await act(async () => {
+    renderSection({
+      requests: [
+        pendingSecretRow({
+          reason: "read the invoice",
+          session: { enrollment: null, request: "session-a" },
+        }),
+        pendingSecretRow({
+          record_id: "req-2",
+          reason: "review the invoice",
+          session: { enrollment: null, request: "session-b" },
+        }),
+      ],
+      status: "listed",
+    });
+  });
+  const [first, second] = screen.getAllByRole("listitem");
+  if (!first || !second) throw new Error("Expected two credential requests");
+  expect(within(first).getByText("read the invoice")).toBeDefined();
+  expect(within(second).getByText("review the invoice")).toBeDefined();
+});
+
 // A pending Dispatch sign-in is decided on the same page as a machine login, but it is no machine
 // login: its row says what it is and the scopes it asks for, in the words Settings uses for them,
 // a word this build does not know as itself. A sign-in that asks for none says so. A sign-in names

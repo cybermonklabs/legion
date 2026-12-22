@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
@@ -17,8 +17,11 @@ import {
   daemonReadSubject,
   daemonReplyPrefix,
   deadLetterSubject,
+  ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
+  ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
+  ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
@@ -34,6 +37,7 @@ import {
   readNativeOrigin,
   repositoryAuthoritySubject,
   roleCatchupSubject,
+  roleDeadLetterSubject,
   roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -126,12 +130,15 @@ const builders: Record<string, (args: Args) => string> = {
   copyFenceSubject: (a) => copyFenceSubject(a[0] as number),
   mailboxFenceSubject: (a) => mailboxFenceSubject(a[0] as number),
   deadLetterSubject: (a) => deadLetterSubject(text(a, 0), text(a, 1)),
+  roleDeadLetterSubject: (a) => roleDeadLetterSubject(text(a, 0), text(a, 1)),
   transferKeySubject: (a) => transferKeySubject(text(a, 0)),
   daemonReadSubject: (a) => daemonReadSubject(text(a, 0)),
   daemonReplyPrefix: (a) => daemonReplyPrefix(text(a, 0)),
   agentSubject: (a) => agentSubject(text(a, 0), text(a, 1)),
   authorityPassSubject: () => ENVOY_AUTHORITY_PASS_SUBJECT,
+  authorityIndexSubject: () => ENVOY_AUTHORITY_INDEX_SUBJECT,
   agentInputCutSubject: () => AGENT_INPUT_CUT_SUBJECT,
+  catchupVisibilitySubject: () => ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   presenceKeySubject: (a) => presenceKeySubject(text(a, 0), text(a, 1)),
   legacyPositionKeySubject: (a) => legacyPositionKeySubject(text(a, 0)),
   nativePositionKeySubject: (a) => nativePositionKeySubject(text(a, 0), text(a, 1)),
@@ -215,6 +222,111 @@ test("each native family's names answer no project even where a token is a proje
       read: { project: NO_PROJECT, repo: "", ok: true },
     });
   }
+});
+
+const NO_PROJECT_READ = { project: NO_PROJECT, repo: "", ok: true };
+const roleDeadLetters = subjects.builders.filter((row) => row.fn === "roleDeadLetterSubject");
+const sessionDeadLetters = subjects.builders.filter((row) => row.fn === "deadLetterSubject");
+
+// A role's dead-letter subject holds `r`, its project and its role after ENVOY_DEAD_LETTER_PREFIX,
+// three tokens, and a session context's holds its session and context, two, a session id `r`'s
+// included, so `notifications.envoy.deadletter.r.*.*` and `notifications.envoy.deadletter.*.*`
+// match no common subject. Each subject is built here from its vector's arguments, so a builder
+// that drops the `r` token fails here and not only at its vector. Both forms answer no project
+// through the dead-letter family's one row.
+describe("TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects", () => {
+  const tokensAfterPrefix = (subject: string) =>
+    subject.startsWith(ENVOY_DEAD_LETTER_PREFIX)
+      ? subject.slice(ENVOY_DEAD_LETTER_PREFIX.length).split(".")
+      : [];
+
+  test("the vectors hold both forms, the session id r's among them", () => {
+    expect(roleDeadLetters.length).toBeGreaterThanOrEqual(3);
+    expect(sessionDeadLetters.map((row) => row.args[0])).toContain("r");
+  });
+
+  test("a role dead-letter subject has three tokens after the prefix and a session one two", () => {
+    for (const { args } of roleDeadLetters) {
+      const subject = roleDeadLetterSubject(text(args, 0), text(args, 1));
+      expect({ subject, tokens: tokensAfterPrefix(subject) }).toEqual({
+        subject,
+        tokens: ["r", text(args, 0), text(args, 1)],
+      });
+    }
+    for (const { args } of sessionDeadLetters) {
+      const subject = deadLetterSubject(text(args, 0), text(args, 1));
+      expect({ subject, tokens: tokensAfterPrefix(subject) }).toEqual({
+        subject,
+        tokens: [text(args, 0), text(args, 1)],
+      });
+    }
+  });
+
+  test("both forms answer no project through the dead-letter family's one row", () => {
+    expect(
+      subjectProjectFamilies().filter((family) => family.startsWith(ENVOY_DEAD_LETTER_PREFIX))
+    ).toEqual([`${ENVOY_DEAD_LETTER_PREFIX}>`]);
+    for (const { fn, args } of [...roleDeadLetters, ...sessionDeadLetters]) {
+      const subject = builders[fn]?.(args) ?? "";
+      expect({ subject, read: subjectProject(subject) }).toEqual({
+        subject,
+        read: NO_PROJECT_READ,
+      });
+    }
+  });
+});
+
+// The refusal of a role one byte longer is the whole-subject bound's only when the vectors also
+// hold that role a byte shorter, whose subject is exactly SUBJECT_MAX_BYTES.
+test("the role dead-letter vectors hold a subject of SUBJECT_MAX_BYTES and refuse its role a byte longer", () => {
+  const longest = roleDeadLetters.find(({ want }) => utf8Bytes(want) === SUBJECT_MAX_BYTES);
+  if (longest === undefined) {
+    throw new Error("no role dead-letter vector is SUBJECT_MAX_BYTES long");
+  }
+  const [project, role] = [text(longest.args, 0), text(longest.args, 1)];
+  const longer = subjects.refused.filter(
+    ({ fn, args }) =>
+      fn === "roleDeadLetterSubject" &&
+      args[0] === project &&
+      text(args, 1).startsWith(role) &&
+      utf8Bytes(text(args, 1)) === utf8Bytes(role) + 1
+  );
+  expect(longer.length).toBe(1);
+});
+
+// The one shared vector of builder `fn` is `want`, the subject constant is it, and the subject is
+// a native family of its own whose subjectProject row answers no project.
+function literalFamilyVectors(fn: string, want: string, constant: string): void {
+  const rows = subjects.builders.filter((row) => row.fn === fn);
+  expect(rows.map((row) => row.want)).toEqual([want]);
+  expect(constant).toBe(want);
+  expect(subjects.families).toContain(want);
+  expect(subjectProjectFamilies()).toContain(want);
+  expect(subjectProject(want)).toEqual(NO_PROJECT_READ);
+}
+
+// The catch-up visibility subject is one literal subject with no token after it, a family of its
+// own that subjectProject names as it is and reads as no project.
+describe("TestCatchupVisibilitySubjectVectors", () => {
+  test("the builder's subject is its vector's, and its own row answers no project", () => {
+    literalFamilyVectors(
+      "catchupVisibilitySubject",
+      "notifications.envoy.catchup.visibility",
+      ENVOY_CATCHUP_VISIBILITY_SUBJECT
+    );
+  });
+});
+
+// The authority index subject is one literal subject with no token after it, a family of its own
+// that subjectProject names as it is and reads as no project, as the pass subject is.
+describe("TestAuthorityIndexSubjectVectors", () => {
+  test("the builder's subject is its vector's, and its own row answers no project", () => {
+    literalFamilyVectors(
+      "authorityIndexSubject",
+      "notifications.envoy.authority.index",
+      ENVOY_AUTHORITY_INDEX_SUBJECT
+    );
+  });
 });
 
 test(`a session id is one subject token of at most ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES} bytes on the native path and ${ENVOY_SESSION_ID_MAX_BYTES} on the legacy path`, () => {
