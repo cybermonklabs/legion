@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
@@ -78,15 +86,13 @@ const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
 );
 if (!bazelScram) throw new Error("could not read postgres_server's scram_iterations default");
 const bazelScramIterations = bazelScram[1];
-// CI's pg_stat server, //bazel/postgres:server_pg_stat: the service's settings, then the -c
-// arguments its target adds, a later setting of a name replacing the earlier.
-const pgStatTarget = /postgres_server\(\s*name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
-  readFileSync(join(root, "bazel/postgres/BUILD.bazel"), "utf8")
-);
-if (!pgStatTarget) throw new Error("could not read //bazel/postgres:server_pg_stat's arguments");
-const pgStatArguments = [...pgStatTarget[1].matchAll(/"([^"]*)"/g)]
-  .map((match) => match[1])
-  .filter((_, index) => index % 2 === 1);
+const pgStatArgs = [
+  "-c",
+  "shared_preload_libraries=pg_stat_statements,pg_textsearch",
+  "-c",
+  "max_connections=200",
+];
+const pgStatArguments = pgStatArgs.filter((_, index) => index % 2 === 1);
 const pgStatSettings = Object.entries(
   Object.fromEntries(
     [...postgresSettings, ...pgStatArguments].map((setting) => [
@@ -141,7 +147,8 @@ esac
 function checkout(
   dir: string,
   files: Record<string, string> = {},
-  machine: ClientMachine = "x86_64"
+  machine: ClientMachine = "x86_64",
+  pgStatParts: Record<string, string> = {}
 ): string {
   const repo = join(dir, "repo");
   // The fixture bucket serves x86-64 NATS, independent of the host running Bun.
@@ -153,6 +160,7 @@ function checkout(
   for (const file of [
     "daemon-go-job.sh",
     "daemon-go-job.yaml",
+    "lib/daemon-go-job-bazel.py",
     "lib/daemon-go-job-run.sh",
     "lib/daemon-go-job-checkout.sh",
     "lib/daemon-go-job-shared.sh",
@@ -167,7 +175,6 @@ function checkout(
     ".github/scripts/ci-tools.sh",
     ".github/scripts/fetch-ci-tool.sh",
     ".github/scripts/postgres-service-settings.sh",
-    "bazel/postgres/BUILD.bazel",
   ]) {
     mkdirSync(dirname(join(repo, file)), { recursive: true });
     copyFileSync(join(root, file), join(repo, file));
@@ -182,6 +189,7 @@ function checkout(
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
   }
+  fakeBazel(join(dir, "client-bin"), pgStatParts);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
   );
@@ -266,6 +274,43 @@ function fakeUname(bin: string, machine: ClientMachine): void {
   writeFileSync(
     join(bin, "uname"),
     `#!/bin/sh\nif [ "$#" -eq 1 ] && [ "$1" = -m ]; then printf '%s\\n' ${machine}; else exec ${JSON.stringify(hostUname)} "$@"; fi\n`,
+    { mode: 0o755 }
+  );
+}
+
+// The other client cases use small Git repositories and supply Bazel's rule attributes.
+function fakeBazel(bin: string, parts: Record<string, string>): void {
+  const rows = [
+    ["bazel/postgres", "server_pg_stat", pgStatArgs, []],
+    ...Object.entries(parts).map(([pkg, pattern]) => [
+      pkg,
+      "admit_pg_stat_test_service",
+      ["480", "-test.run", pattern],
+      [{ key: "DISPATCH_TEST_DATABASE_URL_FROM", value: "DISPATCH_PG_STAT_DATABASE_URL" }],
+    ]),
+  ].map(([pkg, name, args, env]) => {
+    const data = JSON.stringify({
+      type: "RULE",
+      rule: {
+        name: `//${pkg}:${name}`,
+        attribute: [
+          { name: "args", stringListValue: args },
+          { name: "env", stringDictValue: env },
+        ],
+      },
+    });
+    const label = name === "server_pg_stat" ? name : "*";
+    return `if [[ $query == *'//${pkg}:${label}'* ]]; then printf '%s\\n' '${data}'; fi`;
+  });
+  writeFileSync(
+    join(bin, "bazel"),
+    `#!/bin/bash
+set -eu
+for arg; do
+  case "$arg" in --query_file=*) query=$(cat "\${arg#*=}");; esac
+done
+${rows.join("\n")}
+`,
     { mode: 0o755 }
   );
 }
@@ -2377,34 +2422,66 @@ test("the Job template is valid YAML before substitution", () => {
   expect(Bun.YAML.parse(template)).toMatchObject({ kind: "Job" });
 });
 
-// A package BUILD.bazel with a target that runs TestSecond and TestThird on the pg_stat server, as
-// api_pg_stat_test runs its four, and one that names no server.
-const pgStatBuild = `go_test_part(
-    name = "admit_pg_stat_test",
-    of = "admit_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestSecond",
-            "TestThird",
-        ]),
-    ],
-    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
-    services = ["postgres_pg_stat"],
-)
+const admitPackage = "packages/daemon/internal/admit";
+const admitBuild = `${admitPackage}/BUILD.bazel`;
+const admitPattern = "^(TestSecond|TestThird)$$";
 
-go_test_part(
-    name = "admit_other_test",
-    of = "admit_test",
-    args = ["-test.run", anchored(["TestFirst"])],
-)
-`;
+test("routes the committed priority-read test to the pg_stat server", () => {
+  const dir = scratch();
+  const build = "packages/envoy/internal/dispatch/api/BUILD.bazel";
+  // The Bazel Bun runner copies runfiles into a Git-free test directory. Follow the declared
+  // BUILD input's runfiles link so the nested query sees its workspace and loaded macros.
+  const repo = process.env.TEST_SRCDIR
+    ? join(dirname(realpathSync(join(process.env.TEST_SRCDIR, "_main", build))), "../../../../..")
+    : root;
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  if (process.env.TEST_SRCDIR) {
+    // Do not wait on the outer Bazel invocation, which is waiting for this test.
+    const executable = hostTool("bazel");
+    if (!executable) throw new Error("the Bazel test target must supply bazel");
+    writeFileSync(
+      join(bin, "bazel"),
+      `#!/bin/bash\nexec ${JSON.stringify(executable)} --batch --output_base=${JSON.stringify(join(dir, "bazel"))} "$@"\n`,
+      { mode: 0o755 }
+    );
+  }
+  const out = join(dir, "out");
+  const name = "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan";
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      `packages/envoy:./internal/dispatch/api:${name}`,
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--dry-run",
+      "--out",
+      out,
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
+    {
+      dir: "packages/envoy",
+      packages: ["./internal/dispatch/api"],
+      tests: [name],
+      database: "pg_stat",
+    },
+  ]);
+});
 
 test("dry-run carries steps, environment and race into its Job", () => {
   const dir = scratch();
-  const repo = checkout(dir, {
-    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
-  });
+  const repo = checkout(dir, { [admitBuild]: "" }, "x86_64", { [admitPackage]: admitPattern });
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
@@ -2586,12 +2663,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
 test("the client refuses a step whose server it cannot tell", () => {
   const dir = scratch();
   // The pg_stat target's run list becomes a name the client cannot read as a list of tests.
-  const repo = checkout(dir, {
-    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild.replace(
-      /anchored\(\[[^\]]*\]\)/,
-      "SECOND_TESTS"
-    ),
-  });
+  const repo = checkout(dir, { [admitBuild]: "" }, "x86_64", { [admitPackage]: "TestSecond.*" });
   const result = client(
     repo,
     [
@@ -2608,15 +2680,17 @@ test("the client refuses a step whose server it cannot tell", () => {
     { LEGION_BUILD_JOB_SETTINGS: validSettings(dir) }
   );
   expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain("cannot read the tests of admit_pg_stat_test");
-  expect(result.stderr.toString()).toContain("cannot tell which server CI runs");
+  expect(result.stderr.toString()).toContain(
+    `cannot read the tests of //${admitPackage}:admit_pg_stat_test_service`
+  );
+  expect(result.stderr.toString()).toContain("cannot route the requested tests");
 });
 
 test("a package named with a trailing slash or as . routes its pg_stat tests, and a pattern is refused", () => {
   const dir = scratch();
-  const repo = checkout(dir, {
-    "packages/daemon/BUILD.bazel": pgStatBuild,
-    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
+  const repo = checkout(dir, { "packages/daemon/BUILD.bazel": "", [admitBuild]: "" }, "x86_64", {
+    "packages/daemon": admitPattern,
+    [admitPackage]: admitPattern,
   });
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -2659,7 +2733,7 @@ test("a package named with a trailing slash or as . routes its pg_stat tests, an
 
 test("a step the client splits in two reaches a verdict, with both steps' logs", () => {
   const dir = scratch();
-  const repo = checkout(dir, { "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild });
+  const repo = checkout(dir, { [admitBuild]: "" }, "x86_64", { [admitPackage]: admitPattern });
   const bin = join(dir, "bin");
   const fixture = join(dir, "remote");
   const out = join(dir, "out");

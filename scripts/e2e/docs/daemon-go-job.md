@@ -18,9 +18,9 @@ Before the first step, the Job reads each setting back and checks that the role 
 A setting with another value stops the Job before any verdict.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
-A step runs on the server that CI runs its tests on.
-A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+The client asks Bazel for that server's arguments and for the test rules in the requested packages at `--ref` with any `--patch` applied.
+A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
 The client refuses a step when such a target names no list it can read.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
@@ -47,7 +47,7 @@ dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.s
 ```
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
-The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
+The client needs Bazel or Bazelisk, git, jq, gcc, ldd, sha256sum, Python 3, kubectl, and gcloud.
 The optional `namespace` defaults to `builds`.
 The bucket holds Job inputs and output, and the kubeconfig names the MultiKueue manager.
 

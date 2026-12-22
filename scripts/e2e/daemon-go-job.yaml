@@ -109,8 +109,8 @@ spec:
               memory: 8Gi
         # CI's pg_stat server (//bazel/postgres:server_pg_stat), the one the tests that read
         # pg_stat_statements run on: the same image and settings, then the arguments that target
-        # adds, which the client reads from bazel/postgres/BUILD.bazel, on port 5433. The client
-        # runs a step on it where its package's BUILD.bazel runs the step's tests there.
+        # adds, on port 5433. The client queries Bazel for those arguments and the tests that
+        # need this server.
         - name: postgres-pg-stat
           image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
           restartPolicy: Always

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run named Go tests in a build Job with CI's PostgreSQL servers beside them, and NATS.
-# Needs git, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
+# Needs Bazel (or Bazelisk), git, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
 # The memory and disk defaults come from the runs of this script that took them, 2026-12-14 to 2026-12-20.
@@ -63,22 +63,6 @@ daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
 }
-# daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
-# run on //bazel/postgres:server_pg_stat, one a line: a target that sets
-# DISPATCH_TEST_DATABASE_URL_FROM to DISPATCH_PG_STAT_DATABASE_URL, as api_pg_stat_test does, and
-# names its tests in its -test.run list. It exits 1, naming the target, where such a target names
-# no list it can read, since its tests would then run on the other server with nothing to say so.
-daemon_go_pg_stat_tests() {
-  python3 -c 'import re, sys
-for part in re.findall(r"go_test_part\((.*?)\n\)", sys.stdin.read(), re.S):
-    if not re.search(r"\"DISPATCH_TEST_DATABASE_URL_FROM\":\s*\"DISPATCH_PG_STAT_DATABASE_URL\"", part):
-        continue
-    run = re.search(r"\"-test\.run\",\s*anchored\(\[(.*?)\]\)", part, re.S)
-    if not run:
-        name = re.search(r"name\s*=\s*\"([^\"]+)\"", part)
-        sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.group(1) if name else "a go_test_part"))
-    print("\n".join(re.findall(r"\"(Test\w*)\"", run.group(1))))'
-}
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 step_json='[]'
 for step in "${steps[@]}"; do
@@ -91,33 +75,13 @@ for step in "${steps[@]}"; do
   for name in "${package_list[@]}"; do [[ $name =~ ^[A-Za-z0-9_./-]+$ && $name != -* ]] || refuse "invalid package: $name"; done
   IFS=, read -r -a test_list <<< "$tests"
   for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
-  # CI runs a test on //bazel/postgres:server, a server of CI's service settings, unless a target
-  # of its package's BUILD.bazel runs it on server_pg_stat, which also preloads pg_stat_statements
-  # (daemon_go_pg_stat_tests). The Job runs both (daemon-go-job.yaml), and each step on the server
-  # CI runs its tests on: a step that names tests of both is split in two, the pg_stat tests
-  # second, since one test binary reads one server. A package is read by its directory, with or
-  # without a trailing slash, `.` being the module's own; a pattern names no one BUILD.bazel to read.
   for name in "${package_list[@]}"; do
-    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
+    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern; name the packages"
   done
-  pg_stat_tests=$(for name in "${package_list[@]}"; do
-    build=$dir/${name#./}
-    build=${build%/}
-    [ "$name" != . ] || build=$dir
-    git -C "$root" show "$ref:$build/BUILD.bazel" 2>/dev/null || true
-  done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
-  pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
-  # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
-  # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
-    {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
-    ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
-    ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
-    $list[0] + [if ($service | length) > 0 then $step + {tests:$service} else empty end,
-      if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]')
+  # A whole package's test list can exceed the kernel's limit on argument length.
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --slurpfile list <(printf '%s' "$step_json") '
+    $list[0] + [{dir:$dir, packages:($pkgs|split(",")), tests:split(",")}]')
 done
-# The Job's steps, which a split step (above) makes more than the --step flags.
-job_steps=$(jq length <<<"$step_json")
 settings=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
 jq -e '(.bucket | type == "string" and length > 0) and (.labelDomain | type == "string" and length > 0) and (.managerKubeconfig | type == "string" and length > 0) and (.nodeSelector | type == "object" and length > 0) and (.owner | type == "string" and length > 0) and (.project | type == "string" and length > 0)' "$settings" >/dev/null || refuse 'settings need bucket, labelDomain, managerKubeconfig, nodeSelector, owner and project'
@@ -167,12 +131,46 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-if [ -n "$patch" ]; then
-  [ -f "$patch" ] || refuse 'patch is not a file'
-  patch=$(realpath "$patch")
-  GIT_INDEX_FILE="$work/check.index" git -C "$root" read-tree "$ref"
-  GIT_INDEX_FILE="$work/check.index" git -C "$root" apply --cached --check "$patch" || refuse 'patch does not apply to the ref'
+# Query the exact tree the Job will test. Reuse a clean checkout's Bazel server for the usual
+# --ref HEAD case; an older commit, a dirty checkout or a patch needs a private workspace.
+query_root=$root
+if [ -n "$patch" ] || [ "$ref" != "$(git -C "$root" rev-parse HEAD)" ] ||
+   [ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
+  query_root=$work/query
+  mkdir "$query_root"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
+  if [ -n "$patch" ]; then
+    [ -f "$patch" ] || refuse 'patch is not a file'
+    patch=$(realpath "$patch")
+    GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
+  fi
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
 fi
+pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
+bazel=bazel
+if ! command -v "$bazel" >/dev/null; then
+  bazel=bazelisk
+  command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
+fi
+query_flags=()
+if [ "$query_root" != "$root" ]; then
+  # All files of a one-use Bazel server stay with this run and leave with its EXIT trap.
+  query_flags=(--batch "--output_base=$work/bazel")
+fi
+printf '%s\n' "$step_json" > "$work/requested.json"
+python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" > "$work/bazel.query"
+(
+  cd "$query_root"
+  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
+    --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
+    --proto:output_rule_attrs=env,args > "$work/rules.jsonl"
+) || refuse 'cannot read evaluated Bazel test and PostgreSQL targets'
+route=$(python3 "$here/lib/daemon-go-job-bazel.py" route "$work/requested.json" "$work/rules.jsonl" "$pg_command") ||
+  refuse 'cannot route the requested tests to their PostgreSQL servers'
+step_json=$(jq -c .steps <<<"$route")
+job_steps=$(jq length <<<"$step_json")
+pg_settings=$(jq -c .postgres_settings <<<"$route")
+pg_stat_settings=$(jq -c .postgres_pg_stat_settings <<<"$route")
 bucket=$(jq -r .bucket "$settings")
 project=$(jq -r .project "$settings")
 label_domain=$(jq -r .labelDomain "$settings")
@@ -304,24 +302,6 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-# The Job's database is CI's Postgres service, beside the tests (daemon-go-job.yaml's postgres
-# container): it runs the command line every CI service runs, which
-# .github/scripts/postgres-service-settings.sh prints, and the runner reads each setting back.
-pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
-pg_settings=$(jq -Rce 'split(" ") as $w
-  | if ($w[0] == "postgres") and (($w | length) % 2 == 1) and ([range(1; $w | length; 2) | $w[.]] | all(. == "-c"))
-    then [range(2; $w | length; 2) | $w[.]] else error("not postgres -c <setting>...") end' <<<"$pg_command") ||
-  refuse "postgres-service-settings.sh --command printed $pg_command, not postgres -c <setting>..."
-# The pg_stat server is //bazel/postgres:server_pg_stat: those settings, then the arguments its
-# target adds, a later setting of a name replacing the earlier, as on postgres' command line.
-pg_stat_settings=$(python3 -c 'import json, re, sys
-target = re.search(r"postgres_server\(\s*name\s*=\s*\"server_pg_stat\",\s*args\s*=\s*\[(.*?)\]", open(sys.argv[1]).read(), re.S)
-words = re.findall(r"\"([^\"]*)\"", target.group(1)) if target else []
-if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
-    sys.exit("server_pg_stat in %s names no -c <setting> arguments" % sys.argv[1])
-settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
-print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
-  refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
 jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
