@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,31 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
-// package's tests apply takes the fact lock on a connection counted in facts. It answers one
-// counted pool for each raw pool, as the daemon runs one pool: the workflow core's runner opens its
-// own transaction inside a fact's (corerun's Apply), which joins the fact's only on the same pool
-// (pg.ErrTransactionOnAnotherPool), so the fact and the runner must both take this one.
-func countedFixturePool(pool store.TxPool) store.TxPool {
-	raw, ok := pool.(*pgxpool.Pool)
-	if !ok {
-		return pool
-	}
-	if counted, ok := countedPools.Load(raw); ok {
-		return counted.(store.TxPool)
-	}
-	counted, _ := countedPools.LoadOrStore(raw, testpg.Counted(raw))
-	return counted.(store.TxPool)
-}
-
-// countedPools holds the counted pool of each raw pool countedFixturePool was given.
-var countedPools sync.Map
-
-// corePool is pool's counted hand-out (countedFixturePool) as the workflow core's runner takes it
-// (corerun.Pool): the counted hand-out of a raw fixture pool takes the fact turn, as the daemon's
-// pool does.
+// corePool is pool as the workflow core's runner takes it (corerun.Pool): the daemon's hand-out of
+// a raw fixture pool (testpg.ForProject), the same one a fact of these tests applies on, since the
+// runner's own transaction inside a fact (corerun's Apply) joins the fact's only on that pool
+// (pg.ErrTransactionOnAnotherPool), and it waits in that pool's fact gate as the daemon's does.
 func corePool(pool store.TxPool) corerun.Pool {
-	return countedFixturePool(pool).(corerun.Pool)
+	return testpg.ForProject(pool).(corerun.Pool)
 }
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
@@ -169,7 +149,7 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
-		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
@@ -193,7 +173,7 @@ func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact 
 func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
 	t.Helper()
 	bootBefore(t, pool, engine)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact %s: %v", id, err)
 	}

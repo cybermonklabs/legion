@@ -165,8 +165,9 @@ func zeroAddressesUnreached() unreachedTarget {
 // failed connection reached nothing it can claim: it prints as Secret Manager's answer, its message
 // not printed. Control: Secret Manager's own Unavailable, with a made-up secret in its message,
 // prints as its answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "unavailable-" + "6d2c"
 	forbidden := []string{planted, "connection error", "transport:", "desc =", "127.0.0.1", "resolver error", "zero addresses"}
 	for _, row := range []struct {
@@ -236,9 +237,9 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 // the clock: the call's deadline is a minute, far past gax's first backoff, and a second attempt
 // ends the call (its context is cancelled once that attempt returns), so a retry is counted, not
 // timed, and a row ends as soon as it has its answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.gcpInterceptor, gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77). (main.gcpInterceptor, gcptest.UseNoADC, t.Setenv at internal/cipher/secretstore/gcp/gcptest/use.go:178).
 func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.gcpInterceptor, gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.gcpInterceptor, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, (*testStores).env, main.runChild, runningChildren set at children.go:77).
-	// (main.gcpInterceptor, gcptest.UseNoADC, t.Setenv at internal/cipher/secretstore/gcp/gcptest/use.go:178).
 	attempts := func(t *testing.T, to unreachedTarget) (int32, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()

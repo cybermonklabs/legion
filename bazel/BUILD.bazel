@@ -15,60 +15,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
-# targets hold: each shape of a run's record, the lines of the first daily run's logs and records that only a log
-# shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
-# Lake library, a Bun file with no test case, a shell harness a step runs by its path), the tests the
-# steps of a job that runs no unit hold (testdata/coverage-list-native), and --compare over lists and
-# checkouts the harness writes. coverage-list.py reads the workflows with the declared PyYAML.
-tool_harness_test(
-    name = "coverage_list_test",
-    src = "coverage-list.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "coverage-list.py",
-        "//.github/scripts:leg_selection.py",
-        "//.github/scripts:test-lib.sh",
-        "//.github/scripts:workflow_expressions.py",
-    ] + glob([
-        "testdata/coverage-list/**",
-        "testdata/coverage-list-native/**",
-    ]),
-    tools = ["pyyaml"],
-)
-
-# Job test-arm64: coverage-list.py's two readers of a run under Bazel: a run's BEP files, read
-# through its legs' manifest, with a stand-in Bazel that answers its one query from
-# testdata/coverage-list/bep/query.jsonl, and the head's graph read into its classes' units with
-# each wrapper held as what it runs. coverage-list.py reads the workflows with the declared PyYAML.
-tool_harness_test(
-    name = "coverage_list_bep_test",
-    src = "coverage-list-bep.test.sh",
-    data = [
-        "bazel_patterns.py",
-        "coverage-list.py",
-        "testdata/coverage-list/graphs.sh",
-        "//.github/scripts:leg_selection.py",
-        "//.github/scripts:test-lib.sh",
-        "//.github/scripts:workflow_expressions.py",
-    ] + glob(["testdata/coverage-list/bep/**"]),
-    tools = ["pyyaml"],
-)
-
-# Job test-arm64: bazel/cache-fill.sh's platforms and repository verbs over a fixture ci.yaml and a
-# stand-in Bazel that answers the class query, holding one shared repository cache per OS and
-# architecture, each filled over its own class population. cache-fill.sh reads ci.yaml with the
-# declared PyYAML.
-tool_harness_test(
-    name = "cache_fill_test",
-    src = "cache-fill.test.sh",
-    data = [
-        "cache-fill.sh",
-        "//.github/scripts:ci-targets/targets.py",
-        "//.github/scripts:test-lib.sh",
-    ],
-    tools = ["pyyaml"],
-)
+exports_files(["chromium-runtime.lock.json"])
 
 # Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
 # once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag

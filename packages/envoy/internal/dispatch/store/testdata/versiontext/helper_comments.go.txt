@@ -1,0 +1,9 @@
+package helpercomments
+
+// columnOf reads column of table, both its caller's.
+func columnOf(table, column string) string {
+	return "select id, " + column + " from " + table
+}
+
+// commentBodies reads the comments' bodies through the helper.
+var commentBodies = columnOf("comments", "body")
