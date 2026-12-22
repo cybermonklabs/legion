@@ -78,6 +78,7 @@
       "Cores.Workflow.Faults.ConflictArmStale",
       "Cores.Workflow.Faults.ConsumeBeforeDecides",
       "Cores.Workflow.Faults.ReadOnAnswer",
+      "Cores.Workflow.Faults.UntimedReviewEarlier",
       "Cores.Workflow.FirstJoinRules",
       "Cores.Workflow.Faults.FirstJoinStalls",
       "Cores.Workflow.MergedNeverBackStep",
