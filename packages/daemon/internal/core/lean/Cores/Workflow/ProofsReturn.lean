@@ -380,23 +380,23 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (awaitChildren st ti t mb c ended) ti t := by
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    (reason : String) : WriteShape st (awaitChildren st ti t mb c ended reason) ti t := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) (reason : String) :
+    WriteShape st (holdsStart st t mb c ended reason).2 (taskIndex st.s.tasks t.id).1 t := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals first
     | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
+    | exact awaitChildren_shape _ _ _ _ _ _ _
     | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
@@ -486,12 +486,14 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
   obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
-    rw [hf]
-    exact holdsStart_shape _ t mb c ended
+  let q := clearSignOff (forgetRunningAgent st t.id) t
+  have h : WriteShape st (holdsStart q t mb c ended reason).2 (taskIndex st.s.tasks t.id).1 t := by
+    unfold q
+    rw [hf, clearSignOff_s]
+    exact holdsStart_shape _ t mb c ended reason
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
+  generalize holdsStart q t mb c ended reason = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩

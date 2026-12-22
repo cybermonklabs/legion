@@ -128,13 +128,20 @@ theorem joinIds_view {a b : List Task} (h : a.map view = b.map view) (t : Task) 
   refine List.filter_congr fun id _ => ?_
   rw [joinsAsNothing_view (taskOf_view h id).2]
 
+private theorem target_fields_of_views {a b : List Task} (h : a.map view = b.map view) (id : String) :
+    (taskOf a id).2 = (taskOf b id).2 ∧
+      implements (taskOf a id).1 = implements (taskOf b id).1 ∧
+      (taskOf a id).1.endedUnmerged = (taskOf b id).1.endedUnmerged := by
+  obtain ⟨hf, hv⟩ := taskOf_view h id
+  obtain ⟨-, -, hl, -, -, -, hm, -, -, -, -⟩ := view_eq hv
+  exact ⟨hf, by unfold implements; rw [hl], hm⟩
+
 theorem attestationNamed_view {a b : List Task} (h : a.map view = b.map view) (e : Attestation) :
     attestationNamed a e = attestationNamed b e := by
   obtain ⟨hfound, hv⟩ := taskOf_view h e.attester
   obtain ⟨hid, hn, hline, -⟩ := view_eq hv
   apply attestationNamed_congr e hfound
-  exact attestedInputs_read_eq e.position rfl hid hline hn (view_targets hv) fun id =>
-    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+  exact attestedInputs_read_eq e.position rfl hid hline hn (view_targets hv) (target_fields_of_views h)
 
 theorem attestationDeclared_view {a b : State} (h : a.tasks.map view = b.tasks.map view)
     (ha : a.attests = b.attests) (e : Attestation) : attestationDeclared a e = attestationDeclared b e := by
@@ -144,8 +151,7 @@ theorem attestationDeclared_view {a b : State} (h : a.tasks.map view = b.tasks.m
       isStepPlace (taskOf b.tasks e.attester).1 e.position := by
     unfold isStepPlace stepAt
     rw [hl]
-  have hi := attestedInputs_read_eq e.position ha hid hl hn (view_targets hv) fun id =>
-    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+  have hi := attestedInputs_read_eq e.position ha hid hl hn (view_targets hv) (target_fields_of_views h)
   rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
   rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
   simp only [h₁, h₂] at hf hs hi

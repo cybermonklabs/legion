@@ -231,7 +231,8 @@ theorem attestationDeclared_grows {a b : State} (h : ViewsAgree a.tasks b.tasks)
     unfold isStepPlace stepAt
     rw [hv.2.1]
   have hg := SettleAttest.attestedInputs_grow e.position ha hv.1.symm hv.2.1.symm hv.2.2.1.symm
-    hv.targets.symm fun id => ⟨(h.find id).1.symm, (h.find id).2.mark⟩
+    hv.targets.symm fun id => ⟨(h.find id).1.symm,
+      by unfold implements; rw [(h.find id).2.2.1], (h.find id).2.mark⟩
   rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
   rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
   simp only [attestationDeclared, h₁, h₂, Bool.and_eq_true, List.contains_iff_mem] at hd ⊢
@@ -257,7 +258,8 @@ private theorem attestation_at_mark_agree {a b : State} (h : ViewsAgree a.tasks 
     (hm : (taskOf b.tasks e.task).1.endedUnmerged = (taskOf a.tasks e.task).1.endedUnmerged) :
     attestationDeclared b e = attestationDeclared a e ∧ attestationNamed b.tasks e = attestationNamed a.tasks e := by
   obtain ⟨hf, hv⟩ := h.find e.attester
-  exact SettleAttest.attestation_head_read_eq e ha.symm hf hv.1 hv.2.1 hv.2.2.1 hv.targets (h.find e.task).1 hm
+  exact SettleAttest.attestation_head_read_eq e ha.symm hf hv.1 hv.2.1 hv.2.2.1 hv.targets (h.find e.task).1
+    (by unfold implements; rw [(h.find e.task).2.2.1]) hm
 
 private theorem skip_head_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : a.attests = b.attests)
     (t : Task) (hm : ∀ id ∈ implementationInputs a.tasks t,

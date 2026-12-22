@@ -36,12 +36,15 @@ theorem attestedInputs_grow {a b : State} {x y : Task} (p : Int64)
     (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
     (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
     (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      implements (taskOf a.tasks id).1 = implements (taskOf b.tasks id).1 ∧
       ((taskOf b.tasks id).1.endedUnmerged = true → (taskOf a.tasks id).1.endedUnmerged = true)) :
     ∀ id ∈ attestedInputs a x p, id ∈ attestedInputs b y p := by
   have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
   have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
-  unfold attestedInputs
-  simp only [hatt, hstep, hlast, hid, hn, ht]
+  unfold attestedInputs plannedAttestedInputs
+  simp only [hatt, hstep, hlast, hid, ht]
+  split
+  · intro id h; exact h
   split
   · intro id h; exact h
   · intro id h
@@ -49,61 +52,53 @@ theorem attestedInputs_grow {a b : State} {x y : Task} (p : Int64)
     · exact List.mem_append_left _ h
     · apply List.mem_append_right
       obtain ⟨hm, hp⟩ := List.mem_filter.1 h
-      obtain ⟨hf, hmark⟩ := hlookup id
+      obtain ⟨hf, hi, hmark⟩ := hlookup id
       have hup : (taskOf b.tasks id).1.endedUnmerged = false := by
         apply Bool.not_eq_true _ |>.mp
         intro hb
         have ha := hmark hb
         simp [ha] at hp
       exact List.mem_filter.2 ⟨hm, by
-        change (id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
-          !(taskOf b.tasks id).1.endedUnmerged) = true
-        have hp' : (id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
-            !(taskOf a.tasks id).1.endedUnmerged) = true := hp
-        simp only [← hf, hup, Bool.not_false, Bool.and_true]
-        simp only [Bool.and_eq_true] at hp' ⊢
-        exact hp'.1⟩
+        rw [← hf, ← hi, hup]
+        simpa using (Bool.and_eq_true.mp hp).1⟩
 
 /-- Exact resolved inputs when every lookup keeps both its found bit and carried mark. -/
 theorem attestedInputs_read_eq {a b : State} {x y : Task} (p : Int64)
     (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
     (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
     (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      implements (taskOf a.tasks id).1 = implements (taskOf b.tasks id).1 ∧
       (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
     attestedInputs a x p = attestedInputs b y p := by
   have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
   have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
-  have hp : (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+  have hp : (fun id => id != y.id && (taskOf a.tasks id).2 && implements (taskOf a.tasks id).1 &&
       !(taskOf a.tasks id).1.endedUnmerged) =
-      (fun id => id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+      (fun id => id != y.id && (taskOf b.tasks id).2 && implements (taskOf b.tasks id).1 &&
       !(taskOf b.tasks id).1.endedUnmerged) := by
     funext id
-    rw [(hlookup id).1, (hlookup id).2]
-  unfold attestedInputs
-  simp only [hatt, hstep, hlast, hid, hn, ht]
-  change (if _ then [] else _ ++ List.filter _ _) = (if _ then [] else _ ++ List.filter _ _)
-  rw [show (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
-      !(taskOf a.tasks id).1.endedUnmerged) = _ from hp]
+    obtain ⟨hf, hi, hm⟩ := hlookup id
+    rw [hf, hi, hm]
+  unfold attestedInputs plannedAttestedInputs
+  simp only [hatt, hstep, hlast, hid, ht, hp]
 
 /-- To decide whether one input is named, only that input's found bit and carried mark are read. -/
 theorem attestedInputs_mem_eq {a b : State} {x y : Task} (p : Int64) (id : String)
     (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
     (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
     (hf : (taskOf a.tasks id).2 = (taskOf b.tasks id).2)
+    (hi : implements (taskOf a.tasks id).1 = implements (taskOf b.tasks id).1)
     (hm : (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
     id ∈ attestedInputs a x p ↔ id ∈ attestedInputs b y p := by
   have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
   have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
-  unfold attestedInputs
-  simp only [hatt, hstep, hlast, hid, hn, ht]
+  unfold attestedInputs plannedAttestedInputs
+  simp only [hatt, hstep, hlast, hid, ht]
   split
   · rfl
-  · simp only [List.mem_append, List.mem_filter]
-    change (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
-      !(taskOf a.tasks id).1.endedUnmerged) = true)) ↔
-      (_ ∨ _ ∧ ((id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
-        !(taskOf b.tasks id).1.endedUnmerged) = true))
-    rw [hf, hm]
+  split
+  · rfl
+  · simp only [List.mem_append, List.mem_filter, hf, hi, hm]
 
 /-- Both current-plan tests on one record need that attester's plan and that input's carried mark. -/
 theorem attestation_head_read_eq {a b : State} (e : Attestation)
@@ -114,15 +109,17 @@ theorem attestation_head_read_eq {a b : State} (e : Attestation)
     (needs : (taskOf a.tasks e.attester).1.needs = (taskOf b.tasks e.attester).1.needs)
     (targets : (taskOf a.tasks e.attester).1.attestationTargets = (taskOf b.tasks e.attester).1.attestationTargets)
     (hf : (taskOf a.tasks e.task).2 = (taskOf b.tasks e.task).2)
+    (hi : implements (taskOf a.tasks e.task).1 = implements (taskOf b.tasks e.task).1)
     (hm : (taskOf a.tasks e.task).1.endedUnmerged = (taskOf b.tasks e.task).1.endedUnmerged) :
     attestationDeclared a e = attestationDeclared b e ∧ attestationNamed a.tasks e = attestationNamed b.tasks e := by
   have hs : isStepPlace (taskOf a.tasks e.attester).1 e.position =
       isStepPlace (taskOf b.tasks e.attester).1 e.position := by unfold isStepPlace stepAt; rw [line]
-  have hd := attestedInputs_mem_eq e.position e.task ha id line needs targets hf hm
+  have hd := attestedInputs_mem_eq e.position e.task ha id line needs targets hf hi hm
   have hn := attestedInputs_mem_eq
     (a := { (default : State) with tasks := a.tasks, attests := true })
     (b := { (default : State) with tasks := b.tasks, attests := true })
-    e.position e.task rfl id line needs targets hf hm
+    e.position e.task rfl id line needs targets hf hi hm
+  simp only [attestedInputs, Bool.not_true, ↓reduceIte] at hn
   rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
   rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
   simp only [h₁, h₂] at found hs hd hn

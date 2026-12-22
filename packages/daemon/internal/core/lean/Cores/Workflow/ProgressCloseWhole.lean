@@ -70,8 +70,8 @@ theorem released_view {x y : Task} (h : Released x y) : SameView x y ∧
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨
       ((y.state = TaskVerifying ∨ y.state = TaskDone) ∧ merges y = true)) := by
   obtain ⟨hs, -, ⟨r, rfl⟩ | ⟨r, state, rfl, hm, hstate⟩⟩ := h
-  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩, Or.inl ⟨hs, empty_ne_attestation⟩⟩
-  · refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩, Or.inr ⟨hstate, ?_⟩⟩
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩, Or.inl ⟨hs, empty_ne_attestation⟩⟩
+  · refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩, Or.inr ⟨hstate, ?_⟩⟩
     have := phase_merging_merges hm
     unfold merges at this ⊢
     exact this

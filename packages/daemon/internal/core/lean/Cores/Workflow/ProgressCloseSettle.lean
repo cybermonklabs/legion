@@ -607,7 +607,7 @@ theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementa
 theorem attestedInputs_view (s : State) {x y : Task} (h : SameView x y) (p : Int64) :
     attestedInputs s y p = attestedInputs s x p := by
   exact SettleAttest.attestedInputs_read_eq p rfl h.1 h.2.1 h.2.2.1 h.targets
-    (fun _ => ⟨rfl, rfl⟩)
+    (fun _ => ⟨rfl, rfl, rfl⟩)
 
 theorem attestationTargets_view (s : State) {x y : Task} (h : SameView x y) :
     attestationTargets s.tasks y = attestationTargets s.tasks x := by
@@ -619,7 +619,8 @@ carried mark may have ended on `b`, which drops a task from no step's reads. -/
 theorem attestedInputs_mono {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha : b.attests = a.attests) (t : Task)
     (p : Int64) {id : String} (hid : id ∈ attestedInputs a t p) : id ∈ attestedInputs b t p := by
   exact SettleAttest.attestedInputs_grow p ha.symm rfl rfl rfl rfl
-    (fun key => ⟨(h.find key).1.symm, (h.find key).2.mark⟩) id hid
+    (fun key => ⟨(h.find key).1.symm, by unfold implements; rw [(h.find key).2.2.1], (h.find key).2.mark⟩)
+    id hid
 
 theorem attestationTargets_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u : Task) :
     attestationTargets b.tasks u = attestationTargets a.tasks u := by
