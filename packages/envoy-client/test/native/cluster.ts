@@ -32,7 +32,7 @@ import {
   type NativeHeaders,
   nativePositionDirectGetSubject,
   nativePositionKeySubject,
-  ROLE_SERVICE_PREFIX,
+  ENVOY_ROLE_SERVICE_PREFIX,
   sessionLiveSubject,
   sessionReplyPrefix,
 } from "@legion/contracts/envoy-native";
@@ -517,7 +517,7 @@ function sessionPermissions(user: NativeSessionUser) {
     publish: {
       allow: [
         `${ENVOY_CATCHUP_PREFIX}*.session.${sid}.${ctx}`,
-        `${ROLE_SERVICE_PREFIX}*.session.${sid}.${ctx}`,
+        `${ENVOY_ROLE_SERVICE_PREFIX}*.session.${sid}.${ctx}`,
         nativePositionKeySubject(sid, ctx),
         ...positionReads(user),
         kvSubject(ENVOY_PRESENCE_BUCKET, `${sid}.*`),
@@ -548,7 +548,7 @@ function accountsBlock(
 ): string {
   const catchupExports = CATCHUP_SESSION_EXPORTS.map((entry) => entry.subject);
   const otherServices = [
-    `${ROLE_SERVICE_PREFIX}>`,
+    `${ENVOY_ROLE_SERVICE_PREFIX}>`,
     kvSubject(ENVOY_POSITIONS_BUCKET, ">"),
     kvSubject(ENVOY_PRESENCE_BUCKET, ">"),
     POSITION_READS,

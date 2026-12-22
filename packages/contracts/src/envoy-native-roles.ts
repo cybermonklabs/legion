@@ -4,6 +4,7 @@ import { CATCHUP_LIMITS } from "./envoy-catchup";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
 import {
+  ENVOY_ROLE_SERVICE_PREFIX,
   isNativeSessionId,
   roleMailboxSubject,
   underSessionContext,
@@ -72,10 +73,10 @@ export type RoleHolderState = (typeof ROLE_HOLDER_STATES)[number];
 export const ROLE_SERVING_SIDES = ["listener", "role_service"] as const;
 export type RoleServingSide = (typeof ROLE_SERVING_SIDES)[number];
 
-/** The role service's subject family, and the verbs of a session context's request there,
- *  `envoy.roles.v1.<verb>.session.<sid>.<ctx>`: a role receipt, and a lease read, whose subject
- *  `envoy.roles.v1.read.<kind>.<caller>` has the kind `session` and the caller `<sid>.<ctx>`. */
-export const ROLE_SERVICE_PREFIX = "envoy.roles.v1.";
+/** The verbs of a session context's request to the role service,
+ *  `envoy.roles.v1.<verb>.session.<sid>.<ctx>` (ENVOY_ROLE_SERVICE_PREFIX): a role receipt, and a
+ *  lease read, whose subject `envoy.roles.v1.read.<kind>.<caller>` has the kind `session` and the
+ *  caller `<sid>.<ctx>`. */
 export const ROLE_SESSION_VERBS = ["receipt", "read"] as const;
 export type RoleSessionVerb = (typeof ROLE_SESSION_VERBS)[number];
 
@@ -89,7 +90,7 @@ export function roleSessionSubject(verb: string, sid: string, ctx: string): stri
       `envoy native: ${JSON.stringify(verb)} is not a verb of a session's role request`
     );
   }
-  return underSessionContext(`${ROLE_SERVICE_PREFIX}${verb}.session.`, sid, ctx);
+  return underSessionContext(`${ENVOY_ROLE_SERVICE_PREFIX}${verb}.session.`, sid, ctx);
 }
 
 /** Why a refusal receipt's message was refused, in a dead letter's bounds: `reason`, one lowercase

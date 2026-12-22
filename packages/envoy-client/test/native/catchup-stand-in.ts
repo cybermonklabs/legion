@@ -76,7 +76,11 @@ import {
   readStream,
   storeFanoutMarker,
 } from "./cluster";
-import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
+import {
+  REGISTRATION_STREAM,
+  REGISTRATION_STREAM_ID,
+  registrationMarkerSource,
+} from "./frame-builders";
 
 /**
  * A stand-in of the catch-up service, in the store account: it serves
@@ -464,7 +468,9 @@ export interface CatchupStandIn {
   registerOnRefusal(sid: string, ctx: string): void;
   /** Stores the marker of the context's registration in force in its mailbox now, as fan-out
    *  stores it when it applies the registration, and returns its sequence; under `nonce`, as
-   *  fan-out stores the same marker again under the marker's id and a retry nonce. */
+   *  fan-out stores the same marker again under the marker's id and a retry nonce. The marker
+   *  names the registration's pair, and its id the registration identity and ENVOY_NOTIFICATIONS
+   *  identity `registrationMarkerSource` gives that pair. */
   storeRegistrationMarker(sid: string, ctx: string, nonce?: string): Promise<number>;
   /** Stores no marker for the context's next new registration, whatever `markRegistrations`
    *  says: the test stores it with {@link storeRegistrationMarker} where its case puts it. */
@@ -909,8 +915,10 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return storeFanoutMarker(connection, {
       kind: "registration",
       mailboxSubject: sessionMailboxSubject(sid, ctx),
-      sourceStreamId: REGISTRATION_STREAM_ID,
-      sourceSeq: BigInt(registration.result.commit.registration_seq),
+      ...registrationMarkerSource(
+        REGISTRATION_STREAM_ID,
+        BigInt(registration.result.commit.registration_seq)
+      ),
       ...(nonce === undefined ? {} : { nonce }),
     });
   }

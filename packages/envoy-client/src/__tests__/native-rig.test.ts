@@ -74,7 +74,7 @@ function header(message: Msg, name: string): string[] {
 
 /** The frame a live message carries, which the contracts' decoder must take. */
 function frameOf(message: Msg): NativeFrame {
-  const decoded = decodeFrame(headerEntries(message.headers));
+  const decoded = decodeFrame(headerEntries(message.headers), message.data);
   if (!decoded.ok) throw new Error(`a refused frame: ${JSON.stringify(decoded.refusal)}`);
   return decoded.value;
 }

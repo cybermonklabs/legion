@@ -67,6 +67,7 @@ import {
   isAcceptedCopy,
   isAcceptedGap,
   type LiveBufferBound,
+  type RolePageBound,
 } from "./frame-acceptance";
 import {
   type HandleOutcome,
@@ -167,8 +168,9 @@ import { wireText } from "./wire-text";
  * A held role's claim (`holdRole`, or `roles` at the start) gives each project's handled position
  * and expiry floor to the role adapter (`RoleMailboxes`), never to the position writer. The adapter
  * releases role frames in each mailbox's stored order and fills a missing predecessor through the
- * contracts' ordered role read on the context inbox, whose catch-up frames come on the live
- * subject. Each role copy it releases goes to the host in the same order as every other item, but
+ * contracts' ordered role read on the context inbox, in pages within `rolePage`, whose catch-up
+ * frames come on the live subject. Each role copy it releases goes to the host in the same order
+ * as every other item, but
  * for an order parked behind a copy only a newer reader reads (7.), and then its receipt to the
  * role service through `RoleReceipts`: a handled receipt, or a refusal receipt for a copy the host
  * must never see, as above (never a catch-up dead letter); a
@@ -298,6 +300,10 @@ export interface NativeSessionOptions {
   readonly periods: NativePeriods;
   readonly random: RandomBytes;
   readonly liveBuffer: LiveBufferBound;
+  /** The page each ordered role read asks for and the reserve of the live buffer that live role
+   *  frames keep while a page is in flight. The start refuses a live buffer that does not hold
+   *  both, and a page that the contracts' role catch-up request does not take. */
+  readonly rolePage: RolePageBound;
   readonly presence: NativePresenceMetadata;
   /** Each agent-stream control message that decoded. */
   readonly onAgentStreamControl: (control: AgentStreamControl) => void;
@@ -555,6 +561,7 @@ class Session implements NativeSession {
       session: this.session,
       clientInstanceId: options.presence.clientInstanceId ?? "",
       bound: options.liveBuffer,
+      page: options.rolePage,
       newRequestId: () => randomId128(options.random),
     });
     for (const held of options.roles ?? []) this.roles.hold(held);

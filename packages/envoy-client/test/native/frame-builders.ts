@@ -255,11 +255,33 @@ export function live(headers: NativeHeaders | undefined, payload = envelope(0n))
 
 export const REGISTRATION_STREAM_ID = "n7Kd2pQwZr9xLmTa";
 export const REGISTRATION_STREAM = registrationStream(REGISTRATION_STREAM_ID);
+/** The identity of the context-records bucket whose head records the rig's registrations stand
+ *  for: the origin of each registration identity a marker names. A restore of
+ *  ENVOY_NOTIFICATIONS keeps that bucket, so the identity stays one across the rig's
+ *  notifications incarnations. */
+const CONTEXT_RECORDS_STREAM_ID = "r4Cd9tLmXq2wNb7K";
 
 /** The registration the frames' context is registered under, which its marker names. */
 const REGISTRATION = { registration_seq: 1, registration_stream: REGISTRATION_STREAM } as const;
 /** The catch-up request that reads the context's marker in `activate`. */
 const ACTIVATION_REQUEST = "8".repeat(32);
+
+/**
+ * The inputs of a registration marker whose resolved pair is (`sourceStreamId`, `sourceSeq`), a
+ * position in ENVOY_NOTIFICATIONS under that identity, as `buildFanoutMarkerHeader` reads them.
+ * Its registration identity is the head record the pair copies: origin CONTEXT_RECORDS_STREAM_ID,
+ * and as revision the pair's sequence, since the rig keeps no bucket and writes one record for
+ * each registration at that sequence. Fan-out resolved the pair under the identity it names.
+ */
+export function registrationMarkerSource(sourceStreamId: string, sourceSeq: bigint) {
+  return {
+    sourceStreamId,
+    sourceSeq,
+    registrationOrigin: CONTEXT_RECORDS_STREAM_ID,
+    registrationRevision: sourceSeq,
+    notificationsStreamId: sourceStreamId,
+  };
+}
 
 /** The headers fan-out stores on the own mailbox's marker of registration `registrationSeq`. */
 export function registrationMarkerHeaders(
@@ -271,8 +293,7 @@ export function registrationMarkerHeaders(
     kind: "registration",
     mailboxSubject: OWN_MAILBOX,
     mailboxStreamId: identity,
-    sourceStreamId,
-    sourceSeq: registrationSeq,
+    ...registrationMarkerSource(sourceStreamId, registrationSeq),
     fencePartition: 0n,
     fenceSeq: 0n,
   });

@@ -9,6 +9,7 @@ import {
   decodeRoleLeaseReadRequest,
   decodeRoleReceiptRequest,
   ENVOY_MAILBOXES_STREAM,
+  ENVOY_ROLE_SERVICE_PREFIX,
   encodeRoleLeaseRead,
   encodeRoleReceiptAnswer,
   formatSequence,
@@ -19,7 +20,6 @@ import {
   type NativeHeaders,
   parseNatsTimeStamp,
   ROLE_COPY_TTL,
-  ROLE_SERVICE_PREFIX,
   type RoleHolderState,
   type RoleLeaseRead,
   type RoleReceiptAnswer,
@@ -77,9 +77,10 @@ export type RoleCatchupOutcome =
  * receipt's sequence when that is above it, a lease write, and the answer is success with the
  * position. A refusal receipt that moves the position first stores the role form of the copy's
  * dead-letter record (`decodeDeadLetter`), since a refused copy must not disappear from both the
- * mailbox's pending work and the dead-letter store; its sender routing names the sender
- * `storeCopy` was given, on that sender's direct subject in the copy's origin project, since a
- * stored copy carries only its publication digest.
+ * mailbox's pending work and the dead-letter store; it names the lease's holder and epoch pair
+ * whose refusal it records, and its sender routing names the sender `storeCopy` was given, on that
+ * sender's direct subject in the copy's origin project, since a stored copy carries only its
+ * publication digest.
  * A receipt of another session, or with no lease held, is refused `other_holder`; one at another
  * pair `other_pair`, whatever its sequence. A receipt for another role's mailbox is recorded and
  * not answered. A test can answer the next receipts `retry`, refuse them, commit them and drop
@@ -394,6 +395,9 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
             form: "role",
             identity: { mailbox_subject: mailbox, mailbox_seq: Number(receipt_seq) },
             recipient: { project, role },
+            holder: sid,
+            holder_generation: Number(lease.generation),
+            holder_epoch: Number(lease.epoch),
             mailbox_stream_id: copy.mailboxStreamId,
             reason: {
               kind: request.refusal.reason,
@@ -535,12 +539,12 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     return { type: "answer", mailboxStreamId: identity, items: answer };
   }
 
-  /** Serves `${ROLE_SERVICE_PREFIX}<verb>.session.<sid>.<ctx>` with `handle`. */
+  /** Serves `${ENVOY_ROLE_SERVICE_PREFIX}<verb>.session.<sid>.<ctx>` with `handle`. */
   const serve = (
     verb: RoleSessionVerb,
     handle: (message: Msg, record: RoleRequestRecord) => void
   ) =>
-    connection.subscribe(`${ROLE_SERVICE_PREFIX}${verb}.session.*.*`, {
+    connection.subscribe(`${ENVOY_ROLE_SERVICE_PREFIX}${verb}.session.*.*`, {
       callback: (error, message) => {
         if (error !== null || message.reply === undefined) return;
         const [, , , , , sid = "", ctx = ""] = message.subject.split(".");

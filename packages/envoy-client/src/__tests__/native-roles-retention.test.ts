@@ -3,13 +3,17 @@ import { roleSubject } from "@legion/contracts";
 import {
   gapDigest,
   gapRangeDigest,
+  JSON_SEQUENCE_MAX,
   msgIdPublicationId,
   publicationDigest,
+  ROLE_SERVICE_FRAME_MAX_BYTES,
+  sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
+import { connect as natsConnect } from "@nats-io/transport-node";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   type NativeSessionUser,
@@ -21,7 +25,9 @@ import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { gapKey, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import {
   grantedRoleClaim,
+  type RoleReadPage,
   type RoleReadStandIn,
+  type RoleReadStandInOptions,
   roleReadStandIn,
 } from "../../test/native/role-read-stand-in";
 import {
@@ -42,13 +48,14 @@ import {
 } from "../../test/native/session-harness";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { nativePeriods } from "../native/clock";
+import type { LiveBufferBound, RolePageBound } from "../native/frame-acceptance";
 import type { HandleOutcome, NativeHost, RoleGapKind } from "../native/host";
 import { randomId128 } from "../native/ids";
-import type { RoleEpochPair } from "../native/roles";
+import type { RoleDropReason, RoleEpochPair } from "../native/roles";
 import { type NativeSession, startNativeSession } from "../native/session";
 
-// The nine role-retention families use real NATS for the declared ordered read, its catch-up
-// frames, lease reads and receipts. The durable host records keep handled copies apart from gap
+// The role-retention families use real NATS for the declared ordered read, its catch-up frames,
+// lease reads and receipts. The durable host records keep handled copies apart from gap
 // identities. Labels such as 10 and 30 name stored copies, not literal stream sequences.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -77,6 +84,14 @@ const EIGHT_READ = sessionUser("sess-roles-eight-read");
 const NINE = sessionUser("sess-roles-nine");
 const NINE_ABOVE = sessionUser("sess-roles-nine-above");
 const CLAIMS = sessionUser("sess-roles-claims");
+/** The sessions of case 10's runs: pages within the frame bound, within the byte bound, live
+ *  frames past the reserve, and the start's refusal of a buffer too small. */
+const TEN = {
+  frame: sessionUser("sess-roles-ten-frame"),
+  byte: sessionUser("sess-roles-ten-byte"),
+  reserve: sessionUser("sess-roles-ten-reserve"),
+  start: sessionUser("sess-roles-ten-start"),
+} as const;
 /** A mailbox no session reads, whose copies only move the stream's sequence. */
 const FILLER = sessionUser("sess-roles-filler");
 
@@ -95,13 +110,20 @@ interface Handed {
 }
 
 /** A host that logs each item it is handed, with its answer, beside the stand-in's durable
- *  record. */
-function recording(host: HostStandIn): { readonly host: NativeHost; readonly log: Handed[] } {
+ *  record, and the digest of each copy as its call starts. */
+function recording(host: HostStandIn): {
+  readonly host: NativeHost;
+  readonly log: Handed[];
+  readonly started: string[];
+} {
   const log: Handed[] = [];
+  const started: string[] = [];
   return {
     log,
+    started,
     host: {
       handle: async (copy) => {
+        started.push(copy.publicationDigest);
         const answer = await host.handle(copy);
         log.push({ item: "copy", key: copy.publicationDigest, answer });
         return answer;
@@ -150,6 +172,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       NINE,
       NINE_ABOVE,
       CLAIMS,
+      ...Object.values(TEN),
     ],
   });
   const periods = nativePeriods();
@@ -201,19 +224,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
   }
 
   /** Stores a role copy labelled `label` on `standIn`'s mailbox, under `publicationId`: a fresh
-   *  one unless given, as a restore stores an earlier copy again under its own. */
+   *  one unless given, as a restore stores an earlier copy again under its own. Its envelope's
+   *  summary is padded to `summaryBytes` when given. */
   async function roleCopy(
     standIn: RoleStandIn,
     label: string,
-    publicationId: string = randomId128()
+    publicationId: string = randomId128(),
+    summaryBytes = 0
   ): Promise<RoleCopyStored> {
     const originSubject = roleSubject(PROJECT, standIn.role);
+    const envelope = JSON.parse(new TextDecoder().decode(copyEnvelope(originSubject, label)));
     const stored = await standIn.storeCopy({
       originSubject,
       sender: "sender-session",
       publicationId,
       originProject: PROJECT,
-      envelope: copyEnvelope(originSubject, label),
+      envelope: new TextEncoder().encode(
+        JSON.stringify({ ...envelope, payload_summary: label.padEnd(summaryBytes, ".") })
+      ),
     });
     const digest = publicationDigest(
       "sender-session",
@@ -223,13 +251,25 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     return { ...stored, digest };
   }
 
-  /** Starts a holder on the declared role wire, optionally through a reconnecting proxy. */
+  /** Starts a holder on the declared role wire, optionally through a reconnecting proxy, with
+   *  the harness's live buffer and role page unless `bounds` gives others, and the role-read
+   *  stand-in running `beforeAnswer` before each answer when given. */
   async function begin(
     user: NativeSessionUser,
     standIn: RoleStandIn,
-    options: { readonly reconnects?: boolean; readonly initialRole?: boolean } = {}
+    options: {
+      readonly reconnects?: boolean;
+      readonly initialRole?: boolean;
+      readonly bounds?: { readonly liveBuffer: LiveBufferBound; readonly rolePage: RolePageBound };
+      readonly beforeAnswer?: RoleReadStandInOptions["beforeAnswer"];
+    } = {}
   ) {
-    readStandIns.push(await roleReadStandIn({ connection: roles, standIns: [standIn] }));
+    const reads = await roleReadStandIn({
+      connection: roles,
+      standIns: [standIn],
+      ...(options.beforeAnswer === undefined ? {} : { beforeAnswer: options.beforeAnswer }),
+    });
+    readStandIns.push(reads);
     const clock = drivenClock(START_MS);
     const record = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
     const shown = recording(record);
@@ -250,6 +290,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
         periods,
         ...(servers === undefined ? {} : { servers }),
       }),
+      ...options.bounds,
       ...(options.initialRole === true
         ? {
             roles: [
@@ -268,7 +309,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       if (proxy === undefined) throw new Error("the session dialed no proxy");
       await proxy.close();
     };
-    return { clock, record, log: shown.log, session, cut };
+    return { clock, record, log: shown.log, started: shown.started, session, cut, reads };
   }
 
   function hold(session: NativeSession, standIn: RoleStandIn, pair: RoleEpochPair = PAIR): void {
@@ -282,6 +323,40 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
 
   function queued(session: NativeSession, standIn: RoleStandIn, seq: bigint): boolean {
     return session.roleReceiptQueue(PROJECT, standIn.role)?.queued.includes(seq) === true;
+  }
+
+  /**
+   * A gate the role-read stand-in runs before each answer, bound to a session once it started.
+   * It runs `before`, then waits until the session took every message the stand-in's connection
+   * published so far, the page's frames among them: a message with no header block published
+   * after them comes back as one more `not_a_frame` drop. It then records the page, the copies
+   * the host was handed by then and the role adapter's drops.
+   */
+  function answerGate(before?: (page: RoleReadPage, index: number) => Promise<void>) {
+    const seen: {
+      readonly page: RoleReadPage;
+      readonly handed: readonly string[];
+      readonly drops: Readonly<Record<RoleDropReason, number>>;
+    }[] = [];
+    let bound: { readonly session: NativeSession; readonly started: readonly string[] } | undefined;
+    return {
+      seen,
+      bind(session: NativeSession, started: readonly string[]): void {
+        bound = { session, started };
+      },
+      async beforeAnswer(page: RoleReadPage): Promise<void> {
+        if (bound === undefined) throw new Error("the gate holds no session");
+        const { session, started } = bound;
+        await before?.(page, seen.length);
+        const dropped = session.counters().frames.not_a_frame;
+        roles.publish(sessionLiveSubject(page.sid, page.ctx), new Uint8Array());
+        await until(
+          "the session took the page's frames",
+          () => session.counters().frames.not_a_frame > dropped
+        );
+        seen.push({ page, handed: [...started], drops: session.counters().roles });
+      },
+    };
   }
 
   /**
@@ -888,6 +963,184 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       ],
       c40
     );
+  });
+
+  /** Case 10's backlog: `count` copies on `standIn`'s mailbox, labelled from 1, each envelope's
+   *  summary padded to `summaryBytes`. */
+  async function backlog(
+    standIn: RoleStandIn,
+    count: number,
+    summaryBytes = 0
+  ): Promise<RoleCopyStored[]> {
+    const copies: RoleCopyStored[] = [];
+    for (let label = 1; label <= count; label += 1) {
+      copies.push(await roleCopy(standIn, `${label}`, randomId128(), summaryBytes));
+    }
+    return copies;
+  }
+
+  for (const bound of ["frame", "byte"] as const) {
+    test(`(10, ${bound} bound) a role backlog larger than one page is read in pages ${bound === "frame" ? "of four frames" : "within twice the largest role service frame"}: each request carries the page bounds and goes from the last_seq of the answer before it, each page reaches the host in stored order only after its answer, and the read ends at the tail`, async () => {
+      const user = TEN[bound];
+      const standIn = await standInFor(user, `case-ten-${bound}`);
+      // Four small copies fill a page of the frame run. Three copies of about 60 KB fill a page of
+      // the byte run, since a fourth would pass its byte bound.
+      const bounds =
+        bound === "frame"
+          ? {
+              liveBuffer: { frames: 12, bytes: 1 << 20 },
+              rolePage: { frames: 4, bytes: 3 << 18, reserve: { frames: 8, bytes: 1 << 18 } },
+            }
+          : {
+              liveBuffer: { frames: 120, bytes: 3 * ROLE_SERVICE_FRAME_MAX_BYTES },
+              rolePage: {
+                frames: 100,
+                bytes: 2 * ROLE_SERVICE_FRAME_MAX_BYTES,
+                reserve: { frames: 20, bytes: ROLE_SERVICE_FRAME_MAX_BYTES },
+              },
+            };
+      const perPage = bound === "frame" ? 4 : 3;
+      // The last page holds the tail and the copy before it: a lone tail would reach the host
+      // from its own live frame, which waits on the page before.
+      const copies =
+        bound === "frame" ? await backlog(standIn, 10) : await backlog(standIn, 8, 60_000);
+      const start = (copies[0] as RoleCopyStored).predecessor;
+      standIn.setPosition(start);
+      const gate = answerGate();
+      const run = await begin(user, standIn, { bounds, beforeAnswer: gate.beforeAnswer });
+      gate.bind(run.session, run.started);
+      hold(run.session, standIn);
+      await standIn.sendFrame((copies.at(-1) as RoleCopyStored).sequence);
+      await until(
+        "every copy's receipt",
+        () => run.session.counters().receipts.completed === copies.length
+      );
+      const pages: bigint[][] = [];
+      for (let at = 0; at < copies.length; at += perPage) {
+        pages.push(copies.slice(at, at + perPage).map((copy) => copy.sequence));
+      }
+      const lasts = pages.map((page) => page.at(-1) as bigint);
+      expect(run.reads.pages.map((page) => [...page.frames])).toEqual(pages);
+      expect(run.reads.pages.map((page) => page.answer.last_seq)).toEqual(lasts);
+      expect(run.reads.requests.map(({ request }) => request)).toEqual(
+        lasts.map((_, index) => ({
+          request: expect.any(String),
+          project: PROJECT,
+          role: standIn.role,
+          position: index === 0 ? start : lasts[index - 1],
+          max_frames: bounds.rolePage.frames,
+          max_bytes: bounds.rolePage.bytes,
+        }))
+      );
+      const digests = new Map(copies.map((copy) => [copy.sequence, copy.digest]));
+      expect(
+        gate.seen.map(({ page, handed }) =>
+          page.frames.filter((seq) => handed.includes(digests.get(seq) as string))
+        )
+      ).toEqual(pages.map(() => []));
+      expect(
+        run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
+      ).toEqual(copies.map((copy) => copy.digest));
+      expect(run.session.counters().roles).toMatchObject({ buffer_full: 0, reserve_full: 0 });
+      for (const page of run.reads.pages) {
+        expect(page.bytes).toBeLessThanOrEqual(page.request.max_bytes);
+      }
+    });
+  }
+
+  test("(10, reserve) live frames that arrive while a page is in flight and find the reserve full are discarded and counted, never a frame of the page: the read is not restarted, and a later page reads them", async () => {
+    const standIn = await standInFor(TEN.reserve, "case-ten-reserve");
+    const copies = await backlog(standIn, 8);
+    const copy = (label: number) => copies[label - 1] as RoleCopyStored;
+    standIn.setPosition(copy(1).predecessor);
+    const bounds = {
+      liveBuffer: { frames: 6, bytes: 1 << 20 },
+      rolePage: { frames: 4, bytes: 3 << 18, reserve: { frames: 2, bytes: 1 << 18 } },
+    };
+    // While the first page is in flight, live frames 6, 7 and 8 come after 5, which started the
+    // read: 6 takes the reserve's last place, and 7 and 8 find it full.
+    const gate = answerGate(async (_page, index) => {
+      if (index > 0) return;
+      for (const label of [6, 7, 8]) await standIn.sendFrame(copy(label).sequence);
+    });
+    const run = await begin(TEN.reserve, standIn, { bounds, beforeAnswer: gate.beforeAnswer });
+    gate.bind(run.session, run.started);
+    hold(run.session, standIn);
+    await standIn.sendFrame(copy(5).sequence);
+    await until(
+      "every copy's receipt",
+      () => run.session.counters().receipts.completed === copies.length
+    );
+    expect(gate.seen[0]).toMatchObject({ handed: [], drops: { reserve_full: 2, buffer_full: 0 } });
+    const sequences = (labels: readonly number[]) => labels.map((label) => copy(label).sequence);
+    expect(run.reads.pages.map((page) => [...page.frames])).toEqual([
+      sequences([1, 2, 3, 4]),
+      sequences([7, 8]),
+    ]);
+    // The first page was asked once; the second goes on from the head that page and the live
+    // frames 5 and 6 it released left.
+    expect(run.reads.requests.map(({ request }) => request.position)).toEqual([
+      copy(1).predecessor,
+      copy(6).sequence,
+    ]);
+    expect(run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)).toEqual(
+      copies.map((stored) => stored.digest)
+    );
+    expect(run.session.counters().roles).toMatchObject({ reserve_full: 2, buffer_full: 0 });
+  });
+
+  test("(10, start) a live buffer smaller than the role page and its reserve, in frames or in bytes, and a byte bound below the largest role service frame each fail the session's start before it dials; a buffer that holds both exactly starts", async () => {
+    const largest = ROLE_SERVICE_FRAME_MAX_BYTES;
+    const rolePage: RolePageBound = {
+      frames: 100,
+      bytes: 2 * largest,
+      reserve: { frames: 20, bytes: largest },
+    };
+    const fits: LiveBufferBound = { frames: 120, bytes: 3 * largest };
+    const clock = drivenClock(START_MS);
+    const { host } = recording(hostStandIn({ directory: hostDirectory(), now: () => clock.now() }));
+    let dials = 0;
+    const start = (liveBuffer: LiveBufferBound, page: RolePageBound) =>
+      startNativeSession({
+        ...sessionOptions({
+          cluster,
+          user: TEN.start,
+          clock,
+          host,
+          periods,
+          connect: (options) => {
+            dials += 1;
+            return natsConnect(options);
+          },
+        }),
+        liveBuffer,
+        rolePage: page,
+      });
+    const refusals: readonly (readonly [LiveBufferBound, RolePageBound, string])[] = [
+      [
+        { ...fits, frames: 119 },
+        rolePage,
+        "the live buffer holds 119 frames, fewer than the 120 that a role page of 100 and its reserve of 20 need",
+      ],
+      [
+        { ...fits, bytes: 3 * largest - 1 },
+        rolePage,
+        `the live buffer holds ${3 * largest - 1} bytes, fewer than the ${3 * largest} that a role page of ${2 * largest} and its reserve of ${largest} need`,
+      ],
+      [
+        fits,
+        { ...rolePage, bytes: largest - 1 },
+        `the role page's byte bound ${largest - 1} is not from the largest role service frame, ${largest}, to ${JSON_SEQUENCE_MAX}`,
+      ],
+    ];
+    for (const [liveBuffer, page, refusal] of refusals) {
+      const error = await start(liveBuffer, page).catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(RangeError);
+      expect((error as RangeError).message).toBe(refusal);
+    }
+    expect(dials).toBe(0);
+    sessions.push(await start(fits, rolePage));
+    expect(dials).toBe(1);
   });
 
   // These two come last: each replaces the stream every case above stores in.

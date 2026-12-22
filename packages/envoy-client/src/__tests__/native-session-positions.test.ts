@@ -51,6 +51,7 @@ import { drivenClock } from "../../test/native/driven-clock";
 import {
   REGISTRATION_STREAM,
   REGISTRATION_STREAM_ID,
+  registrationMarkerSource,
   republished,
 } from "../../test/native/frame-builders";
 import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
@@ -998,8 +999,10 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const foreign = await storeFanoutMarker(harness, {
       kind: "registration",
       mailboxSubject: mailbox,
-      sourceStreamId: "another-notifications-incarnation",
-      sourceSeq: BigInt(registration.commit.registration_seq),
+      ...registrationMarkerSource(
+        "another-notifications-incarnation",
+        BigInt(registration.commit.registration_seq)
+      ),
     });
     await positionWhen(
       harness,
@@ -1080,8 +1083,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const foreign = await storeFanoutMarker(harness, {
       kind: "registration",
       mailboxSubject: mailbox,
-      sourceStreamId: "newer-foreign-notifications",
-      sourceSeq: BigInt(pair.registration_seq),
+      ...registrationMarkerSource("newer-foreign-notifications", BigInt(pair.registration_seq)),
     });
     expect(own).toBeLessThan(between);
     expect(between).toBeLessThan(foreign);
@@ -1131,8 +1133,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       kind: "registration",
       mailboxSubject: mailbox,
       mailboxStreamId: await cluster.mailboxStreamId(),
-      sourceStreamId: REGISTRATION_STREAM_ID,
-      sourceSeq: BigInt(answer.commit.registration_seq),
+      ...registrationMarkerSource(REGISTRATION_STREAM_ID, BigInt(answer.commit.registration_seq)),
       fencePartition: 0n,
       fenceSeq: 0n,
       nonce: randomId128(),
@@ -1142,7 +1143,8 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const message = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq: malformed.seq });
     if (message === null) throw new Error("the headerless marker was not stored");
     const decoded = decodeFrame(
-      republished(headerEntries(message.header), BigInt(message.seq), 0n, { mailbox })
+      republished(headerEntries(message.header), BigInt(message.seq), 0n, { mailbox }),
+      message.data
     );
     expect(decoded).toMatchObject({ ok: false, refusal: { reason: "missing_header" } });
     await until(
@@ -1408,8 +1410,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       const own = await storeFanoutMarker(harness, {
         kind: "registration",
         mailboxSubject: mailbox,
-        sourceStreamId: restored,
-        sourceSeq: BigInt(other.registration_seq),
+        ...registrationMarkerSource(restored, BigInt(other.registration_seq)),
       });
       const after = await storeFanoutMarker(harness, {
         kind: "rebuild_complete",

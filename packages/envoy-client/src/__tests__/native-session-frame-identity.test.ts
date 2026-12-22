@@ -43,6 +43,7 @@ import {
   PRESENCE,
   PROJECT,
   positionWhen,
+  ROLE_PAGE,
   readPosition,
   START_MS,
   serverOf,
@@ -547,6 +548,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
         project: PROJECT,
         role: ROLE,
         position: earlier.predecessor,
+        max_frames: ROLE_PAGE.frames,
+        max_bytes: ROLE_PAGE.bytes,
       },
     ]);
     await roles.sendFrame(earlier.sequence);

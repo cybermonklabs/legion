@@ -741,6 +741,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
             form: "role",
             identity: { mailbox_subject: stand_.mailbox, mailbox_seq: Number(planted.sequence) },
             recipient: { project: PROJECT, role: ROLE },
+            holder: ROLE_INPUT.sid,
+            holder_generation: 1,
+            holder_epoch: 1,
             mailbox_stream_id: await cluster.mailboxStreamId(),
             reason: { kind: AGENT_INPUT_REFUSED, case: "role_mailbox" },
             sender_routing: {
@@ -959,6 +962,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
             form: "role",
             identity: { mailbox_subject: stand_.mailbox, mailbox_seq: Number(blank.sequence) },
             recipient: { project: PROJECT, role: ROLE },
+            holder: ROLE_ENVELOPE.sid,
+            holder_generation: 1,
+            holder_epoch: 1,
             mailbox_stream_id: await cluster.mailboxStreamId(),
             reason: { kind: "envelope_refused" },
             sender_routing: {

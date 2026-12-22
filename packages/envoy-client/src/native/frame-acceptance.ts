@@ -12,12 +12,15 @@ import {
   headerBlockBytes,
   type InheritedReadAnswer,
   isStreamId,
+  JSON_SEQUENCE_MAX,
   NATS_STREAM_HEADER,
   NATS_SUBJECT_HEADER,
   type NativeFrame,
   type NativeHeaders,
   type PendingCatchupRequest,
   parseSessionMailboxSubject,
+  ROLE_SERVICE_FRAME_MAX_BYTES,
+  STORED_READ_PAGE_MAX_ITEMS,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts/envoy-native";
@@ -218,6 +221,18 @@ export interface LiveBufferBound {
   readonly bytes: number;
 }
 
+/**
+ * An ordered role read's bounds: the page each role catch-up request asks for, at most `frames`
+ * frames (its `max_frames`) and `bytes` bytes (its `max_bytes`), and the reserve of the live buffer
+ * that live role frames keep while a page is in flight. The live buffer holds a page and the
+ * reserve together, so a role backlog larger than the buffer is read in pages and never fills it.
+ */
+export interface RolePageBound {
+  readonly frames: number;
+  readonly bytes: number;
+  readonly reserve: LiveBufferBound;
+}
+
 export interface FrameAcceptanceInput {
   readonly session: string;
   readonly context: string;
@@ -275,6 +290,49 @@ export function liveBufferBound(bound: LiveBufferBound): LiveBufferBound {
     }
   }
   return { frames, bytes };
+}
+
+/**
+ * `page` once it is checked against the live buffer `live`, itself checked: a frame bound from 1 to
+ * STORED_READ_PAGE_MAX_ITEMS; a byte bound from ROLE_SERVICE_FRAME_MAX_BYTES, so every page holds
+ * at least one frame, to JSON_SEQUENCE_MAX; a reserve of whole numbers of frames and bytes; and a
+ * live buffer that holds the page and the reserve together.
+ */
+export function rolePageBound(live: LiveBufferBound, page: RolePageBound): RolePageBound {
+  const { frames, bytes, reserve } = page;
+  if (!Number.isSafeInteger(frames) || frames < 1 || frames > STORED_READ_PAGE_MAX_ITEMS) {
+    throw new RangeError(
+      `the role page's frame bound ${frames} is not from 1 to ${STORED_READ_PAGE_MAX_ITEMS}`
+    );
+  }
+  if (
+    !Number.isSafeInteger(bytes) ||
+    bytes < ROLE_SERVICE_FRAME_MAX_BYTES ||
+    bytes > JSON_SEQUENCE_MAX
+  ) {
+    throw new RangeError(
+      `the role page's byte bound ${bytes} is not from the largest role service frame, ${ROLE_SERVICE_FRAME_MAX_BYTES}, to ${JSON_SEQUENCE_MAX}`
+    );
+  }
+  for (const [what, value] of [
+    ["frames", reserve.frames],
+    ["bytes", reserve.bytes],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new RangeError(`the role page's reserve of ${value} ${what} is no count`);
+    }
+  }
+  for (const [what, held, bound, kept] of [
+    ["frames", live.frames, frames, reserve.frames],
+    ["bytes", live.bytes, bytes, reserve.bytes],
+  ] as const) {
+    if (held < bound + kept) {
+      throw new RangeError(
+        `the live buffer holds ${held} ${what}, fewer than the ${bound + kept} that a role page of ${bound} and its reserve of ${kept} need`
+      );
+    }
+  }
+  return { frames, bytes, reserve: { frames: reserve.frames, bytes: reserve.bytes } };
 }
 
 export class FrameAcceptance {
@@ -508,7 +566,7 @@ export class FrameAcceptance {
     if (message.reply !== undefined) return [this.drop("reply_subject")];
     const headers = message.headers;
     if (headers === undefined || headers.length === 0) return [this.drop("not_a_frame")];
-    const decoded = decodeFrame(headers);
+    const decoded = decodeFrame(headers, message.payload);
     if (!decoded.ok) return [this.dropRefused(decoded.refusal)];
     const frame = decoded.value;
     const replay =

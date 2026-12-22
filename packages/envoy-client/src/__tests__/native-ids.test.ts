@@ -72,7 +72,7 @@ test("the contracts take an id as a catch-up request id, a publication id and a 
     lastSequence: 1n,
   });
   expect(frame.ok).toBe(true);
-  const decoded = frame.ok ? decodeFrame(frame.value) : undefined;
+  const decoded = frame.ok ? decodeFrame(frame.value, new Uint8Array()) : undefined;
   expect(decoded?.ok && decoded.value.catchup_request_id).toBe(id);
 });
 

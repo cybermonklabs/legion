@@ -27,6 +27,7 @@ import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { type NativePeriods, nativePeriods } from "../../src/native/clock";
+import type { RolePageBound } from "../../src/native/frame-acceptance";
 import type { NativeHost } from "../../src/native/host";
 import { cryptoRandomBytes, type RandomBytes, randomId128 } from "../../src/native/ids";
 import type { PositionEvent } from "../../src/native/positions";
@@ -152,6 +153,14 @@ export const PRESENCE: NativePresenceMetadata = {
   dir: "/work",
   title: "a native session test",
   capabilities: [],
+};
+
+/** The ordered role read's page and reserve of every test session, which its live buffer, 64
+ *  frames and 1 MiB, holds together. */
+export const ROLE_PAGE: RolePageBound = {
+  frames: 48,
+  bytes: 3 << 18,
+  reserve: { frames: 16, bytes: 1 << 18 },
 };
 
 /** A source stream identity every stored copy names unless a case gives another. */
@@ -424,6 +433,7 @@ export function sessionOptions(start: SessionStart): NativeSessionOptions {
     periods: start.periods ?? nativePeriods(),
     random: start.random ?? cryptoRandomBytes,
     liveBuffer: { frames: 64, bytes: 1 << 20 },
+    rolePage: ROLE_PAGE,
     presence: start.presence ?? PRESENCE,
     onAgentStreamControl: (control) => {
       start.controls?.push(control);

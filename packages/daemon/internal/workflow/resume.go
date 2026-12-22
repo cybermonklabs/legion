@@ -596,18 +596,9 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 }
 
 // sweepMerged takes every merge of the project's issues that GitHub already reported while the
-// issue awaited it (booted): the merge of the pull request of its task that merges, the one its
-// merger's run names, ended or not, and before any run the one the record ranks
-// (record.Store.MergeRunPullRequestRow), which that task takes (pullRequestScope), so a merged pull
-// request of another task of its plan takes nothing. A release before left such an issue in
-// merging, waiting for the issues beneath it, and so does a merge this process applied before its
-// boot's fact (AwaitBoot); the boot moves it into verifying, whose close
-// waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
-// child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into other issues' branches
-// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
-// merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
-// merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
+// issue awaited it (booted). Each issue is re-read before its move because a child's close may
+// have moved an issue above it.
+// It then completes the merge snapshot of each issue in verifying with an incomplete snapshot
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
 // none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
 // row a restart stopped runs again as the durable row it is. Recovery queues a read where none
@@ -623,13 +614,6 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-			if err != nil {
-				return err
-			}
-			continue
-		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
 		if err != nil || issue == nil || !awaitsMerge(*issue) {
 			if err != nil {
@@ -637,22 +621,9 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		if pr.MergedIntoIssueBase {
-			continue
-		}
-		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
-		if err != nil {
+		if _, err := e.closeAwaitingMerge(ctx, tx, *issue, nil, "daemon boot"); err != nil {
 			return err
 		}
-		holds, err := e.closeMerged(ctx, tx, s, pr, nil)
-		if err != nil {
-			return err
-		}
-		if len(holds) > 0 {
-			continue
-		}
-		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,
-			"tree", issue.Tree, "pullRequest", pr.Number, "phase", issue.Phase)
 	}
 	issues, err = e.store.Issues(ctx, tx)
 	if err != nil {

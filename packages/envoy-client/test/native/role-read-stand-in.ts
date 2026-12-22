@@ -1,12 +1,13 @@
-import type { RoleClaimAnswer } from "@legion/contracts";
+import { NATS_MAX_CONTROL_LINE_BYTES, type RoleClaimAnswer } from "@legion/contracts";
 import {
   buildServiceFrame,
   decodeFrame,
   decodeRoleCatchupRequest,
-  ENVOY_CATCHUP_PREFIX,
-  ENVOY_ROLE_CATCHUP_VERB,
+  ENVOY_ROLE_SERVICE_PREFIX,
   encodeRoleCatchupAnswer,
   type FrameGap,
+  headerBlockBytes,
+  type RoleCatchupAnswer,
   type RoleCatchupRequest,
   roleCatchupSubject,
   sessionLiveSubject,
@@ -24,12 +25,24 @@ import type { RoleStandIn } from "./role-stand-in";
  * from the request's position, and then answers with `encodeRoleCatchupAnswer`: the chain's last
  * frame and the read's gaps, which the library places among the frames in stored order.
  *
+ * Each answer is one page within the request's bounds: at most `max_frames` frames and at most
+ * `max_bytes` bytes of them, each frame counted as the contracts count the largest role service
+ * frame (ROLE_SERVICE_FRAME_MAX_BYTES), its header block and payload with its wire overhead. The
+ * page ends before the first frame that would pass either bound. Its `last_seq` is the last frame
+ * it sent, or the requested position where it sent none, and it carries the gap evidence at or
+ * below that; evidence above it is left to a later page.
+ *
  * The stored history comes from the role stand-in of the request's project and role
  * (`RoleStandIn.orderedRead`), which answers only the lease's holder. A request of no role it
  * serves, of a session that is not the holder, or with no reply subject is recorded when it decodes
  * and gets no answer, so the library's read waits out its answer period. With `answer: false` it
  * records each request and answers none.
  */
+
+/** The NATS framing of one frame's delivery that the contracts count in a frame's bytes beside its
+ *  header block and payload: one control line, at most NATS_MAX_CONTROL_LINE_BYTES with its CRLF,
+ *  and the CRLF after the payload. */
+const FRAME_WIRE_OVERHEAD_BYTES = NATS_MAX_CONTROL_LINE_BYTES + "\r\n".length;
 
 /** One request the stand-in decoded. */
 export interface RoleReadRecord {
@@ -38,9 +51,22 @@ export interface RoleReadRecord {
   readonly request: RoleCatchupRequest;
 }
 
+/** One page the stand-in served: its request, the sequence of each frame it sent, in order, the
+ *  bytes of those frames as the page counts them, and its answer. */
+export interface RoleReadPage {
+  readonly sid: string;
+  readonly ctx: string;
+  readonly request: RoleCatchupRequest;
+  readonly frames: readonly bigint[];
+  readonly bytes: number;
+  readonly answer: RoleCatchupAnswer;
+}
+
 export interface RoleReadStandIn {
   /** Every request that decoded, in the order it arrived. */
   readonly requests: readonly RoleReadRecord[];
+  /** Every page it served, in the order served, each recorded once its frames are published. */
+  readonly pages: readonly RoleReadPage[];
   /** Stops serving once each request taken so far is answered. */
   close(): Promise<void>;
 }
@@ -52,14 +78,17 @@ export interface RoleReadStandInOptions {
   readonly standIns: readonly RoleStandIn[];
   /** Whether it answers the requests it records: true unless given. */
   readonly answer?: boolean;
+  /** Runs once a page's frames are published, before its answer, which waits until it resolves. */
+  readonly beforeAnswer?: (page: RoleReadPage) => Promise<void>;
 }
 
 /** Starts the stand-in, subscribed once the returned promise resolves. */
 export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<RoleReadStandIn> {
   const { connection, standIns } = options;
   const requests: RoleReadRecord[] = [];
+  const pages: RoleReadPage[] = [];
 
-  /** Publishes the read's frames and sends its answer. */
+  /** Publishes one page of the read's frames and sends its answer. */
   async function serve(sid: string, ctx: string, request: RoleCatchupRequest, reply: string) {
     const standIn = standIns.find(
       (each) => each.project === request.project && each.role === request.role
@@ -67,6 +96,8 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
     const read = await standIn?.orderedRead(sid, request.position);
     if (read === undefined || read.type !== "answer") return;
     let last = request.position;
+    let bytes = 0;
+    const frames: bigint[] = [];
     const gaps: FrameGap[] = [];
     for (const item of read.items) {
       if (item.type === "gap") {
@@ -78,7 +109,7 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
         );
         continue;
       }
-      const decoded = decodeFrame(item.headers);
+      const decoded = decodeFrame(item.headers, item.payload);
       if (!decoded.ok) {
         throw new Error(
           `the role history holds a refused frame: ${JSON.stringify(decoded.refusal)}`
@@ -95,40 +126,59 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
       if (!frame.ok) {
         throw new Error(`the contracts refuse a role read frame: ${JSON.stringify(frame.refusal)}`);
       }
+      const size =
+        headerBlockBytes(frame.value) + item.payload.byteLength + FRAME_WIRE_OVERHEAD_BYTES;
+      if (frames.length === request.max_frames || bytes + size > request.max_bytes) break;
       connection.publish(sessionLiveSubject(sid, ctx), item.payload, {
         headers: msgHeaders(frame.value),
       });
+      frames.push(sequence);
+      bytes += size;
       last = sequence;
     }
-    const answer = { request: request.request, mailbox_stream_id: read.mailboxStreamId, gaps };
-    connection.publish(reply, encodeRoleCatchupAnswer({ ...answer, last_seq: last }, request));
+    const page: RoleReadPage = {
+      sid,
+      ctx,
+      request,
+      frames,
+      bytes,
+      answer: {
+        request: request.request,
+        mailbox_stream_id: read.mailboxStreamId,
+        last_seq: last,
+        gaps: gaps.filter(
+          (gap) => ((gap.form === "range" ? gap.through : gap.covered_seq) as bigint) <= last
+        ),
+      },
+    };
+    pages.push(page);
+    await options.beforeAnswer?.(page);
+    connection.publish(reply, encodeRoleCatchupAnswer(page.answer, request));
   }
 
   // Requests are served one after another, in the order they arrived.
   let serving: Promise<void> = Promise.resolve();
-  const subscription = connection.subscribe(
-    `${ENVOY_CATCHUP_PREFIX}${ENVOY_ROLE_CATCHUP_VERB}.session.*.*`,
-    {
-      callback: (error, message) => {
-        if (error !== null) return;
-        const [, , , , , sid = "", ctx = ""] = message.subject.split(".");
-        let request: RoleCatchupRequest;
-        try {
-          if (roleCatchupSubject(sid, ctx) !== message.subject) return;
-          request = decodeRoleCatchupRequest(message.string());
-        } catch {
-          return;
-        }
-        requests.push({ sid, ctx, request });
-        const { reply } = message;
-        if (options.answer === false || reply === undefined || reply === "") return;
-        serving = serving.then(() => serve(sid, ctx, request, reply));
-      },
-    }
-  );
+  const subscription = connection.subscribe(`${ENVOY_ROLE_SERVICE_PREFIX}*.session.*.*`, {
+    callback: (error, message) => {
+      if (error !== null) return;
+      const [, , , , , sid = "", ctx = ""] = message.subject.split(".");
+      let request: RoleCatchupRequest;
+      try {
+        if (roleCatchupSubject(sid, ctx) !== message.subject) return;
+        request = decodeRoleCatchupRequest(message.string());
+      } catch {
+        return;
+      }
+      requests.push({ sid, ctx, request });
+      const { reply } = message;
+      if (options.answer === false || reply === undefined || reply === "") return;
+      serving = serving.then(() => serve(sid, ctx, request, reply));
+    },
+  });
   await connection.flush();
   return {
     requests,
+    pages,
     async close() {
       await subscription.drain();
       await serving;

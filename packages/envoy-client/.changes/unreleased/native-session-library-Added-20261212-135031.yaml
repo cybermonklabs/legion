@@ -20,8 +20,11 @@ body: |-
   retry keeps, applied when its commit answer comes and one at a time in call order, and a change
   refused `retired` or `unknown` runs the tail check before any registration again;
   `endNativeSession` retires every context of an ending session; and `changeNativeScope` and
-  `returnToLegacy` move a session to a new context or back to the legacy relay. Every period and
-  clock it uses is its caller's (`NativeClock`, `nativePeriods`).
+  `returnToLegacy` move a session to a new context or back to the legacy relay. A held role's
+  ordered catch-up reads its mailbox in pages that fit the live buffer less a reserve for live
+  frames (`rolePage`), and a session whose live buffer cannot hold a page and its reserve is
+  refused at its start. Every period and clock it uses is its caller's (`NativeClock`,
+  `nativePeriods`).
 time: 2026-12-12T13:50:31Z
 custom:
   Issue: pr9105
