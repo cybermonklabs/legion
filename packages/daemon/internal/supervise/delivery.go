@@ -423,22 +423,16 @@ func (s StartAt) note() string {
 	return startedNote(s.StartAt, *s.Started)
 }
 
-// startedNote is the sentences a task starts with once the runtime started its working copy at
-// the branch at names: that the working copy moved, from which commit to which, and, where
-// origin's base holds commits the branch does not, that the role merges the base forward first.
-// A start that moved nothing and finds the branch level with its base says nothing.
 func startedNote(at runtime.StartAt, started runtime.StartedAt) string {
 	var sentences []string
 	if started.Moved {
-		sentences = append(sentences, fmt.Sprintf("Legion moved your working copy from commit %s to %s, the head of %s after the merge.",
-			started.From, started.At, at.Bookmark))
+		sentences = append(sentences, fmt.Sprintf("Legion moved your working copy from commit %s to %s.", started.From, started.At))
 	}
 	if started.BehindBase {
 		sentences = append(sentences, fmt.Sprintf("Branch %s on origin holds commits that %s does not hold.", at.Base, at.Bookmark),
 			fmt.Sprintf("Merge %s into %s before you start this task.", at.Base, at.Bookmark))
-	}
-	if len(sentences) == 0 {
-		return ""
+	} else {
+		sentences = append(sentences, fmt.Sprintf("Work on %s with %s as its base.", at.Bookmark, at.Base))
 	}
 	return strings.Join(sentences, " ") + "\n\n"
 }

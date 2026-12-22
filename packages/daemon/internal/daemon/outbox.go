@@ -388,7 +388,7 @@ type outboxTrees interface {
 	NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown store.ReleaseTeardown) error
 	StoredClaimMayRun(ctx context.Context, token claim.Token, row int64) (bool, error)
 	StoredClaimMayRunIn(ctx context.Context, token claim.Token, tree string) (bool, error)
-	ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error)
+	ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64, outOfWorkflow []string) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser, afterConfirm ...func(context.Context, pgx.Tx, string) error) error
 	ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
@@ -4796,21 +4796,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("start %s of %s: %w", payload.Role, issue.Key, held.RuleHoldError())
 			}
 		}
-		// A task of a next change written before the generation's start at the branch ran
-		// starts the working copy at the branch its merge moved before it is sent
-		// (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt). The start carries the
-		// final head of the merge the change's branch starts from, which the shim's frame requires
-		// (shimwire.StartAtBranch), and that head is found here, before any claim is created or
-		// told of the start (startMergedHead): the head the start was written with, else the head
-		// the issue's start merge names now (record.Issue.NextChangeStart.Head), else the head
-		// GitHub answers for the pull request that start merge names. Where none of them gives one,
-		// the role's start waits: the owning architect is told once which head is missing
-		// (noStartMergedHead), and the row answers a routine wait (mergedHeadWait), so no claim is
-		// created, no role starts and no task is queued. The row runs again on its backoff, and the
-		// attempt that finds a head starts the role at the branch with that head. A start that
-		// carries no start at the branch skips all of this and waits for no head: a start of a next
-		// change whose run merged nothing in the issue's own repository carries none (workflow's
-		// nextChangeStartAt).
+		// Resolve the merged head and the live base before starting a claim. Without the
+		// head the shim cannot distinguish the merged commits from unpushed work.
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
 		var startAt runtime.StartAt
 		if at := payload.StartAt; at != nil && carriesTask {
@@ -4824,7 +4811,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				return mergedHeadWait(issue, payload, at.Bookmark)
 			}
-			startAt = runtime.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head}
+			base, err := r.nextChangeBase(ctx, issue, at.Base)
+			if err != nil {
+				return fmt.Errorf("read the base for %s's next change: %w", issue.Key, err)
+			}
+			startAt = runtime.StartAt{Bookmark: at.Bookmark, Base: base, MergedHead: head}
 		}
 		// A retro's start in a closed tree reopens the tree's lifecycle first, once the close's
 		// cleanup is confirmed, so the claim it resumes, relaunches or creates below binds the
@@ -5814,7 +5805,7 @@ func (r *outbox) wakeTreeCloses(ctx context.Context, tree string) error {
 // close that confirmed it ends the tree's pods and tells admission. The ordinary fences then
 // decide. A cleanup that finished ends the pods of the tree's issues (endTreePods).
 func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token) (bool, error) {
-	lifecycle, reserved, err := r.trees.ReserveWorkflowTreeCleanup(ctx, r.project, payload.Tree, payload.RootGeneration)
+	lifecycle, reserved, err := r.trees.ReserveWorkflowTreeCleanup(ctx, r.project, payload.Tree, payload.RootGeneration, record.OutOfWorkflowStatuses)
 	if err != nil {
 		return true, fmt.Errorf("reserve cleanup of workflow tree %s: %w", payload.Tree, err)
 	}
@@ -8353,6 +8344,26 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 // find the branch left, and the architect is told once.
 const branchLeftSource = "branch-left"
 
+func (r *outbox) nextChangeBase(ctx context.Context, issue record.Issue, base string) (string, error) {
+	if base == issue.DefaultBranch {
+		return base, nil
+	}
+	recorded, err := issue.Repository()
+	if err != nil {
+		return "", err
+	}
+	repo := r.repositories.serving(recorded)
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, repo.Owner())
+	if err != nil {
+		return "", fmt.Errorf("mint the implement App's read token for %s: %w", repo, err)
+	}
+	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, repo)}
+	resolved, _, err := ghbranch.BaseHead(ctx, client, repo, base, issue.DefaultBranch)
+	return resolved, err
+}
+
 // startMergedHead is the final head of the merge a next change's branch starts from, for that
 // change's start (supervise), from the first of three places that names one: the head the start
 // was written with (record.StartAt.MergedHead, rule 1); the head the issue's start merge names at
@@ -8570,7 +8581,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err != nil {
 		return err
 	}
-	if root == nil || !root.TreeClosedAt(payload.RootGeneration) {
+	if root == nil || !root.TreeClosedAt(payload.RootGeneration) || root.TreeReopenedEpoch != 0 {
 		r.log.Info("outbox workspace removal of a close the root has moved past; finished without acting", "row", row.ID, "issue", issue.Key,
 			"tree", issue.Tree, "rootGeneration", payload.RootGeneration)
 		return nil

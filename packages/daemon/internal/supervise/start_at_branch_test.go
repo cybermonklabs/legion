@@ -147,6 +147,42 @@ func identityHarness(t *testing.T, more func(*Deps)) *harness {
 	return h
 }
 
+func TestTheFirstTaskNamesItsBaseAndAsksToMergeOnlyWhenBehind(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		moved  bool
+		behind bool
+	}{
+		{name: "behind", behind: true},
+		{name: "already current"},
+		{name: "moved to current", moved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := identityHarness(t, nil)
+			task := nextChangeTask()
+			task.StartAt.Base = "release/v7"
+			answer := movedTo
+			answer.Moved, answer.BehindBase = tc.moved, tc.behind
+			if !answer.Moved {
+				answer.At = answer.From
+			}
+			h.rt.ScriptStartAtBranch(answer)
+
+			h.must(task)
+
+			message := h.wantPrompts(1)[0].Message
+			brief, found := strings.CutSuffix(message, task.Task)
+			if !found || !strings.Contains(brief, "legion/LEGION-209") || !strings.Contains(brief, "release/v7") {
+				t.Fatalf("prompt = %q, want the branch and base before the task", message)
+			}
+			if directive := "Merge release/v7 into legion/LEGION-209 before you start this task."; strings.Contains(brief, directive) != tc.behind {
+				t.Fatalf("brief = %q, want merge directive: %t", brief, tc.behind)
+			}
+		})
+	}
+}
+
 // A task of a next change written before the generation's start at the branch ran starts the
 // working copy at the moved branch before anything else of its send: before the adoption, and
 // before the prompt, which goes out behind what the start did. The start's answer stays with the

@@ -392,3 +392,70 @@ func TestTheStartCallerSendsTheMergedHeadToTheRuntime(t *testing.T) {
 		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want none where the head is known", told, key)
 	}
 }
+
+func TestTheStartCallerWaitsWhenGitHubCannotReadTheRecordedBase(t *testing.T) {
+	t.Parallel()
+	const key, base = "LEGION-2612", "release/v7"
+	r := newAdoptionRig(t)
+	r.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/repos/acme/widgets/git/ref/heads/"+base {
+			githubtest.Unexpected(t, w, req)
+			return
+		}
+		http.Error(w, "base lookup unavailable", http.StatusBadGateway)
+	}})
+	r.put(callerIssue(key, record.Merge{Number: 12, Base: base, Head: startMergedRecordHead}))
+	r.openTree(key)
+	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
+	r.restoreClaims()
+	callerStartRow(t, r, key, &record.StartAt{Bookmark: claim.IssueBranch(key), Base: base, MergedHead: startMergedRecordHead})
+
+	if _, err := callerAttempt(t, r, key); err == nil || !strings.Contains(err.Error(), "base lookup unavailable") {
+		t.Fatalf("start with an unreadable base = %v, want the GitHub read error", err)
+	}
+	if calls := r.rt.CallsOf("Resume"); len(calls) != 0 {
+		t.Fatalf("resume calls = %v, want none before reading the base", calls)
+	}
+}
+
+func TestTheStartCallerSendsTheDefaultBaseOnlyWhenTheRecordedBaseIsGone(t *testing.T) {
+	t.Parallel()
+	const key, base = "LEGION-2613", "release/v7"
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "deleted base", want: "main"},
+		{name: "live base", want: base},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAdoptionRig(t)
+			r.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+				ref, ok := strings.CutPrefix(req.URL.Path, "/repos/acme/widgets/git/ref/heads/")
+				if req.Method != http.MethodGet || !ok || (ref != base && ref != "main") {
+					githubtest.Unexpected(t, w, req)
+					return
+				}
+				if ref == base && tc.want == "main" {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"message":"Not Found","status":"404"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"ref":"refs/heads/` + ref + `","object":{"sha":"` + startMergedGitHubHead + `","type":"commit"}}`))
+			}})
+			r.put(callerIssue(key, record.Merge{Number: 12, Base: base, Head: startMergedRecordHead}))
+			r.openTree(key)
+			r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
+			r.restoreClaims()
+			branch := claim.IssueBranch(key)
+			callerStartRow(t, r, key, &record.StartAt{Bookmark: branch, Base: base, MergedHead: startMergedRecordHead})
+
+			r.run()
+			r.boot(key, claim.RoleImplementer)
+			if starts := r.rt.CallsOf("StartAtBranch"); len(starts) != 1 || starts[0].StartAt.Base != tc.want ||
+				starts[0].StartAt.Bookmark != branch || starts[0].StartAt.MergedHead != startMergedRecordHead {
+				t.Fatalf("workspace starts = %+v, want one at branch %s, base %s and merged head %s", starts, branch, tc.want, startMergedRecordHead)
+			}
+		})
+	}
+}

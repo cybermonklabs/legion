@@ -78,27 +78,11 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 			return Result{}, fmt.Errorf("reset a branch of %s: %w", repo, err)
 		}
 	}
-	result := Result{Base: base}
-	head, found, err := refCommit(ctx, github, repo, base)
+	base, head, err := BaseHead(ctx, github, repo, base, fallback)
 	if err != nil {
 		return Result{}, err
 	}
-	if !found && fallback != "" && fallback != base {
-		result.Base = fallback
-		if head, found, err = refCommit(ctx, github, repo, fallback); err != nil {
-			return Result{}, err
-		}
-	}
-	if !found {
-		// GitHub answers 404 for a branch it lacks and for a repository the token cannot see, so
-		// the repository is read before the base is named missing: a hidden repository is GitHub's
-		// not-found, as a create names it, and never no-base, which names a cause that is not one.
-		if _, err := Read(ctx, github, repo); err != nil {
-			return Result{}, err
-		}
-		return Result{}, fmt.Errorf("read refs/heads/%s of %s: %w", result.Base, repo, errNoBase)
-	}
-	result.Head = head
+	result := Result{Base: base, Head: head}
 
 	tip, found, err := refCommit(ctx, github, repo, branch)
 	if err != nil {
@@ -239,6 +223,28 @@ func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrep
 		return false, "", fmt.Errorf("move %s on %s from %s to %s: %w", ref, repo, from, to, mutationFailure{err})
 	}
 	return false, now, nil
+}
+
+// BaseHead resolves the base with GET requests alone. Only a missing ref permits the fallback.
+func BaseHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, base, fallback string) (string, string, error) {
+	head, found, err := refCommit(ctx, github, repo, base)
+	if err != nil {
+		return "", "", err
+	}
+	if !found && fallback != "" && fallback != base {
+		base = fallback
+		if head, found, err = refCommit(ctx, github, repo, base); err != nil {
+			return "", "", err
+		}
+	}
+	if !found {
+		// GitHub also answers 404 for a repository the token cannot see.
+		if _, err := Read(ctx, github, repo); err != nil {
+			return "", "", err
+		}
+		return "", "", fmt.Errorf("read refs/heads/%s of %s: %w", base, repo, errNoBase)
+	}
+	return base, head, nil
 }
 
 // refCommit is the commit refs/heads/<branch> of repo names, and whether GitHub has that branch:

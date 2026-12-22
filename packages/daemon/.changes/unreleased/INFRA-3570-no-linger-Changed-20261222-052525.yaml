@@ -9,6 +9,8 @@ body: |-
   tree for the child's next change without starting another run of the root. A child of a parked
   root waits for the root to return to `todo`. Children already made roots keep their own trees.
 
+  When the last merge's base branch is gone, the first worker's task names the recorded default branch as its base.
+
   The daemon accepts but ignores `linger_hours`. `GET /legion/v1/state` no longer returns
   `lingerUntil` on issues, and the daemon no longer returns `TREE_LINGERING`.
 
