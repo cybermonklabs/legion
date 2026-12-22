@@ -306,7 +306,7 @@ func codeProblem(encoded []byte, name string) string {
 	return ""
 }
 
-// refuseBody logs a body the writer will not send, and reports it to the route's policy. It logs
+// refuseBody logs a body the writer will not send, and reports it as a violation (report). It logs
 // the code the body should have named and the site, and holds no part of the body, whose members
 // a builder chose. err is the encoder's, nil for a body that encoded.
 func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, err error) {
@@ -317,8 +317,8 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 		fields = append(fields, "site", CallerSite())
 	}
 	slog.Error("dispatch: a refusal body was not sent because it does not name its code", fields...)
-	if policy := policyOfRequest(r); policy != nil && policy.Report != nil {
-		policy.Report(Violation{Route: policy.Route, Scope: scopeOfRequest(r), Code: code, Detail: problem})
+	if policy := policyOfRequest(r); policy != nil {
+		report(r, policy, Violation{Route: policy.Route, Scope: scopeOfRequest(r), Code: code, Detail: problem})
 	}
 }
 

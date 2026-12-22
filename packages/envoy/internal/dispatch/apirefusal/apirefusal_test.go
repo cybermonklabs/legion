@@ -619,6 +619,32 @@ func TestARichBodyNamingAnotherCodeIsNotSent(t *testing.T) {
 		}
 	})
 
+	t.Run("the request's own receiver hears a body that is not sent", func(t *testing.T) {
+		recordLogs(t)
+		var reported, received []apirefusal.Violation
+		policy := &apirefusal.RoutePolicy{
+			Route:        "POST /api/v2/scratch",
+			HandlerCodes: map[apicode.Code]bool{code: true, apicode.InternalError: true},
+			Report:       func(v apirefusal.Violation) { reported = append(reported, v) },
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
+		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
+		ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { received = append(received, v) })
+		got := serve(func(w http.ResponseWriter, _ *http.Request) {
+			apirefusal.WriteBody(w, request.WithContext(ctx), apirefusal.V2, code, 0, func(string) any {
+				return edit{Code: "OTHER_CODE", Error: canary}
+			})
+		})
+		requireAnswer(t, got, http.StatusInternalServerError, internalBody)
+		if len(received) != 1 || received[0].Route != "POST /api/v2/scratch" || received[0].Scope != apirefusal.ScopeHandler ||
+			received[0].Code != code || received[0].Detail == "" {
+			t.Errorf("the request's receiver heard %+v, want the one violation of %s by the handler, with its reason", received, code)
+		}
+		if !slices.Equal(reported, received) {
+			t.Errorf("the route's report heard %+v, and the request's receiver %+v: want the same violation", reported, received)
+		}
+	})
+
 	t.Run("without a policy the body is still not sent", func(t *testing.T) {
 		records := recordLogs(t)
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
@@ -944,16 +970,73 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("each request's own receiver hears that request's violations beside the route's report", func(t *testing.T) {
+		records := recordLogs(t)
+		var reported []apirefusal.Violation
+		policy := &apirefusal.RoutePolicy{
+			Route:        "GET /api/v2/scratch",
+			HandlerCodes: handlerCodes,
+			Report:       func(v apirefusal.Violation) { reported = append(reported, v) },
+		}
+		heard := map[apicode.Code][]apirefusal.Violation{}
+		for _, code := range []apicode.Code{apicode.IssueNotFound, apicode.AcceptFailed} {
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
+			ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
+			ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { heard[code] = append(heard[code], v) })
+			got := serve(func(w http.ResponseWriter, _ *http.Request) {
+				apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, code, "m")
+			})
+			name, status, _, _ := apirefusal.RenderCode(apirefusal.V2, code, 0)
+			requireAnswer(t, got, status, plainBody(name, "m"))
+		}
+		want := []apirefusal.Violation{{Route: "GET /api/v2/scratch", Scope: apirefusal.ScopeHandler, Code: apicode.IssueNotFound, Detail: "the code is not declared by its route"}}
+		if !slices.Equal(heard[apicode.IssueNotFound], want) {
+			t.Errorf("the receiver of the request that wrote %s heard %+v, want %+v", apicode.IssueNotFound, heard[apicode.IssueNotFound], want)
+		}
+		if got := heard[apicode.AcceptFailed]; len(got) != 0 {
+			t.Errorf("the receiver of the request that wrote the declared %s heard %+v, want nothing", apicode.AcceptFailed, got)
+		}
+		if !slices.Equal(reported, want) {
+			t.Errorf("the route's report heard %+v, want %+v", reported, want)
+		}
+		if logged := records.Records(); len(logged) != 0 {
+			t.Errorf("the writer logged %d records for a violation its policy reports", len(logged))
+		}
+	})
+
+	t.Run("a policy with no report still logs the violation its request's receiver hears", func(t *testing.T) {
+		records := recordLogs(t)
+		var received []apirefusal.Violation
+		policy := &apirefusal.RoutePolicy{Route: "GET /api/v2/scratch", HandlerCodes: handlerCodes}
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
+		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
+		ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { received = append(received, v) })
+		serve(func(w http.ResponseWriter, _ *http.Request) {
+			apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, apicode.IssueNotFound, "m")
+		})
+		if len(received) != 1 || received[0].Code != apicode.IssueNotFound || received[0].Scope != apirefusal.ScopeHandler {
+			t.Errorf("the request's receiver heard %+v, want the one violation of %s by the handler", received, apicode.IssueNotFound)
+		}
+		if logged := records.Records(); len(logged) != 1 || logged[0].Message != notDeclared {
+			t.Errorf("the writer logged %d records, want the one %q", len(logged), notDeclared)
+		}
+	})
+
 	t.Run("a nil policy holds a request to none", func(t *testing.T) {
 		records := recordLogs(t)
+		var received []apirefusal.Violation
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
 		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), nil))
+		ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { received = append(received, v) })
 		got := serve(func(w http.ResponseWriter, _ *http.Request) {
 			apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, apicode.IssueNotFound, "m")
 		})
 		requireAnswer(t, got, http.StatusNotFound, plainBody(apicode.IssueNotFound.Name(), "m"))
 		if logged := records.Records(); len(logged) != 0 {
 			t.Errorf("the writer logged %d records for a request with no policy", len(logged))
+		}
+		if len(received) != 0 {
+			t.Errorf("the request's receiver heard %+v for a request with no policy", received)
 		}
 	})
 }

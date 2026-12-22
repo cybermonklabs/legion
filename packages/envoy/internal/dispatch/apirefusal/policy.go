@@ -46,6 +46,8 @@ type Violation struct {
 // A write of a code outside its scope's set is a violation: the writer still answers it
 // unchanged, and reports it. Where Report is set it is the report, and the writer logs nothing;
 // where it is nil the writer logs one ERROR line that names the route, the scope and the code.
+// Beside the route's report, the writer hands the violation to the receiver of the request it
+// belongs to, where its context carries one (WithViolationReport).
 type RoutePolicy struct {
 	// Route names the route in a violation and in the log line.
 	Route string
@@ -60,17 +62,27 @@ type RoutePolicy struct {
 	Report func(Violation)
 }
 
-// policyKey and handlerScopeKey are the request-context keys of the route's policy and of the
-// mark of the handler's scope, whose value is the slot that records a missing store.
+// policyKey, handlerScopeKey and violationReportKey are the request-context keys of the route's
+// policy, of the mark of the handler's scope, whose value is the slot that records a missing
+// store, and of the request's own receiver of violations.
 type (
-	policyKey       struct{}
-	handlerScopeKey struct{}
+	policyKey          struct{}
+	handlerScopeKey    struct{}
+	violationReportKey struct{}
 )
 
 // WithRoutePolicy is ctx with policy as the policy of the request it belongs to. A nil policy
 // holds a request to none.
 func WithRoutePolicy(ctx context.Context, policy *RoutePolicy) context.Context {
 	return context.WithValue(ctx, policyKey{}, policy)
+}
+
+// WithViolationReport is ctx with report as the receiver of each violation a write for the
+// request it belongs to makes, which the writer calls beside its route's Report. The route's
+// Report hears every request the route serves at once; this hears the one request, so a test that
+// sends it learns of that request's violations alone.
+func WithViolationReport(ctx context.Context, report func(Violation)) context.Context {
+	return context.WithValue(ctx, violationReportKey{}, report)
 }
 
 // WithHandlerScope is ctx marked as the context of the route's own handler: a refusal written for
@@ -141,10 +153,22 @@ func checkDeclared(r *http.Request, code apicode.Code) {
 	if declared[code] {
 		return
 	}
-	if policy.Report != nil {
-		policy.Report(Violation{Route: policy.Route, Scope: scope, Code: code, Detail: "the code is not declared by its route"})
+	if report(r, policy, Violation{Route: policy.Route, Scope: scope, Code: code, Detail: "the code is not declared by its route"}) {
 		return
 	}
 	slog.Error("dispatch: refusal code not declared by its route",
 		"route", policy.Route, "scope", scope.String(), "code", code.String())
+}
+
+// report hands violation to the receiver r's context carries (WithViolationReport) and to
+// policy's Report, and reports whether policy has a Report, which takes the place of the log line.
+func report(r *http.Request, policy *RoutePolicy, violation Violation) bool {
+	if receive, _ := r.Context().Value(violationReportKey{}).(func(Violation)); receive != nil {
+		receive(violation)
+	}
+	if policy.Report == nil {
+		return false
+	}
+	policy.Report(violation)
+	return true
 }

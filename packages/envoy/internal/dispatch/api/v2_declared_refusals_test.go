@@ -2,8 +2,10 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -68,158 +70,283 @@ func formatRoutePolicyViolations(violations []apirefusal.Violation) string {
 	return out.String()
 }
 
-// Every /api/v2 row is held to what it declares: its handler to apiRoute.handlerRefusalCodes (its
-// Refusals, INTERNAL and the codes its columns derive) on every row, the nine rows of the
-// INFRA-979 tree (OfINFRA979) included, whose handlers decode their own request and so declare
-// every refusal they write, and the layers of a row the rules of /api/v2 bind to
-// apiRoute.layerRefusalCodes. No other mount is held to anything: not a row's /api/v1 mount and
-// not a test hook.
+// Every /api/v2 row is held to its policy (apiRoute.refusalPolicy) by the requests that reach it,
+// on a route tour of its own: each step's own request, the refusals the tour draws of each step (a
+// query key the route does not declare, each path value naming no stored object, no credential,
+// and tourRefusals), the steps of the rows of the INFRA-979 tree, which the tour does not walk
+// (infra979Steps), and the refusals of a handler the tour draws none of (heldRefusals). Each
+// request carries a receiver of the violations its writes make (sendHeld), so a handler that
+// writes a code its row does not declare, or a layer of a row the rules of /api/v2 bind that
+// writes one the document does not name for it, fails the request's subtest, naming the route,
+// the scope of the write and the code. A row no request reaches fails too.
 func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
-	served := &server{deps: Deps{TestHooksEnabled: true}}
-
-	// What each INFRA-979 row's handler writes of its own, read from the handler (delivery.go,
-	// delivery_measures.go, delivery_pipeline.go, legion_board.go, legion_observations.go,
-	// settings_legion.go and settings_delivery.go) and declared by the row: a row of that tree not
-	// named here has not had its handler read, and fails.
-	jsonBody := []apicode.Code{apicode.JSONContentType, apicode.InvalidJSON, apicode.RequestTooLarge, apicode.NULCharacter}
-	infra979 := map[string][]apicode.Code{
-		"GET /api/v2/delivery/measures": {apicode.InvalidQuery, apicode.DeliveryNotConfigured},
-		"GET /api/v2/delivery/pipeline": {apicode.InvalidQuery, apicode.DeliveryNotConfigured},
-		"GET /api/v2/delivery/timeline": {apicode.InvalidQuery, apicode.DeliveryNotConfigured},
-		"GET /api/v2/projects/{key}/legion/board": {
-			apicode.InvalidProject, apicode.ProjectNotFound, apicode.LegionNotConfigured,
-		},
-		"DELETE /api/v2/projects/{key}/legion/daemon": {
-			apicode.InvalidProject, apicode.ProjectNotFound, apicode.NotFound, apicode.ActorKind,
-		},
-		"GET /api/v2/projects/{key}/legion/daemon": {apicode.InvalidProject, apicode.ProjectNotFound},
-		"GET /api/v2/projects/{key}/legion/observations": {
-			apicode.InvalidProject, apicode.ProjectNotFound, apicode.InvalidQuery, apicode.InvalidLimit, apicode.InvalidOffset,
-		},
-		"PUT /api/v2/projects/{key}/legion/daemon": append([]apicode.Code{
-			apicode.InvalidProject, apicode.ProjectNotFound, apicode.LegionSettingInput,
-		}, jsonBody...),
-		// The handler writes INTERNAL and the caller's codes alone: a setting nobody wrote is a 200
-		// null.
-		"GET /api/v2/settings/delivery": nil,
-		"PUT /api/v2/settings/delivery": append([]apicode.Code{
-			apicode.SourceInput, apicode.DeliverySettingsInput, apicode.DeliverySettingsAccess,
-		}, jsonBody...),
-	}
-	seen := map[string]bool{}
-
-	mounts := 0
-	for _, route := range served.routes() {
-		name := route.Method + " " + route.Pattern
-		policy := route.refusalPolicy()
-		if route.Version != apiV2 || !route.columns {
-			// A /api/v1 mount, which keeps the answers it has, and a test hook, which has no row.
-			if policy != nil {
-				t.Errorf("%s carries a refusal policy, and is no /api/v2 row", name)
-			}
-			continue
-		}
-		mounts++
-		if policy == nil {
-			t.Errorf("%s is a /api/v2 row and carries no refusal policy", name)
-			continue
-		}
-		if policy.Route != name {
-			t.Errorf("%s: its policy names the route %q", name, policy.Route)
-		}
-
-		// The handler's set is the row type's one list, and holds what the row declares.
-		want := route.handlerRefusalCodes()
-		if len(policy.HandlerCodes) != len(codeSet(want)) {
-			t.Errorf("%s: its handler is held to %d codes, handlerRefusalCodes lists %d", name, len(policy.HandlerCodes), len(codeSet(want)))
-		}
-		for _, code := range want {
-			if !policy.HandlerCodes[code] {
-				t.Errorf("%s: its handler is not held to %s, which handlerRefusalCodes lists", name, code.Name())
-			}
-		}
-		if !policy.HandlerCodes[apicode.InternalError] {
-			t.Errorf("%s: its handler may not write INTERNAL, the server's own fault", name)
-		}
-		for _, refusal := range route.Refusals {
-			if !policy.HandlerCodes[refusal.Code] {
-				t.Errorf("%s declares %s and its handler is not held to it", name, refusal.Code.Name())
-			}
-		}
-		// A store the server lacks is a layer's answer: no handler may write it, whatever a row
-		// declares.
-		if policy.HandlerCodes[apicode.DatabaseUnavailable] {
-			t.Errorf("%s: its handler may write DATABASE_UNAVAILABLE, which only the layer outside the handler answers", name)
-		}
-
-		// A layer is held on the rows the rules of /api/v2 bind, and only on them.
-		if policy.CheckLayer != route.v2Bound() || route.v2Bound() == route.OfINFRA979 {
-			t.Errorf("%s: CheckLayer = %v, want %v (OfINFRA979 %v)", name, policy.CheckLayer, route.v2Bound(), route.OfINFRA979)
-		}
-		if route.v2Bound() {
-			layers := codeSet(route.layerRefusalCodes())
-			if len(policy.LayerCodes) != len(layers) {
-				t.Errorf("%s: its layers are held to %d codes, layerRefusalCodes lists %d", name, len(policy.LayerCodes), len(layers))
-			}
-			for _, left := range []apicode.Code{
-				apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff, apicode.DatabaseUnavailable,
-			} {
-				if !policy.LayerCodes[left] {
-					t.Errorf("%s: its layers may not write %s, which the published document leaves out on purpose", name, left.Name())
-				}
-				if _, published := openAPIOperationCodes(route)[left.Name()]; published {
-					t.Errorf("%s: the published document names %s, which it leaves out of every operation", name, left.Name())
-				}
-			}
-			for _, code := range want {
-				if !policy.LayerCodes[code] {
-					t.Errorf("%s: its layers may not write %s, which its handler may and the document names", name, code.Name())
-				}
-				if _, published := openAPIOperationCodes(route)[code.Name()]; !published {
-					t.Errorf("%s: the published document leaves out %s, which its handler may write", name, code.Name())
-				}
-			}
-		} else if policy.LayerCodes != nil {
-			t.Errorf("%s: its layers are held to a set, and no layer of an INFRA-979 row is checked", name)
-		}
-
-		if !route.OfINFRA979 {
-			continue
-		}
-		seen[name] = true
-		declared, named := infra979[name]
-		if !named {
-			t.Errorf("%s is a row of the INFRA-979 tree this test has not read the handler of: name what the handler writes in the table above and declare it in the row's Refusals", name)
-			continue
-		}
-		var got []apicode.Code
-		for _, refusal := range route.Refusals {
-			got = append(got, refusal.Code)
-		}
-		slices.SortFunc(got, func(a, b apicode.Code) int { return strings.Compare(a.Name(), b.Name()) })
-		slices.SortFunc(declared, func(a, b apicode.Code) int { return strings.Compare(a.Name(), b.Name()) })
-		if !slices.Equal(got, declared) {
-			t.Errorf("%s declares %v, its handler writes %v", name, codeNames(got), codeNames(declared))
+	tour := newRouteTour(t)
+	rows := map[string]apiRoute{}
+	for _, route := range tour.served.routes() {
+		if route.refusalPolicy() != nil {
+			rows[route.Method+" "+route.Pattern] = route
 		}
 	}
-	if mounts == 0 {
-		t.Fatal("the table holds no /api/v2 row")
-	}
-	for name := range infra979 {
-		if !seen[name] {
-			t.Errorf("%s is named as an INFRA-979 row and the table holds no such row", name)
+	rowOf := func(t *testing.T, step tourStep) apiRoute {
+		t.Helper()
+		route, held := rows[step.route()]
+		if !held {
+			t.Fatalf("%s is no /api/v2 row a refusal policy holds", step.route())
 		}
+		return route
+	}
+	// refuse sends a request drawn to be refused with want: one answered another way reaches no
+	// path that writes want, and holds that path to nothing.
+	refuse := func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code) {
+		t.Helper()
+		response := sendHeld(t, tour, route, request)
+		if code, _ := refusalOf(t, response); code != want.Name() || response.Code != want.Status() {
+			t.Errorf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
+		}
+	}
+
+	first := map[string]tourStep{}
+	for _, step := range slices.Concat(tourSteps(), infra979Steps()) {
+		_, seen := first[step.route()]
+		if !seen {
+			first[step.route()] = step
+		}
+		t.Run(step.name(), func(t *testing.T) {
+			route := rowOf(t, step)
+			// A refusal below changes nothing it names, so each sends what one setup made.
+			setup := step.Setup(t, tour)
+			t.Run("its own request", func(t *testing.T) {
+				if response := sendHeld(t, tour, route, setup); response.Code != step.Status {
+					t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+				}
+			})
+			// A row of the INFRA-979 tree reads its own query, and ignores a key it does not
+			// declare.
+			if route.v2Bound() {
+				t.Run("an undeclared query key", func(t *testing.T) {
+					request := setup
+					request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+					sendHeld(t, tour, route, request)
+				})
+			}
+			for _, missing := range step.Missing {
+				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
+					request := setup
+					request.Path = maps.Clone(request.Path)
+					request.Path[missing.Param] = missing.Value
+					sendHeld(t, tour, route, request)
+				})
+			}
+			if route.Auth != authPublic {
+				t.Run("no credential", func(t *testing.T) {
+					request := setup
+					request.As = tourCaller{}
+					sendHeld(t, tour, route, request)
+				})
+			}
+			if seen {
+				return
+			}
+			for _, refusal := range heldRefusals[step.route()] {
+				t.Run(refusal.Name, func(t *testing.T) {
+					refuse(t, route, refusal.Change(t, tour, setup), refusal.Code)
+				})
+			}
+		})
+	}
+	for _, name := range slices.Sorted(maps.Keys(heldRefusals)) {
+		if _, stepped := first[name]; !stepped {
+			t.Errorf("heldRefusals names %s, which no step calls", name)
+		}
+	}
+
+	// The tour's own refusals each send a setup of their own, as the tour sends them.
+	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
+		step, stepped := first[name]
+		if !stepped {
+			t.Errorf("tourRefusals names %s, which no step calls", name)
+			continue
+		}
+		for _, refusal := range tourRefusals[name] {
+			t.Run(name+": "+refusal.Name, func(t *testing.T) {
+				refuse(t, rowOf(t, step), refusal.Change(t, tour, step.Setup(t, tour)), refusal.Code)
+			})
+		}
+	}
+
+	var unreached []string
+	for _, name := range slices.Sorted(maps.Keys(rows)) {
+		if _, stepped := first[name]; !stepped {
+			unreached = append(unreached, name)
+		}
+	}
+	if len(unreached) > 0 {
+		t.Errorf("no request of this test reaches %d /api/v2 rows a refusal policy holds:\n\t%s\n"+
+			"Give a row the rules of /api/v2 bind its step of the route tour, and a row of the INFRA-979 tree its step in infra979Steps.",
+			len(unreached), strings.Join(unreached, "\n\t"))
 	}
 }
 
-// codeNames are the wire names of codes, for a test's message.
-func codeNames(codes []apicode.Code) []string {
-	names := make([]string, len(codes))
-	for i, code := range codes {
-		names[i] = code.Name()
+// sendHeld sends request to route through the tour's server with a receiver of the violations its
+// writes make (apirefusal.WithViolationReport), and fails t for each, naming the route, the scope
+// the write was made in and the code. The receiver hears this request alone, where the route's
+// Report, which TestMain fails the binary on, hears every test's requests of the route.
+func sendHeld(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	// A write made on a goroutine the handler started can come while the violations are read.
+	var heard struct {
+		sync.Mutex
+		violations []apirefusal.Violation
 	}
-	return names
+	sending := tour.request(t, route, request, "")
+	sending = sending.WithContext(apirefusal.WithViolationReport(sending.Context(), func(violation apirefusal.Violation) {
+		heard.Lock()
+		defer heard.Unlock()
+		heard.violations = append(heard.violations, violation)
+	}))
+	response := tour.serve(sending)
+	heard.Lock()
+	defer heard.Unlock()
+	for _, violation := range heard.violations {
+		t.Errorf("%s: the %s wrote %s: %s", violation.Route, violation.Scope, violation.Code, violation.Detail)
+	}
+	return response
+}
+
+// tourLegionDaemon is the Legion daemon infra979Steps name for a project: no daemon answers it, so
+// the project's board shows empty columns and the read's failure.
+const tourLegionDaemon = "https://legion-tour.internal"
+
+// infra979Steps are this test's steps of the rows of the INFRA-979 tree, which the route tour does
+// not walk: each a request its row answers as the step names, as alice signed in at a browser.
+// heldRefusals holds each refusal their handlers write.
+func infra979Steps() []tourStep {
+	alice := tourPerson("alice")
+	configured := func(t *testing.T, tour *routeTour) tourRequest {
+		tour.deployRun(t)
+		return tourRequest{As: alice}
+	}
+	onProject := func(daemon bool, query url.Values, body any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			project := tour.project(t)
+			if daemon {
+				nameLegionDaemon(t, tour.handler, project, tourLegionDaemon)
+			}
+			return tourRequest{Path: map[string]string{"key": project}, Query: query, Body: body, As: alice}
+		}
+	}
+	return []tourStep{
+		{Method: http.MethodGet, Pattern: "/delivery/measures", Status: http.StatusOK, Setup: configured},
+		{Method: http.MethodGet, Pattern: "/delivery/pipeline", Status: http.StatusOK, Setup: configured},
+		{Method: http.MethodGet, Pattern: "/delivery/timeline", Status: http.StatusOK, Setup: configured},
+		{Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Status: http.StatusOK, Setup: onProject(true, nil, nil)},
+		{Method: http.MethodDelete, Pattern: "/projects/{key}/legion/daemon", Status: http.StatusNoContent, Setup: onProject(true, nil, nil)},
+		{Method: http.MethodGet, Pattern: "/projects/{key}/legion/daemon", Status: http.StatusOK, Setup: onProject(true, nil, nil)},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/legion/daemon", Status: http.StatusOK,
+			Setup: onProject(false, nil, map[string]any{"state_url": tourLegionDaemon}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Status: http.StatusOK,
+			Setup: onProject(false, url.Values{"from": {"2026-01-01T00:00:00Z"}, "to": {"2027-01-01T00:00:00Z"}}, nil),
+		},
+		{Method: http.MethodGet, Pattern: "/settings/delivery", Status: http.StatusOK, Setup: configured},
+		{
+			// A repository the tour's GitHub shows the App, which the write proves it reads.
+			Method: http.MethodPut, Pattern: "/settings/delivery", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{
+					"deploy_repo": tour.architectureRepo(t), "deploy_workflow_path": ".github/workflows/deploy.yml",
+					"production_job_names": []string{"release"}, "pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
+					"population_authors": []string{"octocat"},
+				}, As: alice}
+			},
+		},
+	}
+}
+
+// heldRefusals are refusals of a handler the route tour draws none of, by the route their step
+// calls, "<method> /api/v2<pattern>", each the request of the route's first step changed as a
+// tourRefusal changes it: a person's read of an exclusion roster, which only the project's
+// read-only service reads, and each refusal the handlers of the INFRA-979 tree write
+// (infra979Steps).
+var heldRefusals = map[string][]tourRefusal{
+	"GET /api/v2/projects/{key}/exclusion-roster": {
+		{Name: "a person's read", Change: refusalAsBob, Code: apicode.ServiceCallerRequired},
+	},
+	"GET /api/v2/delivery/measures": deliveryReadRefusals("from"),
+	"GET /api/v2/delivery/pipeline": deliveryReadRefusals("at"),
+	"GET /api/v2/delivery/timeline": deliveryReadRefusals("from"),
+	"GET /api/v2/projects/{key}/legion/board": append(legionProjectRefusals(),
+		tourRefusal{Name: "a project that names no daemon", Change: refusalBareProject, Code: apicode.LegionNotConfigured}),
+	"DELETE /api/v2/projects/{key}/legion/daemon": append(legionProjectRefusals(),
+		tourRefusal{Name: "a project that names no daemon", Change: refusalBareProject, Code: apicode.NotFound},
+		tourRefusal{Name: "the shared agent token, which proves no session", Change: refusalAsSharedAgentToken, Code: apicode.ActorKind}),
+	"GET /api/v2/projects/{key}/legion/daemon": legionProjectRefusals(),
+	"PUT /api/v2/projects/{key}/legion/daemon": slices.Concat(legionProjectRefusals(), jsonBodyRefusals("state_url"), []tourRefusal{
+		{Name: "a state_url that is no URL", Change: refusalBody("state_url", "not-a-url"), Code: apicode.LegionSettingInput},
+	}),
+	"GET /api/v2/projects/{key}/legion/observations": append(legionProjectRefusals(),
+		tourRefusal{Name: "no window", Change: refusalWithoutWindow, Code: apicode.InvalidQuery},
+		tourRefusal{Name: "a limit of 0", Change: refusalQueryReplaced("limit", "0"), Code: apicode.InvalidLimit},
+		tourRefusal{Name: "an offset below 0", Change: refusalQueryReplaced("offset", "-1"), Code: apicode.InvalidOffset}),
+	"PUT /api/v2/settings/delivery": append(jsonBodyRefusals("deploy_workflow_path"),
+		tourRefusal{Name: "a deploy_repo that is no owner/name", Change: refusalBody("deploy_repo", "no-slash"), Code: apicode.SourceInput},
+		tourRefusal{Name: "no population author", Change: refusalBody("population_authors", []string{}), Code: apicode.DeliverySettingsInput},
+		tourRefusal{Name: "a repository the App cannot read", Change: refusalBody("deploy_repo", "tour/unreadable"), Code: apicode.DeliverySettingsAccess}),
+}
+
+// deliveryReadRefusals are the refusals of a delivery read whose time key timeKey names no time,
+// and of one made with no delivery settings.
+func deliveryReadRefusals(timeKey string) []tourRefusal {
+	return []tourRefusal{
+		{Name: "a " + timeKey + " that is no time", Change: refusalQuery(timeKey, "not-a-time"), Code: apicode.InvalidQuery},
+		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
+	}
+}
+
+// legionProjectRefusals are the refusals of the {key} of a Legion route (legionProject).
+func legionProjectRefusals() []tourRefusal {
+	return []tourRefusal{
+		{Name: "a key that is no project key", Change: refusalPath("key", "lower"), Code: apicode.InvalidProject},
+		{Name: "a project that does not exist", Change: refusalPath("key", "NOPE"), Code: apicode.ProjectNotFound},
+	}
+}
+
+// jsonBodyRefusals are the refusals of a handler that reads its own JSON body (decodeJSON), drawn
+// by its step's body sent as a multipart upload, and by member set to a number, to a string past
+// the body's bound and to a string holding U+0000.
+func jsonBodyRefusals(member string) []tourRefusal {
+	return []tourRefusal{
+		{Name: "a body that is no JSON", Change: refusalAsUpload, Code: apicode.JSONContentType},
+		{Name: member + " that is a number", Change: refusalBody(member, 5), Code: apicode.InvalidJSON},
+		{Name: "a body past its bound", Code: apicode.RequestTooLarge, Change: func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+			return refusalBody(member, strings.Repeat("a", int(maxJSONRequestBytes)))(t, tour, request)
+		}},
+		{Name: member + " holding U+0000", Change: refusalBody(member, "a\x00b"), Code: apicode.NULCharacter},
+	}
+}
+
+// refusalBareProject is a tourRefusal's change that names in its step's path a project of its own,
+// which names no Legion daemon.
+func refusalBareProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	request.Path = map[string]string{"key": tour.project(t)}
+	return request
+}
+
+// refusalAsSharedAgentToken is a tourRefusal's change that sends its step's request on the
+// deployment's shared agent token, a bearer that proves no session.
+func refusalAsSharedAgentToken(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.As = tourBearer("agent-token")
+	return request
+}
+
+// refusalAsUpload is a tourRefusal's change that sends its step's body as a multipart upload of
+// one JSON file, which is no JSON body.
+func refusalAsUpload(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.Body = tourUpload{Filename: "body.json", ContentType: "application/json", Content: []byte("{}")}
+	return request
 }
 
 // probeRoute mounts row under a /api/v2 pattern no other test uses, at /api/v2 alone, behind the
