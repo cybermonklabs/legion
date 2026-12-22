@@ -85,11 +85,8 @@ func TestParentRuleDaemonCheck(t *testing.T) {
 	closedC := parentRuleCheckBoard(r, c, b.key, "done")
 	generationC := r.issueRow(c).Generation
 
-	var requested struct{ Status string }
-	r.person(http.MethodPatch, "/api/v1/issues/"+c, map[string]string{"status": "todo"}, http.StatusOK, &requested)
-	if requested.Status != "todo" {
-		t.Fatalf("write 7 set C to %q, want todo", requested.Status)
-	}
+	requestNoLingerChild(t, r, c, []string{b.key, a.key})
+	parentRuleCheckBoard(r, c, b.key, "todo")
 	cWrites := parentRuleCheckWrites(r, c, closedC.LastSeq)
 	if len(cWrites) == 0 || treeStatusChange(cWrites[0].doneByChecksEvent) != "todo" || cWrites[0].Actor.Kind != "user" || cWrites[0].Actor.ID != "step-records" {
 		t.Fatalf("C's first status write after its close = %+v, want the person's todo", cWrites)

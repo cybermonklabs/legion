@@ -12,9 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,33 +27,51 @@ func TestParentRuleDispatchCheck(t *testing.T) {
 	var binary string
 	for _, actor := range []string{"person", "controller"} {
 		t.Run(actor, func(t *testing.T) {
-			options := testServerOptions{documentClock: clocktest.Held()}
-			controller := newControllerAPIRig(t, options)
-			for _, project := range []string{brokerTestProject, otherControllerProject} {
-				session := "controller-" + project
-				controller.saySession(project, project, session)
-				controller.publishRevision(t, project, &session, 1)
-			}
-			options.store = controller.database
-			options.brokerTokens = stubBrokerTokens(t, controller.broker)
-			options.parentStatusRuleProjects = []string{brokerTestProject}
-			handler, deps, _, stop := newStoppableTestServer(t, options)
-			defer stop()
-			rig := ruleRig{handler: handler, database: controller.database, deps: deps}
-			send := func(t *testing.T, project string, write ruleWrite) *httptest.ResponseRecorder {
-				if actor == "person" {
-					return rig.send(t, write)
-				}
-				reply := httptest.NewRecorder()
-				rig.handler.ServeHTTP(reply, controller.caller.presenting(t, write.method, write.path, project, write.body))
-				return reply
-			}
 			for step := 1; step <= 14; step++ {
 				t.Run(fmt.Sprintf("write-%02d", step), func(t *testing.T) {
+					// The SQL fault and any committed writes it exposes belong to this copy only.
+					controller := newParentRuleCheckController(t)
+					if binary == "" {
+						binary = parentRuleCheckBinary(t, dir)
+					}
+					rig := ruleRig{database: controller.database}
+					databaseURL := rig.database.Pool.Config().ConnConfig.ConnString()
+					brokerURL := controller.broker.Server.URL
+					accountToken := accountTokenFile(t, credentialTestAccountToken)
+					var process *cmdtest.Process
+					boot := func(projects string) {
+						t.Helper()
+						if process != nil {
+							process.Terminate(t)
+							process.WaitExit(t, "SIGTERM")
+							if !process.Cmd.ProcessState.Success() {
+								t.Fatalf("stop Dispatch before listing %q: %s\n%s", projects, process.Cmd.ProcessState, process.Output.String())
+							}
+						}
+						rig.handler, process = startParentRuleCheckServer(t, binary, databaseURL, brokerURL, accountToken, projects)
+						controller.handler = rig.handler
+					}
+					// A project must exist before Dispatch will boot with it on the list.
+					boot("")
+					createTestProject(t, rig.handler, brokerTestProject, otherControllerProject)
+					if step != 6 {
+						boot(brokerTestProject)
+					}
+					for _, project := range []string{brokerTestProject, otherControllerProject} {
+						session := "controller-" + project
+						controller.saySession(project, project, session)
+						controller.publishRevision(t, project, &session, 1)
+					}
+					send := func(project string, write ruleWrite) *httptest.ResponseRecorder {
+						if actor == "person" {
+							return rig.send(t, write)
+						}
+						return controller.send(t, project, write.method, write.path, write.body)
+					}
 					trees := fileParentRuleCheckTrees(t, rig)
 					set := func(issue, status string) *httptest.ResponseRecorder {
 						row := trees.issues[issue]
-						return send(t, row.project, patchOf(row.key, map[string]any{"status": status}))
+						return send(row.project, patchOf(row.key, map[string]any{"status": status}))
 					}
 					take := func(issue, status string) {
 						t.Helper()
@@ -62,7 +81,7 @@ func TestParentRuleDispatchCheck(t *testing.T) {
 					create := func(under string) *httptest.ResponseRecorder {
 						write := createUnder(trees.key(under), t.Name()+" new issue")
 						write.body["project"] = brokerTestProject
-						return send(t, brokerTestProject, write)
+						return send(brokerTestProject, write)
 					}
 					addUnderS := func() {
 						t.Helper()
@@ -81,14 +100,16 @@ func TestParentRuleDispatchCheck(t *testing.T) {
 					case 3:
 						trees.requireParentRefusal(t, create("B"), "the new issue")
 					case 4:
-						reply := send(t, brokerTestProject, patchOf(key("Q"), map[string]any{"parent": key("B")}))
+						reply := send(brokerTestProject, patchOf(key("Q"), map[string]any{"parent": key("B")}))
 						trees.requireParentRefusal(t, reply, key("Q"))
 					case 5:
 						take("P", "backlog")
 					case 6:
-						// A prior hold must exist even on a build that refuses write 5.
-						setIssueStatus(t, controller.handler, key("P"), "backlog")
+						// Set up the prior hold with the rule off so control 1 can refuse write 6 itself.
+						setIssueStatus(t, rig.handler, key("P"), "backlog")
 						trees.status("P", "backlog")
+						check()
+						boot(brokerTestProject)
 						check()
 						take("Q", "testing")
 						check()
@@ -118,7 +139,7 @@ func TestParentRuleDispatchCheck(t *testing.T) {
 						requireRefused(t, set("C", "todo"), http.StatusInternalServerError, "INTERNAL")
 						var fired bool
 						if err := rig.database.Pool.QueryRow(t.Context(), `select is_called from parent_rule_fault_seen`).Scan(&fired); err != nil || !fired {
-							t.Fatalf("write 8: injected fault reached after B's status changed = %t (%v), want true", fired, err)
+							t.Errorf("write 8: injected fault reached after B's status changed = %t (%v), want true", fired, err)
 						}
 						check()
 						for _, issue := range []string{"A", "B", "C"} {
@@ -145,12 +166,7 @@ func TestParentRuleDispatchCheck(t *testing.T) {
 						check()
 						addUnderS()
 						check()
-						stop()
-						if binary == "" {
-							binary = parentRuleCheckBinary(t, dir)
-						}
-						rig.handler = startParentRuleCheckServer(t, binary, rig,
-							brokerTestProject+","+otherControllerProject)
+						boot(brokerTestProject + "," + otherControllerProject)
 						trees.status("V", "in_progress")
 						trees.status("S", "in_progress")
 					}
@@ -159,6 +175,17 @@ func TestParentRuleDispatchCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newParentRuleCheckController(t *testing.T) *controllerAPIRig {
+	t.Helper()
+	database := storetest.Open(t)
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := newBrokerCaller(t)
+	for _, project := range []string{brokerTestProject, otherControllerProject} {
+		broker.Says("daemon-"+project, liveDaemonTokenOf(caller.jkt, project))
+	}
+	return &controllerAPIRig{brokerTokenRig: &brokerTokenRig{database: database, broker: broker}, caller: caller}
 }
 
 func parentRuleCheckBinary(t *testing.T, dir string) string {
@@ -175,7 +202,7 @@ func parentRuleCheckBinary(t *testing.T, dir string) string {
 	return binary
 }
 
-func startParentRuleCheckServer(t *testing.T, binary string, rig ruleRig, projects string) http.Handler {
+func startParentRuleCheckServer(t *testing.T, binary, databaseURL, brokerURL, accountToken, projects string) (http.Handler, *cmdtest.Process) {
 	t.Helper()
 	port := cmdtest.HoldPort(t)
 	home := t.TempDir()
@@ -184,17 +211,19 @@ func startParentRuleCheckServer(t *testing.T, binary string, rig ruleRig, projec
 	command.Dir = home
 	command.Env = []string{
 		"HOME=" + home,
-		"DATABASE_URL=" + rig.database.Pool.Config().ConnConfig.ConnString(),
-		"DISPATCH_AGENT_TOKEN=parent-rule-check-server",
+		"DATABASE_URL=" + databaseURL,
 		"DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		"DISPATCH_NATS_DISABLED=1",
 		"DISPATCH_WEB_DIST=" + home,
 		"DISPATCH_SERVER_URL=" + base,
+		"DISPATCH_AGENT_SECRETS_URL=" + brokerURL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + accountToken,
+		"DISPATCH_PROOF_ORIGINS=" + testServerURL,
 		"DISPATCH_PARENT_STATUS_RULE_PROJECTS=" + projects,
 	}
 	port.Pass(command, "DISPATCH_LISTEN_FD")
-	process := cmdtest.Start(t, "Dispatch with U listed", command)
+	process := cmdtest.Start(t, fmt.Sprintf("Dispatch with parent-status projects %q", projects), command)
 	process.WaitForOutput(t, "dispatch: listening")
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
@@ -204,7 +233,7 @@ func startParentRuleCheckServer(t *testing.T, binary string, rig ruleRig, projec
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		proxy.ServeHTTP(w, request.WithContext(testwait.Context(t)))
-	})
+	}), process
 }
 
 type parentRuleCheckIssue struct {

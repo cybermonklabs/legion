@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httputil"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -164,6 +167,7 @@ type closeRaceReadGate struct {
 	entered   chan struct{}
 	cancelled chan struct{}
 	release   chan bool
+	holdPass  bool
 }
 
 func closeRaceProxy(t *testing.T, base string, handler func(http.ResponseWriter, *http.Request, http.Handler)) string {
@@ -189,27 +193,49 @@ const closeRaceReadFailure = "close-races fixture refused the results read"
 
 func closeRaceDispatchProxy(t *testing.T, base string, armed *atomic.Pointer[closeRaceReadGate]) string {
 	return closeRaceProxy(t, base, func(w http.ResponseWriter, req *http.Request, next http.Handler) {
-		if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/issues/"+doneByChecksIssue+"/results") && req.URL.RawQuery == "" {
-			if gate := armed.Swap(nil); gate != nil {
-				close(gate.entered)
-				select {
-				case fail := <-gate.release:
-					if fail {
-						http.Error(w, closeRaceReadFailure, http.StatusServiceUnavailable)
-						return
-					}
-				case <-req.Context().Done():
-					close(gate.cancelled)
-					return
-				}
+		gate := armed.Load()
+		if gate == nil || req.Method != http.MethodGet ||
+			!strings.HasSuffix(req.URL.Path, "/issues/"+doneByChecksIssue+"/results") || req.URL.RawQuery != "" {
+			next.ServeHTTP(w, req)
+			return
+		}
+		var reply *httptest.ResponseRecorder
+		if gate.holdPass {
+			// Let scratch Dispatch compute the pass before we hold its reply to the daemon.
+			req.Header.Set("Accept-Encoding", "identity")
+			reply = httptest.NewRecorder()
+			next.ServeHTTP(reply, req)
+			var results dispatch.IssueResults
+			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &results) != nil ||
+				eachPasses(doneByChecksCheck)(doneByChecksRead{answer: record.CheckReadAnswer{Results: results}}) != nil {
+				gate = nil
 			}
 		}
-		next.ServeHTTP(w, req)
+		if gate != nil && armed.CompareAndSwap(gate, nil) {
+			close(gate.entered)
+			select {
+			case fail := <-gate.release:
+				if fail {
+					http.Error(w, closeRaceReadFailure, http.StatusServiceUnavailable)
+					return
+				}
+			case <-req.Context().Done():
+				close(gate.cancelled)
+				return
+			}
+		}
+		if reply == nil {
+			next.ServeHTTP(w, req)
+			return
+		}
+		maps.Copy(w.Header(), reply.Header())
+		w.WriteHeader(reply.Code)
+		_, _ = w.Write(reply.Body.Bytes())
 	})
 }
 
-func armCloseRaceRead(armed *atomic.Pointer[closeRaceReadGate]) *closeRaceReadGate {
-	gate := &closeRaceReadGate{entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan bool, 1)}
+func armCloseRaceRead(armed *atomic.Pointer[closeRaceReadGate], holdPass bool) *closeRaceReadGate {
+	gate := &closeRaceReadGate{entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan bool, 1), holdPass: holdPass}
 	armed.Store(gate)
 	return gate
 }
@@ -259,6 +285,10 @@ func TestCloseRacesWithChildWrites(t *testing.T) {
 			root := r.key
 			var child string
 			recordOutboxWrites(t, r.st.Pool())
+			r.walkToMerging(doneByChecksPull, stepRecordsHead)
+			merged := r.mergeOf(root, doneByChecksPull, doneByChecksMergeCommit)
+			r.awaitCloseRead(root, "its merge with no pass", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+			r.awaitIssue(root, "its merge", inVerifying)
 			switch action {
 			case "admission":
 				child = fileParentStatusChild(r, root, "Admit the switch", "triage")
@@ -269,20 +299,17 @@ func TestCloseRacesWithChildWrites(t *testing.T) {
 				closeRaceSet(t, r, other, map[string]string{"status": "in_progress"})
 				child = fileParentStatusChild(r, other, "Move the test fixture", "backlog")
 			}
-			r.walkToMerging(doneByChecksPull, stepRecordsHead)
-			merged := r.mergeOf(root, doneByChecksPull, doneByChecksMergeCommit)
-			r.awaitCloseRead(root, "its merge with no pass", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
-			r.awaitIssue(root, "its merge", inVerifying)
 			awaitParentStatusRows(r)
 			statusWrites := outboxWrites(t, r.st.Pool(), root, record.OutboxKindDispatchStatus)
-			gate := armCloseRaceRead(&armed)
+			gate := armCloseRaceRead(&armed, true)
 			r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))
-			testwait.Receive(t, "the parent's passing read to reach Dispatch", gate.entered)
+			testwait.Receive(t, "scratch Dispatch's passing results reply to be held", gate.entered)
 			var changed createdIssue
 			wantStatus := "backlog"
 			switch action {
 			case "admission":
-				changed = closeRaceSet(t, r, child, map[string]string{"status": "todo"})
+				r.person(http.MethodPatch, "/api/v1/issues/"+child,
+					map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &changed)
 				wantStatus = ""
 			case "backlog":
 				changed = closeRaceSet(t, r, child, map[string]string{"status": "backlog"})
@@ -297,6 +324,18 @@ func TestCloseRacesWithChildWrites(t *testing.T) {
 			applied := r.awaitApplied("the overlapping child write", child, func(event doneByChecksEvent) bool {
 				return event.Seq == changed.LastSeq
 			})
+			code, body := dispatchAnswerAs(t, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+root,
+				map[string]string{"status": "done"}, asPerson)
+			refusedAs(t, "a close concurrent with the open child", code, body, http.StatusConflict, "PARENT_STATUS_CONFLICT")
+			closeRaceAssertOpen(r, root, "while the result read is held")
+			select {
+			case <-gate.cancelled:
+				t.Fatal("the passing results request ended before the overlapping child write could be judged")
+			default:
+			}
+			// The pass predates the write. The daemon still has to read the children before it
+			// can judge closure. The results reply is not a snapshot of the parent and child.
+			gate.release <- false
 			if action == "admission" {
 				r.awaitIssue(child, "its todo to admit it", inPhase(phase.Planning))
 				planner := r.workerOf(child, claim.RolePlanner)
@@ -325,11 +364,6 @@ func TestCloseRacesWithChildWrites(t *testing.T) {
 					t.Fatalf("the unrelated draft interrupted the running child: phase %s, tree %s, generation %d", running.Phase, running.Tree, running.Generation)
 				}
 			}
-			code, body := dispatchAnswerAs(t, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+root,
-				map[string]string{"status": "done"}, asPerson)
-			refusedAs(t, "a close concurrent with the open child", code, body, http.StatusConflict, "PARENT_STATUS_CONFLICT")
-			closeRaceAssertOpen(r, root, "while the result read is held")
-			gate.release <- false
 			r.awaitCloseReadApplied(root, "the overlapping write", applied, func(read doneByChecksRead) error {
 				if err := eachPasses(doneByChecksCheck)(read); err != nil {
 					return err
@@ -610,6 +644,39 @@ func awaitCloseRaceRead(r *doneByChecksRig, gate *closeRaceReadGate, news string
 	})
 }
 
+func awaitCloseRaceSettlement(r *doneByChecksRig, stream jetstream.Stream, subject string, after uint64, want closeRaceRun) []byte {
+	t := r.t
+	t.Helper()
+	var data []byte
+	var eventID string
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("the GitHub settlement of run %d at the merged head", want.ID), func() bool {
+		msg, err := stream.GetLastMsgForSubject(t.Context(), subject)
+		if err != nil || msg.Sequence <= after {
+			return false
+		}
+		var wire struct {
+			EventID string `json:"event_id"`
+			Payload string `json:"payload"`
+		}
+		var settlement struct {
+			SHA       string         `json:"sha"`
+			CheckRuns []closeRaceRun `json:"check_runs"`
+		}
+		if json.Unmarshal(msg.Data, &wire) != nil || wire.EventID == "" ||
+			json.Unmarshal([]byte(wire.Payload), &settlement) != nil || settlement.SHA != stepRecordsHead ||
+			!slices.ContainsFunc(settlement.CheckRuns, func(run closeRaceRun) bool {
+				return run.ID == want.ID && run.Name == want.Name && run.Conclusion == want.Conclusion
+			}) {
+			return false
+		}
+		data, eventID = msg.Data, wire.EventID
+		return true
+	})
+	r.awaitProcessed("github", eventID)
+	t.Logf("the daemon processed GitHub settlement %s for run %d at the merged head", eventID, want.ID)
+	return data
+}
+
 // Write at the listener's output boundary so this case cannot receive a settlement as well.
 func putCloseRacePartialCIRecord(t *testing.T, r *doneByChecksRig, unit closeRaceRun) {
 	t.Helper()
@@ -722,7 +789,7 @@ func mergedHeadWakesCloseBeforeRetry(t *testing.T, fromRecord bool) {
 			t.Fatalf("a settlement for the wrong head changed the close read due at %s to %s: %v", retry, due, err)
 		}
 	}
-	gate := armCloseRaceRead(&armed)
+	gate := armCloseRaceRead(&armed, false)
 	after := time.Now()
 	passing.Store(true)
 	if fromRecord {
@@ -813,8 +880,14 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 			})
 			closeRaceAssertOpen(r, r.key, "the merge without evidence")
 
+			stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+			if err != nil {
+				t.Fatal(err)
+			}
+			subject := fmt.Sprintf("notifications.github.acme.widgets.pr.%d.checks", doneByChecksPull)
+
 			if tc.active {
-				gate := armCloseRaceRead(&armed)
+				gate := armCloseRaceRead(&armed, false)
 				after := time.Now()
 				observed := reads.Load()
 				published.Store(&[]closeRaceRun{unit, lint})
@@ -850,10 +923,11 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 					}
 					closeRaceAssertOpen(r, r.key, "a passing event at the wrong repository or head")
 				}
-				failed := armCloseRaceRead(&armed)
+				failed := armCloseRaceRead(&armed, false)
 				at := time.Now()
 				postCloseRaceRun(t, listener, liveRepo, stepRecordsHead, unit, true)
 				closeRaceCIRecord(r, liveRepo, stepRecordsHead, unit)
+				awaitCloseRaceSettlement(r, stream, subject, 0, unit)
 				awaitCloseRaceRead(r, failed, "the settlement with no pull request list")
 				published.Store(&[]closeRaceRun{unit})
 				var board dispatch.IssueResults
@@ -872,16 +946,11 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 				unit.ID++
 			}
 
-			stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
-			if err != nil {
-				t.Fatal(err)
-			}
-			subject := "notifications.github.acme.widgets.pr." + fmt.Sprint(doneByChecksPull) + ".checks"
 			previous := uint64(0)
 			if msg, err := stream.GetLastMsgForSubject(t.Context(), subject); err == nil {
 				previous = msg.Sequence
 			}
-			gate := armCloseRaceRead(&armed)
+			gate := armCloseRaceRead(&armed, false)
 			final := unit
 			if tc.active {
 				lint.Status, lint.Conclusion = "completed", "success"
@@ -914,24 +983,7 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 			r.awaitIssue(r.key, "passing CI evidence at the last merged head", inPhase(phase.Done))
 			awaitParentBoardStatus(r, record.DoneStatus)
 			awaitParentStatusRows(r)
-			var envelope []byte
-			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the final GitHub settlement to be stored on the stream", func() bool {
-				msg, err := stream.GetLastMsgForSubject(t.Context(), subject)
-				if err != nil || msg.Sequence <= previous {
-					return false
-				}
-				var wire struct {
-					Payload string `json:"payload"`
-				}
-				var run struct {
-					SHA string `json:"sha"`
-				}
-				if json.Unmarshal(msg.Data, &wire) != nil || json.Unmarshal([]byte(wire.Payload), &run) != nil || run.SHA != stepRecordsHead {
-					return false
-				}
-				envelope = msg.Data
-				return true
-			})
+			envelope := awaitCloseRaceSettlement(r, stream, subject, previous, final)
 			consumer, err := stream.Consumer(t.Context(), "legion-go-"+r.cfg.Project+"-github")
 			if err != nil {
 				t.Fatalf("open the daemon's GitHub consumer: %v", err)

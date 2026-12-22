@@ -114,6 +114,30 @@ func requireChildStatusRefusal(t *testing.T, response *httptest.ResponseRecorder
 	}
 }
 
+func TestTheManagingArchitectCannotReopenAClosedChild(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	architect := rig.provenSession(t, childStatusArchitect)
+	patch := childStatusRoutes[0]
+	for _, parentStatus := range []string{"in_progress", "done"} {
+		t.Run(parentStatus, func(t *testing.T) {
+			root := rig.issue(t, []string{"legion"}, "", "in_progress")
+			rig.publishRoles(t, root, architectOf(childStatusArchitect))
+			child := rig.issue(t, nil, root, "triage")
+			requireTaken(t, "the same architect starts the unstarted child", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+			setChildStatusAsPerson(t, rig, child, "done")
+			if parentStatus == "done" {
+				setChildStatusAsPerson(t, rig, root, "done")
+			}
+
+			before := childStatusSnapshotOf(t, rig, root, child)
+			requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false),
+				"STATUS_WRITE_NOT_PERMITTED", "closed child")
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		})
+	}
+}
+
 func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
