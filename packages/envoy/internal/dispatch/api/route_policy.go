@@ -25,7 +25,9 @@ import (
 //     (bearerSessionActor);
 //   - APPROVE_ONLY_TOKEN, for a route that answers asks of every kind and that an approve-only
 //     token may call for an approval request alone (ApproveApprovalAsks), since the write holds
-//     the token to that rule itself where no key brought it to the gate (approveOnlyAnswerRefusal).
+//     the token to that rule itself where no key brought it to the gate (approveOnlyAnswerRefusal);
+//   - KEY_IN_FLIGHT, for a keyed write (keyedMethod), since its transaction refuses to commit once a
+//     repeat past the lease took its key over (errRequestKeyTakenOver), and its handler answers that.
 //
 // A code a handler writes that is none of these is a layer's, written outside the handler, or the
 // row declares it. The codes of a layer are not here (layerRefusalCodes).
@@ -46,6 +48,9 @@ func (route apiRoute) handlerRefusalCodes() []apicode.Code {
 	}
 	if route.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
+	}
+	if keyedMethod(route) {
+		codes = append(codes, apicode.KeyInFlight)
 	}
 	return codes
 }

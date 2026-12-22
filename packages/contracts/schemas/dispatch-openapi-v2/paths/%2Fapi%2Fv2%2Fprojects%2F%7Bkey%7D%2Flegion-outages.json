@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Join or end the project's Legion outage. Only its own proven daemon may call this route; a bearer that proves no session is 400 ACTOR_KIND. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has.",
+    "description": "Join or end the project's Legion outage. Only its own proven daemon may call this route; a bearer that proves no session is 400 ACTOR_KIND. The server chooses the outage's assignee and issue; each effect is idempotent. A join while another item's outage is open, and an end of an item whose join has not opened its issue, are 503 OUTAGE_NOT_READY and write nothing: each lands when the same write is sent again, under its own key, once the other has. A status write of the outage's issue that the parent-status rule refuses is 409 PARENT_STATUS_CONFLICT.",
     "operationId": "postApiV2ProjectsByKeyLegionOutages",
     "parameters": [
       {
@@ -107,6 +107,7 @@
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "OUTAGE_NOT_READY": 503,
+      "PARENT_STATUS_CONFLICT": 409,
       "PROJECT_NOT_FOUND": 404,
       "PROJECT_SCOPE": 403,
       "QUERY_KEY_UNKNOWN": 400,
