@@ -358,6 +358,13 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			if route.RequiresSeenProject {
 				probe.SetPathValue("key", "TEST")
 			}
+			if route.Method == http.MethodGet && route.Pattern == issueArtifactVersionV1Path {
+				// This probe calls the chain without ServeMux. Supply the path values
+				// its /versions/1 URL would have bound before the route validates it.
+				probe.SetPathValue("key", "TEST-1")
+				probe.SetPathValue("slug", "spec")
+				probe.SetPathValue("number", "1")
+			}
 			rig.served.routeHandler(route).ServeHTTP(response, probe)
 			want := readOnlyAnswer(route, token)
 			switch want {
