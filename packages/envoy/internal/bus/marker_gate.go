@@ -192,6 +192,11 @@ func (c *Client) ReadMarker(ctx context.Context) error {
 	state, err := c.SelectionStore().State(ctx)
 	switch {
 	case errors.Is(err, consumernames.ErrNoStore):
+		if c.operatorMade {
+			stream := "KV_" + consumernames.SessionBucket
+			config := fmt.Sprintf(`{"name":%q,"subjects":["$KV.%s.>"]}`, stream, consumernames.SessionBucket)
+			_, _ = clientRequester{c}.Request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.CREATE." + stream, Data: []byte(config)})
+		}
 		err = nil
 	case errors.Is(err, ErrPublishDenied):
 		err = fmt.Errorf("%w: %w", ErrConsumerNotGranted, err)
