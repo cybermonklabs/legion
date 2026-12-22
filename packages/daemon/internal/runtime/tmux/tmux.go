@@ -82,6 +82,11 @@ type Options struct {
 	// own (PaneEnvironment), so what Dispatch it reaches there is the operator's to provision.
 	DispatchURL       string
 	DispatchTokenFile string
+	// DispatchTokenBroker is `dispatch_token_broker`: each Oh My Pi pane's Dispatch credential is a
+	// token its own `dispatch` trades at the secrets broker, under the box's machine identity, for
+	// the Oh My Pi session the pane runs, proved with a key of the pane's own, and never the bearer
+	// DispatchTokenFile names (paneBroker). It needs DispatchURL.
+	DispatchTokenBroker bool
 	// GitHubBundles is the daemon's source of a role's gh bundle (appauth.GitHubBundles): each call
 	// is a fresh memo (appauth.Bundles) over the mint appauth.GitHubCredential wraps, whose doc
 	// says what a bundle holds. A launch takes one and asks it for the pane's role and repository on

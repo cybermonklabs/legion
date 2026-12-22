@@ -119,6 +119,9 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
+	// Machine is the box's own machine identity, which the pane-session routes present as their
+	// bearer (RegisterPaneSession, ReleasePaneSession); nil for a client that calls neither.
+	Machine MachineIdentity
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}

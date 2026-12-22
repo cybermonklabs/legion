@@ -73,6 +73,7 @@ go_test(
         "operator_config_real_test.go",
         "paneenv_test.go",
         "paneenv_urlquery_test.go",
+        "paneidentity_test.go",
         "paneowner_test.go",
         "paneuser_real_test.go",
         "paneuser_symlink_test.go",
@@ -125,6 +126,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clock",
@@ -154,6 +156,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/githubrate",
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
