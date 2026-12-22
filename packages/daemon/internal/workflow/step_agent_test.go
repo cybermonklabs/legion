@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // stepOfWalk gives the identity of the agent at each place of a walk (plan.Agent.ID, stepAgentOf),
@@ -147,7 +148,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 		seedRunningPlan(t, pool, "LEGION-209", 1, 3, "implementer", "reviewer", "tester")
 		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
@@ -163,7 +164,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		seedRunningPlan(t, pool, "LEGION-208", 1, 1, "implementer", "reviewer", "tester")
 		seedSuspendedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
-		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
 			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
@@ -234,12 +235,12 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 					switch path {
 					case "owed entry", "ready":
 						// The owed case reaches sendOwedEntry through the ready handler's behind-entry branch.
-						if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready",
+						if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready",
 							intake.ClaimReady{Issue: issue.Key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the ready: %v", err)
 						}
 					case "boot resume":
-						if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1",
+						if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1",
 							intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 							t.Fatalf("apply the boot: %v", err)
 						}
@@ -276,7 +277,10 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 // It parses words with plan.ParseSteps, including joins, and stores their Together metadata through planSteps.
 // Its one task a runs at place, so the issue reads the step at that place, and each step a join
 // runs together with it, as its running steps; the open run of each names that step's worker, and
-// standAsRows writes the issue's standing.
+// standAsRows writes the issue's standing. The plan an earlier seed of the issue wrote (seedAt),
+// its default task and that task's open runs, is replaced, as the daemon package's
+// seedRunningPlan replaces it, so a stays the plan's one task, as intake requires
+// (record.HoldPlanSinks).
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -289,7 +293,22 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 	steps := planSteps(plan.BuiltinRoles(), key, generation, "a", parsed)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		records := record.NewStore()
+		open, err := records.OpenRuns(t.Context(), tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Ref.Generation() == generation {
+				if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		if err := records.DeletePlan(t.Context(), tx, key, generation); err != nil {
+			return err
+		}
+		return records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
 	for at := place; at <= len(steps) && (at == place || steps[at-1].Together); at++ {
 		role := claim.Role(steps[at-1].Role)

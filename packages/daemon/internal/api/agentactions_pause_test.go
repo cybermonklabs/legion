@@ -31,7 +31,7 @@ func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t 
 	tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 	h.ready(tester, "ses_tester", 1)
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RoleTester),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "retired", Claim: string(tester)})
 	reviewer, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleReviewer)
 	h.ready(reviewer, "ses_reviewer", 1)
 	planner, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RolePlanner)
@@ -82,7 +82,7 @@ func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t 
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleReviewer),
 		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RolePlanner),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "retired", Claim: string(planner)})
 	if _, open := h.svc.Paused(); !open {
 		t.Fatal("the pause ended under the requests")
 	}

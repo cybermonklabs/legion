@@ -747,6 +747,14 @@
       "error",
       "max_lifetime_seconds"
     ],
+    "REQUEST_PENDING": [
+      "code",
+      "error",
+      "reason",
+      "request_id",
+      "session_id",
+      "this_session"
+    ],
     "SUCCESSOR_NOT_LATER": [
       "code",
       "error",

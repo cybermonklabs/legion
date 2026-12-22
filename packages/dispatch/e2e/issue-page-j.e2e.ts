@@ -78,6 +78,7 @@ import {
   DESKTOP,
   drawnRows,
   expectIssuePageDrawn,
+  expectViewDrawn,
   focusRow,
   focusThePage,
   longWords,
@@ -134,7 +135,13 @@ import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
-import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
+import {
+  type ApiRequests,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -317,13 +324,15 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
         if (preset === "conversation" || preset === "dashboard") continue;
         const where = `with the ${PRESET_NAMES[preset]} view at ${size.width} px`;
         // A view's body draws rows of its own shape - a table under Verification, a chart under
-        // Plan - so the page is waited for until it has stopped reading, which is what says it
-        // has drawn everything it is going to. A view whose part has not filled its slot draws
-        // no tree, so only the Spec view is read for one.
-        const traffic = watchApiRequests(page);
-        await gotoIssue(page, presetPath(seeded.key, preset));
-        if (preset === "spec") await expectIssuePageDrawn(page);
-        await expectLoadSettled(traffic);
+        // Plan - and its part loads and reads after the page's column, so the page is waited for
+        // until the view has drawn its own body, then until it has nothing left to do, which is
+        // what says it has drawn everything it is going to. Only the Spec view is read for a tree.
+        const traffic = await watchLoad(page);
+        await expectNothingLater(page, traffic, async () => {
+          await gotoIssue(page, presetPath(seeded.key, preset));
+          await expectViewDrawn(page, preset);
+          if (preset === "spec") await expectIssuePageDrawn(page);
+        });
         expect(await contentsPane(page).count(), `a Contents pane is drawn ${where}`).toBe(0);
         if (preset !== "spec") {
           expect(await threeThings(page).count(), `the three sentences are drawn ${where}`).toBe(0);
@@ -644,8 +653,9 @@ test("a Contents entry goes to its node, and Focus branch draws that branch alon
       })
       .toBe(1);
     await expectIssuePageDrawn(page);
-    await expect.poll(() => nodeRows(page).count()).toBeGreaterThan(0);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () =>
+      expect.poll(() => nodeRows(page).count()).toBeGreaterThan(0)
+    );
     await expect(
       nodeRow(page, message.id),
       "the reader's message is not in the outline"
@@ -1185,9 +1195,9 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     expect(/dispatch:\/\/|:::/.test(every), "the Spec view draws a raw reference").toBe(false);
 
     // Nothing opens on hover: the pointer crosses every cell and the body's text is the same.
-    // The text is taken once the page has stopped reading, so a read that lands late is not
+    // The text is taken once the page has nothing left to do, so a read that lands late is not
     // read as a change the pointer made.
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () => expect(body).toBeVisible());
     const before = await body.innerText();
     // The page has stopped reading, so the cells drawn now are every cell the view draws.
     for (const cell of await issuePage(page).locator("[data-spec-cell]").all()) await cell.hover();
@@ -1464,8 +1474,8 @@ test("the Spec view draws statements alone, each parent once, and no check once"
     // Enter on a statement puts the caret in its words, in the spec's editor staged in its row in
     // place of them, and Escape gives the row back. The landing the followed address makes once
     // the page's reads settle would take the focus from a row a script focused before them.
-    await expectLoadSettled(followed);
     const third = nodeRow(page, statement(3)).first();
+    await expectQueriesSettled(page, followed, () => expect(third).toBeVisible());
     await third.focus();
     await expect(third).toBeFocused();
     await page.keyboard.press("Enter");
@@ -1519,11 +1529,12 @@ test("the Spec view draws statements alone, each parent once, and no check once"
       nodeRow(page, statement(8)),
       "the Spec view draws no statement 8 after a reload"
     ).toHaveCount(1);
-    await expect(
-      rowWords(nodeRow(page, statement(8)).first()),
-      "the words typed in a statement do not read back after a reload"
-    ).toContainText(PRESSED_WORD);
-    await expectLoadSettled(reloaded);
+    await expectQueriesSettled(page, reloaded, () =>
+      expect(
+        rowWords(nodeRow(page, statement(8)).first()),
+        "the words typed in a statement do not read back after a reload"
+      ).toContainText(PRESSED_WORD)
+    );
 
     // Each statement a check serves carries the number of its checks, as the coverage read
     // counts them, at the right end of its first line; a statement no check serves carries none.
@@ -1609,8 +1620,9 @@ test("the Spec view draws statements alone, each parent once, and no check once"
     await openPreset(page, seeded.key, "spec");
     const keyedRow = nodeRow(page, blockNodeId(specSlug, keyed)).first();
     const keyedCount = keyedRow.locator("[data-spec-checks]");
-    await expect(keyedCount, "the Spec view drawn again draws no count of checks").toHaveCount(1);
-    await expectLoadSettled(backToSpec);
+    await expectQueriesSettled(page, backToSpec, () =>
+      expect(keyedCount, "the Spec view drawn again draws no count of checks").toHaveCount(1)
+    );
     await keyedRow.focus();
     await expect(keyedRow).toBeFocused();
     // `f` steps through the row's links and controls in turn, so it is pressed until it reaches
@@ -1948,7 +1960,7 @@ test("the Spec view stands as the approved picture draws it @phone", async ({ br
     // stood with its top at the screen's edge and its first line under the 31 px of heads. The
     // moves start once the page's reads have settled: a read that answered as the first ArrowUp
     // went down left the focus on the first statement, not on the one above the last.
-    await expectLoadSettled(reads);
+    await expectQueriesSettled(page, reads, () => expect(statements.first()).toBeVisible());
     const upward = await statements.evaluateAll((rows) =>
       rows.map((one) => one.getAttribute("data-node-id") ?? "")
     );
@@ -2127,7 +2139,7 @@ test("the Spec view opened at its address with its statements' reads refused put
 
 /** A full load of Settings, waited on until it is drawn, then a full load of `address`, as a
  *  reader who follows a link to it from another page loads it, watched from its start so the
- *  page going quiet can be waited on (`expectLoadSettled`). `what` names the address in the
+ *  load's end can be waited on (`expectQueriesSettled`). `what` names the address in the
  *  message of a Settings that is not drawn. */
 async function fromSettings(page: Page, address: string, what = address): Promise<ApiRequests> {
   await page.goto("/settings");
@@ -2190,7 +2202,9 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     const statement = body.locator(
       `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, last)}"]`
     );
-    await expectLoadSettled(await fromSettings(page, `${spec}#b-${last}`));
+    await expectQueriesSettled(page, await fromSettings(page, `${spec}#b-${last}`), () =>
+      expect(statement).toBeVisible()
+    );
     await expect(
       statements,
       "the last statement's fragment does not draw every statement of the spec"
@@ -2220,7 +2234,9 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
       "the comment's address draws no row of the Spec view for it while the coverage and the spec's blocks are held"
     ).toBeVisible();
     held.resolve();
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () =>
+      expect(statements).toHaveCount(seeded.requirements.length)
+    );
     await expect(
       statements,
       "the comment's address does not draw every statement of the spec once the coverage and the spec's blocks answer"
@@ -2250,7 +2266,9 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     ).toBeFocused();
     await page.keyboard.press("End");
     keyHeld.resolve();
-    await expectLoadSettled(keyTraffic);
+    await expectQueriesSettled(page, keyTraffic, () =>
+      expect(statements).toHaveCount(seeded.requirements.length)
+    );
     await expect(
       statements,
       "the comment's address, End pressed on its row during the load, does not draw every statement of the spec once the coverage and the spec's blocks answer"
@@ -2271,8 +2289,9 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
       `a comment of the seeded issue has the id ${GONE_COMMENT}`
     ).not.toContain(GONE_COMMENT);
     const fallback = FALLBACK_LINES.comment(seeded.key);
-    await expectLoadSettled(await fromSettings(page, `${spec}?comment=${GONE_COMMENT}`));
+    const goneTraffic = await fromSettings(page, `${spec}?comment=${GONE_COMMENT}`);
     const heading = await expectFallbackLine(page, fallback, body, "a gone comment under Spec");
+    await expectQueriesSettled(page, goneTraffic, () => expect(heading).toBeVisible());
     await expectOnScreen(heading, "a gone comment under Spec");
   });
 });
@@ -2499,8 +2518,8 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
       `${presetPath(seeded.key, "spec")}?comment=${seeded.longCommentId}`,
       "the comment's address"
     );
-    await expectLoadSettled(traffic);
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.longCommentId}"]`);
+    await expectQueriesSettled(page, traffic, () => expect(comment).toBeVisible());
     await expect(
       comment,
       "the comment's address under Spec leaves the focus off the comment's row of the Spec view"
@@ -2846,7 +2865,7 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
         await route.continue();
       }
     );
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await gotoIssue(
       page,
       `${presetPath(issue.key, "spec")}?comment=00000000-0000-0000-0000-000000000000`
@@ -2862,8 +2881,7 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
     const before = await offsets();
     comments.resolve();
     await expect(absent).toBeVisible();
-    await expect(view).toHaveCount(0);
-    await expectLoadSettled(traffic);
+    await expectNothingLater(page, traffic, () => expect(view).toHaveCount(0));
     await expectStillOnBody(
       page,
       offsets,

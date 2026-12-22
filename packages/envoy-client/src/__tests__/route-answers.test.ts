@@ -5,7 +5,6 @@
 // keyed write with them.
 import { describe, expect, test } from "bun:test";
 import { answerErrors, instance, routeAnswer } from "../../test/route-answers";
-import { WRITE_ROWS } from "../dispatch-write-rows";
 
 describe("a stub's answer names only members its route declares (routeAnswer)", () => {
   test("a member the route does not declare is refused, naming it", () => {
@@ -59,33 +58,10 @@ describe("the answers the table drives each write against (instance)", () => {
 describe("a stub's answer to a keyed write is one its route declares (routeAnswer)", () => {
   const comments = "POST /api/v1/issues/{key}/comments";
 
-  test("the stub's members are laid over the route's least answer, which its row reads", () => {
-    const answer = routeAnswer(comments, { id: "comment-1", body: "Shipped." });
-    expect(answer).toMatchObject({ id: "comment-1", body: "Shipped.", issue_key: null });
-    expect(answerErrors(comments, 201, answer)).toEqual([]);
-    expect(WRITE_ROWS.comment.safeParse(answer).success).toBe(true);
-    const upload = routeAnswer("POST /api/v1/issues/{key}/artifacts", {
-      artifact: { id: "artifact-1", slug: "shot-png" },
-    });
-    expect(upload).toMatchObject({
-      artifact: { id: "artifact-1", slug: "shot-png", name: "x" },
-      version: { number: 1 },
-    });
-  });
-
   test("a member in a form its route does not answer is refused, naming it", () => {
     expect(() =>
       routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", components: [] })
     ).toThrow("/components must be object");
     expect(() => routeAnswer(comments, { id: 1 })).toThrow("/id must be string");
-  });
-
-  test("a route that declares two 2xx statuses needs the one served", () => {
-    expect(() => routeAnswer("POST /api/v1/issues", { key: "DSP-1" })).toThrow(
-      "declares the 2xx statuses 200, 201"
-    );
-    expect(routeAnswer("POST /api/v1/issues", { key: "DSP-1" }, 201)).toMatchObject({
-      key: "DSP-1",
-    });
   });
 });

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -488,8 +489,8 @@ func (d *durableNames) requireStreamID(ctx context.Context, logical string) erro
 func (d *durableNames) missingRecord(ctx context.Context, logical string) error {
 	what := "read the checkpoint of durable consumer " + logical
 	seq, err := store.ReadOnly(ctx, d.pool, what, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		var seq int64
-		if err := tx.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, logical).Scan(&seq); err != nil {
+		seq, err := record.StoredStreamSeq(ctx, tx, logical)
+		if err != nil {
 			return 0, fmt.Errorf("%s: %w", what, err)
 		}
 		return seq, nil

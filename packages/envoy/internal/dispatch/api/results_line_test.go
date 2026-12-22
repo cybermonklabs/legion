@@ -19,16 +19,16 @@ import (
 // carries a private reference into a pull request.
 var lineIssueKeys = []string{"resk-", "acme-", "rescq-"}
 
-// linePrivateHosts are the hosts the tests below write into a reading or a check's words: a host
-// below `.internal.`, and the test server's own host.
-var linePrivateHosts = []string{".internal.", "dispatch.example"}
+// lineOwnHosts are the hosts of the test server's own that the tests below write into a reading
+// or a check's words.
+var lineOwnHosts = []string{"dispatch.example"}
 
 // requireNoPrivateReference fails when line carries an issue key of lineIssueKeys, a host of
-// linePrivateHosts or `://`.
+// lineOwnHosts or `://`.
 func requireNoPrivateReference(t *testing.T, line string) {
 	t.Helper()
 	lowered := strings.ToLower(line)
-	for _, reference := range append(slices.Clone(lineIssueKeys), linePrivateHosts...) {
+	for _, reference := range append(slices.Clone(lineIssueKeys), lineOwnHosts...) {
 		if strings.Contains(lowered, reference) {
 			t.Fatalf("the pull-request line carries a private reference (%s): %q", reference, line)
 		}
@@ -39,10 +39,11 @@ func requireNoPrivateReference(t *testing.T, line string) {
 }
 
 // The pull-request body line goes into a pull request, which can be public, so it keeps only plain
-// words of the reading and drops every one that holds `://`, a private or Dispatch host, or an
+// words of the reading and drops every one that holds `://`, a host of this Dispatch's own, or an
 // issue key of a project this Dispatch holds, in any case. Each consecutive dropped run leaves
 // one `…`, and the marked text is cut to the budget. A plain hyphenated word that is no such key
-// stays: one whose first part names no project, and a project's name followed by a version.
+// stays: one whose first part names no project, and a project's name followed by a version. A host
+// that is not this Dispatch's own stays, one below or ending in `.internal` among them.
 func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -108,9 +109,9 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "Read … and it rendered.",
 		},
 		{
-			name:     "a host below .internal. written without a scheme",
+			name:     "a host below .internal. written without a scheme stays",
 			observed: "curl dispatch.internal.example/api/v1 answered 200.",
-			want:     "curl … answered 200.",
+			want:     "curl dispatch.internal.example/api/v1 answered 200.",
 		},
 		{
 			name:     "this Dispatch's own host written without a scheme",
@@ -118,9 +119,9 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "Opened … again.",
 		},
 		{
-			name:     "a host ending in .internal",
+			name:     "a host ending in .internal stays",
 			observed: "vm-1.us-central1-a.c.proj-1.internal answered at once.",
-			want:     "… answered at once.",
+			want:     "vm-1.us-central1-a.c.proj-1.internal answered at once.",
 		},
 		{
 			name:     "an issue key with a non-breaking hyphen",
@@ -175,11 +176,6 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			control:  true,
 		},
 		{
-			name:     "a host ending in .internal before a full stop or a bracket",
-			observed: "Read from vm-1.c.proj-1.internal. Then (on box.internal.) it passed.",
-			want:     "Read from … Then (on … it passed.",
-		},
-		{
 			name:     "an issue key behind an inline link or an HTML tag",
 			observed: "[ACME](#)-12, ACME-[12](#) and ACME-<span class=x>12</span> passed.",
 			want:     "… and … passed.",
@@ -195,13 +191,8 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "… and … compile; … and … too.",
 		},
 		{
-			name:     "a host ending in .internal before a hyphen",
-			observed: "Read vm-1.c.proj-1.internal--then it ran on box.internal-hosted pods.",
-			want:     "Read … it ran on … pods.",
-		},
-		{
 			name:     "an issue key or a host rebuilt by GitHub's math",
-			observed: "$\\text{AC}\\text{ME-12}$ ACME-$12$ $ACME$-12 passed; read $\\text{vm-1}.\\text{internal}$ then.",
+			observed: "$\\text{AC}\\text{ME-12}$ ACME-$12$ $ACME$-12 passed; read $\\text{dispatch}.\\text{example}$ then.",
 			want:     "… passed; read … then.",
 		},
 		{
@@ -405,10 +396,10 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 }
 
 // The line Dispatch writes for a check CI proves carries the check's words in place of a reading,
-// and marks each dropped run of issue keys and private hosts as a recorded line marks them in its
-// reading. The check's own text, which the results read answers beside it, keeps both: only the
-// line goes into a pull request. The line is written at the read, so a check whose words were
-// written before this rule answers it the same way.
+// and marks each dropped run of issue keys as a recorded line marks them in its reading. The
+// check's own text, which the results read answers beside it, keeps them: only the line goes into
+// a pull request. The line is written at the read, so a check whose words were written before
+// this rule answers it the same way.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -514,11 +505,11 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	for _, row := range []struct{ name, body string }{
 		{
 			name: "private words just past the cut",
-			body: strings.Repeat("abcd ", 17) + "ACME-12 dispatch.internal.example/x efgh",
+			body: strings.Repeat("abcd ", 17) + "ACME-12 dispatch.example/x efgh",
 		},
 		{
 			name: "dropped words before the cut, so later words move in",
-			body: "ACME-1 dispatch://ACME-2/spec vm.internal. ab " + strings.Repeat("abcd ", 20) + "ACME-3",
+			body: "ACME-1 dispatch://ACME-2/spec dispatch.example. ab " + strings.Repeat("abcd ", 20) + "ACME-3",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -883,9 +874,9 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			"… " + strings.Repeat("a", 78) + "…",
 		},
 		{
-			"an issue key and a host below .internal.",
+			"an issue key drops and a host below .internal. stays",
 			"ACME-12 ran on dispatch.internal.example and passed.",
-			"… ran on … and passed.",
+			"… ran on dispatch.internal.example and passed.",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

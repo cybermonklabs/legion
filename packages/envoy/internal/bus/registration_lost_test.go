@@ -13,14 +13,14 @@ import (
 
 // A session registration's compare-and-set write (session.SessionRegistry.PutWithin, the write
 // POST /v1/interests/subscribe makes of the session's entry) whose request reached the socket and
-// died with it fails with bus.ErrRequestLostWithConnection at the drop, and so no later than
-// 500 ms after the reconnect, rather than waiting out the registration's budget for an answer
-// nothing will send. The relay drops the write's JetStream publish to the session's key, so nothing
-// stores it, and then cuts the link: nats.go fails no request its connection drops, so without the
-// connection watch the write waited out its whole context and the registration answered 503 after
-// it.
+// died with it fails with bus.ErrRequestLostWithConnection at the drop, before any reconnect
+// (testnats.UnansweredRelay.RequireLost), rather than waiting out the registration's budget for an
+// answer nothing will send. The relay drops the write's JetStream publish to the session's key, so
+// nothing stores it, and then cuts the link: nats.go fails no request its connection drops, so
+// without the connection watch the write waited out its whole context and the registration
+// answered 503 after it.
 func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
-	// Not parallel: the write must fail within 500 ms of the reconnect it times.
+	t.Parallel()
 	const sessionID = "ses_registration_write_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
 	client, err := bus.Connect([]string{relay.URL()})
@@ -35,7 +35,7 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Cleanup(sessions.StopWatch)
 
 	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
-	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a registration's write", func(ctx context.Context) error {
+	relay.RequireLost(t, client.Connection(), "a registration's write", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
 		_, _, err := sessions.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	})
@@ -86,7 +86,7 @@ func registeredBehindALeaderReadRelay(t *testing.T, sessionID string) (*testnats
 // that read's request and then cuts the link. Control: with readLatest's leader read made without
 // bus.BoundedOn, it waits out the call's context and the row fails.
 func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
-	// Not parallel: the leader read must fail within 500 ms of the reconnect it times.
+	t.Parallel()
 	const sessionID = "ses_registration_leader_read_lost"
 	relay, client, sessions, entry := registeredBehindALeaderReadRelay(t, sessionID)
 	sessions.StopWatch()
@@ -98,7 +98,7 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 		t.Fatalf("write %s's entry from another listener: %v", sessionID, err)
 	}
 
-	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a registration's leader read after a lost write", func(ctx context.Context) error {
+	relay.RequireLost(t, client.Connection(), "a registration's leader read after a lost write", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
 		_, _, err := sessions.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	})
@@ -117,11 +117,11 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 // drops that read's stream message get and then cuts the link. Control: with the leader read made
 // without bus.BoundedOn, it waits out the call's context and the row fails.
 func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
-	// Not parallel: the refresh must fail within 500 ms of the reconnect it times.
+	t.Parallel()
 	const sessionID = "ses_refresh_leader_read_lost"
 	relay, client, sessions, _ := registeredBehindALeaderReadRelay(t, sessionID)
 
-	bus.RequireLostWithTheConnection(t, relay, client.Connection(), "a refresh of a session's record from the leader", func(ctx context.Context) error {
+	relay.RequireLost(t, client.Connection(), "a refresh of a session's record from the leader", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
 		_, err := sessions.RefreshFromLeader(ctx, sessionID)
 		return err
 	})

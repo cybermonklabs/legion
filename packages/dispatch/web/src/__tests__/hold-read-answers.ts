@@ -21,7 +21,7 @@
  *
  * Reading a failure. A row that fails here and passes under `test:web` with the same seed reads
  * what a read draws before it waits for it: it waits with a `findBy*` query, or `waitFor`, for
- * the element it reads, as docs/testing.md ("A Dispatch unit test runs in random order") says.
+ * the element it reads, as docs/testing/a-dispatch-unit-test-runs-in-random-order.md ("A Dispatch unit test runs in random order") says.
  * Waiting fixes none of three other kinds of failure. Two come from the hold itself. A row
  * that tests when a read answers - the query client's own rows (`query-client.test.ts`), a
  * write's 401 path through the sign-in check (`write-store.test.ts`) - is timing the very answer

@@ -14,13 +14,13 @@ import (
 // The first freeze pass names the whole catalog class, not just the tables it vacuums. Its
 // inventory line follows the pass's table attempts, so that line also lets the test check that a
 // below-threshold table got no run line without racing an unfinished pass.
+//
+//nolint:paralleltest // the fixture advances the server-wide xid counter, and its young table must stay below the threshold through the first pass.
 func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
-	// Not parallel: the fixture advances the server-wide xid counter, and its young table must
-	// stay below the threshold through the first pass.
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	// Build before staging the ages: compilation must not spend the young table's headroom.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	const threshold = int64(10000)
 	const (
 		above            = "freeze_inventory.above_threshold"

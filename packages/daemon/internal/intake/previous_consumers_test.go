@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -44,8 +45,9 @@ import (
 //   - Under that grant, a start whose context's deadline falls while the refused delete waits
 //     opens its three consumers, ends at that deadline, before the delete's own bound, and logs the
 //     warn line: the delete was not answered in time, and the daemon starts.
+//
+//nolint:paralleltest // its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
-	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 
 	t.Run("a start deletes its project's earlier consumer and keeps every other", func(t *testing.T) {
 		ctx := context.Background()
@@ -64,7 +66,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		watch := watchDeletes(t, js.Conn().ConnectedUrl())
 		logs.Reset()
 
-		if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec); err != nil {
+		if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start: %v", err)
 		}
 		requireConsumers(t, stream, kept)
@@ -82,7 +84,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream on the restarted daemon's connection: %v", err)
 		}
-		if _, err := OpenConsumers(ctx, restartedJS, countedFixturePool(pool), spec); err != nil {
+		if _, err := OpenConsumers(ctx, restartedJS, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the second start, with %s gone: %v", earlier, err)
 		}
 		requireConsumers(t, stream, kept)
@@ -121,7 +123,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		requireConsumers(t, stream, slices.Concat(earlier, current))
 		watch := watchDeletes(t, js.Conn().ConnectedUrl())
 
-		if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec); err != nil {
+		if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start: %v", err)
 		}
 		requireConsumers(t, stream, current)
@@ -147,7 +149,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		boot, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		started := time.Now()
-		if _, err := OpenConsumers(boot, js, countedFixturePool(pool), spec); err != nil {
+		if _, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start under a grant without the delete: %v\n%s", err, logs)
 		}
 		took := time.Since(started)
@@ -187,11 +189,11 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := OpenConsumers(boot, js, countedFixturePool(pool), spec)
+			_, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec)
 			done <- err
 		}()
 		// A start that ends before NATS refuses its delete sent no delete that could wait, and
-		// fails the row at once rather than holding the wait to the binary's deadline.
+		// fails the row at once rather than holding the wait until testwait.Eventually gives up.
 		subject := consumerDeleteSubject(earlier[0])
 		var ended error
 		endedFirst := false
@@ -234,7 +236,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		boot, cancel := context.WithTimeout(context.Background(), within)
 		defer cancel()
 		started := time.Now()
-		if _, err := OpenConsumers(boot, js, countedFixturePool(pool), spec); err != nil {
+		if _, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec); err != nil {
 			t.Fatalf("the start whose deadline fell while the refused delete waited, after its three opens: %v\n%s", err, logs)
 		}
 		if took := time.Since(started); took < within || took >= previousConsumerDeleteBound {
@@ -292,7 +294,7 @@ func daemonGrantStream(t *testing.T, spec ConsumerSpec, earlier []string) (*test
 // opens them, so a later start updates them as it does a restarted daemon's.
 func openCurrentConsumers(t *testing.T, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) {
 	t.Helper()
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("open %s's current consumers: %v", spec.Project, err)
 	}
 }

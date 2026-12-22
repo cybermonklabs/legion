@@ -28,7 +28,6 @@ go_binary(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
