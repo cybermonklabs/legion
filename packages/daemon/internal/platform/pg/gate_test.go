@@ -212,8 +212,9 @@ func TestTheEpochTakeWaitsForEachOpenWriteOfTheOlderEpoch(t *testing.T) {
 	open := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(open) // a failure below still lets A's write end before the pools close
 	wrote := make(chan error, 1)
+	writeCtx := testwait.Context(t)
 	go func() {
-		wrote <- a.Write(poolguard.WithTransactionTracking(context.Background()), func(ctx context.Context, tx Tx) error {
+		wrote <- a.Write(poolguard.WithTransactionTracking(writeCtx), func(ctx context.Context, tx Tx) error {
 			if err := insertProbeRow(1)(ctx, tx); err != nil {
 				return err
 			}
@@ -222,7 +223,13 @@ func TestTheEpochTakeWaitsForEachOpenWriteOfTheOlderEpoch(t *testing.T) {
 			return nil
 		})
 	}()
-	<-inBody
+	select {
+	case <-inBody:
+	case err := <-wrote:
+		t.Fatalf("A's write returned before entering its body: %v", err)
+	case <-writeCtx.Done():
+		t.Fatalf("waiting for A's write to enter its body: %v", writeCtx.Err())
+	}
 	taken := make(chan Epoch, 1)
 	go func() {
 		epoch, err := b.TakeEpoch(poolguard.WithTransactionTracking(context.Background()))
