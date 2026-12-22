@@ -851,12 +851,20 @@ func (r *goalLive) checkRegisteredPlan() {
 	r.t.Helper()
 	t := r.t
 	afterVersion, childVersion := r.selectedVersions()
+	var registrations int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(distinct version) from issue_plans
+		where issue = $1 and source = 'owner' and artifact_id = $2 and version > $3`,
+		r.key, r.plan, r.planVersion).Scan(&registrations); err != nil {
+		t.Fatalf("count owner plan registrations: %v", err)
+	}
 	r.keepJSON("registered-plan.json", map[string]any{
-		"root": r.key, "document": r.plan, "beforeVersion": r.planVersion, "afterVersion": afterVersion,
+		"root": r.key, "document": r.plan, "beforeVersion": r.planVersion, "afterVersion": afterVersion, "newRegistrations": registrations,
 		"child": r.child, "childDocument": r.childPlan, "childVersion": childVersion,
 	})
-	if afterVersion != r.planVersion+1 {
-		t.Errorf("found plan v%d in force, want exactly one change from v%d", afterVersion, r.planVersion)
+	// Dispatch versions also count draft edits. Only the daemon's stored plan versions count as registrations.
+	if registrations != 1 || afterVersion <= r.planVersion {
+		t.Errorf("found %d new owner plan registrations and v%d in force, want exactly one registration newer than v%d",
+			registrations, afterVersion, r.planVersion)
 	}
 	if childVersion != 1 {
 		t.Errorf("found child plan v%d in force, want the unchanged v1", childVersion)
