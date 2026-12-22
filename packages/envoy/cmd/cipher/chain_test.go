@@ -349,6 +349,19 @@ func chainBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets"})
 }
 
+// chainProbePatience is the budget a chain row whose stand-in helper and metadata server run in
+// this test process gives the child's reads of them (probePatienceEnv): far past production's 2 s
+// and 1.5 s, so a loaded machine that leaves this process unscheduled does not decide the row,
+// and still inside the test's own deadline.
+const chainProbePatience = "5m"
+
+// chainPatientBinary builds agent-secrets with backoffTag, the hooked build that takes
+// probePatienceEnv (buildRecordingBackoff says why every hooked row shares one link).
+func chainPatientBinary(t *testing.T) string {
+	t.Helper()
+	return buildRecordingBackoff(t)
+}
+
 // writeProjectedToken writes a projected service-account token minted for aud at path.
 func writeProjectedToken(t *testing.T, path string, aud ...string) {
 	t.Helper()
@@ -570,9 +583,13 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 // and reaches the machine, which trades its own identity, registers one enrollment and keeps it in
 // the machine cache. Each backend's row reads the injection line its own store names. The broker
 // is one of this release, whose settings list its declared kinds beside the exchange audience.
+// The stand-in helper and metadata server run in this test process, so the child is the hooked
+// build with probePatienceEnv set: a loaded machine that leaves this process unscheduled past
+// production's 2 s helper probe or 1.5 s metadata probe does not decide the row
+// (chainProbePatience).
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	t.Parallel()
-	binary := chainBinary(t)
+	binary := chainPatientBinary(t)
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
@@ -583,6 +600,7 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 			r.withMetadata()
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
+			r.env[probePatienceEnv] = chainProbePatience
 
 			assertInjectedFromStore(t, store, r.mustUse())
 			if got := machineExchanges(broker); len(got) != 1 {
