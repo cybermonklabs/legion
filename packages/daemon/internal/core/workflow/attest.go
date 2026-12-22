@@ -390,22 +390,11 @@ func implementationInputs(tasks []Task, t Task) []string {
 	return inputs
 }
 
-// namedAttestationTargets excludes ordinary needs when deciding which steps rerun.
-func namedAttestationTargets(tasks []Task, t Task, implementing bool) []string {
-	return attesttarget.Direct(t.ID, implementing, t.AttestationTargets, t.Needs, func(yield func(string) bool) {
-		for i := range tasks {
-			if !yield(tasks[i].ID) {
-				return
-			}
-		}
-	})
-}
-
 func attestationTargets(tasks []Task, t Task, implementing bool) []string {
-	if targets := namedAttestationTargets(tasks, t, implementing); targets != nil {
-		return targets
-	}
-	return implementationInputs(tasks, t)
+	return attesttarget.Direct(t.ID, implementing, t.AttestationTargets, t.Needs, func(id string) bool {
+		u, ok := taskOf(tasks, id)
+		return ok && implements(u)
+	})
 }
 
 // An early step of an implementing task attests its final work only in its rerun.
@@ -417,16 +406,10 @@ func attestedInputs(s State, t Task, place int64) []string {
 		return nil
 	}
 	last := lastImplementation(t)
-	rerun := rerunWaits(t, place)
-	if place < last && !rerun {
+	if place < last && !rerunWaits(t, place) {
 		return nil
 	}
-	var targets []string
-	if rerun {
-		targets = namedAttestationTargets(s.Tasks, t, last != 0)
-	} else {
-		targets = attestationTargets(s.Tasks, t, last != 0)
-	}
+	targets := attestationTargets(s.Tasks, t, last != 0)
 	if last != 0 {
 		return targets
 	}

@@ -296,7 +296,7 @@ structure Task where
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
   where none is. -/
   forward : Forward := default
-  /-- Explicit targets, including an empty list; `none` uses the legacy needs fallback. -/
+  /-- The task's explicit `attests` list. `none` and `some []` both name no other task. -/
   attestationTargets : Option (List String) := none
   /-- Stale step places to run again, in line order, while the task stands at its merge. -/
   reruns : List Int64 := []

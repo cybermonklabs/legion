@@ -64,32 +64,20 @@ func (p *StoredPlan) implementationInputs(needs []string) []string {
 	return result
 }
 
-// AttestationTargets is the work the task's attesting steps read.
+// AttestationTargets is the work the task's attesting steps read (attesttarget.Direct).
 func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
 	return p.attestationTargets(task, p.Implements(task.Task))
 }
 
 func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
-	if targets := attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, func(yield func(string) bool) {
-		for i := range p.Tasks {
-			if !yield(p.Tasks[i].Task) {
-				return
-			}
-		}
-	}); targets != nil {
-		return targets
-	}
-	return p.implementationInputs(task.Needs)
+	return attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, p.Implements)
 }
 
-// AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
-// task with no implementation. A testing or review step before that step, such as a deployment's
-// critic before the implementer, reads no implementation of its task yet, whose passed head the
-// last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector. A task carried from an ended change whose work did not merge (EndedUnmerged) is
-// no attested input, as no join reads it once its steps passed (JoinInputs): the step attests what
-// its task joined, the base where nothing merged. The workflow core's attestedInputs reads the same.
+// AttestedInputs names the work this step reads: its own work, once the last
+// implementation step is behind it, or the tasks it names in attests. A need by itself
+// is not an attestation. An early tester reads no implementation of its task yet. An
+// input carried from an ended change whose work did not merge is not part of the join
+// and is not attested. The workflow core's attestedInputs uses the same targets.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil

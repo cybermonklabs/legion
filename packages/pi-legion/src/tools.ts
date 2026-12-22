@@ -1121,9 +1121,10 @@ export function createLegionTool(deps: {
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work. A task without implementation can use `attests` to select the implementation tasks it directly needs, using the same references as `needs`. " +
-        "Legion ignores entries that name no task in this plan or do not name a direct need. " +
-        "An implementing task attests its own work and ignores its `attests` list. Runs started before task attestations do not use `attests`. " +
+        "passes its own steps, from their joined work. " +
+        "A task without implementation attests only the implementation tasks it lists in `attests` from its direct needs, using the same references as `needs`; without `attests` its steps attest no task, as a need supplies and orders work and attests nothing. " +
+        "Legion ignores entries that name no task in this plan, no direct need, or a task with no implementation step. " +
+        "An implementing task attests its own work and ignores its `attests` list. The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
         "A dependency's pass is not an attestation permitting merge. Independent tasks run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
@@ -1133,7 +1134,7 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, an attestation target with no implementation step to send work back to, cycles, multiple final tasks, an implementation task with no tester " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, an implementation task with no tester " +
         "or reviewer step after its work and no task that needs it, implements nothing and has one, where the plan is new or the " +
         "version adds the task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what attested it, removal of a running task, " +
         "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +

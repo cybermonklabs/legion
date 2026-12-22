@@ -13,9 +13,9 @@ func reviewOfOneInput() workflow.State {
 		Tasks: []workflow.Task{
 			{ID: "a", At: 1, State: workflow.TaskPassed, PassedHead: "h1",
 				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}}},
-			{ID: "d", At: 1, State: workflow.TaskRunning, Needs: []string{"a"}, JoinedHead: "h2", PullHead: "h2",
-				JoinedInputs: []workflow.Input{{Key: "a", Head: "h1"}},
-				Line:         []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v", Attests: true}}},
+			{ID: "d", At: 1, State: workflow.TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"},
+				JoinedHead: "h2", PullHead: "h2", JoinedInputs: []workflow.Input{{Key: "a", Head: "h1"}},
+				Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v", Attests: true}}},
 		},
 		Runs: []workflow.Run{
 			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true},

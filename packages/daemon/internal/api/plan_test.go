@@ -122,7 +122,6 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 		t.Fatalf("the refused plan recorded versions %+v and tasks %v", versions, tasks)
 	}
 
-	// A reviewer attests the implementer's work: the workflow refuses a lone implementer.
 	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"))
 	answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
 	if answer.Code != http.StatusOK {
@@ -733,7 +732,7 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 		explicit  []string
 	}{
 		{name: "explicit", attribute: new(childRef("a") + "@v2 a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
-		{name: "absent", targets: [][]string{{"a", "b"}, {"a", "b"}}},
+		{name: "absent", targets: [][]string{nil, nil}},
 		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
 		{name: "missing entry", attribute: new("missing a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
 		{name: "foreign document", attribute: new("dispatch://LEGION-209/spec#b-a"), targets: [][]string{{}, {}}, explicit: []string{}},
@@ -803,7 +802,7 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	}
 }
 
-func TestRegisterPlanRefusesToAttestANonImplementingDependency(t *testing.T) {
+func TestRegisterPlanIgnoresAnAttestsEntryOfATaskWithNoImplementation(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
 	a := taskBlock("a", "implementer reviewer")
@@ -811,10 +810,19 @@ func TestRegisterPlanRefusesToAttestANonImplementingDependency(t *testing.T) {
 	review := needing(taskBlock("review", "reviewer"), "b")
 	review.Attributes["attests"] = "b"
 	w.h.handoffs.givePlan(childDoc, 1, a, b, review)
-	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-	requireAttestationRefusal(t, answer, "review", "task b", "has no implementation step", "Remove b from attests")
-	if versions := w.versionsOf(t, 1); len(versions) != 0 {
-		t.Errorf("the refused plan recorded versions %+v", versions)
+	if answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+		t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+	}
+	w.firstStep(t)
+	stored := w.storedPlan(t)
+	if !stored.TaskAttestations {
+		t.Fatal("the run did not start with task attestations")
+	}
+	if row, _ := stored.TaskOf("review"); !slices.Equal(row.Attests, []string{"b"}) {
+		t.Errorf("review stored attests %q, want [b]", row.Attests)
+	}
+	if got := stored.AttestedInputs("review", 1); len(got) != 0 {
+		t.Errorf("review attests %q, want nothing: b has no implementation step", got)
 	}
 }
 
@@ -839,7 +847,7 @@ func TestRegisterPlanChecksOnlyTargetsTheTaskWouldAttest(t *testing.T) {
 	}
 }
 
-func TestRegisterPlanRefusesToRemoveTheImplementationAnOngoingStepAttests(t *testing.T) {
+func TestRegisterPlanTakesAVersionThatLeavesAnAttestedTaskNoImplementation(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
 	work := taskBlock("work", "implementer reviewer")
@@ -875,10 +883,11 @@ func TestRegisterPlanRefusesToRemoveTheImplementationAnOngoingStepAttests(t *tes
 	}
 	input.Attributes["steps"] = "planner"
 	w.h.handoffs.givePlan(childDoc, 2, work, input, review)
-	answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
-	requireAttestationRefusal(t, answer, "input", "task review", "no implementation step", "Keep an implementation step")
-	if versions := w.versionsOf(t, 1); len(versions) != 1 || versions[0].Version != 1 {
-		t.Errorf("the refused plan changed the recorded versions: %+v", versions)
+	if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2); answer.Code != http.StatusOK {
+		t.Fatalf("register version 2 = %d: %s", answer.Code, answer.Body)
+	}
+	if got := w.storedPlan(t).AttestedInputs("review", 1); len(got) != 0 {
+		t.Errorf("review attests %q, want nothing: input has no implementation step", got)
 	}
 }
 
@@ -959,23 +968,18 @@ func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T)
 	}
 }
 
-func requireAttestationRefusal(t *testing.T, answer *httptest.ResponseRecorder, task string, fragments ...string) {
+// storedPlan is the plan of LEGION-209 at generation 1 as the store holds it.
+func (w planWorld) storedPlan(t *testing.T) *record.StoredPlan {
 	t.Helper()
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("register plan = %d, want 409: %s", answer.Code, answer.Body)
+	var stored *record.StoredPlan
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
+		return err
+	}); err != nil || stored == nil {
+		t.Fatalf("read the plan of LEGION-209: %v", err)
 	}
-	var refusal PlanRefusal
-	decodeInto(t, answer, &refusal)
-	if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-		for _, fragment := range fragments {
-			if !strings.Contains(reason.Reason, fragment) {
-				return false
-			}
-		}
-		return reason.Task == task
-	}) {
-		t.Fatalf("want PLAN_REFUSED naming task %s and %q in the same reason: %s", task, fragments, answer.Body)
-	}
+	return stored
 }
 
 // registeredAdded is the `added` of register_plan's answer to giver's give of version of childDoc

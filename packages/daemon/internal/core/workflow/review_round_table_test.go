@@ -135,7 +135,10 @@ func TestRoundCopyControls(t *testing.T) {
 
 func TestRoundHeadGap(t *testing.T) {
 	t.Parallel()
-	start := with(rGap(0, ReviewDecision{}), func(s *State) { s.PullRequest = PullRequest{} })
+	start := with(rGap(0, ReviewDecision{}), func(s *State) {
+		s.PullRequest = PullRequest{}
+		s.Tasks[1].AttestationTargets = []string{"a"}
+	})
 	_, effects := Step(start, NewReport(200, rGapReport()))
 	if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectOpen, EffectReadInputs, EffectMoot, EffectJoin}) {
 		t.Fatalf("the step emitted %v, want [open read_attestations moot join]", kinds)

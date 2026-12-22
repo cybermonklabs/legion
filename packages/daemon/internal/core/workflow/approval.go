@@ -60,7 +60,7 @@ func hasNamedAttestation(s State, t Task) bool {
 	if implements(t) {
 		return true
 	}
-	return slices.ContainsFunc(namedAttestationTargets(s.Tasks, t, false), func(id string) bool {
+	return slices.ContainsFunc(attestationTargets(s.Tasks, t, false), func(id string) bool {
 		input, found := taskOf(s.Tasks, id)
 		return found && !input.EndedUnmerged
 	})
