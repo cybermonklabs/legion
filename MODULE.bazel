@@ -508,6 +508,25 @@ ci_tools_archive(
     row = "docker-compose-2.12.2-aarch64",
 )
 
+# Standalone Compose for the deploy config tests. The release publishes a SHA-256 for each binary.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "docker_compose_2_40_3_linux_amd64",
+    downloaded_file_path = "docker-compose",
+    executable = True,
+    sha256 = "dba9d98e1ba5bfe11d88c99b9bd32fc4a0624a30fafe68eea34d61a3e42fd372",
+    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64"],
+)
+
+http_file(
+    name = "docker_compose_2_40_3_linux_arm64",
+    downloaded_file_path = "docker-compose",
+    executable = True,
+    sha256 = "d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137",
+    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
+)
+
 ci_tools_archive(
     name = "bazel_linux_amd64",
     build_file_content = 'exports_files(["bazel"])',
