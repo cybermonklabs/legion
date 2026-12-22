@@ -402,24 +402,18 @@ type mergesOfMainGate struct {
 	moved int
 }
 
-// signOff is the owner's acceptance of D as the engine's signOff makes it: the sign-off's mark,
-// then the move its trigger takes, on the reviewer's row the owner read.
+// signOff applies the owner's acceptance of D through the workflow core.
 func (f *mergesOfMainGate) signOff() {
 	f.t.Helper()
-	onTask(f.t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := f.engine.scopePullRequestRow(ctx, tx, s)
+	applyInTx(f.t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		refusal, err := f.engine.coreEvents.SignOff(ctx, tx, f.issue.Key, "sign_off:"+f.issue.Key, "d")
 		if err != nil {
 			return err
 		}
-		report, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
+		if refusal != nil {
+			return fmt.Errorf("sign-off of d was refused: %s: %s", refusal.Code, refusal.Message)
 		}
-		place, _ := s.walk.PlaceOf(phase.Accepting)
-		if err := f.engine.store.MarkSignedOff(ctx, tx, s.taskID, place, f.engine.now()); err != nil {
-			return err
-		}
-		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
+		return nil
 	})
 }
 
