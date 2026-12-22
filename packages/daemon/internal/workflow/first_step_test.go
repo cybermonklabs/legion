@@ -325,6 +325,84 @@ func TestFirstStartAgreesWithChildrenFirstOnARetainedEarlierOwnersPlan(t *testin
 	}
 }
 
+// The admission pass's children-first read and the first step choose one first plan, also where
+// the first step keeps an earlier plan for its work (selectFirstPlan): a root re-admitted at a
+// second generation whose first generation's owner plan has a run of step 1 that did not merge. In
+// the first case an earlier owner, no architect of the tree now, gave that plan and no current
+// owner gave one; in the second the root's experiment group runs the project's default steps and
+// its owner gave that plan. In each the first step keeps that owner's plan, whose tasks bind no
+// child, so admission holds no children-first wait on the open child. The control of each is the
+// same root with no run of the earlier plan: the first step passes the plan over and takes the
+// default steps, and admission holds the wait. The fault it catches is admission choosing by
+// record.FirstPlanVersion alone, which keeps no earlier plan: it holds the wait where the first
+// step takes the kept owner's plan.
+func TestFirstStartAgreesWithChildrenFirstOnAKeptEarlierPlan(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		defaultGroup bool
+		ran          bool
+	}{
+		{name: "an earlier owner's plan with work", ran: true},
+		{name: "control: an earlier owner's plan with no work"},
+		{name: "a default group's owner plan with work", defaultGroup: true, ran: true},
+		{name: "control: a default group's owner plan with no work", defaultGroup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := gatedStepEngine(config.DesignGateRootIssues, nil)
+			root := stepRoot(t, pool, phase.Admitted)
+			const present, former, child = "LEGION-209", "LEGION-210", "LEGION-211"
+			recordedAt(t, pool, present, root.Tree)
+			giver := former
+			if tc.defaultGroup {
+				giver = present
+				drawnInto(t, pool, root.Key, "planning", "b", "default")
+			}
+			first := root.Generation
+			fact := ownersPlan(t, root.Key, first, 1, keyed(t, "a", "", []string{"implementer:a", "reviewer:a"}))
+			fact.GivenBy = claim.Token(treeRoleToken(t, giver, claim.RoleArchitect))
+			version, tasks, steps := givenRows(fact, givenVersion{source: record.PlanSourceOwner}, engine.cfg.DefaultSteps, engine.cfg.Deployment, stepClock)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return engine.store.PutPlan(t.Context(), tx, version, tasks, steps)
+			})
+			if tc.ran {
+				seedRun(t, pool, root.Key, first, "a", 1, claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), false)
+			}
+			next := first + 1
+			execSQL(t, pool, `update issues set generation = $2, phase = 'admitted' where key = $1`, root.Key, int64(next))
+			approved := 1
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved})
+			seedMirrorChild(t, pool, child, "todo", root.Key)
+
+			readmitted := issueOf(t, pool, engine, root.Key)
+			var waits bool
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				facts, err := record.ReadLineFacts(t.Context(), tx, engine.store, readmitted.Project, []record.Issue{readmitted}, engine.GatedSteps())
+				if err != nil {
+					return err
+				}
+				_, waits = record.ChildWaitsOf(facts)[root.Key]
+				return nil
+			})
+			firstStep(t, pool, engine, root.Key)
+			stored := planStandingOf(t, pool, engine, root.Key, next).plan
+			if stored == nil {
+				t.Fatalf("the first step of %s stored no plan at generation %d", root.Key, next)
+			}
+			kept := stored.Version.Source == record.PlanSourceOwner
+			if kept != tc.ran {
+				t.Fatalf("the first step took %+v; want the owner's plan kept exactly where its task has a run: the case's own premise", stored.Version)
+			}
+			if waits == kept {
+				t.Errorf("admission holds a children-first wait on %s: %t, and the first step took a plan of source %q; want the wait exactly where the first step takes no owner's plan",
+					child, waits, stored.Version.Source)
+			}
+		})
+	}
+}
+
 type firstPlanReadCount struct {
 	record.Store
 	current, inForce, trees int
