@@ -796,12 +796,13 @@ harness_test(
 )
 
 # The two-build scenarios: dispatch_test's tests of one build tag, each against earlier builds
-# (dispatch_build_test, packages/envoy/scripts/defs.bzl). The twobuild scenarios share one inner
-# test, the basebuild one has its own; both inners are ci-inner and manual, so only these public
-# tests run them. The previous, same-build and base scenarios are large, whose timeout is 900 s,
-# and their 900 s deadline covers the servers' start and the run. The newest-release scenario's
-# 1,800 s deadline also covers a build's preparation (a build of a release takes about two minutes
-# on a miss).
+# (dispatch_build_test, packages/envoy/scripts/defs.bzl). The previous and same-build scenarios
+# share one inner test, dispatch_twobuild_testhooks_inner, and the newest-release and basebuild
+# scenarios each have their own; every inner is ci-inner and manual, so only these public tests run
+# them. The previous, same-build and base scenarios are large, whose timeout is 900 s, and their
+# 900 s deadline covers the servers' start and the run. The newest-release scenario's 1,800 s
+# deadline also covers a build's preparation (a build of a release takes about two minutes on a
+# miss).
 #
 # The cacheable scenarios, all but dispatch_twobuild_newest_release_test, hold every build they run
 # as a Bazel output and read nothing else of the machine: the pinned releases

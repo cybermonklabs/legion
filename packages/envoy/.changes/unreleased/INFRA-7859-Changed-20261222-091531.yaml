@@ -3,9 +3,11 @@ body: |-
   Dispatch's previous, same-build and base two-build targets are `large`, with a 900 s deadline.
   They build this tree's servers and broker under their inner test's tag set (`testhooks` with
   `twobuild`, or with `basebuild` for the base scenario), so each package of the server compiles
-  once for both. Every two-build row runs beside the other rows or says in a `// Not parallel:` line
-  why it cannot, and the marker row frees both records of the hour's compaction sweep, so it no
-  longer waits about 150 s for the document to fold.
+  once for both. The two-build rows that ran alone for no reason now run beside the others, and one
+  gives its reason in a `//nolint:paralleltest` line. The marker row frees both records of the
+  hour's compaction sweep, so it no longer waits about 150 s for the document to fold. Bazel runs
+  only as many release builds at once as CI's memory holds, since each release action reserves its
+  measured memory.
 time: 2026-12-22T09:15:31Z
 custom:
     Issue: INFRA-7859

@@ -396,9 +396,9 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 // refuses it: it exits 1 without serving and leaves no row in server_processes, while this tree's
 // process keeps its heartbeat within the live window. The control drops that trigger first: the
 // same build then registers and serves.
+//
+//nolint:paralleltest // while the refused build boots, it holds this build's heartbeat row to processes.LiveWindow, a wall-clock bound that load could break.
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
-	// Not parallel: while the refused build boots, it holds this build's heartbeat row to
-	// processes.LiveWindow, a wall-clock bound that load could break.
 	legacy := openFirstRolloutBuild(t)
 
 	// This row runs only in the two-build targets, so the negative control runs beside it.
