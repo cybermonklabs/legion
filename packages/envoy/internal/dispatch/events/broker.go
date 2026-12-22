@@ -594,7 +594,7 @@ func Quiet(e model.Event) bool {
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
-		model.GitHubRepositoryInvalidatedEvent, model.StepRecordedEventType, model.PlanRecordedEventType:
+		"deploy.written", model.GitHubRepositoryInvalidatedEvent, model.StepRecordedEventType, model.PlanRecordedEventType:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -608,7 +608,9 @@ func Quiet(e model.Event) bool {
 		// its own run, which the event store reads off the record family; the daemon writes
 		// several per step, so nobody is woken by one, and a session sees one only where it
 		// subscribed to that family. A repository's invalidation withdraws an open page's snippets
-		// of those repositories, and it asks nobody anything. This build writes no
+		// of those repositories, and it asks nobody anything. A deploy's write on each project that
+		// names its repository records the deploy for the log's readers; the open issues that check
+		// its program live hear of it by deploy.recorded. This build writes no
 		// settings.repo_project.updated; the case stays for the events and outbox rows an earlier
 		// build wrote (outbox/publisher.go).
 		return true

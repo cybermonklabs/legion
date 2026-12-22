@@ -1436,10 +1436,10 @@ tool_step_test(
 )
 
 # Job test-x86_64: the verified GitHub rows, which the nightly's verified-github job of
-# dispatch-browser.yaml also runs by name (e2e/verified-github-run.sh): UI and ACCOUNT in the
-# two-process OIDC profile, then CACHE in the same profile with DISPATCH_E2E_GITHUB_EVENTS=1, which
-# gives both servers the stack's JetStream and the Postgres notification relay; each run lists its
-# rows with --list first. Like every browser target here it takes the web app, the server, the
+# dispatch-browser.yaml also runs by name (e2e/verified-github-run.sh). The UI and account rows
+# run beside the cache rows on their own stacks. The cache stack uses DISPATCH_E2E_GITHUB_EVENTS=1
+# for JetStream and the Postgres notification relay. The script lists both sets of rows before it
+# starts them. Like every browser target here it takes the web app, the server, the
 # issuer and natsd from Bazel, and with them the webhook listener with its fixturebuckets and the
 # test-only IAP server (the options of _VERIFIED_GITHUB_BUILT, which the command writes out, since
 # web/scripts/census/bazel-steps.ts reads a bun_script_test's command only as a literal). It runs as

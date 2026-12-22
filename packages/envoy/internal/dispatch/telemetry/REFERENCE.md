@@ -38,7 +38,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; and each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); and the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility_ranked` (read with `FINAL`, which keeps the live row of a key) with the greatest (`event_id`, `is_snapshot`, `written_at`), leaving out each history row of an event that has a live stream row (see `events.public_projects`).
@@ -1049,9 +1049,30 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
 | `asked_of` | `String` | An ask's named recipient; empty for none. |
+| `artifact_id` | `String` | The document an `issue.created` (its spec, `primary_artifact_id`), `artifact.created` or `artifact.version` names; empty otherwise. Added by migration `20261222063651_versions_prompts_blockers`. |
+| `artifact_name` | `String` | The document's name at an `artifact.created` or `artifact.version` (`spec.md`, `plan.md`). |
+| `artifact_role` | `LowCardinality(String)` | The part the document plays: `spec` for `issue.created` and a primary document's `artifact.created`, else the role an `artifact.created` carries or its slug names (`plan`, `verification`); empty for `artifact.version`, which carries none. |
+| `version_number` | `UInt32` | The version the event writes: 1 for `issue.created` (the spec's first version), the first version's number for `artifact.created`, `version.number` for `artifact.version`; 0 otherwise. |
+| `version_authors` | `Array(String)` | That version's authors as `kind:id` (`user:ann@example.com`, `session:<id>`); the writer for `issue.created`. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
 | `source_rank` | `UInt8` | The row's version: 1 for a row from `events.dispatch_events`, 0 for one from `events.dispatch_events_history`. |
 | `is_deleted` | `UInt8` | 1 for a superseding view's deleted row, which `FINAL` leaves out with the history row it hides; 0 otherwise. |
+| `result_id` | `String` | A `result.recorded`'s or `result.retracted`'s result id. Added, with the columns below, by migration `20261222070702_acceptance_edges`. |
+| `result_issue` | `String` | The issue the result was recorded on: the check's issue, or one under it. |
+| `result_check` | `String` | The check's block id in the Verification document. |
+| `result_check_version` | `UInt32` | A `result.recorded`'s check version, the document version the check's words last changed in; 0 otherwise. |
+| `result_when` | `LowCardinality(String)` | A `result.recorded`'s check `when` (`before_merge`, `after_merge`, ...). |
+| `result_verdict` | `LowCardinality(String)` | A `result.recorded`'s verdict (`pass`, `fail`). |
+| `result_role` | `LowCardinality(String)` | The role Dispatch recorded for the result's session on the recording issue; empty where it holds none. |
+| `result_commit` | `String` | The commit the check ran at. |
+| `result_retract_reason` | `String` | A `result.retracted`'s reason. |
+| `deploy_repo` | `LowCardinality(String)` | A `deploy.recorded`'s or `issue.deployed`'s repository, `owner/name`. |
+| `deploy_program` | `LowCardinality(String)` | A `deploy.recorded`'s program. |
+| `deploy_commit` | `String` | A `deploy.recorded`'s deployed commit. |
+| `deploy_at` | `Nullable(DateTime64(3, 'UTC'))` | A `deploy.recorded`'s deployment time, or an `issue.deployed`'s production job completion; NULL otherwise. |
+| `deploy_source` | `LowCardinality(String)` | A `deploy.recorded`'s source: `route` (`dispatch deploy`) or `delivery_run` (the delivery timeline's production run). |
+| `deploy_pull_request` | `UInt64` | An `issue.deployed`'s pull request number; 0 otherwise. |
+| `deploy_run_id` | `UInt64` | An `issue.deployed`'s production run id; 0 otherwise. |
 
 ### events.pull_request_credit_events
 
@@ -1611,6 +1632,533 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `largest_segment` | `Nullable(String)` | As `events.issue_type_summaries`. |
 | `largest_share` | `Nullable(Float64)` | As `events.issue_type_summaries`. |
 
+## Each stage visit's workflow version
+
+Migration `20261222063453_stage_visit_versions`. LINUX-2194 R16's "The workflow version": the commit of the role files that governed each stage visit, read from the visit's own records, never guessed. R18's figures and flags, R22's filter and R29's map are each per stage and workflow version, and read it from here.
+
+### events.stage_visit_versions
+
+Each stage visit of each issue (`events.stage_visits`, read from its stored row in `events.issue_timeline_rows`, so as far behind as "Each issue's timeline" says) with its workflow version. A farm stage's `Stage started: <stage> <launch>` comment names the commit its launcher rendered the stage's role file from on a line `Role files: <commit>`, and the worker's resolved base for the issue-type files on a line `Base: <commit>`. The version is both commits: a visit that such a comment starts reads `role_files` where the comment gives both, and `missing` otherwise, with a reason that names each line that is absent or empty; it still gives whichever commit the comment names. The comment's body is the one it was created with: an edit of the comment changes nothing here, as `events.issue_facts` keeps `comment.created`'s body alone. A Legion daemon records no role-file commit for its steps, and Legion's store holds no list of the commits that changed the role files, so a visit that a step record, a phase or a hand-off starts reads `missing` too. A reader filters by `project` and `issue_key`, which reach both reads by their tables' sort keys.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.stage_visits`. |
+| `issue_key` | `String` | As `events.stage_visits`. |
+| `stage` | `String` | As `events.stage_visits`. |
+| `visit` | `UInt16` | As `events.stage_visits`. |
+| `vid` | `String` | As `events.stage_visits`: `comment/<id>` for a visit a `Stage started` comment starts. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visits`. |
+| `start_record` | `String` | As `events.stage_visits`. |
+| `workflow_version` | `String` | The `Role files:` commit of the visit's `Stage started` comment; empty where the comment has no such line, an empty one, or no such comment starts the visit. |
+| `base` | `String` | The `Base:` commit of that comment; empty where the comment has no such line, an empty one, or no such comment starts the visit. |
+| `version_source` | `LowCardinality(String)` | `role_files` where the comment gives both a `Role files:` and a `Base:` commit; `missing` otherwise. |
+| `missing_reason` | `String` | Why the version is missing: `its Stage started comment has ` followed by each gap, joined by ` and ` (`no Role files line`, `an empty Role files line`, `no Base line`, `an empty Base line`), or `no record of the visit names the role files` (a Legion step, phase or hand-off); empty where the version is complete. |
+
+### events.stage_visit_versions_public
+
+`events.stage_visit_versions`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.stage_visit_versions`. |
+| `issue_key` | `String` | As `events.stage_visit_versions`. |
+| `stage` | `String` | As `events.stage_visit_versions`. |
+| `visit` | `UInt16` | As `events.stage_visit_versions`. |
+| `vid` | `String` | As `events.stage_visit_versions`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visit_versions`. |
+| `start_record` | `String` | As `events.stage_visit_versions`. |
+| `workflow_version` | `String` | As `events.stage_visit_versions`. |
+| `base` | `String` | As `events.stage_visit_versions`. |
+| `version_source` | `LowCardinality(String)` | As `events.stage_visit_versions`. |
+| `missing_reason` | `String` | As `events.stage_visit_versions`. |
+
+## Document versions, prompts, releases and blockers
+
+Migration `20261222063651_versions_prompts_blockers` makes the views below: each version of an issue's spec and plan, each prompt the daemon delivered to a worker, each worker session's idle releases and the release whose instructions it loaded, each daemon release's window of launches, and the hours issues waited on each blocker (INFRA-979 R7's plan and spec versions, prompts, idle releases and loaded release; LINUX-2194 R26's waits on another issue).
+
+The per-issue views of versions, prompts and sessions (`document_versions`, `document_versions_by_issue`, `prompts`, `prompts_by_session`, `session_releases`) are plain views, live at each read, as the timeline's are: name the issues in the query's `WHERE` by `project` and `issue_key`, and ClickHouse moves that filter into the table each reads (`events.issue_facts`, `events.legion_worker_events`) by its sort key. The blockers' waits (`issue_blocker_waits`, which read a second issue's life for each blocker) and the window views (`release_windows`, `issue_blocker_waits_summary`) are parameterized views: `issues` is a `LIKE` pattern over issue keys whose project is its prefix before the first `-` (`'ACME-%'`, or one issue's key; a pattern with no `-` is refused), and every read of theirs is bounded by the sort key of the table it reads, so the events of other projects add nothing to what they read.
+
+The document versions read five columns this migration adds to `events.issue_facts` (`artifact_id`, `artifact_name`, `artifact_role`, `version_number`, `version_authors`), each computed by its `DEFAULT` from the event's payload. A row stored before the migration holds them empty, so on a store whose `events.issue_facts` held rows before it, an agent runs these once; each writes the events again under their key and version, which ClickHouse keeps in place of the stored rows, and marks each issue it reaches as changed, so the next refreshes store those issues again:
+
+```sql
+INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
+SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
+FROM events.dispatch_events WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
+
+INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
+SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
+FROM events.dispatch_events_history
+WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version')
+    AND event_id NOT IN (SELECT event_id FROM events.dispatch_events);
+```
+
+The prompts and releases read the worker lane (`events.legion_worker_events`), whose kinds and fields the worker lane's contract gives (packages/contracts README, "Legion worker events"). **They count deliveries, not sends**: one delivery can be sent more than once, and the shim answers a send it holds behind an earlier send of the same delivery, or a re-send of one it already ran, with the earlier send's acknowledgement, so a `sent` result does not say the send's own frame reached the worker.
+
+`legion_dispatch_reader` reads each view; `legion_reader` reads each through its `_public` view, which keeps the rows of projects marked public, and for a blocker's wait only where the blocker's project is public too.
+
+### events.document_versions
+
+Each version of each issue's spec and plan, once (INFRA-979 R7, plan and spec versions per issue). Dispatch writes an issue's spec (`spec.md`, its primary document) with the issue, so the spec's first version is the issue's `issue.created`, which names the spec as `primary_artifact_id` and has no artifact event of its own; each later version of a document is an `artifact.version`, and a document uploaded later, the plan (`plan.md`) among them, starts with an `artifact.created` that carries its first version. A document is the spec where the issue's `issue.created` or a primary document's `artifact.created` names it, and the plan where an `artifact.created` of role `plan` does (the role, or the slug `plan-md` where a release before roles left none); an `artifact.version` of a document whose creation the store does not hold is the spec or the plan by its name, `spec.md` or `plan.md`. A version two events name counts once, at the first of them in the order Dispatch wrote them (`issued_at`, then `event_id`).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `document` | `String` | `spec` or `plan`. |
+| `artifact_id` | `String` | The document's id; empty for a spec's first version where `issue.created` names no `primary_artifact_id`. |
+| `version` | `UInt32` | The version's number, Dispatch's own. |
+| `at` | `DateTime64(3, 'UTC')` | When Dispatch wrote it (the event's `issued_at`). |
+| `name` | `String` | The document's name at the event; empty for the spec's first version. |
+| `author` | `String` | The event's writer as `kind:id` (`user:ann@example.com`, `session:<id>`). |
+| `authors` | `Array(String)` | The version's authors as `kind:id`. |
+| `event_id` | `UInt64` | The Dispatch event that wrote it. |
+
+### events.document_versions_by_issue
+
+Each issue's count of spec and plan versions (INFRA-979 R7), from `events.document_versions`: an issue with no event of either has no row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `spec_versions` | `UInt64` | The spec's versions the store holds. |
+| `plan_versions` | `UInt64` | The plan's versions the store holds. |
+| `spec_latest` | `UInt32` | The newest spec version's number, Dispatch's own: above `spec_versions` only where the store lacks a version's event; 0 for none. |
+| `plan_latest` | `UInt32` | The same for the plan. |
+| `spec_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | The newest spec version's time; NULL for none. |
+| `plan_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | The newest plan version's time; NULL for none. |
+
+### events.prompts
+
+Each prompt the daemon delivered to a worker of an issue, one row for each delivery that reached it (INFRA-979 R7, the daemon's prompts per issue and session). A send's facts are paired by its `send` id, in any order: a send that any refusal names (`prompt_refused`, or a `prompt_result` of outcome `refused`) or whose result is an error other than `timeout` or `closed` was not delivered; otherwise one with a `sent` result or a `prompt_confirmed` was; otherwise it reads unknown. A delivery was delivered when one of its sends was, to that send's session (the earliest such send's). A delivery that was not delivered, or reads unknown, has no row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `role` | `String` | The worker's role. |
+| `session` | `String` | The session the delivered send went to. |
+| `delivery` | `String` | The delivery's id. |
+| `reason` | `String` | Why the daemon sent it: the reason of the delivery's first `prompt` (`<role> start`, `operator task`, a wake's reason, `wait due: <id>`, ...); empty where the store holds no `prompt` of it. |
+| `prompted_at` | `Nullable(DateTime64(3, 'UTC'))` | The daemon's first decision to send it (its first `prompt`); NULL where the store holds none. |
+| `delivered_at` | `DateTime64(3, 'UTC')` | When the daemon first learned a send of it reached the worker: a `sent` result or a `prompt_confirmed` of a delivered send. |
+| `outcome` | `String` | How it learned that: `sent` (a delivered send's result), else `confirmed` (only a worker's result named the send). |
+| `sends` | `UInt64` | The delivery's sends, delivered or not: more than 1 where the daemon sent it again. |
+| `delivered_sends` | `UInt64` | Of those, the sends that read delivered. |
+
+### events.prompts_by_session
+
+Each worker session's delivered prompts (INFRA-979 R7), from `events.prompts`: one row for each session with at least one.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `role` | `String` | The worker's role. |
+| `session` | `String` | The session. |
+| `prompts` | `UInt64` | Its delivered deliveries. |
+| `first_delivered_at` | `DateTime64(3, 'UTC')` | The first one's `delivered_at`. |
+| `last_delivered_at` | `DateTime64(3, 'UTC')` | The last one's. |
+| `reasons` | `Map(String, UInt64)` | The count of each `reason`. |
+
+### events.session_releases
+
+Each worker session of an issue that the worker lane names in a `launch`, a `release` or an `end`, with its idle releases and the release whose instructions it loaded (INFRA-979 R7, the daemon's idle releases per issue and session and the release each worker session loaded; R5, a session's loaded instructions are those of its fresh start). A `release` is the daemon freeing the session's pod while the issue is idle. A session launched fresh loaded its own launch's daemon release. A session launched as a resume names the session it resumes (`resumes`), and loaded the release of the fresh launch reached through those links within the issue; a chain that reaches no fresh launch (a session the lane never saw launched, or a loop) reads an empty `loaded_release`. A session resumed under its own id has its fresh launch and its resume launch on one row, and its first launch gives `start`, `resumes` and `launch_release`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `role` | `String` | The worker's role, at its first event. |
+| `session` | `String` | The session. |
+| `launched_at` | `Nullable(DateTime64(3, 'UTC'))` | Its first launch; NULL where the lane holds none. |
+| `start` | `String` | That launch's start, `fresh` or `resume`; empty with no launch. |
+| `resumes` | `String` | The session that launch resumes; empty for a fresh one. |
+| `launch_release` | `String` | The daemon release of that launch. |
+| `loaded_release` | `String` | The release of the fresh launch its resumes links reach, its own for a fresh session; empty where they reach none. |
+| `loaded_from` | `String` | The session of that fresh launch; empty where none. |
+| `loaded_at` | `Nullable(DateTime64(3, 'UTC'))` | That fresh launch's time; NULL where none. |
+| `idle_releases` | `UInt64` | Its `release` events. |
+| `released_at` | `Array(DateTime64(3, 'UTC'))` | The time of each, in order. |
+| `pods` | `Array(String)` | The pod uid each names, in the same order; empty where the runtime could not read it. |
+| `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | Its last `end`; NULL for none. |
+
+### events.release_windows
+
+A parameterized view (`issues`, `since`, `until`): each daemon release of one project's workers in the window (INFRA-979 t-rollout-measures), from `events.session_releases` of the issues `issues` matches. A session counts when its first launch falls in the window, `since` included; of those, the first and last fresh launch under the release, the fresh launches, and the sessions that loaded it, fresh and resumed. A release with no fresh launch in the window has no row: a session resumed under a release loaded its fresh launch's release, and a release whose fresh launches fall before the window was not launched in it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The project. |
+| `release` | `String` | The daemon release. |
+| `first_launch_at` | `DateTime64(3, 'UTC')` | Its first fresh launch in the window. |
+| `last_launch_at` | `DateTime64(3, 'UTC')` | Its last fresh launch in the window. |
+| `fresh_launches` | `UInt64` | The sessions launched fresh under it in the window. |
+| `sessions` | `UInt64` | The sessions launched in the window that loaded it, fresh and resumed. |
+| `sessions_by_role` | `Map(String, UInt64)` | Those sessions by role. |
+
+### events.issue_blocker_waits
+
+A parameterized view (`issues`): each stretch an issue `issues` matches waited on another issue, of any project (LINUX-2194 R26), from `events.issue_lives`: the issue (the waiter) waits on a blocker while the blocker is in its `blocked_by` set, the waiter is not done and the blocker is not done. A blocker the store holds no issue event of is never done (`blocker_known` 0). A moment counts once for each blocker in the set, so a waiter's hours on two blockers at once count under each. A stretch that runs now runs to the read. Each read is bounded by the sort key of `events.issue_facts`: the waiters' lives and the blockers their `blocked_by` sets name by the pattern, and the blockers' own lives by those blockers' keys.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The waiter's project. |
+| `issue_key` | `String` | The waiter. |
+| `blocker_project` | `String` | The blocker's project: its key's prefix before the first `-`. |
+| `blocker_key` | `String` | The blocker. |
+| `blocker_known` | `UInt8` | 1 where the store holds an issue event of the blocker; 0 where it holds none, and the blocker counts as never done. |
+| `from_at` | `DateTime64(3, 'UTC')` | The stretch's start. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | Its end; NULL while it runs. |
+| `hours` | `Float64` | Its length, to now while it runs. |
+| `open` | `UInt8` | 1 while it runs. |
+
+### events.issue_blocker_waits_summary
+
+A parameterized view (`issues`, `since`, `until`): the hours one project's issues waited on each blocker, of any project, in the window (LINUX-2194 R26, the blockers' waiter-hour totals), from `events.issue_blocker_waits` of the issues `issues` matches, each stretch clipped to the window and an open one run to the read; `since` and `until` bound the window, `since` included. A blocker's hours from the issues of another project are in that project's read. One blocker's total is its row: `WHERE blocker_key = 'ACME-7'`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `blocker_project` | `String` | The blocker's project. |
+| `blocker_key` | `String` | The blocker. |
+| `waiters` | `UInt64` | The issues `issues` matches that waited on it inside the window. |
+| `waiter_hours` | `Float64` | Their hours waiting on it inside the window. |
+| `waiting_now` | `UInt64` | Of those, the ones still waiting on it at the read. |
+
+### events.document_versions_public
+
+`events.document_versions`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.document_versions`. |
+| `issue_key` | `String` | As `events.document_versions`. |
+| `document` | `String` | As `events.document_versions`. |
+| `artifact_id` | `String` | As `events.document_versions`. |
+| `version` | `UInt32` | As `events.document_versions`. |
+| `at` | `DateTime64(3, 'UTC')` | As `events.document_versions`. |
+| `name` | `String` | As `events.document_versions`. |
+| `author` | `String` | As `events.document_versions`. |
+| `authors` | `Array(String)` | As `events.document_versions`. |
+| `event_id` | `UInt64` | As `events.document_versions`. |
+
+### events.document_versions_by_issue_public
+
+`events.document_versions_by_issue`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.document_versions_by_issue`. |
+| `issue_key` | `String` | As `events.document_versions_by_issue`. |
+| `spec_versions` | `UInt64` | As `events.document_versions_by_issue`. |
+| `plan_versions` | `UInt64` | As `events.document_versions_by_issue`. |
+| `spec_latest` | `UInt32` | As `events.document_versions_by_issue`. |
+| `plan_latest` | `UInt32` | As `events.document_versions_by_issue`. |
+| `spec_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.document_versions_by_issue`. |
+| `plan_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.document_versions_by_issue`. |
+
+### events.prompts_public
+
+`events.prompts`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.prompts`. |
+| `issue_key` | `String` | As `events.prompts`. |
+| `role` | `String` | As `events.prompts`. |
+| `session` | `String` | As `events.prompts`. |
+| `delivery` | `String` | As `events.prompts`. |
+| `reason` | `String` | As `events.prompts`. |
+| `prompted_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.prompts`. |
+| `delivered_at` | `DateTime64(3, 'UTC')` | As `events.prompts`. |
+| `outcome` | `String` | As `events.prompts`. |
+| `sends` | `UInt64` | As `events.prompts`. |
+| `delivered_sends` | `UInt64` | As `events.prompts`. |
+
+### events.prompts_by_session_public
+
+`events.prompts_by_session`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.prompts_by_session`. |
+| `issue_key` | `String` | As `events.prompts_by_session`. |
+| `role` | `String` | As `events.prompts_by_session`. |
+| `session` | `String` | As `events.prompts_by_session`. |
+| `prompts` | `UInt64` | As `events.prompts_by_session`. |
+| `first_delivered_at` | `DateTime64(3, 'UTC')` | As `events.prompts_by_session`. |
+| `last_delivered_at` | `DateTime64(3, 'UTC')` | As `events.prompts_by_session`. |
+| `reasons` | `Map(String, UInt64)` | As `events.prompts_by_session`. |
+
+### events.session_releases_public
+
+`events.session_releases`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.session_releases`. |
+| `issue_key` | `String` | As `events.session_releases`. |
+| `role` | `String` | As `events.session_releases`. |
+| `session` | `String` | As `events.session_releases`. |
+| `launched_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.session_releases`. |
+| `start` | `String` | As `events.session_releases`. |
+| `resumes` | `String` | As `events.session_releases`. |
+| `launch_release` | `String` | As `events.session_releases`. |
+| `loaded_release` | `String` | As `events.session_releases`. |
+| `loaded_from` | `String` | As `events.session_releases`. |
+| `loaded_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.session_releases`. |
+| `idle_releases` | `UInt64` | As `events.session_releases`. |
+| `released_at` | `Array(DateTime64(3, 'UTC'))` | As `events.session_releases`. |
+| `pods` | `Array(String)` | As `events.session_releases`. |
+| `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.session_releases`. |
+
+### events.release_windows_public
+
+`events.release_windows` (`issues`, `since`, `until`) for a project marked public; no row for any other.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.release_windows`. |
+| `release` | `String` | As `events.release_windows`. |
+| `first_launch_at` | `DateTime64(3, 'UTC')` | As `events.release_windows`. |
+| `last_launch_at` | `DateTime64(3, 'UTC')` | As `events.release_windows`. |
+| `fresh_launches` | `UInt64` | As `events.release_windows`. |
+| `sessions` | `UInt64` | As `events.release_windows`. |
+| `sessions_by_role` | `Map(String, UInt64)` | As `events.release_windows`. |
+
+### events.issue_blocker_waits_public
+
+`events.issue_blocker_waits` (`issues`): the rows whose waiter's project and blocker's project are both marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_blocker_waits`. |
+| `issue_key` | `String` | As `events.issue_blocker_waits`. |
+| `blocker_project` | `String` | As `events.issue_blocker_waits`. |
+| `blocker_key` | `String` | As `events.issue_blocker_waits`. |
+| `blocker_known` | `UInt8` | As `events.issue_blocker_waits`. |
+| `from_at` | `DateTime64(3, 'UTC')` | As `events.issue_blocker_waits`. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_blocker_waits`. |
+| `hours` | `Float64` | As `events.issue_blocker_waits`. |
+| `open` | `UInt8` | As `events.issue_blocker_waits`. |
+
+### events.issue_blocker_waits_summary_public
+
+`events.issue_blocker_waits_summary` (`issues`, `since`, `until`) over `events.issue_blocker_waits_public` alone, so only the waits of a public project's issues on a public project's blocker count; no row for any other blocker.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `blocker_project` | `String` | As `events.issue_blocker_waits_summary`. |
+| `blocker_key` | `String` | As `events.issue_blocker_waits_summary`. |
+| `waiters` | `UInt64` | As `events.issue_blocker_waits_summary`. |
+| `waiter_hours` | `Float64` | As `events.issue_blocker_waits_summary`. |
+| `waiting_now` | `UInt64` | As `events.issue_blocker_waits_summary`. |
+
+## Acceptance results, deploys and blocked-by edges
+
+Migration `20261222070702_acceptance_edges` makes the views below: what an issue's work was accepted and delivered by, apart from its merges and its move to done (each result recorded against its checks, each deploy announced on it), and what blocked it when (each edge of its `blocked_by` set). They are plain per-issue views, as the timeline's are: name the issues in the query's `WHERE` by `project` and `issue_key`, and ClickHouse moves that filter into `events.issue_facts`, which each reads by its sort key. `legion_dispatch_reader` reads each view; `legion_reader` reads each through its `_public` view, which keeps the rows of projects marked public, and for an edge only where its blocker's project is public too.
+
+They read sixteen columns this migration adds to `events.issue_facts` (`result_*` and `deploy_*`), each computed by its `DEFAULT` from the event's payload. A row stored before the migration holds them empty, so on a store whose `events.issue_facts` held rows before it, an agent runs these once; each writes the events again under their key and version, which ClickHouse keeps in place of the stored rows, and marks each issue it reaches as changed:
+
+```sql
+INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
+SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
+FROM events.dispatch_events WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
+
+INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
+SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
+FROM events.dispatch_events_history
+WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed')
+    AND event_id NOT IN (SELECT event_id FROM events.dispatch_events);
+```
+
+What Dispatch's events do not carry, and so these views do not hold:
+
+- **A result's reading.** `result.recorded` carries the result's id, check, check version and `when`, verdict, role and commit; its observed text, surface, run, negative control, counts and screenshots stay in Dispatch (`dispatch results` prints them).
+- **Deploys of the programs an issue does not check live.** Dispatch appends `deploy.recorded` after it records a deploy, and only on each open issue that holds a live production or graph result of the deploy's program (`delivery/deploy_fan_out.go`, `fanOutBatch` and `liveCheckIssues`), with the repository, program, commit, time and source, and no URL, run or generation. So an issue holds the deploys of the programs it checks live alone. Every deploy, with its URL, run and generation, is in `events.project_deploys` (below), from the `deploy.written` Dispatch appends with each write of a deploy row.
+
+### events.issue_check_results
+
+Each result recorded against a check of the issue's Verification document, from any issue, with its retraction where one was recorded (`dispatch results --issue`). Dispatch appends `result.recorded` and `result.retracted` on the check's issue, so `issue_key` is the check's issue and `recorded_on` the issue the result was recorded on. A retracted result proves nothing; Dispatch records at most one retraction of a result. A retraction whose result the store does not hold gives no row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The check's issue's project. |
+| `issue_key` | `String` | The check's issue. |
+| `check_id` | `String` | The check's block id. |
+| `check_version` | `UInt32` | The document version the check's words last changed in, when the result was recorded. |
+| `check_when` | `String` | The check's `when` (`before_merge`, `after_merge`, ...). |
+| `result_id` | `String` | The result's id. |
+| `recorded_on` | `String` | The issue the result was recorded on. |
+| `verdict` | `String` | `pass` or `fail`. |
+| `role` | `String` | The role Dispatch recorded for the recording session; empty where it holds none. |
+| `commit_sha` | `String` | The commit the check ran at. |
+| `recorded_at` | `DateTime64(3, 'UTC')` | When Dispatch recorded it. |
+| `recorded_by` | `String` | Its writer as `kind:id` (`session:<id>`, `user:<login>`). |
+| `event_id` | `UInt64` | The `result.recorded` event. |
+| `retracted` | `UInt8` | 1 where a retraction of it was recorded. |
+| `retracted_at` | `Nullable(DateTime64(3, 'UTC'))` | When; NULL where none was. |
+| `retracted_by` | `String` | The retraction's writer as `kind:id`; empty where none was. |
+| `retract_reason` | `String` | Why the result is wrong; empty where none was retracted. |
+
+### events.issue_deploys
+
+Each deploy Dispatch announced on the issue (`deploy.recorded`: a deploy of a program the open issue holds a live production or graph result of), and each production run that shipped one of its pull requests (`issue.deployed`, from the delivery timeline). A deploy of a program the issue holds no live result of, or recorded while the issue was closed, is announced nowhere on it (see above).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `type` | `String` | The Dispatch event: `deploy.recorded` or `issue.deployed`. |
+| `repo` | `String` | The deployed repository, `owner/name`. |
+| `program` | `String` | The deployed program; empty for `issue.deployed`. |
+| `commit_sha` | `String` | The deployed commit; empty for `issue.deployed`. |
+| `deployed_at` | `Nullable(DateTime64(3, 'UTC'))` | The deployment time, or the shipping run's production job completion. |
+| `source` | `String` | `route` or `delivery_run`; empty for `issue.deployed`. |
+| `pull_request` | `UInt64` | The shipped pull request's number; 0 for `deploy.recorded`. |
+| `run_id` | `UInt64` | The shipping production run; 0 for `deploy.recorded`. |
+| `announced_at` | `DateTime64(3, 'UTC')` | When Dispatch appended the event on the issue. |
+| `recorded_by` | `String` | The deploy's writer as `kind:id`, or `system:delivery-timeline`. |
+| `event_id` | `UInt64` | The Dispatch event. |
+| `current` | `UInt8` | 1 for the newest `deploy.recorded` of its repository and program on the issue (the greatest `deployed_at`, then the newest event): the program's build as the issue last heard of it, the line `dispatch deploys --repo` prints for that program while the issue still checks it live. |
+
+### events.issue_blocked_by_edges
+
+Each edge of an issue's `blocked_by` set, from the event that put the blocker in the set to the event that took it out, or to no end while it stays (LINUX-2194 R26; dependency edges with their since-when). Every `issue.created`, `issue.updated` and `issue.closed` carries the whole issue after its write, so an edge's history is the sets those events carry in the order Dispatch wrote them (`issued_at`, then `event_id`). Dispatch keeps a blocked-by edge as a link between two issues (its `issue_links` table, kind `blocked_by`, whose target is an issue), so a blocker is always an issue key: a pull request blocks an issue only through the issue it is credited to, and no other Dispatch record states a blocking edge. A stacked prerequisite recorded as a blocker keeps its edge after it is removed, with when it was added and removed and by whom.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The blocked issue's project. |
+| `issue_key` | `String` | The blocked issue. |
+| `blocker_key` | `String` | The issue that blocks it. |
+| `blocker_project` | `String` | The blocker's project: its key's prefix before the first `-`. |
+| `from_at` | `DateTime64(3, 'UTC')` | When the event that put it in the set was written. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | When the event that took it out was written; NULL while it stays. |
+| `open` | `UInt8` | 1 while it stays. |
+| `added_event_id` | `UInt64` | The event that put it in the set. |
+| `added_by` | `String` | That event's writer as `kind:id`. |
+| `removed_event_id` | `UInt64` | The event that took it out; 0 while it stays. |
+| `removed_by` | `String` | That event's writer; empty while it stays. |
+
+### events.issue_check_results_public
+
+`events.issue_check_results`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_check_results`. |
+| `issue_key` | `String` | As `events.issue_check_results`. |
+| `check_id` | `String` | As `events.issue_check_results`. |
+| `check_version` | `UInt32` | As `events.issue_check_results`. |
+| `check_when` | `String` | As `events.issue_check_results`. |
+| `result_id` | `String` | As `events.issue_check_results`. |
+| `recorded_on` | `String` | As `events.issue_check_results`. |
+| `verdict` | `String` | As `events.issue_check_results`. |
+| `role` | `String` | As `events.issue_check_results`. |
+| `commit_sha` | `String` | As `events.issue_check_results`. |
+| `recorded_at` | `DateTime64(3, 'UTC')` | As `events.issue_check_results`. |
+| `recorded_by` | `String` | As `events.issue_check_results`. |
+| `event_id` | `UInt64` | As `events.issue_check_results`. |
+| `retracted` | `UInt8` | As `events.issue_check_results`. |
+| `retracted_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_check_results`. |
+| `retracted_by` | `String` | As `events.issue_check_results`. |
+| `retract_reason` | `String` | As `events.issue_check_results`. |
+
+### events.issue_deploys_public
+
+`events.issue_deploys`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_deploys`. |
+| `issue_key` | `String` | As `events.issue_deploys`. |
+| `type` | `String` | As `events.issue_deploys`. |
+| `repo` | `String` | As `events.issue_deploys`. |
+| `program` | `String` | As `events.issue_deploys`. |
+| `commit_sha` | `String` | As `events.issue_deploys`. |
+| `deployed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_deploys`. |
+| `source` | `String` | As `events.issue_deploys`. |
+| `pull_request` | `UInt64` | As `events.issue_deploys`. |
+| `run_id` | `UInt64` | As `events.issue_deploys`. |
+| `announced_at` | `DateTime64(3, 'UTC')` | As `events.issue_deploys`. |
+| `recorded_by` | `String` | As `events.issue_deploys`. |
+| `event_id` | `UInt64` | As `events.issue_deploys`. |
+| `current` | `UInt8` | As `events.issue_deploys`. |
+
+### events.issue_blocked_by_edges_public
+
+`events.issue_blocked_by_edges`' rows whose blocked issue's project and blocker's project are both marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_blocked_by_edges`. |
+| `issue_key` | `String` | As `events.issue_blocked_by_edges`. |
+| `blocker_key` | `String` | As `events.issue_blocked_by_edges`. |
+| `blocker_project` | `String` | As `events.issue_blocked_by_edges`. |
+| `from_at` | `DateTime64(3, 'UTC')` | As `events.issue_blocked_by_edges`. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_blocked_by_edges`. |
+| `open` | `UInt8` | As `events.issue_blocked_by_edges`. |
+| `added_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `added_by` | `String` | As `events.issue_blocked_by_edges`. |
+| `removed_event_id` | `UInt64` | As `events.issue_blocked_by_edges`. |
+| `removed_by` | `String` | As `events.issue_blocked_by_edges`. |
+
+## Every deploy of a project's repositories
+
+Migration `20261222073103_project_deploys` makes the views below: every deploy Dispatch records, as each project that names its repository holds it. Dispatch appends a `deploy.written` in the transaction of each write of a deploy row (`delivery/deploys.go`, `RecordDeploy` and `RecordProductionDeploys`): a deploy `dispatch deploy` records, and each row the delivery timeline writes for a production run or moves for its rerun. It appends one on each project that names the deploy's repository as its default (`projects.default_repo`) or as one of its issues' own (`issues.repo`), the projects whose repositories `events.private_repositories` lists too, and none on any other project; a repeat of a stored deploy records nothing and appends nothing. The event's payload is the row as the write left it, the shape `GET /api/v1/deploys` answers, so for a project that names a repository, the rows marked `current` are the lines `dispatch deploys --repo` prints. `events.project_deploys` is a plain view, as the timeline's are: name the projects in the query's `WHERE` by `project`, and ClickHouse moves that filter into `events.dispatch_events`, which the view reads by its sort key. It reads the live table alone: `deploy.written` is newer than the history load, so `events.dispatch_events_history` holds none. `legion_dispatch_reader` reads the view; `legion_reader` reads it through `events.project_deploys_public`, which keeps the rows of projects marked public.
+
+A deploy recorded before the Dispatch release that appends `deploy.written` has no event, so no row, until its program deploys again.
+
+### events.project_deploys
+
+One row for each project and deploy, the row as its newest `deploy.written` left it (the greatest event id): a production run's rerun writes the same deploy again, moved to its new build, time or attempt.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The project the event was appended on: one that names the deploy's repository. |
+| `deploy_id` | `UInt64` | Dispatch's id of the deploy. |
+| `repo` | `String` | The deployed repository, `owner/name` in lower case. |
+| `program` | `String` | The deployed program. |
+| `commit_sha` | `String` | The deployed build's commit. |
+| `deployed_at` | `DateTime64(6, 'UTC')` | The deployment time; for a production run, its production job's completion. |
+| `source` | `String` | `route` (a deploy `dispatch deploy` recorded) or `delivery_run` (a production run the delivery timeline recorded). |
+| `run_id` | `Nullable(UInt64)` | The production run; NULL for a route's deploy. |
+| `run_attempt` | `Nullable(UInt32)` | The run's attempt; NULL where GitHub has not supplied one, and for a route's deploy. |
+| `url` | `String` | The deploy's URL; empty where its writer gave none. |
+| `recorded_at` | `DateTime64(6, 'UTC')` | When Dispatch recorded the deploy. |
+| `recorded_by` | `String` | Its writer as `kind:id` (`session:<id>`, `user:<login>`, `system:delivery-timeline`). |
+| `generation` | `Nullable(UInt64)` | The roll's generation its sender gave; NULL where it gave none. |
+| `image_digest` | `Nullable(String)` | The image digest its sender gave; NULL where it gave none. |
+| `config_fingerprint` | `Nullable(String)` | The config fingerprint its sender gave; NULL where it gave none. |
+| `written_at` | `DateTime64(3, 'UTC')` | When Dispatch appended the newest `deploy.written` of the deploy on the project. |
+| `event_id` | `UInt64` | That event. |
+| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it: of the deploys of its repository and program the project holds, the greatest `deployed_at`, then the greatest `deploy_id`. |
+
+### events.project_deploys_public
+
+`events.project_deploys`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.project_deploys`. |
+| `deploy_id` | `UInt64` | As `events.project_deploys`. |
+| `repo` | `String` | As `events.project_deploys`. |
+| `program` | `String` | As `events.project_deploys`. |
+| `commit_sha` | `String` | As `events.project_deploys`. |
+| `deployed_at` | `DateTime64(6, 'UTC')` | As `events.project_deploys`. |
+| `source` | `String` | As `events.project_deploys`. |
+| `run_id` | `Nullable(UInt64)` | As `events.project_deploys`. |
+| `run_attempt` | `Nullable(UInt32)` | As `events.project_deploys`. |
+| `url` | `String` | As `events.project_deploys`. |
+| `recorded_at` | `DateTime64(6, 'UTC')` | As `events.project_deploys`. |
+| `recorded_by` | `String` | As `events.project_deploys`. |
+| `generation` | `Nullable(UInt64)` | As `events.project_deploys`. |
+| `image_digest` | `Nullable(String)` | As `events.project_deploys`. |
+| `config_fingerprint` | `Nullable(String)` | As `events.project_deploys`. |
+| `written_at` | `DateTime64(3, 'UTC')` | As `events.project_deploys`. |
+| `event_id` | `UInt64` | As `events.project_deploys`. |
+| `current` | `UInt8` | As `events.project_deploys`. |
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
@@ -1756,4 +2304,55 @@ ORDER BY issue_type, share DESC;
 
 SELECT *
 FROM events.issue_type_summaries(issues = 'ACME-%', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+```
+
+An issue's spec and plan versions, and the prompts, idle releases and loaded release of each of its worker sessions:
+
+```sql
+SELECT * FROM events.document_versions_by_issue WHERE project = 'ACME' AND issue_key = 'ACME-12';
+
+SELECT s.role, s.session, s.loaded_release, s.idle_releases, p.prompts, p.reasons
+FROM events.session_releases AS s
+LEFT JOIN (SELECT * FROM events.prompts_by_session WHERE project = 'ACME' AND issue_key = 'ACME-12') AS p ON p.session = s.session
+WHERE s.project = 'ACME' AND s.issue_key = 'ACME-12'
+ORDER BY s.launched_at
+```
+
+The blockers a project's issues waited on longest last week, and each release of its workers that week:
+
+```sql
+SELECT blocker_key, waiters, round(waiter_hours, 1) AS waiter_hours, waiting_now
+FROM events.issue_blocker_waits_summary(issues = 'ACME-%', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+ORDER BY waiter_hours DESC;
+
+SELECT release, first_launch_at, last_launch_at, fresh_launches, sessions_by_role
+FROM events.release_windows(issues = 'ACME-%', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+ORDER BY first_launch_at
+```
+
+An issue's standing check results, the builds it last heard of, and what blocked it when:
+
+```sql
+SELECT check_id, verdict, commit_sha, recorded_at, recorded_on
+FROM events.issue_check_results
+WHERE project = 'ACME' AND issue_key = 'ACME-12' AND NOT retracted
+ORDER BY check_id, recorded_at DESC;
+
+SELECT repo, program, commit_sha, deployed_at, source
+FROM events.issue_deploys
+WHERE project = 'ACME' AND issue_key = 'ACME-12' AND current;
+
+SELECT blocker_key, from_at, to_at, added_by, removed_by
+FROM events.issue_blocked_by_edges
+WHERE project = 'ACME' AND issue_key = 'ACME-12'
+ORDER BY from_at
+```
+
+Each program's deployed build in a repository a project names, the lines `dispatch deploys --repo acme/widgets` prints:
+
+```sql
+SELECT program, commit_sha, deployed_at, source, recorded_by, url
+FROM events.project_deploys
+WHERE project = 'ACME' AND repo = 'acme/widgets' AND current
+ORDER BY program
 ```

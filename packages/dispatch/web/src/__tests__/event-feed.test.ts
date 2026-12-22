@@ -2216,6 +2216,12 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });
 
+// A deploy's write names its project and no issue: no read of the page lists deploys, and the
+// issues that check the program live refresh on their own deploy.recorded.
+test("a deploy.written refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["deploy.written"], "alice")).toEqual([]);
+});
+
 // A group's write is a change of who may see a project, as a project's own access change is: no
 // read of this page carries a group, and the question maps it reads again are not among this
 // page's reads. It names no owner, so the page reads it with no issue and no artifact.
@@ -2382,6 +2388,22 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     deployed_at: "2026-10-25T00:00:00Z",
     source: "route",
   }),
+  "deploy.written": event(
+    "deploy.written",
+    {
+      commit: "c".repeat(40),
+      deployed_at: "2026-10-25T00:00:00Z",
+      id: 7,
+      program: "worker",
+      recorded_at: "2026-10-25T00:00:01Z",
+      recorded_by: { id: "alice", kind: "user" },
+      repo: "acme/widgets",
+      run_attempt: null,
+      source: "route",
+      url: "",
+    },
+    { issue_key: null, notify: false, project: "CORE", seq: 0 }
+  ),
   "issue.released": event("issue.released", { key: "CORE-1" }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
