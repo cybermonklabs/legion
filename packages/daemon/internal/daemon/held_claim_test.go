@@ -17,16 +17,21 @@ import (
 
 func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
 	t.Parallel()
-	db := newObservedRig(t)
-	r := newIssueRig(t)
-	r.sup.store, r.sup.deps.Store = db.claims, db.claims
 	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	claims, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the claim store: %v", err)
+	}
+	t.Cleanup(claims.Close)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = claims, claims
 	token, err := claim.NewToken(r.project, "LEGION-882", claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-882", Issue: "LEGION-882", Role: claim.RoleTester, State: supervise.StateRetired, Session: "kept-session", SessionFile: "/sessions/kept.jsonl", Failure: "kept-failure", FailureCause: supervise.CauseDied}
-	if err := db.claims.PutClaim(ctx, c); err != nil {
+	if err := claims.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	machine, release, found, err := r.sup.MachineOf(ctx, token)
@@ -54,7 +59,7 @@ func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
 	if r.sup.count() != 0 {
 		t.Fatal("reading a stored view retained its machine")
 	}
-	err = store.Transact(ctx, db.claims.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.Transact(ctx, claims.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		inTx, err := runner.heldClaim(ctx, tx, token)
 		if err != nil {
 			return err
@@ -72,7 +77,7 @@ func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
 	if _, err := runner.heldClaim(cancelled, nil, token); err == nil {
 		t.Error("a failed stored-claim read was hidden")
 	}
-	pool, records := db.claims.Pool(), record.NewStore()
+	records := record.NewStore()
 	clock := time.Now().UTC()
 	now := func() time.Time { return clock }
 	publisher := &holderPublisher{keeps: true}
