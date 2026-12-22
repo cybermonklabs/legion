@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The event store gives R17's CI figures for one repository over one window. Migration
-  `20261222064550_repository_ci` types each job's steps, runner group and its repository's default
+  `20261222110830_repository_ci` types each job's steps, runner group and its repository's default
   branch in `events.ci_jobs` from the `workflow_job` delivery it already reads (`steps_read` 1; a row
   written before reads them not collected), keeps each run attempt's request time through the merges
   of `events.ci_runs` in `events.ci_run_requests`, and adds `events.ci_job_steps` and the views

@@ -14,7 +14,7 @@ import (
 )
 
 // repositoryCIVersion is the migration of the repository CI views.
-const repositoryCIVersion = 20261222064550
+const repositoryCIVersion = 20261222110830
 
 // repositoryCIFixture is one day, 2026-12-10, of acme/widgets' CI, with a run and a job of
 // 2026-12-11 and a run of acme/gadgets the day's reads must leave out. Pull request 7's head aaaa
