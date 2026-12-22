@@ -2,14 +2,13 @@ package plan
 
 import (
 	"fmt"
-	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
 )
 
 // The two types of block a plan holds. Every other block of the document is its prose.
@@ -207,7 +206,7 @@ func elementNeeds(p Plan, document string) Plan {
 
 // resolveNeeds is p with each task's Needs as task ids: each word's id read against document
 // (idInDocument), the id of the block after its last "#b-", decoded as Dispatch encodes a block
-// id (neededID), or the word itself where it holds no "#b-". So a reference to a block of another
+// id (blockref.ID), or the word itself where it holds no "#b-". So a reference to a block of another
 // document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids
 // keep the order the block writes the words in, and a task a block names twice is needed once. A
 // reference into an issue other than document's (issueOf) stays in Task.OutsideIssue, and any
@@ -229,7 +228,7 @@ func resolveNeeds(p Plan, document string) Plan {
 	return p
 }
 
-// idInDocument is the id of the block of document that word names, read as neededID reads it: a
+// idInDocument is the id of the block of document that word names, read as blockref.ID reads it: a
 // reference to a block of document (`<document>#b-<id>`, as ParentOf reads a `parent`), or a word
 // that is no `dispatch://` reference, the id of a block of the plan's own document. It is "" for a
 // reference to anything else: a block of another document or another issue, an ask, a comment or
@@ -238,7 +237,7 @@ func idInDocument(word, document string) string {
 	if strings.HasPrefix(word, "dispatch://") && !strings.HasPrefix(word, document+"#b-") {
 		return ""
 	}
-	return neededID(word)
+	return blockref.ID(word)
 }
 
 // resolved is one task's `needs` words as the ids of the tasks of ids they name, read against
@@ -295,32 +294,6 @@ func issueOf(word string) string {
 		return ""
 	}
 	return key
-}
-
-// pin is the `@v<N>` that pins a reference to version N, as Dispatch reads one.
-var pin = regexp.MustCompile(`^v[1-9][0-9]*$`)
-
-// neededID is the id of the task a `needs` word names: the block id after the word's last `#b-`,
-// read as Dispatch reads a block reference's fragment (EncodeBlockID and blockID in
-// packages/envoy/internal/dispatch/text): an `@` is only ever a pin, which names a version of the
-// document and no other block, and the rest is percent-decoded. A word with no `#b-` is the id
-// itself. It is "" for a fragment with a malformed pin or an escape that does not decode, an id no
-// task has: FromBlocks refuses a block with none.
-func neededID(word string) string {
-	at := strings.LastIndex(word, "#b-")
-	if at < 0 {
-		return word
-	}
-	encoded := word[at+len("#b-"):]
-	if unpinned, version, pinned := strings.Cut(encoded, "@"); pinned {
-		if !pin.MatchString(version) {
-			return ""
-		}
-		encoded = unpinned
-	}
-	// url.PathUnescape answers "" with its error, for an escape that does not decode.
-	id, _ := url.PathUnescape(encoded)
-	return id
 }
 
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
@@ -456,19 +429,11 @@ func sameBesideText(a, b Task) bool {
 }
 
 // sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one
-// block: each is compared without a trailing pin (`@v<N>`, pin), which names a version of the same
-// block and no other block. A block that names no parent has "", which equals "" alone.
+// block: each is compared without a trailing pin (`@v<N>`, blockref.Unpinned), which names a
+// version of the same block and no other block. A block that names no parent has "", which equals ""
+// alone.
 func sameParent(a, b string) bool {
-	return unpinned(a) == unpinned(b)
-}
-
-// unpinned is reference without its trailing `@v<N>` (pin), and reference itself where it ends in
-// none.
-func unpinned(reference string) string {
-	if at := strings.LastIndex(reference, "@"); at >= 0 && pin.MatchString(reference[at+1:]) {
-		return reference[:at]
-	}
-	return reference
+	return blockref.Unpinned(a) == blockref.Unpinned(b)
 }
 
 // RunningChange is the refusal of next's change of task, a task of held that runs: nil where next
