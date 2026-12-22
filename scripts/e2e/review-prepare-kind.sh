@@ -90,11 +90,15 @@ kind_broker_start "$root" "$work" "$image"
 docker run -d --init --name "$pg" --network kind -e POSTGRES_PASSWORD=pw --cpus 2 --memory 2g \
   ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037 \
   postgres -c max_connections=400 >/dev/null
+# The image's entrypoint first starts a server on its Unix socket alone to initialize the database,
+# stops it, and then starts the server the driver uses; a check over the socket can pass on the
+# first and fail in the gap. Only the final server listens on TCP, so the checks ask over TCP.
 for _ in {1..90}; do
-  if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker exec "$pg" pg_isready -U postgres >/dev/null
+docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null ||
+  { echo "the isolated PostgreSQL container $pg did not accept TCP connections within 90 s" >&2; exit 1; }
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
