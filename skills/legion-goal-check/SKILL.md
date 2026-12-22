@@ -71,8 +71,8 @@ The check is not finished without that document version.
    Add only work that serves the approved spec, regardless of who proposes it.
    Send a person's request outside the approved spec to the person as a proposed spec change, not as plan work.
    Do not change the approved spec.
-   Repeat the approval and plan-selection reads in step 1.
-   Decide against the versions currently in force.
+   Repeat step 1's reads of the `Approval:` line and of each issue's plan version.
+   If a version changed, read its new text before you decide.
 
 5. **Read the current state.**
    Read the running plan and current records after the plan decision.
