@@ -2338,34 +2338,31 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
 release in main's history), `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
-first-rollout tag must still name it), or one of release 1's three builds: `release-one-base`, the
-Dispatch build at `RELEASE_ONE_BASE_COMMIT`; `release-one-listener`, the edge listener at
-`RELEASE_ONE_LISTENER_COMMIT`; and `release-one-daemon`, the Legion daemon at
-`RELEASE_ONE_DAEMON_COMMIT`. Release 1's are prepared and not held, since the listener and the
-daemon are no Dispatch builds and a release-1 pin can name a commit main does not hold yet, which
+first-rollout tag must still name it), or one of release 1's two builds: `release-one-base`, the
+Dispatch build at `RELEASE_ONE_BASE_COMMIT`, and `release-one-listener`, the edge listener at
+`RELEASE_ONE_LISTENER_COMMIT`. Release 1's are prepared and not held, since the listener is no
+Dispatch build and a release-1 pin can name a commit main does not hold yet, which
 `dispatch_release_source` refuses. The base release, the keyed-write rollback build, the
 rank-first build and this tree's own build are Bazel outputs a cacheable target holds, so nothing
 prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
 A release-1 pin must also be in the history of the release base (below), as a pin names a commit
 of main: `resolve` refuses one that is not unless `DISPATCH_RELEASE_ONE_INTERIM` is set, which
-only a development run of an interim pin sets and no CI workflow does. A pin line not yet
-written, as `RELEASE_ONE_DAEMON_COMMIT` before its commit is on main, is refused too.
+only a development run of an interim pin sets and no CI workflow does.
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry of the build's own kind (a
 directory named `dispatch-<build>`, as the CI restores and a build Job name each kind's entry)
 whose `COMMIT` is the resolved commit, since the base and the listener share one pin, and lets the
 build's builder check the copy, building instead where the copy is incomplete; with no such entry
 it builds. The builder is `build-dispatch-build.sh` for a Dispatch build and
-`build-release-one-binary.sh` for the listener and the daemon:
+`build-release-one-binary.sh` for the listener:
 
 ```bash
-packages/envoy/scripts/build-release-one-binary.sh <listener|daemon> --commit <sha|tag> --out <dir>
+packages/envoy/scripts/build-release-one-binary.sh listener --commit <sha|tag> --out <dir>
 ```
 
-It runs `go build ./cmd/listener` in `packages/envoy`, or `go build ./cmd/legion` in
-`packages/daemon`, in `git archive` of the commit, writes the binary (`listener` or `legion`) and
-then `COMMIT` into `<dir>`, removes the archive, and leaves a complete build of the same commit as
-it is. `builder` is the step of
+It runs `go build ./cmd/listener` in `packages/envoy`, in `git archive` of the commit, writes the
+binary `listener` and then `COMMIT` into `<dir>`, removes the archive, and leaves a complete build
+of the same commit as it is. `builder` is the step of
 `//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
 run from the checkout, never a runfiles copy. A CI leg fetches the history before its tests
 (`.github/scripts/fetch-main-history.sh`) and pins `origin/main` to `LEGION_BASE_SHA`.
@@ -2419,7 +2416,7 @@ pushes the tag); INFRA's controller opens or updates the one pull request from t
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other
 build into `$TEST_TMPDIR`, but a release-1 build whose variable (`DISPATCH_RELEASE_ONE_BASE_BUILD`,
-`DISPATCH_RELEASE_ONE_LISTENER_BUILD`, `DISPATCH_RELEASE_ONE_DAEMON_BUILD`) the caller set, as a run
+`DISPATCH_RELEASE_ONE_LISTENER_BUILD`) the caller set, as a run
 of named rows on a build Job sets it with `--test_env`: that directory is kept as it is, and the
 test's pin check is what holds it to its pin. It then runs the scenario's inner test binary (the
 package's `go_test` compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the

@@ -129,16 +129,6 @@ var dispatchBuild = buildLayout{
 	},
 }
 
-// releaseOneDaemonBuild is the Legion daemon release 1 answers beside, build-release-one-binary.sh
-// daemon's directory: the daemon's binary and COMMIT alone.
-var releaseOneDaemonBuild = buildLayout{
-	builder: "packages/envoy/scripts/build-release-one-binary.sh daemon",
-	parts: []buildPart{
-		{"COMMIT", false},
-		{"legion", false},
-	},
-}
-
 // previousBuild is the directory of the previous build and the commit it was built from.
 type previousBuild struct {
 	dir      string

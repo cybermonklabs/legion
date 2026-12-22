@@ -495,3 +495,11 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )
+
+# The schema the release after release 1 of the comment-backed posts leaves, which cmd/dispatch's
+# dropped-schema rows apply over a database at this tree's schema and boot this tree's server on.
+# keep
+exports_files(
+    ["testdata/dropped_schema.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

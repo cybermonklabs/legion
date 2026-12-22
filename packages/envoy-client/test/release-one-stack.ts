@@ -1,0 +1,759 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdir, rm } from "node:fs/promises";
+import * as path from "node:path";
+import {
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  isAgentStreamTurnFrame,
+} from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
+import type { Server, Subprocess } from "bun";
+import { connect, type NatsConnection, StringCodec } from "nats";
+import { z } from "zod";
+import {
+  type Block,
+  type Cleanup,
+  messageStream,
+  newestMessage,
+  ompRoot,
+  type Request,
+  type Rpc,
+  spawnRpc,
+  writeStandinProfile,
+} from "../../pi-shared/test/omp-harness";
+
+// What release-one-stack.live.test.ts runs real sessions beside: the identity Dispatch presents to
+// the real Envoy listener, a recording proxy in front of a Dispatch server, one stand-in model that
+// every session and its host read their turns from, the real Oh My Pi with this checkout's pi-envoy
+// and the real Claude Code with this checkout's claude-envoy, each on the stack's listener and
+// NATS, and a capture of every frame stored on a session's subject. Each session's child gets a
+// whole environment of its own, so nothing of the caller's Dispatch, broker or Envoy settings
+// reaches it.
+
+const CHECKOUT = path.resolve(import.meta.dir, "../../..");
+
+/** The pi-envoy entry every Oh My Pi session loads. */
+const PI_ENVOY_ENTRY = path.join(CHECKOUT, "packages", "pi-envoy", "extensions", "envoy.ts");
+
+/** The `dispatch` command's source entry, which the sessions' shells run. */
+const DISPATCH_ENTRY = path.join(CHECKOUT, "packages", "envoy-client", "bin", "dispatch.ts");
+
+/** Dispatch's principal at the listener: the subject of the token it presents there. */
+const DISPATCH_PRINCIPAL = "system:serviceaccount:dispatch:release-one-stack";
+const LISTENER_AUDIENCE = "release-one-stack-listener";
+
+/** The identity Dispatch presents to the listener, and the settings the listener trusts it by. */
+export interface ListenerIdentity {
+  /** The file of Dispatch's token, as `ENVOY_ACCOUNT_TOKEN_FILE` takes it. */
+  readonly tokenFile: string;
+  /** The listener's settings that admit that token as Dispatch's own principal. */
+  readonly listenerEnv: Readonly<Record<string, string>>;
+  stop(): Promise<void>;
+}
+
+function base64url(bytes: Uint8Array | string): string {
+  return Buffer.from(bytes).toString("base64url");
+}
+
+/**
+ * An OIDC issuer of the test's own on loopback, and a token it signed for Dispatch's principal,
+ * written to a file under `directory`. A listener given `listenerEnv` takes that principal's sends
+ * with the source `dispatch`, which every send of a Dispatch post carries and which a listener
+ * with no `ENVOY_DISPATCH_PRINCIPAL` refuses from any caller.
+ */
+export async function startListenerIdentity(directory: string): Promise<ListenerIdentity> {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"]
+  );
+  const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  const kid = "release-one-stack";
+  const server: Server<undefined> = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/.well-known/openid-configuration") {
+        return Response.json({
+          issuer: server.url.origin,
+          jwks_uri: `${server.url.origin}/keys`,
+          id_token_signing_alg_values_supported: ["RS256"],
+        });
+      }
+      if (pathname === "/keys") {
+        return Response.json({
+          keys: [{ kty: "RSA", use: "sig", kid, alg: "RS256", n: jwk.n, e: jwk.e }],
+        });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  const issuer = server.url.origin;
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = `${base64url(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }))}.${base64url(
+    JSON.stringify({
+      iss: issuer,
+      sub: DISPATCH_PRINCIPAL,
+      aud: LISTENER_AUDIENCE,
+      iat: now,
+      exp: now + 3600,
+    })
+  )}`;
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    pair.privateKey,
+    new TextEncoder().encode(unsigned)
+  );
+  const tokenFile = path.join(directory, "dispatch-identity");
+  writeFileSync(tokenFile, `${unsigned}.${base64url(new Uint8Array(signature))}\n`, {
+    mode: 0o600,
+  });
+  return {
+    tokenFile,
+    listenerEnv: {
+      ENVOY_OIDC_ISSUER: issuer,
+      ENVOY_OIDC_AUDIENCE: LISTENER_AUDIENCE,
+      ENVOY_OIDC_ACCOUNTS: DISPATCH_PRINCIPAL,
+      ENVOY_DISPATCH_PRINCIPAL: DISPATCH_PRINCIPAL,
+    },
+    stop: async () => {
+      await server.stop(true);
+    },
+  };
+}
+
+/** One request a recording proxy forwarded, and what its upstream answered. */
+export interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly search: string;
+  readonly userAgent: string;
+  readonly body: string;
+  readonly status: number;
+}
+
+/** A proxy in front of one Dispatch server that records every request it forwards. */
+export interface RecordingProxy {
+  /** `http://127.0.0.1:<port>`, the URL a client reaches the server at through the proxy. */
+  readonly url: string;
+  /** Every request so far, oldest first. */
+  readonly requests: readonly RecordedRequest[];
+  stop(): Promise<void>;
+}
+
+/** Holds a request the proxy took until the promise it answers settles; undefined forwards it at
+ *  once. */
+export type ProxyHold = (request: {
+  readonly method: string;
+  readonly path: string;
+  readonly body: string;
+}) => Promise<void> | undefined;
+
+/**
+ * Starts a proxy on loopback that forwards each request to `upstream()`, the server's own
+ * `http://127.0.0.1:<port>`, and records it with the status the server answered. The forwarded
+ * request names the server's own address as its `Host`, which a cookie stack requires of every
+ * request, and carries no forwarding header. An answer passes back as the server sent it, gzip and
+ * all, so the client decodes it once. `hold` keeps a request back before it is forwarded.
+ */
+export function startRecordingProxy(upstream: () => string, hold?: ProxyHold): RecordingProxy {
+  const requests: RecordedRequest[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const body =
+        request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
+      await hold?.({ method: request.method, path: url.pathname, body });
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      headers.delete("content-length");
+      const answer = await fetch(new URL(url.pathname + url.search, upstream()), {
+        method: request.method,
+        headers,
+        ...(body === "" ? {} : { body }),
+        redirect: "manual",
+        decompress: false,
+      });
+      requests.push({
+        method: request.method,
+        path: url.pathname,
+        search: url.search,
+        userAgent: request.headers.get("user-agent") ?? "",
+        body,
+        status: answer.status,
+      });
+      return answer;
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    requests,
+    stop: async () => {
+      await server.stop(true);
+    },
+  };
+}
+
+/** Whether `route`, a request's path, is one of Dispatch's message routes, at either version. */
+export function isMessageRoute(route: string): boolean {
+  return /^\/api\/v[12]\/(messages|issues\/[^/]+\/messages|agents\/[^/]+\/messages)(\/|$)/.test(
+    route
+  );
+}
+
+/** One Messages request a session or its host sent the stand-in model. */
+export interface ModelTurn {
+  /** The session the request came from, by the label its base URL names. */
+  readonly label: string;
+  readonly request: Request;
+  /** The newest message the turn was started on, as JSON (`newestMessage`). */
+  readonly newest: string;
+  /** Whether that message is a tool's result, which ends a step the model asked for. */
+  readonly afterTool: boolean;
+}
+
+/** What the stand-in answers a turn with, or undefined to leave it to the next answerer. */
+export type ModelAnswer = (
+  turn: ModelTurn
+) => readonly Block[] | undefined | Promise<readonly Block[] | undefined>;
+
+/** The label of the stand-in's turns Dispatch itself asks, for Rewrite and Define. */
+export const DISPATCH_MODEL_LABEL = "dispatch";
+
+/** The stand-in model every session of the stack reads its turns from. */
+export interface StubModel {
+  /** The base URL a session labelled `label` reads its model at: Oh My Pi's provider takes it
+   *  with `/anthropic` after it, and Claude Code's `ANTHROPIC_BASE_URL` takes it as it is. */
+  baseFor(label: string): string;
+  /** The base URL Dispatch's own model calls go to (`DISPATCH_TEST_MODEL_URL`), whose turns are
+   *  labelled {@link DISPATCH_MODEL_LABEL}. */
+  readonly root: string;
+  /** Every Messages request so far, oldest first. */
+  readonly turns: readonly ModelTurn[];
+  /** Adds an answerer, asked before every earlier one. */
+  answer(answer: ModelAnswer): void;
+  stop(): Promise<void>;
+}
+
+const MessagesBody = z.record(z.string(), z.unknown());
+
+/** The text a turn's newest message holds, its JSON escapes undone. */
+export function newestText(turn: ModelTurn): string {
+  const parsed: unknown = JSON.parse(turn.newest);
+  const texts: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") texts.push(value);
+    else if (Array.isArray(value)) for (const item of value) collect(item);
+    else if (typeof value === "object" && value !== null) {
+      for (const item of Object.values(value)) collect(item);
+    }
+  };
+  collect(parsed);
+  return texts.join("\n");
+}
+
+/**
+ * Starts the stand-in model on loopback. A turn is answered by the newest answerer that answers
+ * it; a turn none answers gets `Done.` after a tool's result and `Noted.` otherwise, so every
+ * session's turn ends and no turn reaches a real model. A request whose body asks no stream is
+ * answered whole, as Claude Code's side calls and Dispatch's own ask.
+ */
+export function startStubModel(): StubModel {
+  const turns: ModelTurn[] = [];
+  const answers: ModelAnswer[] = [];
+  let served = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const labelled =
+        url.pathname === "/v1/messages"
+          ? ["", DISPATCH_MODEL_LABEL, "", "/v1/messages"]
+          : /^\/s\/([^/]+)(\/anthropic)?(\/v1\/messages.*)$/.exec(url.pathname);
+      if (labelled === null || request.method !== "POST") return Response.json({ data: [] });
+      if (labelled[3] === "/v1/messages/count_tokens") return Response.json({ input_tokens: 5 });
+      const body = MessagesBody.parse(await request.json());
+      const newest = newestMessage(body);
+      const turn: ModelTurn = {
+        label: decodeURIComponent(labelled[1] ?? ""),
+        request: { path: url.pathname, body },
+        newest,
+        afterTool: newest.includes('"tool_result"'),
+      };
+      turns.push(turn);
+      let blocks: readonly Block[] | undefined;
+      for (const answer of [...answers].reverse()) {
+        blocks = await answer(turn);
+        if (blocks !== undefined) break;
+      }
+      blocks ??= [{ type: "text", text: turn.afterTool ? "Done." : "Noted." }];
+      served += 1;
+      const id = `msg_release_one_${served}`;
+      if (body.stream !== true) {
+        return Response.json({
+          id,
+          type: "message",
+          role: "assistant",
+          model: body.model,
+          content: blocks,
+          stop_reason: blocks.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 5, output_tokens: 1 },
+        });
+      }
+      return new Response(messageStream(blocks, id), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  });
+  return {
+    baseFor: (label) => `http://127.0.0.1:${server.port}/s/${encodeURIComponent(label)}`,
+    root: `http://127.0.0.1:${server.port}`,
+    turns,
+    answer: (answer) => {
+      answers.push(answer);
+    },
+    stop: async () => {
+      await server.stop(true);
+    },
+  };
+}
+
+/** A shell command step, in the tool shape each host runs it: Oh My Pi's `bash` with the intent
+ *  every tool of its takes, and Claude Code's `Bash`. */
+export function shellStep(host: "omp" | "claude", command: string): Block {
+  return host === "omp"
+    ? { type: "tool_use", name: "bash", input: { i: "Answering the post", command } }
+    : { type: "tool_use", name: "Bash", input: { command, description: "Answer the post" } };
+}
+
+/**
+ * A directory holding the `dispatch` command a session's shell runs: this checkout's source entry
+ * on the Bun that runs the test.
+ */
+export function dispatchCommandBin(directory: string): string {
+  const bin = path.join(directory, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    path.join(bin, "dispatch"),
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(DISPATCH_ENTRY)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  return bin;
+}
+
+/** What every session of the stack is started against. */
+export interface SessionStack {
+  /** The Envoy listener's URL. */
+  readonly envoyUrl: string;
+  /** The NATS the listener and the sessions share. */
+  readonly natsUrl: string;
+  /** The Dispatch the session reaches: a recording proxy's URL. */
+  readonly dispatchUrl: string;
+  /** The bearer the session presents to Dispatch. */
+  readonly token: string;
+  readonly model: StubModel;
+  /** The directory holding the `dispatch` command (`dispatchCommandBin`). */
+  readonly bin: string;
+}
+
+const RegistryEntry = z.object({
+  capabilities: z.array(z.string()).nullish(),
+});
+
+/** The listener's entry for `session` while it is live, or undefined before it registers. */
+export async function liveEntry(
+  envoyUrl: string,
+  session: string
+): Promise<z.infer<typeof RegistryEntry> | undefined> {
+  const response = await fetch(`${envoyUrl}/v1/registry/${encodeURIComponent(session)}`);
+  if (!response.ok) return undefined;
+  return RegistryEntry.parse(await response.json());
+}
+
+/** A real Oh My Pi session with this checkout's pi-envoy. */
+export interface OmpSession {
+  readonly label: string;
+  /** Its session id, as it registered with the listener. */
+  readonly sid: string;
+  /** Sends one RPC command. */
+  send(command: Record<string, unknown>): void;
+  /** Ends it, as a session that closes does. */
+  end(): Promise<void>;
+}
+
+const OmpState = z.object({ sessionId: z.string() });
+
+/**
+ * Starts the real Oh My Pi (`binary`) in RPC mode with pi-envoy alone loaded, its model the
+ * stand-in under `label`, on the stack's listener and NATS, reaching Dispatch through the stack's
+ * proxy, and resolves once the listener lists the session live.
+ */
+export async function startOmpSession(
+  binary: string,
+  label: string,
+  stack: SessionStack,
+  cleanup: Cleanup
+): Promise<OmpSession> {
+  const { home, workspace, sessions } = await ompRoot(binary, `release-one-${label}-`, cleanup);
+  await writeStandinProfile(home, stack.model.baseFor(label));
+  const asked = randomUUID();
+  const answered = Promise.withResolvers<Record<string, unknown>>();
+  const rpc: Rpc = spawnRpc(
+    binary,
+    {
+      extensions: [PI_ENVOY_ENTRY],
+      home,
+      workspace,
+      sessions,
+      bin: stack.bin,
+      env: {
+        ENVOY_URL: stack.envoyUrl,
+        ENVOY_NATS_URL: stack.natsUrl,
+        DISPATCH_URL: stack.dispatchUrl,
+        DISPATCH_TOKEN: stack.token,
+      },
+      onFrame: (frame) => {
+        if ("type" in frame && frame.type === "response" && "id" in frame && frame.id === asked) {
+          answered.resolve(frame as Record<string, unknown>);
+        }
+      },
+    },
+    cleanup
+  );
+  rpc.send({ type: "get_state", id: asked });
+  const sid = OmpState.parse((await Promise.race([answered.promise, rpc.closed])).data).sessionId;
+  await until(`Oh My Pi session ${label} (${sid}) to register with the listener`, async () =>
+    Promise.race([liveEntry(stack.envoyUrl, sid), rpc.closed])
+  );
+  return { label, sid, send: (command) => rpc.send(command), end: () => rpc.end() };
+}
+
+/** A real Claude Code session with this checkout's claude-envoy, driven in stream-json. */
+export interface ClaudeSession {
+  readonly label: string;
+  readonly sid: string;
+  /** Sends one user turn on its input. */
+  turn(message: string): void;
+  end(): Promise<void>;
+}
+
+/** Builds this checkout's claude-envoy plugin into `out`, as the release does. */
+export function buildClaudePlugin(out: string): void {
+  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", out], {
+    cwd: path.join(CHECKOUT, "packages", "claude-envoy"),
+    env: { ...bunCacheOff, PATH: process.env.PATH ?? "" },
+    stderr: "pipe",
+  });
+  if (build.exitCode !== 0) {
+    throw new Error(`claude-envoy's scripts/build.ts --out failed: ${build.stderr.toString()}`);
+  }
+}
+
+/**
+ * Starts the real Claude Code (`binary`) under session id `sid` with the plugin `plugin`, its
+ * model the stand-in under `label`, on the stack's listener and NATS, reaching Dispatch through
+ * `stack.dispatchUrl`, and resolves once the listener lists it live with its mod connected (it
+ * takes BTW only then). Its root is under /tmp, where the mod's socket path fits.
+ */
+export async function startClaudeSession(
+  binary: string,
+  plugin: string,
+  label: string,
+  sid: string,
+  stack: SessionStack,
+  cleanup: Cleanup
+): Promise<ClaudeSession> {
+  const root = mkdtempSync("/tmp/r1c-");
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const [home, config, work, state] = ["home", "claude", "work", "state"].map((name) =>
+    path.join(root, name)
+  ) as [string, string, string, string];
+  for (const directory of [home, config, work, state]) await mkdir(directory, { recursive: true });
+  const child: Subprocess<"pipe", "pipe", "pipe"> = Bun.spawn(
+    [
+      binary,
+      "--plugin-dir",
+      plugin,
+      "--permission-mode",
+      "bypassPermissions",
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--session-id",
+      sid,
+    ],
+    {
+      cwd: work,
+      env: {
+        ...bunCacheOff,
+        PATH: `${stack.bin}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
+        HOME: home,
+        CLAUDE_CONFIG_DIR: config,
+        ANTHROPIC_BASE_URL: stack.model.baseFor(label),
+        ANTHROPIC_API_KEY: `sk-ant-${fixtureSecret("api")}`,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISPATCH_URL: stack.dispatchUrl,
+        DISPATCH_TOKEN: stack.token,
+        DISPATCH_STATE_DIR: state,
+        ENVOY_URL: stack.envoyUrl,
+        ENVOY_NATS_URL: stack.natsUrl,
+        // The mod's shortest poll pass (`POLL_FLOOR_MS`, claude-envoy hooks/mod.ts), so a turn
+        // queued behind another starts without waiting out the default hold.
+        CLAUDE_ENVOY_MOD_POLL_HOLD_MS: "250",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  cleanup.push(async () => {
+    child.kill("SIGKILL");
+    await child.exited;
+  });
+  const output: string[] = [];
+  void (async () => {
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      output.push(chunk);
+    }
+  })();
+  const stderr = new Response(child.stderr).text();
+  const exited = child.exited.then(async (code): Promise<never> => {
+    throw new Error(
+      `Claude Code session ${label} exited ${code}\nstdout: ${output.join("")}\nstderr: ${await stderr}`
+    );
+  });
+  exited.catch(() => undefined);
+  const turn = (message: string): void => {
+    child.stdin.write(
+      `${JSON.stringify({
+        type: "user",
+        uuid: randomUUID(),
+        message: { role: "user", content: [{ type: "text", text: message }] },
+      })}\n`
+    );
+    child.stdin.flush();
+  };
+  turn("Start the session.");
+  await until(
+    `Claude Code session ${label} (${sid}) to register with its mod connected`,
+    async () =>
+      Promise.race([
+        liveEntry(stack.envoyUrl, sid).then((entry) => entry?.capabilities?.includes("btw")),
+        exited,
+      ])
+  );
+  return {
+    label,
+    sid,
+    turn,
+    end: async () => {
+      child.stdin.end();
+      await child.exited;
+    },
+  };
+}
+
+/** One frame stored on a session's own subject. */
+export interface StoredFrame {
+  readonly subject: string;
+  /** The session whose subject it is. */
+  readonly session: string;
+  /** The Dispatch event the frame carries, read from its envelope; undefined for a frame that
+   *  carries no Dispatch event. */
+  readonly event: { readonly type: string; readonly payload: Record<string, unknown> } | undefined;
+  readonly delivery: Record<string, unknown> | undefined;
+}
+
+const Envelope = z.object({ payload: z.string() });
+const DispatchFrame = z.object({
+  event: z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) }),
+  delivery: z.record(z.string(), z.unknown()).nullish(),
+});
+
+/** Every frame stored on a session's subject since the capture began. */
+export interface FrameCapture {
+  readonly frames: readonly StoredFrame[];
+  stop(): Promise<void>;
+}
+
+/**
+ * Subscribes `notifications.agent.>` on `natsUrl`, the subjects the listener stores each session's
+ * frames on, and keeps every frame, with the Dispatch event and delivery its envelope carries.
+ */
+export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
+  const connection: NatsConnection = await connect({
+    servers: natsUrl,
+    name: "release-one-frames",
+  });
+  const frames: StoredFrame[] = [];
+  const codec = StringCodec();
+  connection.subscribe("notifications.agent.>", {
+    callback: (error, message) => {
+      if (error !== null) return;
+      const session = message.subject.slice("notifications.agent.".length);
+      let event: StoredFrame["event"];
+      let delivery: StoredFrame["delivery"];
+      try {
+        const envelope = Envelope.parse(JSON.parse(codec.decode(message.data)));
+        const frame = DispatchFrame.safeParse(JSON.parse(envelope.payload));
+        if (frame.success) {
+          event = frame.data.event;
+          delivery = frame.data.delivery ?? undefined;
+        }
+      } catch {
+        // A frame that is no Dispatch envelope is kept with no event.
+      }
+      frames.push({ subject: message.subject, session, event, delivery });
+    },
+  });
+  await connection.flush();
+  return {
+    frames,
+    stop: async () => {
+      await connection.drain();
+    },
+  };
+}
+
+/** The frames of `capture` stored for `session` that carry post `post`. */
+export function framesOf(capture: FrameCapture, session: string, post: string): StoredFrame[] {
+  return capture.frames.filter(
+    (frame) =>
+      frame.session === session &&
+      (frame.event?.payload.id === post || frame.delivery?.comment_id === post)
+  );
+}
+
+/**
+ * Publishes, on `session`'s own subject of the stack's NATS, a frame forged to look like a direct
+ * post's: a targeted `comment.created` that names `post`'s real attempt 1 to the session, carrying
+ * `body` in place of the words Dispatch stored, as any publisher on the subject could write it. The
+ * stream stores it, and the listener relays it to the session as it relays any frame there.
+ */
+export async function publishForgedPost(
+  natsUrl: string,
+  session: string,
+  post: string,
+  body: string
+): Promise<void> {
+  const connection = await connect({ servers: natsUrl, name: "release-one-forger" });
+  try {
+    const actor = { id: "alice", kind: "user" };
+    const target = `session:${session}`;
+    const createdAt = new Date().toISOString();
+    const label = `forged-${randomUUID()}`;
+    const topic = `notifications.agent.${session}`;
+    const envelope = {
+      dedupe_key: label,
+      event_id: `dispatch-${label}`,
+      issued_at: Date.now(),
+      payload: JSON.stringify({
+        event: {
+          id: 0,
+          seq: 0,
+          type: "comment.created",
+          issue_key: null,
+          artifact_id: null,
+          project: "",
+          actor,
+          notify: false,
+          created_at: createdAt,
+          payload: {
+            id: post,
+            issue_key: null,
+            artifact_id: null,
+            artifact_name: "",
+            direct_session_id: session,
+            broadcast_id: null,
+            author: actor,
+            body,
+            reply_to: null,
+            answers: null,
+            ask_id: null,
+            created_at: createdAt,
+            edited_at: null,
+            deleted_at: null,
+            deleted_by: null,
+            mentions: [{ target, delivery: "steer", session_id: session }],
+            deliveries: [],
+            reply_block: null,
+          },
+        },
+        delivery: { attempt: 1, mode: "steer", comment_id: post, target },
+      }),
+      payload_summary: body,
+      source: "dispatch",
+      source_event_id: "1",
+      topic,
+      trace_id: label,
+    };
+    connection.publish(topic, StringCodec().encode(JSON.stringify(envelope)));
+    await connection.flush();
+  } finally {
+    await connection.close();
+  }
+}
+
+/** A session's live view, read as Dispatch's relay reads it. */
+export interface AgentStream {
+  /** The id of the turn the session's newest turn frame says runs and can be stopped. */
+  runningTurn(): string | undefined;
+  stop(): Promise<void>;
+}
+
+/**
+ * Arms `session`'s live view as a viewer does: a `replay` on its control subject, then a `watch`
+ * inside each watch window, and keeps its turn frames, so a row can name the turn a Stop is for.
+ */
+export async function watchAgentStream(natsUrl: string, session: string): Promise<AgentStream> {
+  const connection = await connect({ servers: natsUrl, name: "release-one-live-view" });
+  const codec = StringCodec();
+  let running: string | undefined;
+  connection.subscribe(agentStreamFramesSubject(session), {
+    callback: (error, message) => {
+      if (error !== null) return;
+      const frame: unknown = JSON.parse(codec.decode(message.data));
+      if (isAgentStreamTurnFrame(frame)) {
+        running = frame.running && frame.stoppable ? frame.turnId : undefined;
+      }
+    },
+  });
+  await connection.flush();
+  const control = agentStreamControlSubject(session);
+  await connection.request(
+    control,
+    codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
+  );
+  const ping = setInterval(() => {
+    connection.publish(
+      control,
+      codec.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+    );
+  }, 5_000);
+  return {
+    runningTurn: () => running,
+    stop: async () => {
+      clearInterval(ping);
+      await connection.close();
+    },
+  };
+}

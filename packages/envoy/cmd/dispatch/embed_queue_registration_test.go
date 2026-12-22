@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -222,17 +224,39 @@ func droppedVectors(t *testing.T, database *store.Store, ids []string, identity 
 }
 
 // azureEmbeddingsFake is an Azure AI Foundry embeddings endpoint on loopback over TLS, which
-// answers every deployment's every call with one unit vector per text, and the file of its
-// certificate, which a process trusts through SSL_CERT_FILE as it trusts a real endpoint's
-// authority: the process's embedder is the one DISPATCH_EMBEDDER=azure builds, unchanged.
+// answers every deployment's every call with one vector per text, the dev embedder's word hash of
+// it (embed.DevClient), so a query that shares a word with a stored text is near it; and the file
+// of its certificate, which a process trusts through SSL_CERT_FILE as it trusts a real endpoint's
+// authority: the process's embedder is the one DISPATCH_EMBEDDER=azure builds, unchanged. It
+// records each call with its texts and the api-key it came with, so a row that gives each build a
+// key of its own (settingsKeyed) reads which build made each call, and it can hold the calls
+// whose texts a row names until the row lets them through (hold).
 type azureEmbeddingsFake struct {
 	endpoint string
 	roots    string
+
+	mu    sync.Mutex
+	calls []azureEmbeddingsCall
+	holds []azureEmbeddingsHold
+}
+
+// azureEmbeddingsCall is one call the fake answered: the key it came with and its texts.
+type azureEmbeddingsCall struct {
+	key   string
+	texts []string
+}
+
+// azureEmbeddingsHold keeps each call one of whose texts matches unanswered until release closes.
+type azureEmbeddingsHold struct {
+	matches func(text string) bool
+	held    chan struct{}
+	release chan struct{}
 }
 
 // startAzureEmbeddingsFake serves the fake until the test ends.
 func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 	t.Helper()
+	f := &azureEmbeddingsFake{}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Input []string `json:"input"`
@@ -241,6 +265,25 @@ func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 			http.Error(w, `{"error":{"code":"BadRequest"}}`, http.StatusBadRequest)
 			return
 		}
+		for _, hold := range f.holdsOf(request.Input) {
+			select {
+			case hold.held <- struct{}{}:
+			default:
+			}
+			select {
+			case <-hold.release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		vectors, err := embed.NewDev().Embed(r.Context(), request.Input, embed.InputDocument)
+		if err != nil {
+			http.Error(w, `{"error":{"code":"BadRequest"}}`, http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		f.calls = append(f.calls, azureEmbeddingsCall{key: r.Header.Get("api-key"), texts: slices.Clone(request.Input)})
+		f.mu.Unlock()
 		type item struct {
 			Index     int       `json:"index"`
 			Embedding []float32 `json:"embedding"`
@@ -248,35 +291,106 @@ func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 		answer := struct {
 			Data []item `json:"data"`
 		}{}
-		for index := range request.Input {
-			vector := make([]float32, embed.Dimension)
-			vector[0] = 1
+		for index, vector := range vectors {
 			answer.Data = append(answer.Data, item{Index: index, Embedding: vector})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(answer)
 	}))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		f.mu.Lock()
+		for _, hold := range f.holds {
+			select {
+			case <-hold.release:
+			default:
+				close(hold.release)
+			}
+		}
+		f.mu.Unlock()
+		server.Close()
+	})
 	roots := filepath.Join(t.TempDir(), "azure-fake.pem")
 	if err := os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
 		t.Fatalf("write the fake's certificate: %v", err)
 	}
-	return &azureEmbeddingsFake{endpoint: server.URL + "/models", roots: roots}
+	f.endpoint, f.roots = server.URL+"/models", roots
+	return f
+}
+
+// holdsOf is each hold standing now that one of texts matches.
+func (f *azureEmbeddingsFake) holdsOf(texts []string) []azureEmbeddingsHold {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var holding []azureEmbeddingsHold
+	for _, hold := range f.holds {
+		select {
+		case <-hold.release:
+			continue
+		default:
+		}
+		if slices.ContainsFunc(texts, hold.matches) {
+			holding = append(holding, hold)
+		}
+	}
+	return holding
+}
+
+// hold keeps every call one of whose texts matches unanswered from now on: held receives once a
+// first such call has arrived, and release lets each held call through and ends the hold.
+func (f *azureEmbeddingsFake) hold(matches func(text string) bool) (held <-chan struct{}, release func()) {
+	h := azureEmbeddingsHold{matches: matches, held: make(chan struct{}, 1), release: make(chan struct{})}
+	f.mu.Lock()
+	f.holds = append(f.holds, h)
+	f.mu.Unlock()
+	var once sync.Once
+	return h.held, func() { once.Do(func() { close(h.release) }) }
+}
+
+// callsOf is every call the fake answered, in order, made with key; every call where key is "".
+func (f *azureEmbeddingsFake) callsOf(key string) []azureEmbeddingsCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var of []azureEmbeddingsCall
+	for _, call := range f.calls {
+		if key == "" || call.key == key {
+			of = append(of, call)
+		}
+	}
+	return of
+}
+
+// textCalls is how many times each text was embedded by a call made with key, every key where key
+// is "".
+func (f *azureEmbeddingsFake) textCalls(key string) map[string]int {
+	counts := map[string]int{}
+	for _, call := range f.callsOf(key) {
+		for _, text := range call.texts {
+			counts[text]++
+		}
+	}
+	return counts
 }
 
 // settings is the environment that gives a process the fake's deployment as its embedder.
 func (f *azureEmbeddingsFake) settings(deployment string) map[string]string {
+	return f.settingsKeyed(deployment, fakeAzureEmbedKey)
+}
+
+// settingsKeyed is settings with key as the process's DISPATCH_AZURE_EMBED_KEY, which the fake
+// records on each call and checks for nothing; the key is no part of the embedder's identity, so
+// processes given one deployment under different keys share one active identity.
+func (f *azureEmbeddingsFake) settingsKeyed(deployment, key string) map[string]string {
 	return map[string]string{
 		"DISPATCH_EMBEDDER":                      "azure",
 		"DISPATCH_AZURE_EMBED_ENDPOINT":          f.endpoint,
 		"DISPATCH_AZURE_EMBED_DEPLOYMENT":        deployment,
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "1000000",
-		"DISPATCH_AZURE_EMBED_KEY":               fakeAzureEmbedKey,
+		"DISPATCH_AZURE_EMBED_KEY":               key,
 		"SSL_CERT_FILE":                          f.roots,
 	}
 }
 
-// fakeAzureEmbedKey is the key every process of the fake is given; the fake checks none.
+// fakeAzureEmbedKey is the key every process of the fake is given unless a row names its own.
 const fakeAzureEmbedKey = "azure-fake-key"
 
 // identity is the identity a process given settings(deployment) registers and embeds as, read

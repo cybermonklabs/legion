@@ -620,7 +620,10 @@ bun_build(
     memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's
@@ -797,6 +800,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//scripts/e2e/lib:held-port.py",
     ],
+    # //packages/envoy-client:bun_test_release_one_stack runs agents-direct-post.e2e.ts's stack
+    # row through this harness as a child of its live test.
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # The start of each browser target's command, after any run identity reader: it exports
@@ -1679,6 +1685,13 @@ exports_files(
 exports_files(
     ["e2e/visual-run.sh"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The spec whose stack row //packages/envoy-client:bun_test_release_one_stack runs as a child of
+# its live test: a source file is seen by another package only through an export.
+exports_files(
+    ["e2e/agents-direct-post.e2e.ts"],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # The tests of the production looks of INFRA-6722's write path, each next to its look: a log

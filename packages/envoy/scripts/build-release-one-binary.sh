@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# Builds one binary of release 1's earlier builds from a commit of this repository into a
-# directory: the edge listener or the Legion daemon, which are no Dispatch builds, so
-# build-dispatch-build.sh does not make them. dispatch-build-prepare.sh runs it for the builds
-# release-one-listener and release-one-daemon, and a build Job runs it by hand.
+# Builds a binary of release 1's earlier builds from a commit of this repository into a directory:
+# the edge listener, which is no Dispatch build, so build-dispatch-build.sh does not make it.
+# dispatch-build-prepare.sh runs it for the build release-one-listener, and a build Job runs it by
+# hand.
 #
-#   packages/envoy/scripts/build-release-one-binary.sh <listener|daemon> --commit <sha|tag> --out <dir>
+#   packages/envoy/scripts/build-release-one-binary.sh listener --commit <sha|tag> --out <dir>
 #
-# listener is `go build ./cmd/listener` in packages/envoy, written as <dir>/listener; daemon is
-# `go build ./cmd/legion` in packages/daemon, written as <dir>/legion. It builds from `git archive`
-# of the commit in <dir>/src, so it makes no worktree, branch or checkout, and removes that
-# directory once the binary is out, so a cache of <dir> holds the build alone. COMMIT, the full sha,
-# is written last. `go build` runs with GOTOOLCHAIN=auto unless the caller sets GOTOOLCHAIN, so a
-# commit that needs another Go toolchain gets it.
+# listener is `go build ./cmd/listener` in packages/envoy, written as <dir>/listener. It builds from
+# `git archive` of the commit in <dir>/src, so it makes no worktree, branch or checkout, and removes
+# that directory once the binary is out, so a cache of <dir> holds the build alone. COMMIT, the full
+# sha, is written last. `go build` runs with GOTOOLCHAIN=auto unless the caller sets GOTOOLCHAIN, so
+# a commit that needs another Go toolchain gets it.
 #
 # <dir> must be absent or empty, or hold a complete build of the same commit (its COMMIT and its
 # executable binary), which the script leaves as it is: dispatch-build-prepare.sh checks a cache
@@ -19,7 +18,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s <listener|daemon> --commit <sha|tag> --out <dir>\n' "$0" >&2
+  printf 'usage: %s listener --commit <sha|tag> --out <dir>\n' "$0" >&2
   exit 2
 }
 
@@ -31,7 +30,6 @@ fail() {
 (($# > 0)) || usage
 case "$1" in
 listener) module=packages/envoy package=./cmd/listener binary=listener ;;
-daemon) module=packages/daemon package=./cmd/legion binary=legion ;;
 *) usage ;;
 esac
 shift

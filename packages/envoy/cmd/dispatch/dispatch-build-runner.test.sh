@@ -5,7 +5,7 @@ set -euo pipefail
 runner=$PWD/packages/envoy/scripts/dispatch-build-test.sh
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/dispatch-runner.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-unset "${!GIT_@}" DISPATCH_RELEASE_ONE_BASE_BUILD DISPATCH_RELEASE_ONE_LISTENER_BUILD DISPATCH_RELEASE_ONE_DAEMON_BUILD
+unset "${!GIT_@}" DISPATCH_RELEASE_ONE_BASE_BUILD DISPATCH_RELEASE_ONE_LISTENER_BUILD
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$work/repo/packages/envoy/scripts" "$work/runfiles/_main" "$work/tmp"
 git -C "$work/repo" init -q
@@ -61,7 +61,7 @@ set -euo pipefail
 [ "$(cat "${!EXPECTED_VARIABLE}/COMMIT")" = "$EXPECTED_HEAD" ]
 SCRIPT
 chmod +x "$work/kind-wrapper"
-for kind in base listener daemon; do
+for kind in base listener; do
   variable=DISPATCH_RELEASE_ONE_${kind^^}_BUILD
   : > "$PREPARED"
   if ! EXPECTED_BUILD=release-one-$kind EXPECTED_VARIABLE=$variable bash "$runner" --build "$variable=release-one-$kind" \

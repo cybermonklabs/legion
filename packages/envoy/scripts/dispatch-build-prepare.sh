@@ -14,19 +14,18 @@
 #                  history (build-dispatch-build.sh --previous-release).
 #   first-rollout  FIRST_ROLLOUT_COMMIT of dispatch-build-pins.txt; FIRST_ROLLOUT_TAG of that file
 #                  must name the same commit, since the tag can move and the commit is the pin.
-#   release-one-base, release-one-listener, release-one-daemon
+#   release-one-base, release-one-listener
 #                  release 1's builds: the Dispatch build at RELEASE_ONE_BASE_COMMIT of
-#                  dispatch-build-pins.txt, the edge listener at RELEASE_ONE_LISTENER_COMMIT and the
-#                  Legion daemon at RELEASE_ONE_DAEMON_COMMIT, the last two built by
-#                  build-release-one-binary.sh. A pin names a commit of main, so resolve refuses one
-#                  outside the history of the release base (LEGION_BASE_SHA where it is set, else
-#                  origin's main) unless DISPATCH_RELEASE_ONE_INTERIM is set, which only a development
-#                  run of an interim pin sets and no CI workflow does.
+#                  dispatch-build-pins.txt, and the edge listener at RELEASE_ONE_LISTENER_COMMIT,
+#                  built by build-release-one-binary.sh. A pin names a commit of main, so resolve
+#                  refuses one outside the history of the release base (LEGION_BASE_SHA where it is
+#                  set, else origin's main) unless DISPATCH_RELEASE_ONE_INTERIM is set, which only a
+#                  development run of an interim pin sets and no CI workflow does.
 # The other pinned builds (the base release, the keyed-write rollback build, the rank-first build)
 # and this tree's own are Bazel outputs a cacheable target holds (packages/envoy/scripts/defs.bzl),
-# never prepared here. Release 1's three are prepared here and not held: the listener and the
-# daemon are no Dispatch builds, the only builds dispatch_release_build makes, and a release-1 pin
-# can name a commit main does not hold yet, which dispatch_release_source refuses.
+# never prepared here. Release 1's two are prepared here and not held: the listener is no Dispatch
+# build, the only builds dispatch_release_build makes, and a release-1 pin can name a commit main
+# does not hold yet, which dispatch_release_source refuses.
 #
 # resolve prints the full sha, with every refusal build-dispatch-build.sh --resolve makes (in the
 # history of HEAD, no older than its floor release), so a leg can key a cache entry by it before
@@ -38,7 +37,7 @@
 # this build, a directory named dispatch-<build>, as the restores name each build's entry, and whose
 # COMMIT names the resolved commit: the base and the listener share one pin, so a commit alone does
 # not say which build an entry holds. It lets the build's builder (build-dispatch-build.sh, or
-# build-release-one-binary.sh for the listener and the daemon) check the copy: the builder leaves a
+# build-release-one-binary.sh for the listener) check the copy: the builder leaves a
 # complete build of that commit as it is and refuses anything else, and a refused copy is removed
 # and built instead. A cache entry's key carries the hash of its builder, so a leg restores no entry
 # an older builder built. With no entry of the build and commit it builds.
@@ -62,7 +61,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, release-one-base, release-one-listener or release-one-daemon\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir> | builder <build>\n  <build>: previous, first-rollout, release-one-base or release-one-listener\n' "$0" >&2
   exit 2
 }
 
@@ -288,7 +287,7 @@ release_history() {
 
 # known_build <build>: refuses a build name the commands do not know.
 known_build() {
-  case "$1" in previous | first-rollout | release-one-base | release-one-listener | release-one-daemon) ;; *) usage ;; esac
+  case "$1" in previous | first-rollout | release-one-base | release-one-listener) ;; *) usage ;; esac
 }
 
 # release_one_commit <build>: the pin of one of release 1's builds, with build-dispatch-build.sh
@@ -328,7 +327,7 @@ resolve() {
       fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit, and firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
     printf '%s\n' "$commit"
     ;;
-  release-one-base | release-one-listener | release-one-daemon) release_one_commit "$1" ;;
+  release-one-base | release-one-listener) release_one_commit "$1" ;;
   *) usage ;;
   esac
 }
@@ -337,7 +336,6 @@ resolve() {
 builder_of() {
   case "$1" in
   release-one-listener) builder=("$release_one_builder" listener) ;;
-  release-one-daemon) builder=("$release_one_builder" daemon) ;;
   *) builder=("$build_script") ;;
   esac
 }

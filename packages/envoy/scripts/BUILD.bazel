@@ -1012,6 +1012,7 @@ filegroup(
     visibility = [
         "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
     ],

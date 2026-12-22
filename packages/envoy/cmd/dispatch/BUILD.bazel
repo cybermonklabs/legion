@@ -12,6 +12,7 @@ load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 # gazelle:build_tags multiprocess
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
+# gazelle:build_tags twobuild_release_one
 
 # The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
 # transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
@@ -411,6 +412,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    # The dropped-schema rows (dropped_schema_test.go) apply it over a database at this tree's schema.
+    "//packages/envoy/internal/dispatch/store:testdata/dropped_schema.sql",
     # event_store_boot_test.go's cases of the event store.
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
@@ -541,6 +544,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/lint/messagetables",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -567,6 +571,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleholder",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
@@ -1121,6 +1126,46 @@ dispatch_build_test(
     tags = [
         "cpu:2",
         "resources:memory:3700",
+        "x86_64",
+    ],
+)
+
+# Release 1 of the comment-backed posts beside the base build it serves beside: every test the
+# twobuild_release_one tag adds, this tree's stamped server beside the base RELEASE_ONE_BASE_COMMIT
+# pins (packages/envoy/scripts/dispatch-build-pins.txt), which the runner prepares from git history
+# where the caller leaves DISPATCH_RELEASE_ONE_BASE_BUILD unset, since the pin can name a commit main
+# does not hold yet and dispatch_release_source refuses one. Its inner is compiled with its own tag
+# alone, so the twobuild scenarios run none of its rows. Like the newest-release scenario it builds
+# from git history with the host go in the checkout and reads the job's Postgres, so it is external
+# and reserves what that scenario's builds held. Its rows read
+# packages/contracts/fixtures/no_route_answers.json, which they record themselves under -update, so
+# the inner takes it through //packages/contracts:all_files, a glob that holds it whether or not it is
+# recorded yet.
+# keep
+go_tagged_inner(
+    name = "dispatch_twobuild_release_one_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/contracts:all_files",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
+    ],
+    tag = "twobuild_release_one",
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_release_one_test",
+    builds = {"DISPATCH_RELEASE_ONE_BASE_BUILD": "release-one-base"},
+    data = _TWO_BUILD_DATA,
+    deadline = 1800,
+    env_inherit = ["GITHUB_SHA"],
+    inner = ":dispatch_twobuild_release_one_inner",
+    tag = "twobuild_release_one",
+    tags = [
+        "cpu:2",
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:5600",
         "x86_64",
     ],
 )

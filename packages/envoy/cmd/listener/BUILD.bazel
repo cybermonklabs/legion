@@ -1154,7 +1154,9 @@ exports_files(
     ],
     visibility = [
         "//packages/contracts:__pkg__",
+        "//packages/daemon/internal/answerloop:__pkg__",
         "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
     ],
 )

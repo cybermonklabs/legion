@@ -9,9 +9,9 @@
 # needing no object fetch, a HEAD older than the floor, a shallow checkout whose floor is present,
 # unpushed HEAD, a retried fetch, inaccessible origin, partial remote-query output, a local-only
 # tag, an incomplete successful fetch, token-free errors and lock serialization.
-# The release-one builds' rows cover their pins: one of main's history taken, an interim one
-# refused unless DISPATCH_RELEASE_ONE_INTERIM admits it, and a pin line not written refused; a
-# cache entry copied only for its own kind.
+# The release-one builds' rows cover their pins: each build's own pin of main's history taken, an
+# interim one refused unless DISPATCH_RELEASE_ONE_INTERIM admits it; and a cache entry copied only
+# for its own kind.
 #
 # A remote ref query is required even for a current checkout. The fixture's `file://` origin
 # supplies that snapshot; an unreachable origin must fail rather than use potentially stale refs.
@@ -54,11 +54,10 @@ commit() {
   git -C "$origin" commit -q -m "$1"
   git -C "$origin" rev-parse HEAD
 }
-# The directories release 1's listener and daemon builds run go build in, so a build from the
-# archive of any fixture commit finds them.
-mkdir -p "$origin/packages/envoy/cmd/listener" "$origin/packages/daemon/cmd/legion"
+# The directory release 1's listener build runs go build in, so a build from the archive of any
+# fixture commit finds it.
+mkdir -p "$origin/packages/envoy/cmd/listener"
 printf 'package main\n' >"$origin/packages/envoy/cmd/listener/main.go"
-printf 'package main\n' >"$origin/packages/daemon/cmd/legion/main.go"
 git -C "$origin" add packages
 before=$(commit before)
 floor=$(commit floor)
@@ -565,19 +564,19 @@ resolved main-moves "$newest" || fail "a push to origin's main during the fetch 
 printf 'PASS: a push to main between the ref read and the fetch stores the main the read saw\n'
 
 # --- Release 1's builds: each pin names a commit of main's history. ---
-# release_one_pins <clone> <base commit> <listener commit> [<daemon commit>]: the clone's pins file
-# with release 1's lines; with no daemon commit it has no RELEASE_ONE_DAEMON_COMMIT line.
+# release_one_pins <clone> <base commit> <listener commit>: the clone's pins file with release 1's
+# lines.
 release_one_pins() {
   local pins="$work/$1/packages/envoy/scripts/dispatch-build-pins.txt"
   printf 'RELEASE_ONE_BASE_COMMIT=%s\nRELEASE_ONE_LISTENER_COMMIT=%s\n' "$2" "$3" >>"$pins"
-  [[ -z "${4:-}" ]] || printf 'RELEASE_ONE_DAEMON_COMMIT=%s\n' "$4" >>"$pins"
 }
 
+# Each build reads its own pin line: the base's and the listener's commits differ here.
 whole_clone release-one yes yes
-release_one_pins release-one "$newest" "$newest" "$first_rollout"
-for build in release-one-base release-one-listener release-one-daemon; do
+release_one_pins release-one "$newest" "$first_rollout"
+for build in release-one-base release-one-listener; do
   want_commit=$newest
-  [[ "$build" != release-one-daemon ]] || want_commit=$first_rollout
+  [[ "$build" != release-one-listener ]] || want_commit=$first_rollout
   resolve "release-one-$build" release-one "$build"
   resolved "release-one-$build" "$want_commit" ||
     fail "resolve $build of a pin in main's history exited $status, not 0 with $want_commit" "release-one-$build"
@@ -585,15 +584,15 @@ for build in release-one-base release-one-listener release-one-daemon; do
   resolved "release-one-ci-$build" "$want_commit" ||
     fail "resolve $build of a pin in the history of LEGION_BASE_SHA exited $status, not 0 with $want_commit" "release-one-ci-$build"
 done
-printf 'PASS: each release-one build resolves to its pin where the pin is in the history of origin'"'"'s main or of LEGION_BASE_SHA\n'
+printf 'PASS: each release-one build resolves to its own pin where the pin is in the history of origin'"'"'s main or of LEGION_BASE_SHA\n'
 
 # A pin of HEAD's history that the release base lacks, as the commit of an open pull request: a
 # development run admits it with DISPATCH_RELEASE_ONE_INTERIM, and every other run refuses it.
 whole_clone interim yes yes
 git -C "$work/interim" commit -q --allow-empty -m interim
 interim=$(git -C "$work/interim" rev-parse HEAD)
-release_one_pins interim "$interim" "$interim" "$interim"
-for build in release-one-base release-one-listener release-one-daemon; do
+release_one_pins interim "$interim" "$interim"
+for build in release-one-base release-one-listener; do
   for base in main ci; do
     name="interim-$base-$build"
     base_sha=
@@ -607,14 +606,6 @@ for build in release-one-base release-one-listener release-one-daemon; do
   done
 done
 printf 'PASS: an interim release-one pin is refused against origin'"'"'s main and against LEGION_BASE_SHA, and taken under DISPATCH_RELEASE_ONE_INTERIM\n'
-
-# A pin line not yet written, as the daemon's before its commit is on main, is refused by name.
-whole_clone no-daemon yes yes
-release_one_pins no-daemon "$newest" "$newest"
-resolve no-daemon no-daemon release-one-daemon
-refused no-daemon "gives RELEASE_ONE_DAEMON_COMMIT no single value" ||
-  fail "resolve release-one-daemon with no RELEASE_ONE_DAEMON_COMMIT line was not refused by name" no-daemon
-printf 'PASS: a release-one build whose pin line is not written is refused, naming the pin\n'
 
 # --- A cache entry serves only its own kind: the base and the listener share one pin. ---
 whole_clone kind yes yes
