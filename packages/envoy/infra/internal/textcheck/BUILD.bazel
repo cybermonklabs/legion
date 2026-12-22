@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -16,14 +17,14 @@ go_test(
         "test_executables_test.go",
     ],
     # Its go list -deps of core and gcp runs the declared go with its module proxy in the tree of
-    # the files declared here (source_tree, testcheckout): this module's every file, which the fork
-    # lock check also walks, the sources of the Envoy packages core and gcp import (listed_go_srcs)
-    # and the workspace and module files (the go tool's //:go_work). No compiled core or gcp library
-    # is in data, which would build the cloud providers. A file it does not declare is not in the
-    # tree, so it runs in the sandbox and Bazel can reuse its result.
+    # the files declared here (source_tree, testcheckout): this module's Go files and go.mod files,
+    # which the fork lock check also walks (infra_go_files), the sources of the Envoy packages core
+    # and gcp import (listed_go_srcs) and the workspace and module files (the go tool's //:go_work).
+    # No compiled core or gcp library is in data, which would build the cloud providers. A file it
+    # does not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result.
     data = [
+        ":infra_go_files",  # keep
         ":listed_go_srcs",  # keep
-        "//packages/envoy/infra:tree",  # keep
     ],
     deadline = 900,  # keep
     embed = [":textcheck"],
@@ -47,5 +48,21 @@ go_srcs(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/gcp",
+    ],
+)
+
+# The infra module's files that textcheck_test reads (bazel/tree_files.bzl): each *.go file, which
+# the fork lock check walks and go list -deps reads, and each go.mod and go.sum, which the check
+# reads for the module's path and stats to pass over a nested module, and go list reads. Its other
+# files (READMEs, BUILD files, testdata that is not Go) neither read, so an edit to one leaves
+# textcheck_test cached.
+# keep
+tree_files(
+    name = "infra_go_files",
+    srcs = ["//packages/envoy/infra:tree"],
+    name_suffixes = [".go"],
+    names = [
+        "go.mod",
+        "go.sum",
     ],
 )

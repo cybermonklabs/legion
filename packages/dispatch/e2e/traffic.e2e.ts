@@ -7,13 +7,16 @@
  *  Dispatch: their own server holds the write, answers a read late and answers a navigation 204,
  *  which the stub layer, answering each request from a recording through `page.route`, cannot
  *  do. A load goes quiet only once the old document's write stops counting and the live
- *  document's read is answered. */
+ *  document's read is answered. Their pages are no build of the app and read out no query
+ *  activity, so `expectQueriesSettled` waits here for the quiet window of a build made without
+ *  `DISPATCH_TEST_HOOKS=1`: these rows are the test of that path and of the count of requests in
+ *  flight it reads. */
 
 import { createServer } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { expect, test } from "@playwright/test";
 
-import { expectLoadSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
 
 /** The write the document the row leaves sends: a small `PUT`, which `send` in
  *  `web/src/api/client.ts` lets finish as the page goes (`keepalive`), here to a route that never
@@ -23,8 +26,9 @@ const HELD_WRITE = "/api/v1/me/issues/QUIET-1/state";
 /** The read the document the row opens sends as it loads, which answers after `READ_MS`. */
 const SLOW_READ = "/api/v1/issues/QUIET-1";
 
-/** Longer than the quiet window `expectLoadSettled` waits out, so a rule that leaves the new
- *  document's read out of the count goes quiet before the read answers, and the row fails. */
+/** Longer than the quiet window `expectQueriesSettled` waits out on a page with no query
+ *  activity, so a rule that leaves the new document's read out of the count goes quiet before the
+ *  read answers, and the row fails. */
 const READ_MS = 2 * LOAD_QUIET_MS;
 
 const LEAVING = `<!doctype html><title>Leaving</title><script>
@@ -100,7 +104,7 @@ test("a write its document let finish as it went holds no later load open, and t
       .poll(() => served.writesHeld(), { message: "the leaving document sent no write" })
       .toBe(1);
     await page.goto(`${served.origin}/arriving`);
-    await expectLoadSettled(traffic);
+    await expectQueriesSettled(page, traffic, () => expect(page).toHaveTitle("Arriving"));
     expect(
       served.readAnsweredAt(),
       "the load went quiet before the new document's read was answered"
@@ -151,7 +155,11 @@ test("a navigation that commits nothing leaves a later pushState to its URL endi
     await page.evaluate((to) => {
       history.pushState(null, "", to);
     }, NO_CONTENT);
-    await expectLoadSettled(traffic);
+    // The staying document's title, read in the page: a web-first assertion on the page waits
+    // for the 204 navigation to finish first, which it never does.
+    await expectQueriesSettled(page, traffic, () =>
+      expect.poll(() => page.evaluate(() => document.title)).toBe("Staying")
+    );
     expect(
       served.readAnsweredAt(),
       "the pushState ended the count of the live document's read"
