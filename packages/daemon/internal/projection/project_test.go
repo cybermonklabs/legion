@@ -433,6 +433,92 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	}
 }
 
+func TestProjectListsEveryClaimOfARole(t *testing.T) {
+	const issue = "LEGION-209"
+	for _, multiple := range []bool{false, true} {
+		name := "one claim"
+		if multiple {
+			name = "two claims"
+		}
+		t.Run(name, func(t *testing.T) {
+			claims := []supervise.Claim{
+				{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+			}
+			if multiple {
+				claims = append(claims, supervise.Claim{
+					Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer,
+					State: supervise.StateWorking, Session: "second",
+				})
+			}
+			state, err := Project(context.Background(), Inputs{Store: projectionStore{}, Project: "LEGION", Claims: claims, Now: projectedAt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(state.Issues[issue])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Claims map[string]struct {
+					Role  string `json:"role"`
+					Claim struct {
+						Session string `json:"session"`
+					} `json:"claim"`
+				} `json:"claims"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if len(wire.Claims) != len(claims) {
+				t.Fatalf("claims = %s, want all %d claims", body, len(claims))
+			}
+			for _, c := range claims {
+				got := wire.Claims[string(c.Token)]
+				if got.Role != string(c.Role) || got.Claim.Session != c.Session {
+					t.Errorf("claim %s = %+v, want role %s and session %s", c.Token, got, c.Role, c.Session)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
+	const issue = "LEGION-209"
+	const other = "LEGION-210"
+	claims := []supervise.Claim{
+		{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+		{Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "second"},
+		{Token: "legion-legion-legion-210-implementer", Issue: other, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "other"},
+	}
+	store := projectionStore{issues: []record.Issue{treeRoot(issue, "in_progress", phase.Implementing)}}
+	observed, err := Observe(t.Context(), ObservedInputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok := observed.Issues[issue]
+	if !ok || view.Workers[claim.RoleImplementer].Claim.Session == "" {
+		t.Fatalf("observed state of %s has no implementer: %+v", issue, view.Workers)
+	}
+	if view.Claims != nil {
+		t.Errorf("observed state built claims by token: %+v", view.Claims)
+	}
+
+	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Issue: issue, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok = full.Issues[issue]
+	if !ok || len(full.Issues) != 1 || len(view.Claims) != 2 {
+		t.Fatalf("state scoped to %s has %d issues and %d claims for it, want 1 issue and 2 claims", issue, len(full.Issues), len(view.Claims))
+	}
+	for _, c := range claims[:2] {
+		got := view.Claims[c.Token]
+		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != string(c.State) {
+			t.Errorf("claim %s = %+v, want role %s, session %s and state %s", c.Token, got, c.Role, c.Session, c.State)
+		}
+	}
+}
+
 // A claim's recorded plugin contract passes through to its view, 0 when nothing was recorded.
 func TestProjectShowsEachClaimsPluginContract(t *testing.T) {
 	const issue = "S2-2"

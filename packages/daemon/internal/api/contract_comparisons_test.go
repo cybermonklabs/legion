@@ -147,6 +147,9 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A start the store's refused write held answered with no 503 below the entry", compares: []comparisonSite{
 		comparedIn("internal/api/operator.go", "server.storeUnavailableBelow", "at.restore >= entryNumber(storeUnavailableContract)"),
 	}},
+	{row: "A stopped claim's identity", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
+	}},
 	// The claim-words entry's row of shapeAnswer (contract_20261222043510_claim-words.go), which
 	// serves the agent actions' answer the stored state in place of its word below the entry, and
 	// its serving of the state lane's claim changes (StateChangesAt), which keeps a row's stored

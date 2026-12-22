@@ -89,12 +89,11 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.mu.Unlock()
 	r.boot()
 	r.lineOf(r.burstOut(restartBurst))
-	r.checkpoint("younger launch waiting after daemon restart")
-	controller = &p0StartLive{liveProof: r.liveProof}
-	controller.registerController()
-	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
+	// The stop left the claim queued with its session kept and stored nothing else, so the
+	// restarted daemon's boot starts it again as the queued owner of its issue's phase (workflow's
+	// booted), and its launch comes back at the place the stop kept for it.
 	stopped.waiting, stopped.kept = true, true
-	due = r.checkpoint("stopped launch returned after daemon restart")
+	due = r.checkpoint("stopped launch back at its place after daemon restart")
 	if !due[stopped.key].Before(due[later.key]) {
 		t.Fatalf("restarted launch's estimate %s is not before later launch's %s", due[stopped.key], due[later.key])
 	}

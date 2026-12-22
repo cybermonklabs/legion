@@ -64,7 +64,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil {
 		return errors.New("merge-queue read executor has no read of a pull request from GitHub")
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if err != nil {
 		return err
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
@@ -349,7 +349,7 @@ func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end f
 }
 
 // mergingAt reads, in one transaction, what a merge-queue row reads of its issue before it acts:
-// the issue, the pull request the record holds for it, and why the workflow no longer works the
+// the pull request the record holds for it, and why the workflow no longer works the
 // issue's merging phase at head of pull request number of the repository repoOf names, "" while it
 // does (workflow.MergingAt), repoOf being the row's RepoOf (record.MergeQueueRead.RepoOf,
 // MergeQueueRemoval.RepoOf), which names the issue's own repository for a row of the release
@@ -358,7 +358,7 @@ func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end f
 // judges the issue by (workflow's mergeQueueReadDone), so none of the three tells a merger of an
 // issue another of them found gone
 // from merging. An issue the record does not hold has left merging too.
-func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {
+func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (*record.PullRequest, string, error) {
 	var issue *record.Issue
 	var pr *record.PullRequest
 	var left string
@@ -367,10 +367,10 @@ func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRep
 		issue, pr, left, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
 		return err
 	}); err != nil {
-		return record.Issue{}, nil, "", fmt.Errorf("read the merging phase of %s: %w", key, err)
+		return nil, "", fmt.Errorf("read the merging phase of %s: %w", key, err)
 	}
 	if issue == nil {
-		return record.Issue{}, nil, "the issue is not recorded", nil
+		return nil, "the issue is not recorded", nil
 	}
-	return *issue, pr, left, nil
+	return pr, left, nil
 }

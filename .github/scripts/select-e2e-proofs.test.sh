@@ -545,6 +545,7 @@ for name in $every_hosted_script; do
     first-message-completion.sh | first-message-failed-keep.sh | first-message-lifecycle.sh | first-message-phase.sh) omp=true ;;
     first-message-receipt.sh | first-message-removed.sh | first-message-revalidate.sh | first-message-reviewer-wait.sh) omp=true ;;
     first-message-scope.sh | first-message-stopped.sh | first-message-unkept.sh) omp=true ;;
+    missed-turn-end.sh) omp=true ;;
     *) omp=false ;;
   esac
   check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"

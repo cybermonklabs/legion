@@ -102,6 +102,9 @@ var carriers = map[workflow.EffectKind]carrier{
 	workflow.EffectReadInputs: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.readInputs(ctx, tx, subject, f.Inputs)
 	}},
+	workflow.EffectReadForward: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		return c.readForward(ctx, tx, subject, f.Forward)
+	}},
 	workflow.EffectJoin: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.join(ctx, tx, subject, f.Join)
 	}},
@@ -248,7 +251,7 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 		return start{}, err
 	}
 	switch {
-	case o.Failed.Unread || len(o.Failed.Lacking) > 0:
+	case o.Failed.Unread || len(o.Failed.Lacking) > 0 || o.Failed.Moved != "":
 		s.reason = failedReason(o.Failed, reported.place.Position, "")
 	case ownHeadReturn(o):
 		s.reason = fmt.Sprintf("task %s step %d failed its own head %s: the read of that head lacks an input, or no run of this "+
@@ -299,13 +302,19 @@ func (c Core) reportOf(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) 
 // failedReason is the reason of the start of a returned task, from why the core returned it (f) and,
 // for a failed attestation, the step's position and report. A task whose own head's read lacks inputs
 // (Lacking) is told the inputs not contained, as key=head in sorted order, for its implementer to
-// merge; a task no read can serve (Unread), that its step has no run in this generation.
+// merge; a task no read can serve (Unread), that its step has no run in this generation; a task
+// whose pass went stale (Moved), that a commit that is no merge of main moved its pull request off
+// the head of that pass.
 func failedReason(f workflow.FailedInput, position int, report string) string {
 	switch {
 	case f.Unread:
 		return fmt.Sprintf("task %s head %s cannot be read for its inputs: its step has no run in this generation of the "+
 			"issue. Make sure the task's branch contains every input it needs, keep your own commits, and hand off again.",
 			f.Task, f.Head)
+	case f.Moved != "":
+		return fmt.Sprintf("task %s passed its steps at head %s, and its pull request moved to head %s by a commit that is not a "+
+			"merge of main, so that pass is stale and its steps run again. Check the change from %s to %s and hand off again.",
+			f.Task, f.Head, f.Moved, f.Head, f.Moved)
 	case len(f.Lacking) > 0:
 		lacking := make([]string, 0, len(f.Lacking))
 		for _, in := range f.Lacking {
@@ -858,6 +867,25 @@ func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workf
 		return err
 	}
 	return c.flow.Enqueue(ctx, tx, subject, read)
+}
+
+// readForward queues the read a pass of r's task waits for: of the task's own pull request, whether
+// only merges of main lead from r.From to r.To (the engine's ReadForward, which queues it once for
+// the pair).
+func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadForward) error {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return err
+	}
+	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
+	if err != nil {
+		return err
+	}
+	row, ok := stored.TaskOf(r.Task)
+	if stored == nil || !ok {
+		return fmt.Errorf("read whether only merges of main lead to the head of task %s of %s: the plan holds no such task", r.Task, subject)
+	}
+	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
 }
 
 // join queues the join of j's task's needs at the attempt the core raised (record.TaskBranch), and

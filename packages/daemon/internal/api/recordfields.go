@@ -356,5 +356,7 @@ var AssignmentRecordFields = []RecordFieldDecision{
 	{Field: "Carried", Column: ColumnWithheld,
 		Reason: "the record's mark of a row a hand-over wrote rather than a draw: what a reader of the state measures is the arm the unit ran under, and a carried row names that arm as a drawn one does"},
 	{Field: "Plan", Column: ColumnAgents, Keys: []string{"plan"},
-		Reason: "the group the arm set when the issue was drawn, which the issue runs on for its whole life: the workflow reads it at the issue's first step and at register_plan and stop_task, and the project's file can change an arm's plan or rename the arm after the draw, so a reader takes the group from the record and never from the settings; it is absent where the arm named none"},
+		Reason: "the immutable group drawn, read from the record rather than the settings; absent where the arm named no group"},
+	{Field: "OwnerPlanSelected", Column: ColumnAgents, Keys: []string{"ownerPlanSelected"},
+		Reason: "a first step selected an owner's plan in an issue drawn into the default group; a comparison excludes that issue even if a later run took the default steps"},
 }

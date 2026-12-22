@@ -171,7 +171,7 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantState(StateIdle)
 	})
 
-	t.Run("an end and a relaunch with a new connection racing an own turn", func(t *testing.T) {
+	t.Run("an operator's stop and retry with a new connection racing an own turn", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -187,13 +187,18 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		// The agent's own start clears busyTurn.
 		h.must(StreamTurnStart{Claim: testToken})
 
-		// The daemon ends the session, cutting the turn off: the task goes back for the next launch.
+		// The operator stops the worker, cutting the turn off. A worker's stop keeps the task of its
+		// phase for the operator's retry (endKeepsTask); the daemon's own end would retire it, and
+		// the relaunch would send only the record of the ended session.
 		h.conn.SetStreaming(false)
-		h.must(RequestEnd{Claim: testToken, CutsTurn: true})
+		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		h.wantState(StateQueued)
+		if p := h.claim().Pending; p == nil || p.ID != task {
+			t.Fatalf("the stopped worker holds %+v, want the task %s kept for the retry", p, task)
+		}
 
-		// Relaunch with a new connection. The Envoy turn races: the agent is busy.
-		h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
+		// The operator's retry relaunches with a new connection. The Envoy turn races: the agent is busy.
+		h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 		h.wantState(StateLaunching)
 		conn2 := fake.NewConn()
 		h.conns.Register(testToken, conn2)

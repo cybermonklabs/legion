@@ -1486,7 +1486,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"The reasons were: " + reasons + ". " +
 		"The pod went before the round was over.\n\n" +
 		"These roles did not answer the update round before the pod went: " +
-		"implementer (ready). " + disk +
+		"implementer legion-legion-legion-484-implementer (ready). " + disk +
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
 

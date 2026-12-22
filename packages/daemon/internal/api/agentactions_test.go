@@ -134,7 +134,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	token := readyImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "queued"})
+		http.StatusOK, AgentActionResponse{State: "queued", Claim: string(token)})
 	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
 		t.Fatalf("the stopped agent's claim is %s on session %q, want it queued with its session kept", got.State, got.Session)
 	}

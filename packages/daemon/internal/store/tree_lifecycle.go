@@ -123,9 +123,9 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 }
 
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
-// globally serialized transaction. The caller receives the epoch it must carry through every later
-// launch; runtime work happens after this transaction commits. The project controller's claim
-// (`controller: daemon`) belongs to no tree, so it binds no lifecycle: it is written at epoch zero.
+// globally serialized transaction. A retry reads its issue's current tree under the serializer
+// that orders workflow moves. An operator-held lifetime only keeps claims bound to its epoch.
+// The project controller belongs to no tree: its claim is written at epoch zero.
 //
 // It answers the claim as written, with the message mark its row holds after the write
 // (claims.message_mark_at), which the write's own statement answers (upsertClaim's returning). The
@@ -139,21 +139,41 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 		ctx = pg.InClass(ctx, pg.ClassFacts)
 	}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// write is the claim's write, whose own statement answers the mark the row holds after it.
+		write := func() error {
+			mark, err := s.putClaim(ctx, tx, c)
+			c.MessageMarkAt = mark
+			return err
+		}
 		if controller {
 			c.TreeEpoch = 0
-		} else {
-			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
-			if err != nil {
-				return err
-			}
-			c.TreeEpoch = epoch
+			return write()
 		}
-		mark, err := s.putClaim(ctx, tx, c)
+		if err := treelifecycle.Serialize(ctx, tx); err != nil {
+			return err
+		}
+		if supervise.RunsNothingState(c.State) {
+			var tree string
+			err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
+			switch {
+			case err == nil && tree != c.Tree:
+				previous, _, err := treelifecycle.Read(ctx, tx, c.Project, c.Tree)
+				if err != nil {
+					return err
+				}
+				if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
+					c.Tree = tree
+				}
+			case err != nil && !errors.Is(err, pgx.ErrNoRows):
+				return fmt.Errorf("read the current tree of %s: %w", c.Issue, err)
+			}
+		}
+		epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 		if err != nil {
 			return err
 		}
-		c.MessageMarkAt = mark
-		return nil
+		c.TreeEpoch = epoch
+		return write()
 	})
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)
