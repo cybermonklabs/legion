@@ -21,7 +21,8 @@ const (
 	OwedReviewUnjudged OwedReview = iota
 	// OwedReviewWaits is a round that waits on something the reviewer does not give: a decisive
 	// read of GitHub the completion deferred its notice to, a merge forward owed to another role, a
-	// push on its way. The debt stays open, and the next entry sweep asks again.
+	// push on its way. The debt stays open, and the next admission pass asks again; the entry
+	// sweep's gate does not open for the debt until then (admit's waitingReviews).
 	OwedReviewWaits
 	// OwedReviewDone is a round the judgement moved (an approval or a request for changes that
 	// ends it, or at a join the reviewer's report), or one whose decision stands and waits only on

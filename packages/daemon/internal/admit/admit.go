@@ -59,8 +59,8 @@ type Admission struct {
 	// names none (config.Config.StalledTreeNotice).
 	stalledTreeNotice time.Duration
 
-	// mu guards pending, stamps, target, catchingUp, waitsLogged, waitsPass,
-	// unclassifiedLogged, the catch-up releases and the owed pass's state.
+	// mu guards pending, stamps, target, catchingUp, waitsLogged, waitsPass, waitingReviews,
+	// reviewsPass, unclassifiedLogged, the catch-up releases and the owed pass's state.
 	// Pollers and commit hooks can access these while an admission operation runs.
 	mu sync.Mutex
 	// pending holds, for every key Reconcile found the Dispatch consumer still needs to catch up
@@ -132,6 +132,21 @@ type Admission struct {
 	// hooks that write waitsLogged: a hook writes only while no pass has begun after its own
 	// (logWaits).
 	waitsPass uint64
+
+	// waitingReviews is each reviewer's open step obligation (judgeOpenReviewEntry) whose review
+	// round the last committed judgement found waiting on something its reviewer does not give, or
+	// judged nothing of (workflow.OwedReviewWaits, workflow.OwedReviewUnjudged), with the run it was
+	// judged on (judgeOwedReviews). The entry sweep's gate counts no such debt as owed
+	// (OwesEntryWork): the sweep's pass would send nothing for it, so a gate that counted it would
+	// apply a fact a minute for as long as the round waits. Every pass judges each debt it selects
+	// again, so the pass of the fact that changes the round judges it, and a deferred review's
+	// deadline opens the gate by itself (internal/daemon's owesEntryWork,
+	// workflow.HasDeferredReviewDue). It is this daemon run's own memory and nothing durable: a
+	// restart's first sweep judges each debt again. A pass rolled back writes nothing of it.
+	waitingReviews map[record.ObligationRef]record.StepRef
+	// reviewsPass counts the judgements of reviewers' debts (judgeOwedReviews). It fences the hooks
+	// that write waitingReviews: a hook writes only while no judgement has begun after its own.
+	reviewsPass uint64
 
 	// openCapabilities answers the deployment capabilities with no decision, by name
 	// (capabilities.Deployment.Open), for the tick notice to carry; nil until the daemon registers
@@ -4846,6 +4861,11 @@ func (s entrySend) repairsObligation() bool {
 // answers no for a stall alone then: a gate that answered yes would apply a fact a minute for as
 // long as no controller runs, each one a processed event that nothing prunes.
 //
+// A reviewer's open step obligation whose round the last pass's judgement found waiting
+// (waitingReviews) is owed nothing the sweep sends: the round waits on something its reviewer does
+// not give, so the sweep's pass would judge it again and send nothing. The gate counts it only once
+// a pass's judgement no longer finds it waiting, or where no pass of this run has judged it yet.
+//
 // A paused project owes nothing here (decision 11 of dispatch://INFRA-3759): the pass promotes
 // nothing while the pause stands (promoteHolds), so a fact the gate let through would do nothing,
 // one a minute for as long as the pause lasts. The resume applies a pass of its own, and the sweep
@@ -4863,7 +4883,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	if len(owed) > 0 {
+	if slices.ContainsFunc(owed, a.sweepSends) {
 		return true, nil
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
@@ -4875,6 +4895,19 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 		return false, err
 	}
 	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
+}
+
+// sweepSends says whether the entry sweep's pass could send role anything: every role the
+// selection names but a reviewer's open step obligation whose round the last judgement found
+// waiting, on the run it judged (waitingReviews), which the pass judges again and sends nothing.
+func (a *Admission) sweepSends(role owedEntryRole) bool {
+	if role.Send != judgeOpenReviewEntry {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	run, waits := a.waitingReviews[role.Repair.Ref]
+	return !waits || run != role.Run.Ref
 }
 
 // owedEntryRoles selects the current step entries with open work obligations and the
@@ -5531,10 +5564,17 @@ type owedReviewResend struct {
 // resend every open step obligation takes (resendOpenStepEntry), and whether it finished any: a
 // round that moved, or whose decision awaits no reviewer, owes its reviewer no start, so the start
 // the debt holds is finished unrun (workflow.Engine.OwedStartFinished), as the repair of a start
-// its issue moved past finishes its own. A round that waits on something else leaves the debt as
-// it stands, for a later pass to judge.
+// its issue moved past finishes its own. A round that waits on something else, or that the round
+// judges nothing of, leaves the debt as it stands, for a later pass to judge; the commit keeps
+// those debts, each with the run it was judged on, as the entry sweep's gate reads them
+// (waitingReviews, sweepSends), in place of what an earlier judgement kept.
 func (a *Admission) judgeOwedReviews(ctx context.Context, tx pgx.Tx, owed []owedEntryRole) (map[record.ObligationRef]owedReviewResend, bool, error) {
+	a.mu.Lock()
+	a.reviewsPass++
+	pass := a.reviewsPass
+	a.mu.Unlock()
 	var resend map[record.ObligationRef]owedReviewResend
+	waiting := make(map[record.ObligationRef]record.StepRef)
 	finished := false
 	for _, role := range owed {
 		if role.Send != judgeOpenReviewEntry {
@@ -5563,8 +5603,17 @@ func (a *Admission) judgeOwedReviews(ctx context.Context, tx pgx.Tx, owed []owed
 				reason = role.Repair.Reason + ": " + reason
 			}
 			resend[ref] = owedReviewResend{run: role.Run.Ref, reason: reason}
+		case workflow.OwedReviewWaits, workflow.OwedReviewUnjudged:
+			waiting[ref] = role.Run.Ref
 		}
 	}
+	pg.OnCommit(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.reviewsPass == pass {
+			a.waitingReviews = waiting
+		}
+	})
 	return resend, finished, nil
 }
 

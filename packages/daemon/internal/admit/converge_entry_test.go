@@ -826,7 +826,10 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 // one bare open step debt on the same entry. The review round, not the sweep, decides what that
 // debt comes to: a round stuck on the reviewer resends that entry once with the reason it is stuck
 // for; a round its decision ends moves and finishes the debt; an approval that waits on GitHub
-// alone finishes it in place. A completion of an earlier round is no answer of this run's.
+// alone finishes it in place. A completion of an earlier round is no answer of this run's. A round
+// that waits on what its reviewer does not give keeps the debt, which opens the entry sweep's gate
+// until a sweep has judged it, and not after (OwesEntryWork): each later sweep would judge it again
+// and send nothing.
 func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 	t.Parallel()
 	const head, earlier = "review-head", "earlier-head"
@@ -1002,6 +1005,20 @@ func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 			if tc.wantPhase == phase.Reviewing {
 				if after := entryRun(t, pool, key, role); after.Ref != run.Ref || after.Entry != run.Entry || after.Mark != record.RunOpen {
 					t.Fatalf("the repair changed the original review run: before %+v, after %+v", run, after)
+				}
+				if tc.wantReason == "" {
+					// The round that still stands owes the sweep nothing more: its debt was
+					// finished, is no debt the round judges, or waits on what its reviewer does not
+					// give, which the next pass judges again. A gate that counted the waiting debt
+					// would apply a sweep a minute for as long as the round waits, each judging it
+					// again and sending nothing. Before any pass judged it, the waiting debt opened
+					// the gate.
+					if waits := tc.deferredRead || tc.mergeForward; waits && !gate {
+						t.Fatalf("before the first sweep the gate stood shut for the reviewer's debt no pass had judged; want it open")
+					}
+					if entrySweepGateOpens(t, pool, admission) {
+						t.Fatalf("after the sweeps judged the round, the entry sweep's gate still opens with the reviewer's debt live %t; want it shut until a pass finds the round changed", tc.wantOpen)
+					}
 				}
 			}
 		})
