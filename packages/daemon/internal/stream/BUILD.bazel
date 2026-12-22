@@ -6,6 +6,7 @@ go_library(
         "conn.go",
         "events.go",
         "listener.go",
+        "unpushed.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/stream",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -19,6 +20,7 @@ go_library(
 
 go_test(
     name = "stream_test",
+    size = "small",  # keep
     srcs = [
         "conn_test.go",
         "helpers_test.go",
@@ -28,16 +30,16 @@ go_test(
         "paneuser_test.go",
     ],
     data = [
-        "//packages/daemon:legion_go_srcs",  # keep
+        "//packages/daemon/cmd/legion",  # keep
     ],
     deadline = 900,  # keep
     embed = [":stream"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    # Its integration tests run the legion Bazel built, which LEGION_TEST_BUILT_LEGION names
+    # (integration_test.go's buildLegion), so they compile nothing and run no go: they run in the
+    # sandbox and Bazel can reuse their result. Its fixtures run jj (fixturegit): the declared tool.
+    env = {"LEGION_TEST_BUILT_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)"},  # keep
+    tags = ["x86_64"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",
