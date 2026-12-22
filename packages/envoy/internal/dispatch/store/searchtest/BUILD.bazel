@@ -5,4 +5,5 @@ go_library(
     srcs = ["searchtest.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/searchtest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/versions"],
 )

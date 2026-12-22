@@ -6,8 +6,8 @@ import Cores.Acceptance.Settle.Common
 At `e6eeae09` `AttestRule`'s last clause read: where `T` moves on and the gate is read, `EndsStep` or `T` still waits
 and is not passed. The identity keeps a waiting task waiting and running, so it met the clause whether the gate opened
 or not. The pass is now the chain of its tasks' steps (`SettleAttest.SettleChain`), whose move reads the gate on the
-stepping at the move (`GateOpensAt`, read from doc.go:565-569 by `gateOpensAt_iff`): where it opens, the task moves on
-and leaves its place (`MovesFrom`). Each step of the chain is whole, so the chain is the copy's settle
+stepping at the move (`GateOpensAt`, read from doc.go "The merge's gate opens" by `gateOpensAt_iff`): where it opens,
+the task moves on and leaves its place (`MovesFrom`). Each step of the chain is whole, so the chain is the copy's settle
 (`SettleAttest.chain_is_the_copy`).
 
 `openGateCase`: `m` waits for attestation at its implementing place, its last step before its merge, its pass

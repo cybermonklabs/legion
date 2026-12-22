@@ -2287,10 +2287,12 @@ test("every write method of the client goes through the one keyed path", async (
           ? [prepared, anything]
           : name === "getAgentStreamHistory"
             ? [anything, anything, new AbortController().signal]
-            : // The read modules' one read takes its route's pattern and that route's params.
-              name === "get"
-              ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
-              : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+            : name === "getComment"
+              ? ["comment-1", undefined, new AbortController().signal]
+              : // The read modules' one read takes its route's pattern and that route's params.
+                name === "get"
+                ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
+                : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.

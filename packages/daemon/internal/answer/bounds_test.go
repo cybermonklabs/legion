@@ -20,6 +20,7 @@ import (
 // own timer aborts the answer at the bound, which ends the model call the stand-in holds, posts
 // nothing from the model, returns the fault naming the bound, and ends the process.
 func TestAnswerTimeBound(t *testing.T) {
+	t.Parallel()
 	const bound = 8 * time.Second
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
 	before := len(r.stand.requests())
@@ -51,6 +52,7 @@ func TestAnswerTimeBound(t *testing.T) {
 // used so far, before its answer to the abort: the answer counts that one model call and its
 // tokens and their cost, so what an answer cut off by its bound spent reaches the day's spend.
 func TestAnswerCountsTheTokensOfTheCallItsBoundCut(t *testing.T) {
+	t.Parallel()
 	const bound = 6 * time.Second
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
 	r.stand.then(step{opening: anthropicMessageStart(standInUsage), delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
@@ -161,6 +163,7 @@ func TestAnswerCutToolCallIsLength(t *testing.T) {
 // every one carries the configured output_tokens bound, which the agents' own routes neither set
 // nor send (theirs is 128000, and omitted).
 func TestAnswerOutputBound(t *testing.T) {
+	t.Parallel()
 	const limit = 1234
 	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
 		t.Run(api.api, func(t *testing.T) {
@@ -371,6 +374,7 @@ func TestAnAutoSessionCountsItsClassifiersCall(t *testing.T) {
 // gets no call of the judge within the classifier's bound, the prompt runs at a concrete level,
 // the answer replies, and it counts no call of the judge.
 func TestAnAutoSessionWhoseJudgeIsUnreachableAnswersAtAConcreteLevel(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withReasoning(), func(r *rig) {
 		endpoint := r.answers.Providers["anthropic"]
 		endpoint.BaseURL = "http://127.0.0.1:9/elsewhere"

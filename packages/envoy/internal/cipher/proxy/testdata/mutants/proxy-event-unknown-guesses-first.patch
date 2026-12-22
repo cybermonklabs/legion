@@ -1,0 +1,11 @@
+# Guess the first installation when an unknown subscription has multiple possible slots.
+# must fail: TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName
+--- a/packages/envoy/internal/cipher/proxy/github_events.go
++++ b/packages/envoy/internal/cipher/proxy/github_events.go
+@@ -169,3 +169,6 @@
+ 		return only, nil
+ 	}
++	if held := app.installations(); len(held) > 0 {
++		return githubAccount{Account: held[0].account, Source: sourceOnlyInstallation}, nil
++	}
+ 	var installations []string
