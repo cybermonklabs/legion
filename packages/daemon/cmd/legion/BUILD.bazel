@@ -383,10 +383,11 @@ go_test(
         "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
     },  # keep
+    services = ["postgres"],  # keep
     # Let independent cases run in separate processes when they use process-wide settings.
     # CI places the three shards on separate legs; they share one compiled test binary.
     shards = 3,  # keep
-    # These tests run host Git, Jujutsu and tmux and use the job's PostgreSQL server.
+    # These tests still run host Git, Jujutsu and tmux.
     tags = [
         "cpu:2",
         "no-sandbox",
@@ -490,6 +491,7 @@ go_test(
 # (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses
 # them alone, with no Go command, network access, or command fixtures, so its
 # passes are cached and it can run on Arm.
+# It does not inherit the shards' PostgreSQL service.
 # keep
 go_test_part(
     name = "legion_builds_census_test",
@@ -500,7 +502,7 @@ go_test_part(
     ],
     data = ["//packages/daemon:tree"],
     env = {},
-    tags = [],
+    tags = ["no-test-services"],
     tools = ["source_tree"],
 )
 
