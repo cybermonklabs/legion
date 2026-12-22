@@ -936,6 +936,8 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `session_id_missing` (`subscribeHandler`): a body with no `session_id`, answered 400.
 
+- `session_id_reserved` (`subscribeHandler`): a `session_id` in the address namespace reserved for task subagents (`contracts.TaskSubagentPrefix`, `subagent~`), answered 400.
+
 - `session_not_bound` (`subscribeHandler`): a broker token that acts as another session (`sessionNotBound`), answered 403.
 
 - `port` (`subscribeHandler`): a `port` above 0, answered 400.

@@ -4615,7 +4615,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		if isTaskSubagentAddress(body.SessionID) {
-			writeJSONError(w, http.StatusBadRequest, "session_id uses the reserved task subagent prefix", "session_id")
+			refusals.writeError(w, r, refusedSessionIDReserved, http.StatusBadRequest, "session_id uses the reserved task subagent prefix", "session_id")
 			return
 		}
 		if refusal := sessionNotBound(r, logger, body.SessionID); refusal != "" {
