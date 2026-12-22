@@ -362,18 +362,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
 		},
 		{
-			Name: rolesKey, Default: "the deployment defines no role of its own", RequiredBy: "no",
-			Description: "The roles the deployment defines of its own, which the loader and `legion config check` judge and the state's settings show, which `worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take, and which a step of a plan names as it names Legion's. Each key is a role's name, " + roleGrammarWords + ", and none of Legion's own names or the names an issue pod uses for itself (" + codeWords(legionNames) + "), nor the name Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`; each value the role's `type` and `prompt_file`, and its optional `model` and `github_app`.",
-			Read:        reads(readRoles, func(f *fileConfig, v []Role) { f.Roles = v }),
-		},
-		{
-			Name: roleTypesKey, Default: "a role's type is one of Legion's five: " + codeWords(builtinTypes), RequiredBy: "no",
-			Description: "The types of a step the deployment adds to Legion's five, which a role of `roles` may then have: each " + roleGrammarWords + ", none of the five and named once.",
+			Name: roleTypesKey, Default: "Legion's five types of a step: " + codeWords(builtinTypes), RequiredBy: "no",
+			Description: "The types of a step the deployment adds to Legion's five, which the state's settings show: each " + roleGrammarWords + ", none of the five and named once. A role an issue's plan defines, by its block or by a repository's role file, may have any type of that grammar.",
 			Read:        reads(readRoleTypes, func(f *fileConfig, v []plan.Type) { f.RoleTypes = v }),
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`) or a role of `roles`, each value `omp` or `claude`; the architect and the controller always run on Oh My Pi.",
+			Description: "The issue roles that run on Claude Code instead of Oh My Pi: each key a phase worker's role (`planner`, `implementer`, `tester`, `reviewer`, `merger`), each value `omp` or `claude`; the architect and the controller always run on Oh My Pi, and so does every role an issue's plan defines.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -388,7 +383,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "models", Default: "no model is listed", RequiredBy: "no",
-			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once. The model each role of `roles` names is listed after them, so `legion config check`, the served settings and the owner read one list.",
+			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once; `legion config check`, the served settings and the owner read this one list.",
 			Read:        reads(readModels, func(f *fileConfig, v []string) { f.Models = v }),
 		},
 		{
@@ -455,6 +450,14 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",
 			Description: "How often the daemon wakes the project's controller, which is also the period of its status repair, so raising it to quiet the controller slows that repair with it.",
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
+		},
+		{
+			Name: "blocker_merge_ends_wait", Default: "`false`", RequiredBy: "no",
+			Description: "Enable only after the project records the removal of its deploy-only start holds. " +
+				"By default, a `blocked_by` link waits for `done`. " +
+				"With this setting on, the wait can also end when a controller read confirms the required merges into the default branch. " +
+				"A daemon of an earlier release refuses the key at load (`unknown key blocker_merge_ends_wait`), so remove it from `legion.yaml` before you pin such a release.",
+			Read: reads(readBool, func(f *fileConfig, v *bool) { f.BlockerMergeEndsWait = v }),
 		},
 		{
 			Name: "controller_turn_bound_minutes", Default: "`90`", RequiredBy: "no",
@@ -572,8 +575,8 @@ func podDefault(side, issue, controller string) string {
 }
 
 // codeWords is words as a description lists them: each in backticks, comma-separated, in order.
-// The descriptions of `roles` and `role_types` list from the lists the readers read (legionNames,
-// builtinTypes), so the table holds no copy of them.
+// The description of `role_types` lists from the list its reader reads (builtinTypes), so the
+// table holds no copy of it.
 func codeWords[W ~string](words []W) string {
 	quoted := make([]string, len(words))
 	for i, word := range words {
@@ -612,21 +615,11 @@ var nestedKeys = []memberGroup{
 		{Name: "every", Default: "none: a hook that names no `every` is refused", RequiredBy: "yes",
 			Description: "How many of the moves it counts fire the hook: it fires when those counts, added up, are a whole multiple of this number."},
 		{Name: "roles", Default: "none: a hook that names no `roles` is refused", RequiredBy: "yes",
-			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger or a role of `roles`; the architect is refused, since the daemon's own wake to an architect is a notice."},
+			Description: "The roles its words are put in front of, at least one, each one of implementer, tester, reviewer, planner and merger; the architect is refused, since the daemon's own wake to an architect is a notice."},
 		{Name: "prompt", Default: "the words come from `prompt_file`", RequiredBy: "when the hook names no `prompt_file`: a hook carries the words it puts in front of its roles",
 			Description: "The words themselves, written in the file."},
 		{Name: "prompt_file", Default: "the words come from `prompt`", RequiredBy: "when the hook names no `prompt`: a hook carries the words it puts in front of its roles",
 			Description: "A file the words are read from at boot, resolved against the directory of the file that set it, as `instructions` is; a missing, unreadable or empty one refuses the boot."},
-	}},
-	{Path: rolesKey + ".<NAME>", Members: []member{
-		{Name: "type", Default: "none: a role that names no type is refused", RequiredBy: "yes",
-			Description: "The type of the role's steps: one of Legion's five (" + codeWords(builtinTypes) + ") or a type `role_types` names."},
-		{Name: "prompt_file", Default: "none: a role that names no prompt file is refused", RequiredBy: "yes",
-			Description: "The file of the prompt the role's agent starts with, the deployment's own words for it, resolved against the directory of the file that set it, as a hook's `prompt_file` is; boot, `legion config check` and `legion probe-boot` read it as they read a hook's, and refuse one that is missing, unreadable or empty."},
-		{Name: "model", Default: "the model the role's agent's own settings choose", RequiredBy: "no",
-			Description: "The model the role's agent runs, a non-empty string that does not begin with `-` and holds no white space, no control character and no format character, since it is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written; `legion config check` and the state's settings show it as written where it holds no token's run, and the key `roles.<NAME>.model` in its place otherwise."},
-		{Name: "github_app", Default: "`review`", RequiredBy: "no",
-			Description: "The GitHub App the role works as, `implement` or `review`; a role of the type `review` may name `review` alone."},
 	}},
 	{Path: "capabilities", Members: []member{
 		{Name: "decided", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
@@ -634,9 +627,9 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: "github_apps", Members: []member{
 		{Name: "implement", Default: "none: a file that names no implement App is refused", RequiredBy: "yes",
-			Description: "The App the implement role works as — the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
+			Description: "The App the implement role works as — the implementer, the merger and each role of an issue's plan of the type implementation — whose token clones every pod's workspace and pushes and lands the change; with two Apps, no review of Legion's reviewer comes from it."},
 		{Name: "review", Default: "none: a file that names no review App is refused, unless `one_app_for_both_roles` is true, which gives the review role the implement App", RequiredBy: "when `one_app_for_both_roles` is not true",
-			Description: "The App every other role works as — architect, planner, tester, reviewer, each role of `roles` whose `github_app` is `review` or unset and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
+			Description: "The App every other role works as — architect, planner, tester, reviewer and each role of an issue's plan of another type or of none — whose token writes the reviews and the check runs the implement App may not."},
 		{Name: "one_app_for_both_roles", Default: "false: the review role works as the review App, and the boot refuses one App for both roles", RequiredBy: "no",
 			Description: "A project's switch to one App: set true, every role works as the implement App, so `review` may be left out and a `review` that names another `app_id`, credential or `installations` than `implement` is refused. With a key, each role's token holds its own role's permissions; an App on `token_command` gives every role what its command's profile releases, and the daemon does not narrow it to the role's set. The boot reads that App's login and installations once for both roles and takes its login as the reviewer's, and a review from another account decides a round only where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull request the App opened, so switch a project only once no repository and base branch it merges into requires an approval that the review App can give."},
 	}},
@@ -755,6 +748,8 @@ var nestedKeys = []memberGroup{
 			Description: "What the operator adds to every pod Legion runs, the image probe's included: its variables, volumes, mounts and ServiceAccount, the model route among them, since Legion holds none."},
 		{Name: "session_store", Default: "none: a file that names no store is refused", RequiredBy: "yes",
 			Description: "Where every pod's Oh My Pi keeps its conversation: `postgres`, whose URL the providers Secret holds, or `cloudsql-iam`, which each pod signs in to over IAM; `pvc` and an omitted key are refused, since a conversation kept as a file on the pod's own disk dies with the pod and the next launch's resume fails on it."},
+		{Name: "capture_session_evidence", Default: "`false`", RequiredBy: "no",
+			Description: "Off-production only. Keep the exact composed launch prompt and complete Oh My Pi turn-end records in the shared session PostgreSQL database. Requires `session_store: postgres` and the broker's `exchange_audience` to bind each write to the native session ID. Records may contain private prompt or transcript data. Leave this off in production."},
 		{Name: "session_dsn_secret", Default: "none: `postgres` is refused without it", RequiredBy: "when `session_store` is `postgres`",
 			Description: "The key of the providers Secret holding that database's `postgres://…` URL, which every pod mounts read-only; `cloudsql-iam` refuses the key rather than leaving it inert."},
 		{Name: "session_database", Default: "none: `cloudsql-iam` is refused without it", RequiredBy: "when `session_store` is `cloudsql-iam`",

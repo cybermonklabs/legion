@@ -225,6 +225,10 @@ func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents [
 	return children, nil
 }
 
+// BlockerMergesEnabled is false, as for a project that keeps merge-ended waits off: the line and
+// the children-first judgement then read the mirror's status alone.
+func (projectionStore) BlockerMergesEnabled() bool { return false }
+
 // IssuesOf is the record of each of keys this store holds, as the real store reads them by
 // primary key: the children-first judgement reads the record of every child it judges, which
 // may be a member that has left the workflow and so is not among the live issues.
@@ -1787,7 +1791,7 @@ func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 }
 
 // The served issue names each start whose row waits because the issue's pod was built before the
-// deployment defined its role, by the role of its step and the token of the claim it starts: such a
+// issue's plan named its role, by the role of its step and the token of the claim it starts: such a
 // start has no claim to show among `workers`, and its row waits on its backoff, which no other part
 // of the state lists. An issue with no such start names none, and its JSON holds no such key.
 func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {

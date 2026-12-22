@@ -28,6 +28,10 @@ type builtSQL string
 // Postgres implements Store exclusively through caller-owned pgx transactions. It has no pool:
 // opening, committing, and retrying a transaction belong to the layer that owns its boundary.
 type Postgres struct {
+	// An empty project keeps the mirror independent of merge evidence and acceptances.
+	blockerMergeProject string
+	blockerMergeMaxAge  time.Duration
+	blockerMergeNow     func() time.Time
 	// state is what PublishState turned the state events on with, nil until the daemon turns them
 	// on. While it is nil the writes PublishState lists queue no state change, and
 	// QueueAdmissionBlock refuses a block. It gates neither EnqueueStateChange, which the claim
@@ -88,11 +92,13 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
 // and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
-// Issue.ObservedStepRole), and the delivery rank state
-// the line is ordered by (RankState).
+// Issue.ObservedStepRole), the delivery rank state the line is ordered by (RankState), and, with
+// merge-ended waits on, each blocker's merge evidence and the merges each dependent's generation
+// accepted (DispatchIssuesOf).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank",
+	"blocker_merge_reads", "blocker_merge_acceptances"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -457,7 +463,7 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 		" order by issue.key, plan_tasks.task"))
 
-func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
+func scanIssue(row scanner) (*Issue, error) {
 	var issue Issue
 	var phaseValue string
 	var generation int64
@@ -621,7 +627,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// Decode running steps only where the stored standing names a step.
 	if standsAtStep(PlacedAt(issue)) {
-		rows, planned, err := pods.DecodeRunning(ctx, running)
+		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
@@ -662,7 +668,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 	if err := tx.QueryRow(ctx, string(query), issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
-	rows, planned, err := pods.DecodeRunning(ctx, raw)
+	rows, planned, err := pods.DecodeRunning(raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
@@ -733,7 +739,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
 		}
-		steps, _, err := pods.DecodeRunning(ctx, raw)
+		steps, _, err := pods.DecodeRunning(raw)
 		if err != nil {
 			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
 		}

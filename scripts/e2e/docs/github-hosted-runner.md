@@ -41,7 +41,13 @@ gh run download <run-id> --repo cybermonklabs/legion --name named-go-test-<run-i
 
 The artifact contains the checkout hashes, selection, tool and optional service versions, raw Go JSON events, standard error, and non-hidden files under `LEGION_GO_JOB_ARTIFACTS`.
 `results.json` records the Go exit code and the overall verdict; `verdict.tsv` gives one result per requested name.
-`PASS`, `FAIL` and `SKIP` come from Go's terminal test events.
+The results come from Go's terminal test events.
+For the `packages/envoy` Go module, the shared skip checker also judges skipped tests and subtests.
+It does not apply to the separate `packages/envoy/infra` module.
+The hosted route and the off-box Job both check that each reported skip has a decision and matches a Go event.
+An unexpected subtest skip makes the requested test `SKIP` even if Go reports the parent passed.
+An allowed skip does not change a passing verdict.
+The artifact includes `envoy-skip-check.json` and the checker log for Envoy.
 `MISSING` means that Go completed the package successfully without a terminal event for that test.
 `ERROR` means the job could not establish a verdict, for example because setup failed, the package did not compile, or the Go event stream was unreadable.
 An overall `ERROR` can retain individual `PASS` results if the package process failed after those tests passed.
@@ -221,8 +227,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
-- `ROLES_EVIDENCE_DIR`
-
 - `ROLE_PROFILE_KIND_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
@@ -249,6 +253,4 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `answers-cursor.sh`, `dispatch-broker.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
-`dispatch-openapi-document.sh` takes no evidence variable either.
-If it fails after it creates a work directory, `output.log` names that directory on the runner; the workflow does not upload it.
 `consumer-lag-judge-fixtures.sh` and `trees-in-flight-judge-fixtures.sh` take no evidence variable and keep nothing else: `output.log` is their whole result.
