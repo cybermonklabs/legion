@@ -16,11 +16,8 @@ One settle makes `t` done, and the state holds no attestation (`evidence = []`).
 `retyped_done`). The control, which the same instrument reads: with the attester `q` kept (its tester step attests and
 reads `t`, and `q` waits for its attestation), the same settle leaves `t` passed (`kept_passed`).
 
-The workflow refuses such a plan version when it records it, where the version takes off the last attester of a task
-of the plan in force that one attested (`compareVersion`, `plan.UnattestedSince`, `unattestedTasks` in
-`plan/validate_steps.go`), and records nothing; it takes, and logs, a version that leaves a task with no attester as
-the plan in force held it. The copy reads no plan check, so the witness shows what the core does with a plan in force
-that leaves a passed task no attester.
+The plan does not require an attester. This witness checks what the core does
+after a version leaves a passed task with none.
 -/
 
 namespace Workflow.Witnesses.DoneUnattested

@@ -840,9 +840,9 @@ func TestAnIssueHoldsAtMostItsLimitOfOpenDefects(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	worker := wakeTokenOf(t, waitRoot, claim.RoleImplementer)
 	report := func(text string) intake.Result {
-		return rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headOne})
+		return rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: worker, Text: text, Head: headOne})
 	}
 	for n := 1; n <= maxOpenDefects; n++ {
 		if result := report(fmt.Sprintf("Defect number %d.", n)); result.Refusal != nil || result.Defect == nil {
@@ -1196,9 +1196,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 	// named is the line a start task gives defect id, which says text (reasonLines).
 	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
-	// planOfAB is the plan of task a, standing at at, which needs task b, done. a's own tester
-	// attests a's work, so a version that changes a's text is no change of a task no step attests
-	// (plan.UnattestedSince).
+	// planOfAB puts a at at with b, its need, done.
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
 		// seedRoot now writes today's default plan. Replace it rather than leaving a

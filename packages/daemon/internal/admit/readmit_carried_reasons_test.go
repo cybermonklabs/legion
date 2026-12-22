@@ -190,12 +190,11 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
 	})
 	rcPullRequest(t, pool, rcRoot, 21)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: rcRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"}); err != nil {
-			t.Fatalf("seed the implementer's row of %s: %v", rcRoot, err)
-		}
-	})
-	reported := rcApply(t, pool, admission, "rc-report", intake.DefectReport{Issue: rcRoot, Role: claim.RoleImplementer, By: "implementer-claim",
+	worker, err := claim.NewToken("legion", rcRoot, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := rcApply(t, pool, admission, "rc-report", intake.DefectReport{Issue: rcRoot, Role: claim.RoleImplementer, By: worker,
 		Text: rcDefect, Head: rcHead})
 	if reported.Refusal != nil || reported.Defect == nil {
 		t.Fatalf("the report in retro = %+v, want it recorded", reported)

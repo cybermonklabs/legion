@@ -109,6 +109,9 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The take-in answer's transfer kind", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(takeoverContract)"),
 	}},
+	{row: "Stop_task's message", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(taskStopResultContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),

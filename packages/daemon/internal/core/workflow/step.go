@@ -652,8 +652,7 @@ func implementationCompletion(t Task, stands Phase, verdict string) bool {
 	if stands != StepPhase || verdict != VerdictPass {
 		return false
 	}
-	step, _ := stepAt(t, t.At)
-	return step.Implements
+	return t.At != 0 && t.At == lastImplementation(t)
 }
 
 // stepRow is the row of the step t stands at: its role's row at t's place, or the zero row rowAt

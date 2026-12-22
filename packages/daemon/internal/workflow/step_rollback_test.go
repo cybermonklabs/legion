@@ -247,14 +247,22 @@ const noRoundCountMigration = 20261217084908
 // forward applies it again after them.
 const generationBoundsMigration = 20261215102522
 
-// rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped. The round counts', the
-// sign-off moment's, the generation bounds', the legacy reviewer runs' and the step runs' ways
-// back run first, newest first, folding step_starts to its latest run of each place in the shape
-// the earlier release reads (docs/rollbacks/20261207052831_step_runs.md).
+const (
+	subWorkflowsMigration  = 20261222034520
+	subOwnerTasksMigration = 20261222052603
+)
+
+var stepRecordWayBacks = []int{
+	subOwnerTasksMigration, subWorkflowsMigration,
+	noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration,
+	stepRunsMigration, migrations.StepRecordsRollForward,
+}
+
+// Reverse the newer plan migrations first: the step-runs migration removes the
+// old part_of column when it reapplies, so the sub-owner migration must recreate it.
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
+	for _, version := range stepRecordWayBacks {
 		block, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatalf("read the way back of migration %d: %v", version, err)
@@ -263,10 +271,7 @@ func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the six migrations the ways back re-armed, the roll forward, the step
-// runs, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts'
-// drop, in that order, and those alone, and the boot that follows it (rebooted).
+// rollForwardStepRecords migrates the rolled-back fixture before boot reads its rows.
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	st, err := store.Open(t.Context(), pool.Config().ConnString())
@@ -274,8 +279,8 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 6 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the ways back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(stepRecordWayBacks) {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want %d", applied, err, len(stepRecordWayBacks))
 	}
 	rebooted(t, pool)
 }

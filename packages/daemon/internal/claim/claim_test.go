@@ -324,13 +324,14 @@ func TestATokenOfADeploymentRole(t *testing.T) {
 		"legion-acme-acme-1-code-checker": {"legion-acme-acme-1", "code-checker"},
 		"legion-acme-acme-1-x-tester":     {"legion-acme-acme-1", "x-tester"},
 		"legion-acme-acme-1-tester":       {"legion-acme-acme-1", Agent(RoleTester)},
+		"legion-acme-acme-1-sub-owner":    {"legion-acme-acme-1", Agent(RoleSubOwner)},
 	} {
 		if issue, agent, ok := token.Cut(); !ok || issue != want.issue || agent != want.agent {
 			t.Errorf("%s.Cut() = %q, %q, %t; want %q, %q, true", token, issue, agent, ok, want.issue, want.agent)
 		}
 	}
 	for _, token := range []Token{
-		"legion-acme-acme-1-controller", "legion-acme-acme-1-sub-owner", "legion-acme-acme-1-Checker",
+		"legion-acme-acme-1-controller", "legion-acme-acme-1-Checker",
 		"legion-acme-acme-1", "legion-acme-acme-1-", "legion-LEGION-209-implementer",
 		"legion-acme-ACME-1-tester", "legion-acme-acme-x-tester", "other-acme-acme-1-tester",
 	} {
