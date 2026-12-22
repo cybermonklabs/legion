@@ -1,12 +1,8 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -378,10 +374,11 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
-// collectProviderErrors adds a member to a project row that has not reached its first due time.
-// The fact serializer orders callbacks, including the empty lookup before the first insert. The
-// row lock orders an append against the outbox's lease. A batch that can already be published or
-// is waiting for a retry is closed: changing its payload would change a published outbox key.
+// collectProviderErrors names c in the project's controller notice of provider errors, which
+// collects the claims reported within one outbox sweep interval (record.Store's
+// CollectProviderError, which holds the batch's lookup and its locked rewrite). It tells nothing
+// while no controller is registered. The fact serializer orders the callbacks, so two of them
+// never both find no notice and each open one.
 func (w *workflowRuntime) collectProviderErrors(ctx context.Context, tx pgx.Tx, c supervise.Claim, notice record.Notice) error {
 	session, err := w.records.ControllerSession(ctx, tx, w.dispatchProject)
 	if err != nil || session == "" {
@@ -394,45 +391,10 @@ func (w *workflowRuntime) collectProviderErrors(ctx context.Context, tx pgx.Tx, 
 		}
 		interval = w.outbox.sweepInterval()
 	}
-	at := now().UTC()
-	member := record.ProviderErrorMember{Claim: c.Token, Reason: notice.Reason}
-	var id int64
-	var raw []byte
-	err = tx.QueryRow(ctx, `select id, payload from outbox
-		where project = $1 and kind = 'controller_notice' and payload->>'kind' = 'provider-errors'
-		and payload ? 'provider_errors' and attempts = 0 and lease_token = '' and next_at > $2
-		order by next_at, id limit 1 for update`, w.dispatchProject, at).Scan(&id, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		told := record.ControllerNotice(notice)
-		told.Claim = intake.NamedClaim(c)
-		told.ProviderErrors = []record.ProviderErrorMember{member}
-		row, err := record.NewOutboxRow(c.Issue, told, at.Add(interval))
-		if err != nil {
-			return err
-		}
-		return w.records.Enqueue(ctx, tx, row)
-	}
-	if err != nil {
-		return fmt.Errorf("read pending provider error notice: %w", err)
-	}
-	var told record.ControllerNotice
-	if err := json.Unmarshal(raw, &told); err != nil {
-		return fmt.Errorf("read membership of provider error notice %d: %w", id, err)
-	}
-	index, already := slices.BinarySearchFunc(told.ProviderErrors, member.Claim, func(held record.ProviderErrorMember, token claim.Token) int {
-		return cmp.Compare(held.Claim, token)
-	})
-	if already {
-		return nil
-	}
-	told.ProviderErrors = slices.Insert(told.ProviderErrors, index, member)
-	told.Claim, told.Role = "", ""
-	told.Reason = "These agents each reached the provider-error notice threshold during one reporting interval."
-	raw, err = json.Marshal(told)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `update outbox set payload = $2::jsonb where id = $1`, id, string(raw))
+	first := record.ControllerNotice(notice)
+	first.Claim = intake.NamedClaim(c)
+	first.ProviderErrors = []record.ProviderErrorMember{{Claim: c.Token, Reason: notice.Reason}}
+	_, err = w.records.CollectProviderError(ctx, tx, w.dispatchProject, c.Issue, first, now().UTC(), interval)
 	return err
 }
 
