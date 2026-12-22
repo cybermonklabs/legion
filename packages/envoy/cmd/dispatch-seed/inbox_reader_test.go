@@ -20,6 +20,7 @@ import (
 // on the reader, 600 threads are in the Inbox (80 unread), 40 agent conversations (10 unread),
 // and the reader's 1,000 dismissed threads and 300 answered asks are in no entry.
 func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
+	t.Parallel()
 	const reader = "inbox-reader@example.com"
 	ctx := t.Context()
 	database := storetest.Open(t)

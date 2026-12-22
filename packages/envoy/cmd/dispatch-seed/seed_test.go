@@ -86,12 +86,8 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale a test of an older schema seeds at: a test that makes that schema
-// from the head's (as dropBeforeSearchTable does) and seeds it once, then counts what the seed
-// wrote there. It is small enough to keep each such test short, and large enough that every table,
-// graph arm, size band and anchor shape of the census at 0.01 still holds rows where a test asserts
-// them (assertSeedKeepsItsShapes), and that the seed writes the issues and the recorded mentions a
-// test counts, including the task progress counts.
+// oldSchemaScale keeps every row shape in the saved censuses of the term statistics
+// and pre-answers tests. The other compatibility cases need only the smallest seed.
 const oldSchemaScale = 0.001
 
 // dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
@@ -557,7 +553,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
 		t.Fatalf("drop what 20261201082431, 20261201082432 and 20261213152844 made: %v", err)
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	seedAtOnce(t, minScale, database)
 	var issues int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
 		t.Fatalf("count the seeded issues: %v", err)
@@ -586,7 +582,7 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	database := storetest.OpenBeforeVersionForm(t)
 	requireBeforeTheVersionForm(t, database, "before the seed")
 	var stdout, stderr bytes.Buffer
-	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"},
+	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(minScale), "--no-migrate"},
 		&stdout, &stderr); status != 0 {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
@@ -685,7 +681,7 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
 				t.Fatalf("make the schema: %v", err)
 			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Out: io.Discard}); err != nil {
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: minScale, Out: io.Discard}); err != nil {
 				t.Fatalf("Seed without migrating: %v", err)
 			}
 			var issues int
@@ -728,7 +724,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `drop table reference_excerpt_freshness`); err != nil {
 		t.Fatalf("drop what 20261204150510 made: %v", err)
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	seedAtOnce(t, minScale, database)
 	var issues, recorded int
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from issues),
@@ -772,7 +768,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
 	}
-	seedAtOnce(t, oldSchemaScale, database)
+	seedAtOnce(t, minScale, database)
 	var issues, recorded, behind int
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from issues),
@@ -828,7 +824,7 @@ func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
 		drop table issue_task_progress_rules`); err != nil {
 		t.Fatalf("drop what 20261209152803 and the migrations that read its table made: %v", err)
 	}
-	runs := seedAtOnce(t, oldSchemaScale, database)
+	runs := seedAtOnce(t, minScale, database)
 	if runs[0].taskProgressRules {
 		t.Fatal("the run found issue_task_progress_rules in a schema that holds none")
 	}
