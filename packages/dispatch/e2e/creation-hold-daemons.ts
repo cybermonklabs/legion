@@ -981,10 +981,11 @@ export interface WriterRun {
   readonly later: () => Promise<Answer>;
 }
 
-/** One server writer of case 2's inventory, and the writer its landing line names. */
+/** One server writer of case 2's inventory, and the writer its landing line names: the route
+ *  pattern its request came by, as the access line's `route` names it. */
 export interface ServerWriter {
   readonly name: string;
-  readonly landing: "server write" | "new document seed" | "rebuild";
+  readonly landing: string;
   run(caller: Caller, process: DispatchProcess): Promise<WriterRun>;
 }
 
@@ -1021,7 +1022,7 @@ async function storedHead(id: string): Promise<string> {
  *  document's first widened content. */
 export const serverWriters: readonly ServerWriter[] = [
   {
-    landing: "server write",
+    landing: "/api/v1/artifacts/{id}/edits",
     name: "the edits route",
     run: async (caller, process) => {
       const { id } = await seededDocument("Written through the edits route");
@@ -1031,7 +1032,7 @@ export const serverWriters: readonly ServerWriter[] = [
     },
   },
   {
-    landing: "server write",
+    landing: "/api/v1/artifacts/{id}/edits",
     name: "a reading the edits route inserts into a decision",
     run: async (caller, process) => {
       const { id } = await seededDocument("A reading inserted into a decision");
@@ -1047,7 +1048,7 @@ export const serverWriters: readonly ServerWriter[] = [
     },
   },
   {
-    landing: "server write",
+    landing: "/api/v1/comments/{id}/accept",
     name: "a suggestion's accept",
     run: async (caller, process) => {
       const { id, key } = await seededDocument("A suggestion's accept");
@@ -1062,7 +1063,7 @@ export const serverWriters: readonly ServerWriter[] = [
     },
   },
   {
-    landing: "server write",
+    landing: "/api/v1/issues/{key}/artifacts",
     name: "a replacement of a document's whole text",
     run: async (caller, process) => {
       const { key } = await seededDocument("A replacement of the whole text");
@@ -1078,7 +1079,7 @@ export const serverWriters: readonly ServerWriter[] = [
     },
   },
   {
-    landing: "new document seed",
+    landing: "/api/v1/issues",
     name: "a new issue whose spec holds a list",
     run: async (caller, process) => {
       const before = (await listIssues(DOC_PROJECT)).length;
@@ -1106,7 +1107,7 @@ export const serverWriters: readonly ServerWriter[] = [
     },
   },
   {
-    landing: "new document seed",
+    landing: "/api/v1/issues/{key}/artifacts",
     name: "a new document that holds a list",
     run: async (caller, process) => {
       const { key } = await seededDocument("A document seeded with a list");
@@ -1137,7 +1138,7 @@ export const serverWriters: readonly ServerWriter[] = [
     },
   },
   {
-    landing: "rebuild",
+    landing: "/api/v1/artifacts/{id}/rebuild",
     name: "a rebuild from supplied markdown",
     run: async (caller, process) => {
       const { id } = await seededDocument("A rebuild from supplied markdown");

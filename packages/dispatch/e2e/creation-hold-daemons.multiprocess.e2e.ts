@@ -232,7 +232,9 @@ test("8b a document that holds a list takes a list inside its check from a page 
   await expect.poll(() => storedMarkdown(listed.id)).toContain("- Checked on the page.");
   const written = await editInto(listed.id, "c1", "- Checked through the API.");
   expect(written.status, written.text).toBe(200);
-  await expect.poll(() => storedMarkdown(listed.id)).toContain("- Checked through the API.");
+  // The API's list is the check's second, beside the page's, and Markdown keeps two lists apart
+  // by their bullets, so it is stored as `* ` items.
+  await expect.poll(() => storedMarkdown(listed.id)).toContain("* Checked through the API.");
 
   const client = await c.client("a", listed);
   const predecessor = client.itemInto("c1", "Held back by the test client.");
@@ -543,6 +545,9 @@ test("8k D1 declares N+1 by one whoami to A: a write to B, whose re-check is hel
 
   const alice = await c.open(browser, "alice", "b", document);
   await declinedWith(alice, held([below(D1, N - 1)]));
+  // Each step starts B again, so B may have run no pass yet. One reads D1 below N first: a write
+  // judged by B's last re-check would be refused.
+  await afterRecheck("b");
   await holdRecheck("b");
   d1.renewing = false;
   await d1.request(N + 1, "a");
@@ -551,7 +556,9 @@ test("8k D1 declares N+1 by one whoami to A: a write to B, whose re-check is hel
   expect(written.status, written.text).toBe(200);
   await expect
     .poll(() => landingLines("b").slice(mark), { timeout: 30_000 })
-    .toEqual([expect.objectContaining({ rows: AT_N_AND_ABOVE, writer: "server write" })]);
+    .toEqual([
+      expect.objectContaining({ rows: AT_N_AND_ABOVE, writer: "/api/v1/artifacts/{id}/edits" }),
+    ]);
   d1.renewing = true;
 
   await releaseRecheck("b");
@@ -686,6 +693,9 @@ test("8o with B's re-check held, D1 declaring below N through A refuses the firs
   await undoUntilNoList(alice);
   await expect.poll(() => storedMarkdown(emptied.id)).not.toContain("Removed again.");
 
+  // Each step starts B again, so B may have run no pass yet. One reads D1 at N+1 first: a frame or
+  // a write judged by B's last re-check would be allowed.
+  await afterRecheck("b");
   await holdRecheck("b");
   const one = await c.client("b", first);
   const two = await c.client("b", second);
