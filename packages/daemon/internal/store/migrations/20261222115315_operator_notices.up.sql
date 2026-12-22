@@ -1,6 +1,8 @@
 -- Keep this migration on rollback. The older daemon leaves unknown outbox kinds
 -- queued, and the trigger also covers faults it records before the next upgrade.
 -- The migration ledger marks the transfer and trigger installation together.
+--
+-- It carries no way back.
 
 create function queue_operator_notice() returns trigger language plpgsql as $$
 begin

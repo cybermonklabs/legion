@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,23 +19,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type faultRigOperator struct {
-	t       *testing.T
-	r       *rig
-	role    string
-	session string
-	active  bool
-	control bool
-	lost    atomic.Bool
-	replay  atomic.Bool
-	retried atomic.Bool
+	t        *testing.T
+	r        *rig
+	role     string
+	session  string
+	active   bool
+	control  bool
+	lost     atomic.Pointer[listenerwire.PublishResponse]
+	replay   atomic.Bool
+	retried  atomic.Pointer[listenerwire.PublishResponse]
+	attempts atomic.Int64
 }
 
 func newFaultRigOperator(t *testing.T, r *rig, active, control bool) *faultRigOperator {
@@ -100,10 +105,25 @@ func (o *faultRigOperator) loseResponse() {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	const lostHeader = "X-Operator-Proof-Lose-Response"
 	proxy.ModifyResponse = func(res *http.Response) error {
-		if res.Request.Header.Get(lostHeader) == "1" && res.StatusCode == http.StatusOK {
-			o.lost.Store(true)
+		phase := res.Request.Header.Get(lostHeader)
+		if phase == "" || res.StatusCode != http.StatusOK {
+			return nil
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			return err
+		}
+		var receipt listenerwire.PublishResponse
+		if err := json.Unmarshal(body, &receipt); err != nil {
+			return err
+		}
+		if phase == "first" {
+			o.lost.Store(&receipt)
 			return errors.New("discard the response to a stored operator notice")
 		}
+		o.retried.Store(&receipt)
+		res.Body = io.NopCloser(bytes.NewReader(body))
 		return nil
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -116,16 +136,19 @@ func (o *faultRigOperator) loseResponse() {
 			req.Body.Close()
 			req.Body = io.NopCloser(bytes.NewReader(body))
 			var sent listenerwire.PublishRequest
-			if json.Unmarshal(body, &sent) == nil && sent.Topic == "notifications.role."+o.role &&
-				strings.Contains(sent.Message, "workspace-no-reader") {
+			if json.Unmarshal(body, &sent) == nil && sent.Topic == "notifications.role."+o.role {
+				o.attempts.Add(1)
+			}
+			if sent.Topic == "notifications.role."+o.role && strings.Contains(sent.Message, "workspace-no-reader") {
 				switch {
 				case o.replay.Load():
-					o.retried.Store(true)
-				case o.lost.Load():
+					req.Header.Set(lostHeader, "retry")
+					req.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
+				case o.lost.Load() != nil:
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				default:
-					req.Header.Set(lostHeader, "1")
+					req.Header.Set(lostHeader, "first")
 				}
 			}
 		}
@@ -149,7 +172,7 @@ func (o *faultRigOperator) delivered() []record.OperatorNoticeEvidence {
 	return out
 }
 
-func (o *faultRigOperator) awaitQueue(want int) {
+func (o *faultRigOperator) awaitQueue(stage string, want int) {
 	o.t.Helper()
 	testwait.WithinPolling(o.t, 2*time.Minute, time.Second, fmt.Sprintf("%s pending operator notices = %d", o.r.cfg.Project, want), func() bool {
 		var got int
@@ -163,17 +186,17 @@ func (o *faultRigOperator) awaitQueue(want int) {
 	if state.OperatorNoticesPending == nil || *state.OperatorNoticesPending != want {
 		o.t.Fatalf("%s: CLI pending count %v, want %d", o.r.cfg.Project, state.OperatorNoticesPending, want)
 	}
-	writeFaultRigEvidence(o.t, o.r, fmt.Sprintf("pending-operator-notices-%d", want), state)
+	writeFaultRigEvidence(o.t, o.r, o.r.cfg.Project+"-operator-"+stage+".json", state)
 }
 
-func (o *faultRigOperator) check(boot func(*overrides), faults map[string]record.ControllerNotice) int {
+func (o *faultRigOperator) check(boot func(*overrides), state faultRigState, issue string, faults map[string]record.ControllerNotice) int {
 	o.t.Helper()
 	if !o.active && !o.control {
-		o.awaitQueue(3)
+		o.awaitQueue("before-pending-restart", 3)
 		testwait.WithinPolling(o.t, 2*time.Minute, time.Second, "an operator notice was retried while unclaimed", func() bool {
 			var tried bool
 			err := o.r.st.Pool().QueryRow(o.t.Context(), `select exists(select 1 from outbox
-				where project = $1 and kind = 'operator_notice' and attempts > 0)`, o.r.cfg.Project).Scan(&tried)
+				where project = $1 and kind = 'operator_notice' and attempts > 1)`, o.r.cfg.Project).Scan(&tried)
 			if err != nil {
 				o.t.Fatal(err)
 			}
@@ -184,30 +207,42 @@ func (o *faultRigOperator) check(boot func(*overrides), faults map[string]record
 		}
 		o.r.d.stop()
 		o.r.bootWith(boot)
-		o.awaitQueue(3)
+		o.awaitQueue("after-pending-restart", 3)
 		o.claim()
 	}
 
 	if o.active && !o.control {
-		o.awaitQueue(1)
-		if !o.lost.Load() || len(o.delivered()) != 3 {
-			o.t.Fatal("the control did not lose the listener's response after storing all three faults")
+		testwait.WithinPolling(o.t, 2*time.Minute, time.Second, "the response to the stored workspace fault was lost", func() bool {
+			return o.lost.Load() != nil
+		})
+		o.awaitQueue("lost-response", 1)
+		if len(o.delivered()) != 3 {
+			o.t.Fatal("Envoy did not store all three fault messages before the retry")
 		}
 		o.r.d.stop()
 		o.replay.Store(true)
 		o.r.bootWith(boot)
 	}
-	o.awaitQueue(0)
-	if o.active && !o.control && !o.retried.Load() {
-		o.t.Fatal("the restarted daemon did not retry the fault with the lost response")
+	o.awaitQueue("delivered", 0)
+	if o.active && !o.control {
+		first, retry := o.lost.Load(), o.retried.Load()
+		if retry == nil || !retry.Duplicate || first.Holder != o.session || retry.Holder != o.session ||
+			first.EventID == "" || first.EventID != retry.EventID || first.DedupeKey == "" || first.DedupeKey != retry.DedupeKey {
+			o.t.Fatalf("listener did not confirm the same stored frame on retry: first=%+v retry=%+v", first, retry)
+		}
+		writeFaultRigEvidence(o.t, o.r, o.r.cfg.Project+"-operator-replayed-receipt.json", retry)
 	}
+	attempts := o.attempts.Load()
 	if !o.control {
 		o.r.d.stop()
 		o.r.bootWith(boot)
-		o.awaitQueue(0)
+		o.awaitQueue("after-settled-restart", 0)
+		if o.active {
+			o.probeSettledRestart(issue, attempts)
+		}
 	}
 	got := o.delivered()
-	writeFaultRigEvidence(o.t, o.r, "operator-deliveries", got)
+	writeFaultRigEvidence(o.t, o.r, o.r.cfg.Project+"-operator-deliveries.json", got)
 	missing := 0
 	for _, kind := range []string{faultRigGiveUp, faultRigWorkflow, faultRigPod} {
 		var matching []record.OperatorNoticeEvidence
@@ -226,10 +261,50 @@ func (o *faultRigOperator) check(boot func(*overrides), faults map[string]record
 		}
 		var evidence record.ControllerNotice
 		notice := matching[0]
-		if err := json.Unmarshal(notice.Evidence, &evidence); err != nil || !claim.KeyOfProject(o.r.cfg.Project, notice.Issue) ||
-			notice.OpenedAt.IsZero() || !reflect.DeepEqual(evidence, faults[kind]) {
-			o.t.Fatalf("%s delivered %s with issue %q and evidence %+v; want its own issue or project and %+v (%v)", o.r.cfg.Project, kind, notice.Issue, evidence, faults[kind], err)
+		wantIssue := o.r.cfg.Project
+		if kind == faultRigPod {
+			wantIssue = issue
+		}
+		var opened time.Time
+		for _, fault := range state.OperatorFaults {
+			if fault.Kind == kind && fault.Issue == wantIssue {
+				opened = fault.OpenedAt
+				break
+			}
+		}
+		if err := json.Unmarshal(notice.Evidence, &evidence); err != nil || notice.Issue != wantIssue ||
+			opened.IsZero() || !notice.OpenedAt.Equal(opened) || !reflect.DeepEqual(evidence, faults[kind]) {
+			o.t.Fatalf("%s delivered %s with issue %q opened %v and evidence %+v; want %s opened %v and %+v (%v)", o.r.cfg.Project, kind, notice.Issue, notice.OpenedAt, evidence, wantIssue, opened, faults[kind], err)
 		}
 	}
 	return missing
+}
+
+func (o *faultRigOperator) probeSettledRestart(issue string, attempts int64) {
+	o.t.Helper()
+	const kind = "operator-proof-restart"
+	err := store.Transact(o.t.Context(), o.r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
+			Issue: issue, Kind: kind, Dedupe: kind + ":" + issue, OpenedAt: time.Now().UTC(),
+		}, false)
+		if err == nil && !fresh {
+			return errors.New("the settled-restart control did not write a fault")
+		}
+		return err
+	})
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	testwait.WithinPolling(o.t, 2*time.Minute, time.Second, "a new fault crosses the restarted operator lane", func() bool {
+		for _, notice := range o.delivered() {
+			if notice.Kind == kind && notice.Issue == issue {
+				return true
+			}
+		}
+		return false
+	})
+	o.awaitQueue("after-restart-probe", 0)
+	if got := o.attempts.Load(); got != attempts+1 {
+		o.t.Fatalf("the restarted outbox made %d operator publishes, want only the new fault", got-attempts)
+	}
 }

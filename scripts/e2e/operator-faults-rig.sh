@@ -51,10 +51,12 @@ printf 'source base: %s\ncommand: bash scripts/e2e/operator-faults-rig.sh%s\n' \
   "$LIVE_RIG_SOURCE_REVISION" "${control:+ --control $control}" >"$results/source.txt"
 
 if [ -z "$control" ]; then
+  export LEGION_E2E_OPERATOR_FAULTS_ROLE=live
   export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_CHECKOUT_ROOT="$root"
   # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
   . "$root/scripts/e2e/lib/live-rig.sh"
   live_rig_proof 'operator faults' operator-faults '^TestOperatorFaultsLive$' "$results" pass standin
+  grep -Fq 'operator role verification completed: projects=2 missing-deliveries=0' "$results/proof.log"
   exit
 fi
 
@@ -67,9 +69,9 @@ status=0
     python3 "$root/scripts/e2e/operator-faults-rig/mutate.py" "$kit/source" "$control" >"$results/mutation.diff" &&
     (cd "$kit/source" && bun install --frozen-lockfile) >"$results/install.log" 2>&1 || exit 1
   root=$kit/source
-  export LEGION_OPERATOR_FAULTS_ROLE=off
+  export LEGION_E2E_OPERATOR_FAULTS_ROLE=off
   if [ "$control" = operator-route ]; then
-    LEGION_OPERATOR_FAULTS_ROLE=control
+    LEGION_E2E_OPERATOR_FAULTS_ROLE=control
   fi
   export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_CHECKOUT_ROOT="$root"
   # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh

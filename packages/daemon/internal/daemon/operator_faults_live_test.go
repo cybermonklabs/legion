@@ -75,9 +75,13 @@ func TestOperatorFaultsLive(t *testing.T) {
 	emulator := newFaultRigPubSub(t)
 
 	var shared *rig
+	var publicOperator *faultRigOperator
 	var person controllerInboundClient
 	missingFaults, missingPosts, missingRoleDeliveries := 0, 0, 0
-	roleMode := os.Getenv("LEGION_OPERATOR_FAULTS_ROLE")
+	roleMode := os.Getenv("LEGION_E2E_OPERATOR_FAULTS_ROLE")
+	if roleMode != "live" && roleMode != "control" && roleMode != "off" {
+		t.Fatalf("the operator fault rig must select live, control or off for role delivery, got %q", roleMode)
+	}
 	for _, project := range []faultRigProject{
 		{key: "OPPUBLIC", file: "public.yaml", run: 101, public: true},
 		{key: "OPPRIVATE", file: "private.yaml", run: 202},
@@ -104,6 +108,9 @@ func TestOperatorFaultsLive(t *testing.T) {
 		var operator *faultRigOperator
 		if roleMode != "off" {
 			operator = newFaultRigOperator(t, r, project.public, roleMode == "control")
+			if project.public {
+				publicOperator = operator
+			}
 		}
 		boot := func(o *overrides) {
 			o.runtime = fakeRuntime(podRuntime, r.built).runtime
@@ -184,9 +191,16 @@ func TestOperatorFaultsLive(t *testing.T) {
 			}
 		}
 		if operator != nil {
-			missingRoleDeliveries += operator.check(boot, faults)
+			missingRoleDeliveries += operator.check(boot, state, issue.Key, faults)
 		}
 		r.d.stop()
+	}
+	if publicOperator != nil {
+		for _, notice := range publicOperator.delivered() {
+			if !claim.KeyOfProject(publicOperator.r.cfg.Project, notice.Issue) {
+				t.Errorf("public operator received a foreign notice on %s", notice.Issue)
+			}
+		}
 	}
 	t.Logf("operator fault verification completed: projects=2 missing-faults=%d missing-issue-posts=%d", missingFaults, missingPosts)
 	if roleMode != "off" {

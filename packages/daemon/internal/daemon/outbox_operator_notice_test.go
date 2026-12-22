@@ -81,4 +81,13 @@ func TestAnUnheldOperatorRoleDoesNotBlockOtherOutboxWork(t *testing.T) {
 	if attempt != 1 || !next.After(clock) {
 		t.Fatalf("attempt = %d, next = %s; want a single try and a backoff after %s", attempt, next, clock)
 	}
+	// Absence can last longer than Envoy retains its copies and dedupe keys.
+	clock = clock.Add(73 * time.Hour)
+	run("LEGION")
+	if err := pool.QueryRow(ctx, `select attempts, next_at from outbox where project = 'LEGION' and kind = 'operator_notice'`).Scan(&attempt, &next); err != nil {
+		t.Fatal(err)
+	}
+	if attempt != 2 || !next.After(clock) {
+		t.Fatalf("after 73 hours the operator row has attempt %d, next %s; want a second try and a later backoff", attempt, next, clock)
+	}
 }
