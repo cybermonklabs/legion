@@ -208,7 +208,8 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start, m.claim.StepSuspended = bound.TreeEpoch, start.kept(), false
+	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
+	m.claim.Start, m.claim.StepSuspended = start.kept(), false
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
