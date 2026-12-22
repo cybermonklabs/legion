@@ -1,4 +1,4 @@
--- 20261222092525_github_rate_installations.up.sql — the installations a token_command released.
+-- 20261222162000_github_rate_installations.up.sql — the installations a token_command released.
 --
 -- A daemon publishes its GitHub API use every minute, one github_rate message for
 -- each scope of its set (internal/daemon's rateEvents). For an App on token_command the daemon
@@ -15,7 +15,7 @@
 --
 -- begin;
 -- drop table if exists github_rate_installations;
--- delete from schema_version where version=20261222092525;
+-- delete from schema_version where version=20261222162000;
 -- commit;
 create table github_rate_installations (
 	installation_id bigint primary key,

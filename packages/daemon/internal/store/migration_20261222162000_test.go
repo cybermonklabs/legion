@@ -8,11 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// githubRateInstallationsVersion is 20261222092525_github_rate_installations.up.sql, the table of
+// githubRateInstallationsVersion is 20261222162000_github_rate_installations.up.sql, the table of
 // the installations each token_command release named (internal/daemon's rateEvents).
-const githubRateInstallationsVersion = 20261222092525
+const githubRateInstallationsVersion = 20261222162000
 
-// The way back of 20261222092525_github_rate_installations (migrations.WayBack) goes up, back and
+// The way back of 20261222162000_github_rate_installations (migrations.WayBack) goes up, back and
 // up again: on a database migrated to just below it, the migration, its way back and the migration
 // again leave the schema, the versions recorded, the triggers and every row as they stood before
 // the first application and after it. The control is the way back without its drop of the table,
