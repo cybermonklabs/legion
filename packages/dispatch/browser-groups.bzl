@@ -498,9 +498,12 @@ BROWSER_REAL_GROUPS = [
 
 # Playwright divides the rows of each of these specs by measured time.
 BROWSER_SPLIT_SPECS = {
+    # Four parts where 413 s would fit three: a row of a case in e2e/witness/known-losses.ts skips
+    # only once it starts, so the placement (e2e/shard-split.ts) weighs it as a running row, and a
+    # part's time follows how many such rows it draws; each loss fixed makes its rows run.
     "e2e/concurrent-witness.e2e.ts": {
-        "parts": 2,
-        "seconds": 718,
+        "parts": 4,
+        "seconds": 413,
     },
     "e2e/table-controls-interactions.e2e.ts": {
         "parts": 2,
