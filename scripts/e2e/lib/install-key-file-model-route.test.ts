@@ -245,7 +245,9 @@ describe("the key-file model route installer", () => {
   test("refuses --model of another provider, and writes no profile", () => {
     const { home, result } = install(undefined, ["--model", "openai/gpt-stand-in"]);
     expect(result.exitCode).not.toBe(0);
-    expect(result.stderr.toString()).toContain("--model openai/gpt-stand-in is no model of the anthropic provider");
+    expect(result.stderr.toString()).toContain(
+      "--model openai/gpt-stand-in is no model of the anthropic provider"
+    );
     expect(existsSync(join(home, ".omp/profiles/legion-e2e-test/agent/config.yml"))).toBe(false);
   });
 });
