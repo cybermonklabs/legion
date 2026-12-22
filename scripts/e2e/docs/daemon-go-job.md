@@ -140,10 +140,14 @@ The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skip
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log.
 It reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
+The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
 For a whole package, the selections from the two database servers together are the inventory of that build.
+A whole-package step checks for stale allowance rows in both plain and race builds.
+It leaves out opt-in tests and tests that another CI build declares but this Job build does not.
 The Job queries Bazel in the tested checkout and uses the CI Go target resolver to identify tests selected only by targets tagged `ci-excluded`.
 The client prints `NOT RUN BY CI` with the opt-in target for those tests.
-Their top-level skips still make the verdict skip, but do not enter the database skip check.
+An opt-in skip does not change a whole-package verdict.
+An explicitly named opt-in test that skips still makes the verdict skip.
 The client prints each checked skip and its reason.
 An allowed skip does not change a passing verdict.
 An unexpected test or subtest skip makes the verdict skip, even when Go reported its parent test as passing.

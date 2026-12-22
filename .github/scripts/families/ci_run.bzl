@@ -150,9 +150,14 @@ def ci_run_targets():
         src = "named-go-test.test.sh",
         data = [
             "named-go-test.sh",
+            "go_build_tags.py",
+            "go_name_lists.py",
             "test-lib.sh",
             "workflow_expressions.py",
             "//:.github/workflows/e2e.yaml",
+            "//bazel:bazel_patterns.py",
+            "//packages/envoy/scripts:database-skips.sh",
+            "//scripts/e2e/lib:daemon-go-job-envoy.py",
             "//scripts/e2e/lib:daemon-go-job-run.sh",
         ],
         tools = [

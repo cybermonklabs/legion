@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-TOOLS = Path(__file__).resolve().parent
+TOOLS = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(TOOLS / ".github/scripts"))
 import go_name_lists
 from bazel_patterns import QueryFailed, RuleGraph, flag_value
@@ -17,42 +17,61 @@ CHECKER = Path("packages/envoy/scripts/database-skips.sh")
 SKIP_REASON = re.compile(r"\s*[^\n]+\.go:\d+: (.+)")
 
 
-def opt_in_tests(directory, names):
-    """Read effective public test selectors, including wrapper flags and inherited tags."""
+def target_selection(directory, names, allowances, whole):
+    """Read public selectors and find allowance rows outside the Job's build."""
     if not any((directory / filename).is_file() for filename in ("BUILD.bazel", "BUILD")):
-        return {}
+        return {}, set()
     graph = RuleGraph.load(pattern=f"//{directory}:*", startup_flags=("--batch",))
     tests = go_name_lists.go_tests(graph=graph)
     if go_name_lists.problems:
         raise ValueError("; ".join(go_name_lists.problems))
-    opted_in, ci = {}, set()
+    candidates = names | allowances if whole else names
+    opted_in, ci, builds = {}, set(), set()
     for label, test in sorted(tests.items()):
-        # A tagged wrapper only runs tests the tag adds, not the Job's ordinary inventory.
-        if test.package != str(directory) or test.tag is not None:
+        if test.package != str(directory):
+            continue
+        opt_in = "ci-excluded" in graph.values(label, "tags")
+        if not opt_in:
+            builds.add((test.package, test.build[0], test.race))
+        # A tagged wrapper runs just the tests its tag adds to the ordinary binary.
+        if test.tag is not None:
             continue
         run, skip = (flag_value(test.args, f"-test.{option}") for option in ("run", "skip"))
-        selected = names if not run else go_name_lists.matched(run, names)
+        selected = candidates if not run else go_name_lists.matched(run, candidates)
         if skip:
             selected = selected - go_name_lists.matched(skip, selected)
-        if "ci-excluded" in graph.values(label, "tags"):
+        if opt_in:
             for name in selected:
                 opted_in.setdefault(name, label)
         else:
             ci.update(selected)
-    return {name: label for name, label in opted_in.items() if name not in ci}
+    opted_in = {name: label for name, label in opted_in.items() if name not in ci}
+    excluded = set(opted_in)
+    absent = allowances - names - excluded
+    if whole and absent and builds:
+        # An allowance for an existing test of a different CI build is not stale.
+        declared = set().union(*go_name_lists.built_tests(builds).values())
+        excluded.update(absent & declared)
+    return opted_in, excluded
 
 
-def check_report(report, directory, package, tests):
-    if not tests:
-        raise ValueError(f"no selected tests in checked package {package}")
-    selection = directory / "selected"
-    selection.write_text("\n".join(sorted(tests)) + "\n")
+def check_report(report, directory, package, selected, excluded, whole):
+    selection = directory / "selection"
+    args = []
+    if whole and excluded:
+        selection.write_text("\n".join(sorted(excluded)) + "\n")
+        args = ["--excluded", str(selection)]
+    elif not whole:
+        if not selected:
+            raise ValueError(f"no selected tests in checked package {package}")
+        selection.write_text("\n".join(sorted(selected)) + "\n")
+        args = ["--selected", str(selection)]
     result = directory / "result.json"
     result.unlink(missing_ok=True)
     subprocess.run(
         ["bash", str(TOOLS / CHECKER), "--report", str(report), "--package", package,
-         "--selected", str(selection), "--expected-skips", str(directory / "allowances"),
-         "--result", str(result)], stdout=sys.stderr, check=False,
+         *args, "--expected-skips", str(directory / "allowances"), "--result", str(result)],
+        stdout=sys.stderr, check=False,
     )
     decision = json.loads(result.read_text())
     if decision["state"] not in {"complete", "no-completed-tests", "error"}:
@@ -62,8 +81,8 @@ def check_report(report, directory, package, tests):
     return decision
 
 
-def judge(log, module, tests):
-    reasons, opt_ins, checked = {}, {}, set()
+def judge(log, module, tests, whole):
+    reasons, opt_ins, excluded, checked = {}, {}, {}, set()
     details, opted_results = [], {}
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
@@ -74,6 +93,11 @@ def judge(log, module, tests):
         if policy is None:
             raise ValueError(f"{CHECKER} has no EXPECTED_SKIPS table")
         (directory / "allowances").write_text(policy[1] + "\n")
+        allowances = {}
+        for line in policy[1].splitlines():
+            fields = line.split(maxsplit=2)
+            if len(fields) == 3:
+                allowances.setdefault(fields[0], set()).add(fields[1])
         with report.open("w") as out, log.open() as events:
             for line in events:
                 event = json.loads(line)
@@ -86,7 +110,9 @@ def judge(log, module, tests):
                     if relative and (not relative.startswith("/") or any(
                             part in ("", ".", "..") for part in relative[1:].split("/"))):
                         raise ValueError(f"not an Envoy test package: {package}")
-                    opt_ins[package] = opt_in_tests(Path("packages/envoy" + relative), tests)
+                    opt_ins[package], excluded[package] = target_selection(
+                        Path("packages/envoy" + relative), tests, allowances.get(package, set()), whole,
+                    )
                 target = opt_ins[package].get(name.split("/", 1)[0])
                 key = package, name
                 if action == "run":
@@ -103,8 +129,11 @@ def judge(log, module, tests):
                     checked.add(package)
                     out.write(line)
 
-        decisions = {package: check_report(report, directory, package, tests - opt_ins[package].keys())
-                     for package in sorted(checked)}
+        decisions = {
+            package: check_report(report, directory, package, tests - opt_ins[package].keys(),
+                                  excluded[package], whole)
+            for package in sorted(checked)
+        }
 
     skipped = set()
     rejected = {pkg: set(check["rejected"]) for pkg, check in decisions.items()}
@@ -124,6 +153,6 @@ def judge(log, module, tests):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(judge(Path(sys.argv[1]), sys.argv[2], set(json.load(sys.stdin)))))
+        print(json.dumps(judge(Path(sys.argv[1]), sys.argv[2], set(json.load(sys.stdin)), sys.argv[3] == "whole")))
     except (OSError, ValueError, KeyError, QueryFailed) as error:
         sys.exit(f"Envoy database skip check: {error}")

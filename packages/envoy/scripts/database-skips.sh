@@ -47,7 +47,7 @@
 # runs twice under one name - with -count, or a TestMain that calls m.Run twice - that fails in
 # one run and passes in the other still has its failure's lines printed.
 #
-# The Go Job uses --selected FILE (whole test names), --expected-skips FILE (rows from the
+# The Go Job uses --selected or --excluded FILE (whole test names), --expected-skips FILE (rows from the
 # tested tree), and --result FILE. The result is JSON: state is complete, no-completed-tests,
 # or error; rejected names and a failed-test flag accompany a complete check. These options
 # do not change the checker text or exit status.
@@ -184,10 +184,15 @@ while [ $# -gt 0 ]; do
       report="$2"
       shift 2
       ;;
-    --selected)
-      [ -n "${2:-}" ] && [ -s "$2" ] || usage "--selected needs a nonempty file of test names"
-      sort -u "$2" >"$work/selected"
-      selected=yes
+    --selected|--excluded)
+      [ -n "${2:-}" ] && [ -s "$2" ] || usage "$1 needs a nonempty file of test names"
+      if [ "$1" = --selected ]; then
+        sort -u "$2" >"$work/selected"
+        selected=yes
+      else
+        sort -u "$2" >"$work/left-out"
+        left_out=yes
+      fi
       shift 2
       ;;
     --expected-skips)

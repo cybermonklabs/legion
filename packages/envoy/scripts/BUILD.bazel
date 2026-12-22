@@ -362,6 +362,11 @@ harness_test(
     ],
 )
 
+exports_files(
+    ["database-skips.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Job test-arm64: the reader contract of database-skips.sh, over the recorded test2json reports in
 # fixtures/database-skips/ (no go command, database or network).
 harness_test(

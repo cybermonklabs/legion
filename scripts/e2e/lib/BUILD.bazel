@@ -202,7 +202,10 @@ exports_files(
 )
 
 exports_files(
-    ["daemon-go-job-run.sh"],
+    [
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 

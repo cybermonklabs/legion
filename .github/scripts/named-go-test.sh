@@ -82,15 +82,52 @@ report() {
     source "$here/../../scripts/e2e/lib/daemon-go-job-run.sh"
     local names
     names=$(jq -cn --arg tests "$test_csv" '$tests / ","')
-    rows=$(daemon_go_results "$log" "$names" "$package" | jq -Rn '
+    rows=$(daemon_go_results "$log" "$names" "$package" "" false | jq -Rn '
       [inputs | split("\t") | {key: .[0], value: .[1]}] | from_entries')
     if [[ $go_exit == 0 ]] && jq -e '
       .starts == 1 and (.ends == ["pass"] or .ends == ["skip"]) and
       (.build_failed | not) and (.open == {})' <<< "$state" >/dev/null &&
       ! jq -e 'any(.[]; . == "FAIL")' <<< "$rows" >/dev/null; then
       if jq -e 'any(.[]; . == "MISSING")' <<< "$rows" >/dev/null; then verdict=MISSING
-      elif jq -e 'any(.[]; . == "SKIP")' <<< "$rows" >/dev/null; then verdict=SKIP
-      else verdict=PASS; fi
+      else
+        if [[ $package == github.com/sjawhar/envoy || $package == github.com/sjawhar/envoy/* ]]; then
+          local policy_report="$evidence/envoy-skip-check.json" policy_stderr="$evidence/envoy-skip-check.stderr.log"
+          if ! python3 "$here/../../scripts/e2e/lib/daemon-go-job-envoy.py" "$log" github.com/sjawhar/envoy named \
+            <<<"$names" >"$policy_report" 2>"$policy_stderr"; then
+            verdict=ERROR
+            rows=$(error_rows "$test_csv")
+          elif ! rows=$(jq -ce --slurpfile report "$policy_report" '
+            $report[0] as $check |
+            if $check.status != 0 then error("Envoy skip check failed") else
+              with_entries(.key as $name |
+                if any($check.tests[]; (.test | split("/")[0]) == $name and
+                    (.disposition == "rejected" or .disposition == "unverified" or
+                     (.disposition == "opt-in-skip" and .test == $name)))
+                  then .value = "SKIP"
+                elif .value == "SKIP" and any($check.tests[]; .test == $name and .disposition == "allowed")
+                  then .value = "PASS"
+                else . end)
+            end' <<<"$rows"); then
+            rows=$(error_rows "$test_csv")
+            verdict=ERROR
+          else
+            jq -r '.tests[] | if .disposition == "opt-in" or .disposition == "opt-in-skip" then
+                "NOT RUN BY CI \(.test) (opt-in target \(.target))" +
+                (if .disposition == "opt-in-skip" then ": \(.reason)" else "" end)
+              elif .disposition == "rejected" then "SKIP \(.test) packages=\(.package): \(.reason)"
+              elif .disposition == "unverified" then "UNVERIFIED SKIP \(.test) packages=\(.package): \(.reason)"
+              else "ALLOWED SKIP \(.test) packages=\(.package): \(.reason)" end' "$policy_report"
+          fi
+          if [[ ${verdict:-} == ERROR ]]; then
+            reason='The Envoy database skip check did not complete.'
+            cat "$policy_stderr" >&2
+          fi
+        fi
+        if [[ ${verdict:-} != ERROR ]]; then
+          if jq -e 'any(.[]; . == "SKIP")' <<< "$rows" >/dev/null; then verdict=SKIP
+          else verdict=PASS; fi
+        fi
+      fi
     else
       verdict=ERROR
       reason='Go did not finish the selected package successfully.'

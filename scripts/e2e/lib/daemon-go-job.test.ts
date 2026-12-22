@@ -2481,6 +2481,12 @@ test.each([
   ["evaluated opt-in selector", "TestOptInCorpus", 4, false],
   ["skip-only report with different wording", "TestPrioritiesReadTimeOnTheClock", 4, false],
   ["missing disposition", "TestPrioritiesReadTimeOnTheClock", 3, false],
+  ["substituted subtest", "TestArtifact/database", 3, false],
+  ["stale whole-package allowance", "TestPrioritiesReadTimeOnTheClock", 1, true],
+  ["allowance outside a race build", "TestPrioritiesReadTimeOnTheClock", 0, true],
+  ["stale allowance in a race build", "TestPrioritiesReadTimeOnTheClock", 1, true],
+  ["whole-package opt-in", "TestOptInCorpus", 0, true],
+  ["normalized Envoy directory", "TestArtifact/database", 4, false],
 ] as const)(
   "the client judges an Envoy %s using CI's database skip rule",
   (scenario, skipped, code, whole) => {
@@ -2489,13 +2495,38 @@ test.each([
     const checker = "packages/envoy/scripts/database-skips.sh";
     const policy = readFileSync(join(root, checker), "utf8");
     const skipOnly = scenario === "skip-only report with different wording";
+    const race =
+      scenario === "allowance outside a race build" ||
+      scenario === "stale allowance in a race build";
+    const fixturePolicy =
+      scenario === "allowed test in a whole package" ||
+      scenario === "whole-package opt-in" ||
+      scenario === "allowance outside a race build"
+        ? policy.replace(/^EXPECTED_SKIPS='([^']*)'/m, (_, rows: string) => {
+            const selected = rows
+              .split("\n")
+              .filter(
+                (row) =>
+                  !row.startsWith(`${Package} `) ||
+                  row.startsWith(`${Package} ${skipped} `) ||
+                  row.startsWith(`${Package} TestSearchLatencyOnCorpus `) ||
+                  (race &&
+                    row.startsWith(
+                      `${Package} TestAnAppendWaitsAtMostOneFillBatchWithThePairStored `
+                    ))
+              );
+            return `EXPECTED_SKIPS='${selected.join("\n")}'`;
+          })
+        : policy;
     const { dir, fixture, repo, step } = artifactJob({
       "packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.24\n",
+      "packages/envoy/internal/dispatch/api/ordinary_only_test.go":
+        '//go:build !race\n\npackage api\nimport "testing"\nfunc TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {}\n',
       "packages/envoy/internal/dispatch/api/bench.bzl": `${scenario === "evaluated opt-in selector" ? 'BENCH_ARGS = ["-test.run"] + ["^$$"]' : 'BENCH_ARGS = ["-test.run", "^$$"]'}\nOPT_IN_TAGS = ["manual", "ci-excluded"]\n`,
       "packages/envoy/internal/dispatch/api/BUILD.bazel": `
 load(":bench.bzl", "BENCH_ARGS", "OPT_IN_TAGS")
 
-OPT_IN = ["TestOptInCorpus"]
+OPT_IN = ["TestOptInCorpus", "TestSearchLatencyOnCorpus"]
 go_test(name = "api_test", args = ["-test.skip", anchored(OPT_IN)])
 go_test_part(name = "api_bench", of = "api_test", args = BENCH_ARGS)
 go_test_part(
@@ -2508,8 +2539,8 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
 `,
       [checker]:
         scenario === "tested-tree allowance"
-          ? policy.replace("TestPrioritiesReadTimeOnTheClock", skipped)
-          : policy,
+          ? fixturePolicy.replace("TestPrioritiesReadTimeOnTheClock", skipped)
+          : fixturePolicy,
     });
     const goLog = join(dir, "go.log");
     const tests = skipOnly
@@ -2558,7 +2589,8 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
       kind: string,
       args: string[],
       tags: string[] = [],
-      data: string[] = []
+      data: string[] = [],
+      srcs: string[] = []
     ) => ({
       type: "RULE",
       rule: {
@@ -2568,17 +2600,27 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
           { name: "args", stringListValue: args },
           { name: "tags", stringListValue: tags },
           { name: "data", stringListValue: data },
+          { name: "srcs", stringListValue: srcs },
         ],
       },
     });
+    const optIn = "^(TestOptInCorpus|TestSearchLatencyOnCorpus)$$";
     const rules = [
-      rule("api_test", "go_test", ["-test.skip", "^(TestOptInCorpus)$$"]),
+      rule("api_test", "go_test", ["-test.skip", optIn]),
       rule("api_bench", "go_test", ["-test.run", "^$$"]),
       rule("api_inner", "go_test", [], ["ci-inner"]),
       rule(
+        "api_test_shards_test",
+        "sh_test",
+        ["$(rootpath :api_inner)", "8"],
+        [],
+        [`${target}:api_inner`],
+        ["//bazel/go:shard-partition-check.sh"]
+      ),
+      rule(
         "api_corpus_measurement_test",
         "sh_test",
-        ["$(rootpath :api_inner)", "-test.run", "^(TestOptInCorpus)$$"],
+        ["$(rootpath :api_inner)", "-test.run", optIn],
         ["manual", "ci-excluded"],
         [`${target}:api_inner`]
       ),
@@ -2609,6 +2651,7 @@ exit 3
       `#!/bin/bash
 case " $* " in
   *" mod edit "*) echo '{"Module":{"Path":"github.com/sjawhar/envoy"}}';;
+  *" list "*) printf '{"Dir":"%s/internal/dispatch/api","TestGoFiles":["ordinary_only_test.go"]}\\n' "$PWD";;
   *" -list "*) cat "$GO_LIST";;
   *) cat "$GO_LOG";;
 esac
@@ -2625,6 +2668,7 @@ esac
         ...postgresConfig,
         nats: false,
         timeout: "1m",
+        race,
         steps: [
           {
             dir: "packages/envoy",
@@ -2663,22 +2707,28 @@ esac
       }
     );
     expect(ran.exitCode, ran.stderr.toString()).toBe(0);
-    if (scenario === "missing skip detail" || scenario === "missing disposition") {
+    if (
+      scenario === "missing skip detail" ||
+      scenario === "missing disposition" ||
+      scenario === "substituted subtest"
+    ) {
       const path = join(fixture, "run.json");
       const run = JSON.parse(readFileSync(path, "utf8"));
       if (scenario === "missing skip detail") {
         run.database_skip_checks[0].tests = [];
+      } else if (scenario === "substituted subtest") {
+        run.database_skip_checks[0].tests[0].test = "TestArtifact/different";
       } else {
         const row = run.database_skip_checks[0].tests[0];
         delete row.disposition;
       }
       writeFileSync(path, JSON.stringify(run));
     }
-    const selection = `packages/envoy:${packageDir}`;
+    const selection = `${scenario === "normalized Envoy directory" ? "./packages/envoy/" : "packages/envoy"}:${packageDir}`;
     const result = step(join(dir, "out"), {}, whole ? "*" : tests.join(","), selection);
     const stdout = result.stdout.toString();
     expect({ code: result.exitCode, stdout }).toMatchObject({ code });
-    if (scenario === "missing skip detail") {
+    if (scenario === "missing skip detail" || scenario === "substituted subtest") {
       expect(result.stderr.toString()).toContain("no Envoy skip detail");
       expect(stdout).not.toContain("VERDICT pass\n");
       return;
@@ -2688,8 +2738,21 @@ esac
       expect(stdout).not.toContain("VERDICT pass\n");
       return;
     }
+    if (
+      scenario === "stale whole-package allowance" ||
+      scenario === "stale allowance in a race build"
+    ) {
+      expect(result.stderr.toString()).toContain("which the report");
+      expect(result.stderr.toString()).toContain("does not hold");
+      expect(stdout).toContain("VERDICT fail\n");
+      return;
+    }
     expect(stdout).toContain(code === 0 ? "VERDICT pass\n" : `VERDICT skip tests=${skipped}\n`);
-    if (scenario === "opt-in test" || scenario === "evaluated opt-in selector") {
+    if (
+      scenario === "opt-in test" ||
+      scenario === "evaluated opt-in selector" ||
+      scenario === "whole-package opt-in"
+    ) {
       expect(stdout).toContain(
         `NOT RUN BY CI ${skipped} (opt-in target //packages/envoy/internal/dispatch/api:api_corpus_measurement_test)`
       );

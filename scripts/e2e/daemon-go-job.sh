@@ -60,10 +60,10 @@ root=$(cd "$here/../.." && pwd)
 # ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
 # and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-envoy.py daemon-go-job-shared.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
     .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    packages/envoy/scripts/database-skips.sh \
+    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh \
     -C "${2:-$root}" .github/ci-tools.yaml
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
@@ -529,21 +529,32 @@ checks=$(jq -ce --slurpfile steps <(printf '%s' "$step_json") '
      else .target == null end);
   . as $run |
   [$steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
-    (.key + 1) as $step | $run.database_skip_checks[.key] as $check |
+    (.key + 1) as $step | (.value.whole_package // false) as $whole | $run.database_skip_checks[.key] as $check |
     if (($check.status == 0 or $check.status == 1) and ($check.tests | type == "array") | not) then
       error("no database skip verdict for Envoy step \($step)")
     elif any($check.tests[]; valid_detail | not) then error("malformed Envoy skip detail for step \($step)")
-    else $check + {step: $step} end]' "$out/run.json") || exit 3
+    else $check + {step: $step, whole: $whole} end]' "$out/run.json") || exit 3
+check_steps=$(jq -r '.[] | [.status, .step] | @tsv' <<<"$checks") || exit 3
+skip_details=$(jq -r '.[] | [.step, .whole] as $step | .tests[] |
+  $step + [.disposition, .test, .package, (.target // "-"), .reason] | @tsv' <<<"$checks") || exit 3
 while IFS=$'\t' read -r check_code number; do
   [ -n "$number" ] || continue
   checked_envoy_steps["$number"]=1
+  # Bind each disposition to the actual skip event, without relying on a parent-name count.
+  jq -en --slurpfile checks <(printf '%s' "$checks") --argjson number "$number" '
+    [$checks[0][] | select(.step == $number) | .tests[] | select(.disposition != "opt-in") | [.package, .test]]
+      | sort as $reported |
+    [inputs | select(type == "object" and .Action == "skip" and (.Test | type == "string")) | [.Package, .Test]]
+      | if sort == $reported then true else error("no Envoy skip detail matching the Go log for step \($number)") end
+  ' "$out/step-$number.log" >/dev/null || exit 3
   if [ "$check_code" != 0 ]; then
     echo "step $number: Envoy database skip check failed" >&2
     cat "$out/step-$number.stderr.log" >&2
     result=1
   fi
-done < <(jq -r '.[] | [.status, .step] | @tsv' <<<"$checks")
-while IFS=$'\t' read -r number disposition test_name package target reason; do
+done <<<"$check_steps"
+while IFS=$'\t' read -r number whole disposition test_name package target reason; do
+  [ -n "$number" ] || continue
   case "$disposition" in
     opt-in)
       printf 'NOT RUN BY CI %s (opt-in target %s)\n' "$test_name" "$target"
@@ -555,10 +566,11 @@ while IFS=$'\t' read -r number disposition test_name package target reason; do
     allowed) printf 'ALLOWED SKIP %s packages=%s: %s\n' "$test_name" "$package" "$reason" ;;
   esac
   envoy_skips["$number:$test_name"]=1
-  if [[ $disposition = rejected || $disposition = unverified || ( $disposition = opt-in-skip && $test_name != */* ) ]]; then
+  if [[ $disposition = rejected || $disposition = unverified ||
+    ( $disposition = opt-in-skip && $whole = false && $test_name != */* ) ]]; then
     [[ " ${skipped[*]} " == *" $test_name "* ]] || skipped+=("$test_name")
   fi
-done < <(jq -r '.[] | .step as $n | .tests[] | [$n, .disposition, .test, .package, (.target // "-"), .reason] | @tsv' <<<"$checks")
+done <<<"$skip_details"
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
@@ -575,8 +587,6 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-# A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
-# verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |

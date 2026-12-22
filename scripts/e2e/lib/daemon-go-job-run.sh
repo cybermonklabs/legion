@@ -236,7 +236,7 @@ daemon_go_main() {
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-    local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true
+    local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     go_test=(go -C "$dir" test)
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
@@ -302,7 +302,8 @@ daemon_go_main() {
     fi
     if [ "$dir" = packages/envoy ]; then
       count_skips=false
-      python3 "$(dirname "$0")/daemon-go-job-envoy.py" "$logged" "$module" \
+      if [ "$whole" = true ]; then check_mode=whole; fi
+      python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
         <<<"$names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
     else
       echo null >>"$database_checks"

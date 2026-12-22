@@ -360,6 +360,9 @@ def go_tests(saved=None, *, graph=None) -> dict:
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
+        # The shard guard lists the inner binary's tests without executing them.
+        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
+            continue
         tags = strings(attributes, "tags")
         if (package == TELEMETRY_PACKAGE and "ci-inner" not in tags
                 and "TELEMETRY_STORE_IMAGE_HELPER" in env_of(attributes)):
