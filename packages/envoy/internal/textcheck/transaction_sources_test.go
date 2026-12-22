@@ -345,7 +345,7 @@ type concurrentIndexSender struct {
 var concurrentIndexSenders = map[string]concurrentIndexSender{
 	"internal/dispatch/store.(*Store).applyNonTransactionalMigration": {
 		what:     "a marked migration's statement, which the migration runner applies",
-		markedBy: "internal/dispatch/store.(*Store).migrateSet", marked: "ctx = withoutTransactionWatch(ctx)",
+		markedBy: "internal/dispatch/store.(*Store).applyPending", marked: "ctx = withoutTransactionWatch(ctx)",
 	},
 	"internal/dispatch/store.(*Store).buildSearchIndexes": {
 		what:     "the search index build's indexes on search_items and their INVALID leftovers",
