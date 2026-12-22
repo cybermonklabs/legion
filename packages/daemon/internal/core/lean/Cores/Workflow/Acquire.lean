@@ -1,5 +1,5 @@
 /-!
-# `Workflow.Acquire`: the copy of `workflow.Acquire` and `workflow.TakenInMayStart`
+# `Workflow.Acquire`: take-in, takeover, and ready-subset claims
 
 `acquire` decides an architect's take-in or takeover of an issue into its tree
 (`internal/core/workflow/acquire.go`). After the done, already taken and pending checks, the first
@@ -8,6 +8,8 @@ manager's claim blocks unless its session acknowledges the exact operation, issu
 and revision. If the children check passes, running work or a plan from another tree makes the
 decision a takeover, not a take-in. `takenInMayStart` lets an issue a take-in brought into its tree
 start only from a plan an owner of that tree selected.
+`claim` gives another tree only the ready tasks it names in an issue's selected plan.
+`claimedMayStart` stops the source's own start while Dispatch is reserving a claim.
 -/
 
 namespace Workflow.Acquire
@@ -242,5 +244,96 @@ theorem takenInMayStart_truth_table :
 theorem takenInMayStart_iff (takenIn selected : Bool) :
     takenInMayStart takenIn selected = true ↔ takenIn = false ∨ selected = true := by
   cases takenIn <;> cases selected <;> decide
+
+/-! ## A claim of a ready subset -/
+
+/-- `workflow.ClaimTask`. -/
+structure ClaimTask where
+  id : String
+  state : String
+  acting : String
+  claim : String
+  found : Bool
+  awaitsAgent : Bool
+  ran : Bool
+  unmet : List String
+
+/-- `workflow.ClaimRequest`. Both chains give Dispatch ancestors nearest first. -/
+structure ClaimRequest where
+  issue : String
+  tree : String
+  within : String
+  pending : String
+  done : Bool
+  treeChain : List String
+  issueChain : List String
+  tasks : List ClaimTask
+
+/-- `workflow.ClaimOutcome`, whose strings are `ClaimOutcome.text`. -/
+inductive ClaimOutcome where
+  | take
+  | taken
+  | closed
+  | pending
+  | outside
+  | missing
+  | held
+  | notReady
+  deriving DecidableEq
+
+def ClaimOutcome.text : ClaimOutcome → String
+  | .take => "take"
+  | .taken => "taken"
+  | .closed => "closed"
+  | .pending => "pending"
+  | .outside => "outside"
+  | .missing => "missing"
+  | .held => "held"
+  | .notReady => "not_ready"
+
+/-- `workflow.ClaimDecision`. -/
+structure ClaimDecision where
+  outcome : ClaimOutcome
+  task : String := ""
+  holder : String := ""
+
+private def sameComposition (tree issue : List String) : Bool :=
+  match tree.getLast?, issue.getLast? with
+  | some t, some i => t == i
+  | _, _ => false
+
+private def claimTaskBlock (issue : String) (t : ClaimTask) : Option ClaimDecision :=
+  if !t.found then
+    some ⟨.missing, t.id, "the selected plan of " ++ issue ++ " has no task " ++ t.id⟩
+  else if t.claim != "" then
+    some { outcome := .held, task := t.id, holder := t.claim }
+  else if t.acting != "" then
+    some { outcome := .held, task := t.id, holder := t.acting }
+  else if t.ran || !(t.state == "waiting" || (t.state == "running" && t.awaitsAgent)) then
+    some ⟨.held, t.id, "task " ++ t.id ++ " of " ++ issue ++ ", which is " ++ t.state⟩
+  else if !t.unmet.isEmpty then
+    some ⟨.notReady, t.id, "task " ++ t.id ++ " of " ++ issue ++ " needs " ++ ", ".intercalate t.unmet⟩
+  else none
+
+private def claimTasks (issue : String) : List ClaimTask → ClaimDecision
+  | [] => { outcome := .take }
+  | t :: ts =>
+    match claimTaskBlock issue t with
+    | some d => d
+    | none => claimTasks issue ts
+
+/-- `workflow.Claim`. The first refusal stops the whole subset. -/
+def claim (r : ClaimRequest) : ClaimDecision :=
+  if r.done then { outcome := .closed, holder := r.issue ++ " is done" }
+  else if r.tree != "" && r.within == r.tree then { outcome := .taken }
+  else if r.pending != "" then
+    { outcome := .pending, holder := "the take-in of " ++ r.issue ++ " into the tree of " ++ r.pending }
+  else if !sameComposition r.treeChain r.issueChain then
+    ⟨.outside, "", r.issue ++ " is outside the composition of the tree of " ++ r.tree⟩
+  else claimTasks r.issue r.tasks
+
+/-- `workflow.ClaimedMayStart`. -/
+def claimedMayStart (pending : Bool) : Bool :=
+  !pending
 
 end Workflow.Acquire
