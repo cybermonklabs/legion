@@ -78,10 +78,11 @@ type goalMember struct {
 // goalLeftOut is a pull request a recorded group leaves out. Rank is nil in a record made before the
 // groups read answered a left-out pull request's rank.
 type goalLeftOut struct {
-	Number int       `json:"number"`
-	Head   string    `json:"head"`
-	Reason string    `json:"reason"`
-	Rank   *goalRank `json:"rank,omitempty"`
+	Number       int       `json:"number"`
+	Head         string    `json:"head"`
+	Reason       string    `json:"reason"`
+	Rank         *goalRank `json:"rank,omitempty"`
+	OwnReadiness string    `json:"own_readiness,omitempty"`
 }
 
 // goalJobMinutesDoc is the file job-minutes.sh writes and goal reads with --job-minutes-file: for
@@ -234,7 +235,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			continue
 		}
 		commit.Pulls, commit.PullsRead = pulls, true
-		if pull, _ := commit.merge(); pull != nil && pull.MergedAt.Before(r.From.Add(-goalWeek-goalBoundarySlack)) {
+		if goalWalkStops(r, *commit) {
 			r.MainHistory.Commits = r.MainHistory.Commits[:i+1]
 			break
 		}
@@ -249,7 +250,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	r.Merged, r.MergedBefore = append([]int{}, merged...), append([]int{}, before...)
 	facts := map[int]bool{}
-	fetch := func(numbers []int) error {
+	readPullRequests := func(numbers []int) error {
 		for _, number := range numbers {
 			if facts[number] {
 				continue
@@ -263,10 +264,10 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		return nil
 	}
-	if err := fetch(merged); err != nil {
+	if err := readPullRequests(merged); err != nil {
 		return err
 	}
-	read := func(first, last time.Time) error {
+	readDispatchDays := func(first, last time.Time) error {
 		for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
 			var groups struct {
 				Groups []groupRecord `json:"groups"`
@@ -292,11 +293,11 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	// proved and the check reports UNKNOWN, so the reads reach the day before each creation.
 	utcDay := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 	first := utcDay(r.From).AddDate(0, 0, -1)
-	if err := read(first, utcDay(end)); err != nil {
+	if err := readDispatchDays(first, utcDay(end)); err != nil {
 		return err
 	}
 	for {
-		if err := fetch(newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)); err != nil {
+		if err := readPullRequests(newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)); err != nil {
 			return err
 		}
 		earliest := first
@@ -309,7 +310,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		if !earliest.Before(first) {
 			break
 		}
-		if err := read(earliest, first.AddDate(0, 0, -1)); err != nil {
+		if err := readDispatchDays(earliest, first.AddDate(0, 0, -1)); err != nil {
 			return err
 		}
 		first = earliest
@@ -321,7 +322,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	onMain := goalOnMain(r)
 	for i := range r.PullRequests {
 		pr := &r.PullRequests[i]
-		if pr.Base == "" || pr.Base == goalMainBranch || pr.MergeCommitSHA != "" && onMain[pr.MergeCommitSHA] == pr.Number {
+		if pr.Base == "" || pr.Base == goalMainBranch || goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain) {
 			continue
 		}
 		stack, err := c.pullStack(ctx, o.repo, pr.Number)
@@ -355,7 +356,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
-		read := func() error {
+		readLandingEvidence := func() error {
 			if pubErr != nil {
 				return fmt.Errorf("the main records cannot be read: %w", pubErr)
 			}
@@ -398,7 +399,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			return nil
 		}
-		if err := read(); err != nil {
+		if err := readLandingEvidence(); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

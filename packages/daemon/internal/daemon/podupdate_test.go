@@ -224,14 +224,6 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // false while the project runs. It is set before the boot restores the first machine, as the
 // pacing is. nil is a project that is never paused.
 //
-// pod is what the issue's live pod was built without, as the runtime the sweep reads answers it
-// (runtime.IssuePodRoles, runtime.IssuePodTaskBranches, runtime.IssuePodMergedHeads and
-// runtime.PlanSlotsDrift, podRolesRuntime): each role or slot the pod lacks, with that pod's uid,
-// the uid of a pod that lacks task-branch adoption, the contract the pod records its maker at, and
-// the pod's drift from the slots the issue's plan names. It is set before the supervision is
-// built, so no launch the boot restores reads another runtime. The zero value is a pod built with
-// every role and with task-branch adoption by this daemon, with no plan-slot drift.
-//
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
 // machines. It is set before the boot restores the first machine, as paused is. nil writes a
@@ -3011,8 +3003,7 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 	}()
 
 	// The read is the answer of a call the test started: a read that waited on the decision would
-	// give none, and the wait gives up by name at the test binary's deadline (testwait.Receive),
-	// letting the held Resume go first.
+	// give none, and testwait.Receive gives up by name, letting the held Resume go first.
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
 	live := testwait.Receive(t, "the live read while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)

@@ -154,7 +154,8 @@ func execAll(t *testing.T, store *Store, statements ...string) {
 // generation 0, which binds no generation, and relook 0. Each issue reads its tree's generation as
 // its own generation, none of the wait's columns, no merge snapshot and no start of its working
 // copy at its branch (branch_started_generation 0). A delivery it finds starts no working copy
-// anywhere.
+// anywhere. The test reads the database at this migration's own version, since
+// 20261222013829_branch_start_mark_removed drops branch_started_generation.
 //
 // The negative control is the migration without verifying in issues_phase_check: the write of
 // verifying after it is refused, and this test fails at it.
@@ -210,8 +211,8 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		t.Fatalf("writing verifying before the migration = %v, want issues_phase_check to refuse it", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the done-by-checks migration: %v", err)
+	if applied := migrateThrough(t, store, doneByChecksVersion); applied != 1 {
+		t.Fatalf("migrate through the done-by-checks migration applied %d migrations, want this one", applied)
 	}
 
 	if after := rowsAsText(t, store, kept); !reflect.DeepEqual(after, before) {
