@@ -286,10 +286,8 @@ func TestApplyingGitHubAuthorityFillsOnlyTheRepositoriesItNames(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
-			if _, err := pool.Exec(ctx, `insert into projects (key, name, default_repo) values
-				('WIDGETS', 'Widgets', 'acme/widgets'), ('OTHER', 'Other', 'acme/other')`); err != nil {
-				t.Fatal(err)
-			}
+			seedProjectRepository(t, ctx, pool, "WIDGETS", "Widgets", "acme/widgets")
+			seedProjectRepository(t, ctx, pool, "OTHER", "Other", "acme/other")
 			if row.seedKnownID {
 				seedAuthorityGeneration(t, ctx, pool)
 			}
