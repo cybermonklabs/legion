@@ -3213,11 +3213,19 @@ export const LegionWaveReleaseResponse = z.object({
   held: z.array(legionBlockedIssue).optional(),
 });
 
-/** `api.TakeInResponse`. Repeat the same request with `operation` to read its settled result. */
+/** `api.TakeInResponse`. Repeat the same request with `operation` to read its settled result.
+ * Older daemons do not distinguish the kind of transfer. */
 export const LegionTakeInResponse = z.object({
   operation: z.uuid(),
   state: z.enum(["pending", "taken", "refused"]),
+  kind: z.enum(["take_in", "takeover"]).optional(),
   code: nonEmptyString.optional(),
+  message: nonEmptyString.optional(),
+});
+
+export const LegionAcknowledgeTakeoverResponse = z.object({
+  operation: z.uuid(),
+  state: z.enum(["acknowledged", "pending", "taken", "refused"]),
   message: nonEmptyString.optional(),
 });
 
@@ -3799,13 +3807,26 @@ export const LegionWaveReleaseRequest = z.strictObject({
   issues: z.array(nonEmptyString),
 });
 
+/** `api.TakeInRequest`. Omit `parent` to keep the issue's current parent in a takeover;
+ * an unplanned issue needs a named parent (`TAKE_IN_PARENT_REQUIRED`). */
 export const LegionTakeInRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: issueKey,
-  parent: issueKey,
+  parent: issueKey.optional(),
   includeChildren: z.boolean(),
   task: nonEmptyString.optional(),
   operation: z.uuid().optional(),
+});
+
+/** `api.AcknowledgeTakeoverRequest`. Only a live architect managing the issue can acknowledge
+ * the named terms (`TAKEOVER_NOT_MANAGER`). Omit `parent` if the terms keep the current parent. */
+export const LegionAcknowledgeTakeoverRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: issueKey,
+  tree: issueKey,
+  parent: issueKey.optional(),
+  revision: z.number().int().nonnegative(),
+  operation: z.uuid(),
 });
 
 /** `api.PhaseBackwardRequest`, a request to return an issue to an earlier phase: a phase worker's
@@ -4192,7 +4213,8 @@ const ISSUE_RECORD_READS = [
  * as any read is.
  */
 export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = {
-  LegionTakeInResponse: ["operation", "state"],
+  LegionTakeInResponse: ["operation", "state", "kind"],
+  LegionAcknowledgeTakeoverResponse: ["operation", "state", "message"],
   LegionStateResponse: [
     "issues",
     ...ISSUE_RECORD_READS.map((field) => `issues{}.${field}`),

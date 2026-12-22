@@ -18,6 +18,8 @@ import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PHASES,
   LEGION_WORKFLOW_PHASES,
+  LegionAcknowledgeTakeoverRequest,
+  LegionAcknowledgeTakeoverResponse,
   LegionActivityRequest,
   LegionAgentActionResponse,
   LegionCapabilityReport,
@@ -382,6 +384,8 @@ const schemas: Record<string, z.ZodType> = {
   // The review-submission entry's answer: GitHub's id of the review and the head it was posted at.
   "review-submit.json": LegionReviewSubmitResponse,
   "take-in.json": LegionTakeInResponse,
+  "takeover.json": LegionTakeInResponse,
+  "acknowledge-takeover.json": LegionAcknowledgeTakeoverResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
@@ -855,6 +859,7 @@ const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   // contract): the claim's `state`, and who holds a suspension over it.
   "agent-action": LegionAgentActionResponse,
   "take-in": LegionTakeInResponse,
+  "acknowledge-takeover": LegionAcknowledgeTakeoverResponse,
 };
 
 /** The schemas this module parses each answer of the daemon's table that writes a body with, by
@@ -2804,6 +2809,22 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "grant-208", issue: "LEGION-210", parent: "LEGION-208", includeChildren: false },
     ],
     [
+      "take over without changing parent",
+      LegionTakeInRequest,
+      { grantId: "grant-208", issue: "LEGION-210", includeChildren: false },
+    ],
+    [
+      "acknowledge takeover",
+      LegionAcknowledgeTakeoverRequest,
+      {
+        grantId: "grant-208",
+        issue: "LEGION-210",
+        tree: "LEGION-211",
+        revision: 0,
+        operation: "f229c725-8f51-4293-815b-2174bda25122",
+      },
+    ],
+    [
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
@@ -2931,6 +2952,38 @@ test("every request the plugin sends parses and names its required fields", () =
       `${name} refuses a missing required field`
     ).toBeFalse();
   }
+});
+
+test("take-in answers distinguish takeover from joining an unplanned child", () => {
+  const legacy = fixture("take-in.json") as Record<string, unknown>;
+  expect(LegionTakeInResponse.parse(legacy)).toEqual(legacy);
+  for (const kind of ["take_in", "takeover"]) {
+    const answer = { ...legacy, kind };
+    expect(LegionTakeInResponse.parse(answer)).toEqual(answer);
+  }
+  expect(LegionTakeInResponse.safeParse({ ...legacy, kind: "adopt" }).success).toBeFalse();
+});
+
+test("a takeover acknowledgement requires a non-negative management revision", () => {
+  const terms = {
+    grantId: "grant-208",
+    issue: "LEGION-210",
+    tree: "LEGION-211",
+    operation: "f229c725-8f51-4293-815b-2174bda25122",
+  };
+  for (const revision of [undefined, -1, 0.5]) {
+    expect(LegionAcknowledgeTakeoverRequest.safeParse({ ...terms, revision }).success).toBeFalse();
+  }
+  const request = { ...terms, revision: 0, parent: "LEGION-212" };
+  expect(LegionAcknowledgeTakeoverRequest.parse(request)).toEqual(request);
+});
+
+test("an acknowledgement answer without a claim-ending warning still parses", () => {
+  const answer = {
+    operation: "f229c725-8f51-4293-815b-2174bda25122",
+    state: "acknowledged",
+  };
+  expect(LegionAcknowledgeTakeoverResponse.parse(answer)).toEqual(answer);
 });
 
 test("an escalation rejects empty required fields and a request id that is no UUID", () => {

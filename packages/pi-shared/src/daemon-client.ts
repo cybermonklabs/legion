@@ -1,5 +1,7 @@
 import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
 import {
+  LegionAcknowledgeTakeoverRequest,
+  LegionAcknowledgeTakeoverResponse,
   type LegionActivityRequest,
   LegionAgentActionResponse,
   LegionChildRequest,
@@ -395,6 +397,9 @@ export interface LegionDaemonClient {
   readonly takeIn: (
     input: z.input<typeof LegionTakeInRequest>
   ) => Promise<z.output<typeof LegionTakeInResponse>>;
+  readonly acknowledgeTakeover: (
+    input: z.input<typeof LegionAcknowledgeTakeoverRequest>
+  ) => Promise<z.output<typeof LegionAcknowledgeTakeoverResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -1233,6 +1238,13 @@ export function createLegionDaemonClient(
       post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     takeIn: (input) =>
       post("/legion/v1/children/take-in", LegionTakeInRequest, LegionTakeInResponse, input),
+    acknowledgeTakeover: (input) =>
+      post(
+        "/legion/v1/children/acknowledge-takeover",
+        LegionAcknowledgeTakeoverRequest,
+        LegionAcknowledgeTakeoverResponse,
+        input
+      ),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>

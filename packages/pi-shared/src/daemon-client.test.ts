@@ -895,6 +895,75 @@ test("posts every Stage 3 workflow request through its matching route", async ()
   }
 });
 
+test("the daemon client posts a takeover without a parent and keeps its kind", async () => {
+  const answer = {
+    operation: "f229c725-8f51-4293-815b-2174bda25122",
+    state: "pending",
+    kind: "takeover",
+  };
+  const { fetch, requests } = daemon(() => Response.json(answer));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const body = { grantId: "grant-208", issue: "LEGION-210", includeChildren: false };
+  await expect(client.takeIn(body)).resolves.toEqual(answer);
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/children/take-in", body },
+  ]);
+});
+
+test("the daemon client posts the exact terms of a takeover acknowledgement", async () => {
+  const body = {
+    grantId: "grant-208",
+    issue: "LEGION-210",
+    tree: "LEGION-211",
+    parent: "LEGION-212",
+    revision: 0,
+    operation: "f229c725-8f51-4293-815b-2174bda25122",
+  };
+  const answer = {
+    operation: body.operation,
+    state: "acknowledged",
+    message: "When the takeover settles, your architect claim ends and its session is forgotten.",
+  };
+  const { fetch, requests } = daemon(() => Response.json(answer));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  expect(typeof client.acknowledgeTakeover).toBe("function");
+  await expect(client.acknowledgeTakeover(body)).resolves.toEqual(answer);
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      url: "http://daemon.test/legion/v1/children/acknowledge-takeover",
+      body,
+    },
+  ]);
+});
+
+test.each([
+  [409, "TAKE_IN_PARENT_REQUIRED", "Name a parent for the unplanned issue."],
+  [403, "TAKEOVER_NOT_MANAGER", "Only a live managing architect can acknowledge a takeover."],
+] as const)("the daemon client preserves takeover refusal %i %s", async (status, code, detail) => {
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => Response.json({ code, error: detail }, { status })).fetch,
+  });
+  const input = { grantId: "grant-208", issue: "LEGION-210" };
+  const result =
+    code === "TAKE_IN_PARENT_REQUIRED"
+      ? client.takeIn({ ...input, includeChildren: false })
+      : client.acknowledgeTakeover({
+          ...input,
+          tree: "LEGION-211",
+          revision: 0,
+          operation: "f229c725-8f51-4293-815b-2174bda25122",
+        });
+  await expect(result).rejects.toMatchObject({ status, code, detail });
+});
+
 // The contract entry 20261204223640 (several-tasks): register_plan's answer names each task's
 // `needs` and the tasks its version `added`, and the client keeps both whole, so the `legion` tool
 // hands them to its agent. A reader that dropped either key would answer the plan without them.

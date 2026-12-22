@@ -115,6 +115,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "stop_task",
     "release_children",
     "take_in",
+    "acknowledge_takeover",
     "request_backward_move",
     "retry_or_escalate",
     "escalate",
@@ -169,6 +170,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   take_in: ["issue", "parent", "includeChildren", "task", "operation"],
+  acknowledge_takeover: ["issue", "tree", "parent", "revision", "operation"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
   sign_off: ["issue", "task"],
@@ -658,6 +660,11 @@ function toolSchema(pi: PiApi): unknown {
     parent: z.string().optional(),
     includeChildren: z.boolean().optional(),
     operation: z.string().optional(),
+    tree: z.string().describe("acknowledge_takeover's destination tree root issue").optional(),
+    revision: zodSchemaApi(z)
+      .number({ int: true, min: 0 })
+      .describe("acknowledge_takeover's management revision from the take_in refusal")
+      .optional(),
     task: z
       .string()
       .describe(
@@ -1155,11 +1162,19 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "take_in (issue, parent, includeChildren, task, operation) reserves an unplanned issue in your project as a child of a parent you own. " +
-        "Set includeChildren only to bring its open descendants too. A live or silent holder keeps its work. " +
-        "Set task only to a task in the parent's current plan. Legion tells the taking architect if Dispatch refuses the move. " +
-        "Repeat with the operation from the answer to check the result. After state is taken, " +
-        "register_plan for the child. Its first step waits for that plan and does not run default steps. " +
+        "take_in (issue, parent?, includeChildren?, task?, operation?) takes work in your project. " +
+        "For an unplanned issue, name a parent you own (TAKE_IN_PARENT_REQUIRED); after kind take_in reaches state taken, use " +
+        "register_plan. The child waits for that plan instead of running default steps. " +
+        "For work that is running or that another tree planned, takeover transfers management and keeps the generation, plan and running workers. " +
+        "The environment moves only once no worker in the transferred work has an open run. " +
+        "Name a parent you own to change it, or omit parent to keep it. If a live manager has not acknowledged the takeover, TAKE_IN_HELD " +
+        "names the manager and the exact operation, issue, destination tree, parent (or none) and management revision. " +
+        "Only a live architect managing the issue can call acknowledge_takeover (issue, tree, parent?, revision, operation); " +
+        "copy the refusal's terms and omit parent if it says none. Acknowledgement does not transfer the work. " +
+        "Acknowledge only if you intend to hand the work over. If you hold the issue's own architect claim, " +
+        "settling the takeover ends that claim and forgets its session. " +
+        "Repeat the take_in request with the same operation after acknowledgement, or to read its settled result. Legion tells you if Dispatch refuses it. " +
+        "Set includeChildren to bring open descendants too, and task only to a task in the named parent's current plan. " +
         "Do not detach or give away a child. " +
         "An architect cannot end, park or fold a child. Legion closes the child when its work is done and its checks pass. " +
         "To fold it into another issue, park it, restart it or drop work that is no longer needed, ask a person or the project controller with dispatch ask. " +
@@ -1746,7 +1761,10 @@ export function createLegionTool(deps: {
           }
           case "take_in": {
             const issue = requiredString(parameters, operation, "issue");
-            const parent = requiredString(parameters, operation, "parent");
+            const parent =
+              parameters.parent === undefined
+                ? undefined
+                : requiredString(parameters, operation, "parent");
             const includeChildren = parameters.includeChildren ?? false;
             if (typeof includeChildren !== "boolean") {
               throw new Error("take_in's includeChildren must be true or false");
@@ -1761,7 +1779,7 @@ export function createLegionTool(deps: {
                 client.takeIn({
                   grantId: await mintClaimGrant(client, active),
                   issue,
-                  parent,
+                  ...(parent === undefined ? {} : { parent }),
                   includeChildren,
                   operation: id,
                   ...namedTask(parameters, operation),
@@ -1773,7 +1791,39 @@ export function createLegionTool(deps: {
                 `${reply.code ?? "TAKE_IN_REFUSED"}: ${reply.message ?? "Dispatch refused the move"}`
               );
             }
-            return jsonSuccess({ operation: reply.operation, state: reply.state });
+            const { state, kind } = reply;
+            return jsonSuccess({
+              operation: reply.operation,
+              state,
+              ...(kind === undefined ? {} : { kind }),
+            });
+          }
+          case "acknowledge_takeover": {
+            const issue = requiredString(parameters, operation, "issue");
+            const tree = requiredString(parameters, operation, "tree");
+            const parent =
+              parameters.parent === undefined
+                ? undefined
+                : requiredString(parameters, operation, "parent");
+            const revision = parameters.revision;
+            if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+              throw new Error("acknowledge_takeover's revision must be a non-negative integer");
+            }
+            const id = requiredString(parameters, operation, "operation");
+            const reply = await client.acknowledgeTakeover({
+              grantId: await mintClaimGrant(client, active),
+              issue,
+              tree,
+              ...(parent === undefined ? {} : { parent }),
+              revision,
+              operation: id,
+            });
+            const { state, message } = reply;
+            return jsonSuccess({
+              operation: reply.operation,
+              state,
+              ...(message === undefined ? {} : { message }),
+            });
           }
           case "retry_or_escalate": {
             const decision = parameters.decision;

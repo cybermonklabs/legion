@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Daemon contract entry `20261222011038` adds the takeover acknowledgement route, makes the `take_in` parent optional and identifies the kind of transfer in the answer.
+time: 2026-12-22T01:10:38Z
+custom:
+  Issue: takeover

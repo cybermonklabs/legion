@@ -409,6 +409,15 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			action.PhaseNotRestarted = ""
 		}
 		return action, took
+	case AnswerTakeIn:
+		take, ok := body.(TakeInResponse)
+		if !ok {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(takeoverContract) {
+			take.Kind = ""
+		}
+		return take, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
 		// contract describes a shape for them (writeUnparsedAnswer).
@@ -2819,11 +2828,12 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
-// reads the claims for them (placingClaims). A registration
+// `repositorySkills`, for an agent action's answer that carries `phaseNotRestarted`, and for a
+// take-in's answer that carries `kind`, and false for every other answer. Those answers' shapes
+// moved at pauseContract, at OwnerPlanContract, at the replaces entry, at the claim start entry,
+// at the watched-workflows entry, at the repository-role entry and at the takeover entry, and
+// their writers answer from no snapshot of their own, so writeAnswer reads the claims for them
+// (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
 // claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
@@ -2850,6 +2860,9 @@ func placedByPod(id AnswerID, body any) bool {
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
 		return isAction && action.PhaseNotRestarted != ""
+	case AnswerTakeIn:
+		take, ok := body.(TakeInResponse)
+		return ok && take.Kind != ""
 	default:
 		return false
 	}
