@@ -168,7 +168,8 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
-	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events", "dispatch-ci"), natsgrant.DispatchDurables())
+	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
+	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events", "dispatch-ci", "merge-bot-runner-events"), natsgrant.DispatchReservedDurables())
 }
 
 // Only a listener retires merge-state records, so only the listener sets hold the purge of that
