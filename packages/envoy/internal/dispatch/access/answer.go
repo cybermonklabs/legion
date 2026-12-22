@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,19 +46,14 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 	return answer, nil
 }
 
-// PersonAnswer is one person's member kind as the membership answer spells it, and AsOf, the
-// database's now() read in the same statement: the time the answer rests on. Held and NotHeldUntil
-// are the route's to set (api's access_answer.go). Its error names the read that failed and never
-// the person, as MemberKind's does.
+// PersonAnswer reads the member kind and its database time together so the broker can order
+// membership changes even when the separate credential hold read fails.
 func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
-	login := model.CanonicalLogin(person)
-	var kind string
-	var asOf time.Time
-	if err := q.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), ''), now()`, login).Scan(&kind, &asOf); err != nil {
+	answer := model.PersonAnswer{Person: model.CanonicalLogin(person)}
+	if err := q.QueryRow(ctx, `select coalesce((select member_kind from people where email = $1), ''), now()`, answer.Person).Scan(&answer.MemberKind, &answer.MemberKindAsOf); err != nil {
 		return model.PersonAnswer{}, fmt.Errorf("read a person's member kind: %w", err)
 	}
-	answer := model.PersonAnswer{Person: login, MemberKind: kind, AsOf: asOf}
-	if model.MemberKind(kind) == model.MemberNone {
+	if model.MemberKind(answer.MemberKind) == model.MemberNone {
 		answer.MemberKind = model.MemberAnswerNone
 	}
 	return answer, nil

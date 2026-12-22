@@ -694,19 +694,17 @@ type PrivateProjectChannels struct {
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 }
 
-// PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
-// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. AsOf is the
-// database time of the read the answer rests on. Held is whether Dispatch holds the person's
-// personal tokens and broker credentials until they sign in again: the route answers false, since
-// this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being
-// served under IAP identity, is left absent.
+// PersonAnswer carries the database time of each read separately so the broker can order the
+// member kind and the credential hold independently. MemberKindAsOf is present even when
+// the hold cannot be read and both Held and AsOf are absent. NotHeldUntil is not served.
 type PersonAnswer struct {
-	Person       string     `json:"person"`
-	MemberKind   string     `json:"member_kind" enum:"full,restricted,none"`
-	Holder       *bool      `json:"holder,omitempty"`
-	Held         *bool      `json:"held,omitempty"`
-	AsOf         time.Time  `json:"as_of"`
-	NotHeldUntil *time.Time `json:"not_held_until,omitempty"`
+	Person         string     `json:"person"`
+	MemberKind     string     `json:"member_kind" enum:"full,restricted,none"`
+	MemberKindAsOf time.Time  `json:"member_kind_as_of"`
+	Holder         *bool      `json:"holder,omitempty"`
+	Held           *bool      `json:"held,omitempty"`
+	AsOf           time.Time  `json:"as_of,omitzero"`
+	NotHeldUntil   *time.Time `json:"not_held_until,omitempty"`
 }
 
 // The member kinds the membership answer spells: MemberKind's two, and MemberAnswerNone for a

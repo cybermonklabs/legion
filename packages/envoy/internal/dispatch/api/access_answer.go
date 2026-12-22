@@ -89,10 +89,8 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// getPersonAccessAnswer answers GET /access/person (access.PersonAnswer): the person's member kind
-// and the database time the answer rests on, with held false, since this Dispatch holds no
-// person's credentials, which the broker's hold gate reads (projectaccess.Client.Person). A query
-// that names no person is 400 INVALID_QUERY.
+// getPersonAccessAnswer keeps the member-kind read's time separate from the hold read's time:
+// standing can refresh and read again after the member kind has changed.
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	if !s.accessAccount(w, r) {
 		return
@@ -112,7 +110,10 @@ func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	held := false
-	answer.Held = &held
+	// The broker can only order hold answers that have the time of the standing read.
+	if standing, err := s.standing(r.Context(), answer.Person); err == nil && !standing.AsOf.IsZero() {
+		answer.Held = new(standing.Held)
+		answer.AsOf = standing.AsOf
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
