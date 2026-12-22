@@ -3073,9 +3073,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// rule once, here, before anything reads it, as intake.ApplyFact gives every fact. Strings
 	// returns ev itself when nothing in it changes, and leaves its bytes as they are.
 	ev = storetext.Strings(ev)
-	if err := validateLaunchRequest(ev); err != nil {
-		return err
-	}
 	if request, ending := ev.(RequestEnd); ending && !m.pauseEnded(request) {
 		// An end cancels the start in flight before it takes the lock, so a request made on a
 		// reading of the record judges it first (Standing): a start is never cancelled for an end

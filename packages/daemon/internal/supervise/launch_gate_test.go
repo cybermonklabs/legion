@@ -76,6 +76,30 @@ func TestAutomaticSpawnKeepsItsOriginWithOrWithoutWakePacing(t *testing.T) {
 	}
 }
 
+// A spawn or a retry that names no origin launches, as base A2 (9996fab0) launches it: no request
+// is refused for the provenance it does or does not name. A queued claim's spawn and retry each
+// start one process.
+//
+// The negative control is the machine refusing a request whose provenance names no origin before
+// it acts on it, under which each answers an error and starts nothing.
+func TestASpawnOrRetryThatNamesNoOriginLaunches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		request func(claim.Token) Event
+	}{
+		{"a spawn", func(token claim.Token) Event { return RequestSpawn{Claim: token} }},
+		{"a retry", func(token claim.Token) Event { return RequestRetry{Claim: token} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := refusingHarness(t, queuedClaim())
+			h.must(tc.request(h.token))
+			h.wantStarts(h.token, 1)
+		})
+	}
+}
+
 // A stop written after the outbox's start row was recorded on the claim (StartedBy) ends that
 // start: the spawn the row then asks launches nothing, the claim stays queued with no process, and
 // the spawn answers ErrStartStopped, so the row finishes without acting. The stop's fence is

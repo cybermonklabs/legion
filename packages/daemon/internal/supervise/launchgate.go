@@ -51,46 +51,13 @@ type LaunchFrom struct {
 // AutomaticLaunch names a launch the daemon raises on its own.
 func AutomaticLaunch() LaunchFrom { return LaunchFrom{Origin: launchAutomatic} }
 
-// WorkflowLaunch names the outbox row that raised the launch. A row that is not positive makes
-// the request invalid; it does not change the launch's origin.
+// WorkflowLaunch names the outbox row that raised the launch.
 func WorkflowLaunch(row int64) LaunchFrom {
 	return LaunchFrom{Origin: launchStarted, StartRow: row}
 }
 
 // AskedLaunch names a launch explicitly requested outside the workflow.
 func AskedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
-
-func (from LaunchFrom) valid() bool {
-	switch from.Origin {
-	case launchStarted:
-		return from.StartRow > 0
-	case launchAutomatic, launchAsked, launchLegacy:
-		return from.StartRow == 0
-	default:
-		return false
-	}
-}
-
-// validateLaunchRequest refuses malformed provenance before the machine acts on a new request.
-// Boot recovery does not supply provenance: the launch uses the pair already on the claim.
-func validateLaunchRequest(ev Event) error {
-	var from LaunchFrom
-	switch req := ev.(type) {
-	case RequestSpawn:
-		if req.Unfinished {
-			return nil
-		}
-		from = req.From
-	case RequestRetry:
-		from = req.From
-	default:
-		return nil
-	}
-	if !from.valid() || from.Origin == launchLegacy {
-		return fmt.Errorf("supervise: %T has invalid launch provenance: origin %s, start row %d", ev, from.Origin, from.StartRow)
-	}
-	return nil
-}
 
 // admitTry is the launch gate: every try of every launch passes it right before the runtime is
 // asked to start the try's process (gateTry, from spawn and resume), after the try's write, its
