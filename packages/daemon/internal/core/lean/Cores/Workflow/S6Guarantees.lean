@@ -46,8 +46,8 @@ theorem step_backward_eq (s : State) {e : Event} (he : e.kind = EventBackward) :
   simp only [step, kind_ne he (k' := EventReport) (by decide), kind_ne he (k' := EventDelivered) (by decide),
     kind_ne he (k' := EventPullRequest) (by decide), kind_ne he (k' := EventAgentAvailable) (by decide),
     kind_ne he (k' := EventAwaitAgent) (by decide), kind_ne he (k' := EventSettle) (by decide),
-    kind_ne he (k' := EventSettleStart) (by decide), hw, show (e.kind == EventBackward) = true from beq_iff_eq.mpr he,
-    Bool.false_eq_true, ↓reduceIte]
+    kind_ne he (k' := EventSettleStart) (by decide), hw, kind_ne he (k' := EventSignOff) (by decide),
+    show (e.kind == EventBackward) = true from beq_iff_eq.mpr he, Bool.false_eq_true, ↓reduceIte]
 
 theorem step_retry_eq (s : State) {e : Event} (he : e.kind = EventRetry) : step s e = retry s e.«at» e.retry := by
   have hw : (e.kind == EventWorkPoint && e.point.kind == "start") = false := by
@@ -55,7 +55,8 @@ theorem step_retry_eq (s : State) {e : Event} (he : e.kind = EventRetry) : step 
   simp only [step, kind_ne he (k' := EventReport) (by decide), kind_ne he (k' := EventDelivered) (by decide),
     kind_ne he (k' := EventPullRequest) (by decide), kind_ne he (k' := EventAgentAvailable) (by decide),
     kind_ne he (k' := EventAwaitAgent) (by decide), kind_ne he (k' := EventSettle) (by decide),
-    kind_ne he (k' := EventSettleStart) (by decide), hw, kind_ne he (k' := EventBackward) (by decide),
+    kind_ne he (k' := EventSettleStart) (by decide), hw, kind_ne he (k' := EventSignOff) (by decide),
+    kind_ne he (k' := EventBackward) (by decide),
     show (e.kind == EventRetry) = true from beq_iff_eq.mpr he, Bool.false_eq_true, ↓reduceIte]
 
 theorem step_workerLost_eq (s : State) {e : Event} (he : e.kind = EventWorkerLost) :
@@ -65,7 +66,8 @@ theorem step_workerLost_eq (s : State) {e : Event} (he : e.kind = EventWorkerLos
   simp only [step, kind_ne he (k' := EventReport) (by decide), kind_ne he (k' := EventDelivered) (by decide),
     kind_ne he (k' := EventPullRequest) (by decide), kind_ne he (k' := EventAgentAvailable) (by decide),
     kind_ne he (k' := EventAwaitAgent) (by decide), kind_ne he (k' := EventSettle) (by decide),
-    kind_ne he (k' := EventSettleStart) (by decide), hw, kind_ne he (k' := EventBackward) (by decide),
+    kind_ne he (k' := EventSettleStart) (by decide), hw, kind_ne he (k' := EventSignOff) (by decide),
+    kind_ne he (k' := EventBackward) (by decide),
     kind_ne he (k' := EventRetry) (by decide), show (e.kind == EventWorkerLost) = true from beq_iff_eq.mpr he,
     Bool.false_eq_true, ↓reduceIte]
 
@@ -137,8 +139,8 @@ theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int6
   all_goals
     try simp only [emit_eq]
     first
-    | exact ends_in_append _ _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
-    | exact ends_in _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
+    | with_reducible exact ends_in_append _ _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
+    | with_reducible exact ends_in _ _ _ _ _ _ _ (endingOf_task _ _ _ _ _) hne
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 

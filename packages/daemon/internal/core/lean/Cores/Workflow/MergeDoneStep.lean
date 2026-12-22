@@ -1,6 +1,7 @@
 import Cores.Workflow.MergeDoneWalk
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.DoneKeptStep
+import Cores.Workflow.SignOffRest
 
 /-!
 # 7a(2) over every step and every run: a task that merges is made verifying or done only once its work is on main
@@ -56,19 +57,20 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
       (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
 
 /-- One pass of the settle's loop: it leaves the stepping, rejoins a task, or moves on a task that waits for its
-attestation at a step of its line. -/
+attestation at a step of its line, the sign-off's move marking the effects from the pass's own on (`acceptedMove`,
+INFRA-6532 S4). -/
 theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
-          ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
+          ∃ p c e w, y = acceptedMove p t st.effects.length (moveOn st (taskIndex st.s.tasks t.id).1 c e w)) := by
   unfold MergedNeverBack.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, _, rfl⟩)⟩ <;> simp_all)
 
 /-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
 which no task does at a merge, so it stands at a step of its line that is no merge. -/
@@ -113,7 +115,7 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
     obtain ⟨y', hb, hc⟩ := settleBody_moves S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hwt, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hwt, hok, p, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
@@ -130,13 +132,26 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       have hstep : stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = stepAt t t.«at» := by
         rw [hat', Rows.stepAt_congr hline]
-      refine ⟨KeepsMain.moveOn hy (by rw [hstep]; exact hok) (by rw [hstep]; exact hph), ?_⟩
-      exact hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
+      refine ⟨KeepsMain.acceptedMove (KeepsMain.moveOn hy (by rw [hstep]; exact hok) (by rw [hstep]; exact hph)), ?_⟩
+      exact hother _
+        (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)
   exact hP.1
 
-/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+/-- The sign-off pass (`settleSignOffs`, INFRA-6532 S4): each task signed off moves on from its acceptance, a step of
+its line that is no merge. -/
+theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_signed (KeepsMain a)
+    (fun b ti t hb _ _ hcur hs => by
+      have hok := MergedNeverBack.ok_of_signedOff hs
+      have hph := (SettleFrame.atAcceptance_of_signedOff hs).2.2
+      exact KeepsMain.acceptedMove (KeepsMain.moveOn hb (by rw [hcur]; exact hok) (by rw [hcur, hph]; decide)))
+    x h.nodup h
+
+/-- The settle of the attestations: its round (the sign-off pass, then the attestation pass), again until a round is
+quiet. -/
 theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
-  SettleRepeat.settle_inv (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx) x h
+  SettleRepeat.settle_inv_of (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx)
+    (fun _ hx => KeepsMain.settleSignOffs hx) x h
 
 namespace DoneKept
 
@@ -528,6 +543,18 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
   · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
 
+/-- The owner's sign-off: a refusal writes no task, and otherwise the acceptance's row is written and the settle of the
+attestations runs, each of whose rounds runs the sign-off pass (INFRA-6532 S4). -/
+theorem mainOut_signOff (s : State) (t : Core.Time) (task : String) (hc : Rows.Contract s) (hm : MergeContract s) :
+    MainOut s (signOff s t task) := by
+  have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
+    KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
+  unfold signOff
+  dsimp only
+  split
+  · exact mainOut_refuse hk
+  · exact mainOut_of (KeepsMain.settleAttestations (KeepsMain.mk hk rfl))
+
 /-- A move back of the task at `ti`, which stands in the list: written at an earlier place, waiting for nothing, its
 count raised, in its state and with its own pull request's facts, then entered there. -/
 theorem KeepsMain.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
@@ -637,19 +664,22 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm
-  by_cases h10 : (e.kind == EventBackward) = true
+  by_cases h10 : (e.kind == EventSignOff) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_backward _ _ _ hc hm
-  by_cases h11 : (e.kind == EventRetry) = true
+    exact mainOut_signOff _ _ _ hc hm
+  by_cases h11 : (e.kind == EventBackward) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact mainOut_backward _ _ _ hc hm
+  by_cases h12 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_restartOut _ _ _ hc hm (fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index)
       (fun _ _ _ hj => (S6Judge.retryJudge_enter hj).index)
-  by_cases h12 : (e.kind == EventWorkerLost) = true
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+  by_cases h13 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_restartOut _ _ _ hc hm
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
       (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_same hc hm []
 
 /-- A step keeps the loader's contract on tasks that merge. -/

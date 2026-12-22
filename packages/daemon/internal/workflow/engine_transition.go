@@ -138,10 +138,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
+			task, _ := s.plan.TaskOf(w.Task)
 			head := handoff.HandoffCommit
-			// Final acceptance carries the reviewer's report, but accepts its approved work.
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
+			// A review's approval passes the head it approved.
+			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {
@@ -152,7 +152,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 					return err
 				}
 			}
-			task, _ := s.plan.TaskOf(w.Task)
 			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
 				return err
 			}

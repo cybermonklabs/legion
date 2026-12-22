@@ -616,8 +616,13 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 // implementing step, or at its merge; the record's open runs of the issue's own (of this generation
 // or an earlier one, of a task gone from the plan, of the retro with its retro of no phase open, of
 // a place the task left); a task still owed for a run; a tree that lingers or waits, a merge that
-// cannot land, an issue out of the workflow, and the children that hold the retro, each by chance.
-// The events are the settle and the settle before a start of task a at one of its places.
+// cannot land, an issue out of the workflow, and the children that hold the retro, each by chance;
+// and, by chance, task s standing at its owner's acceptance after its review with no wait, signed
+// off by chance, which a settle of a plan that does not attest moves on (settleSignOffs) unless the
+// tree lingers or a hold on the acceptance holds it. The events are the settle and the settle before
+// a start of task a at one of its places, then, by chance, the owner's sign-off (sign_off); task s,
+// the sign-off and the issue's own states its standing reads (AwaitingPerson, OwnState) are drawn
+// after the settles, so they change no settle event.
 func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6536))
 	claim := genClaim(workflow.Implementer)
@@ -734,6 +739,30 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 		}
 		at += core.Time(1 + r.IntN(50))
 	}
+	if r.IntN(3) == 0 {
+		reviewer := genClaim(workflow.Reviewer)
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "s", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer},
+			{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true},
+			{Phase: workflow.Retro, Role: workflow.Implementer, Claim: claim},
+		}})
+		s.Runs = append(s.Runs, caseRun("s", 1, workflow.Reviewer, 1), workflow.Run{Task: "s", Place: 2, Role: workflow.Architect, Claim: genOwner})
+		s.Rows = append(s.Rows, workflow.Row{Task: "s", Place: 1, Role: workflow.Reviewer, Claim: reviewer, Commit: "h2", Summary: "reviewed",
+			Record: "rec-s-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 150})
+		if r.IntN(4) != 0 {
+			s.Rows = append(s.Rows, workflow.Row{Task: "s", Place: 2, Role: workflow.Architect, Completed: 160})
+		}
+	}
+	// The owner's sign-off (sign_off), by chance, after the settles: naming no task, task s, task a or
+	// a task the plan does not hold, and by chance again; drawn last, so it changes nothing before it.
+	if r.IntN(2) == 0 {
+		for range 1 + r.IntN(2) {
+			events = append(events, workflow.NewSignOff(at, []string{"", "", "s", "a", "z"}[r.IntN(5)]))
+			at += core.Time(1 + r.IntN(50))
+		}
+	}
+	s.AwaitingPerson = r.IntN(8) == 0
+	s.OwnState = []string{"", "", "", "verifying", "done"}[r.IntN(5)]
 	return s, events
 }
 
@@ -2399,6 +2428,7 @@ var stepRules = []string{
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
+	"refuse SIGNOFF_OUTSIDE_ACCEPTING", "refuse SIGNOFF_CHILD_OPEN", "refuse TASK_NOT_AT_PHASE", "the sign-off event moves its task",
 	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
 	"refuse HELD_FOR_CHILDREN",
 	"retry enters a step no run entered", "fresh retry enters a step no run entered",
@@ -2419,7 +2449,7 @@ var stepRules = []string{
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
-	"an accepting task moves on after its sign-off",
+	"an accepting task moves on after its sign-off", "the settle's sign-off pass moves a task on a plan that does not attest",
 	"return to the step the fail names", "a fail with no step to return to runs its step again",
 	"stale entry owed again", "stale entry refused while owed",
 	"delivered of no owed task", "work point of an owed task",
@@ -2681,7 +2711,8 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				}
 			}
 			// The sign-off stands as the acceptance step's completed row, so the settle moves the task
-			// on rather than leaving it waiting for a work that never stands (attest.go:850-855).
+			// on rather than leaving it waiting for a work that never stands: the attestation settle on
+			// an attesting plan (attest.go:850-855), the sign-off pass on any other (settleSignOffs).
 			for i, t := range before.Tasks {
 				if i >= len(after.Tasks) || t.At < 1 || t.Line[t.At-1].Phase != workflow.Accepting ||
 					after.Tasks[i].At == t.At {
@@ -2690,10 +2721,19 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				if row, ok := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: t.Line[t.At-1].Role}); ok &&
 					row.Completed != 0 {
 					seen["an accepting task moves on after its sign-off"] = true
+					if !before.Attests && e.Kind == workflow.EventSettle {
+						seen["the settle's sign-off pass moves a task on a plan that does not attest"] = true
+					}
 				}
 			}
 		}
 		switch e.Kind {
+		case workflow.EventSignOff:
+			for i, t := range before.Tasks {
+				if i < len(after.Tasks) && after.Tasks[i].At != t.At {
+					seen["the sign-off event moves its task"] = true
+				}
+			}
 		case workflow.EventSettleStart:
 			for _, o := range before.OpenRuns {
 				if o.Task != e.Starting.Task || o.Place != e.Starting.Place ||
@@ -3198,6 +3238,178 @@ func caseVerifying() workflow.State {
 	return s
 }
 
+// caseSignedOff is task a on the default line with the owner's acceptance after its review, on a
+// plan that does not attest, standing at that acceptance (place 5), signed off: the reviewer's row
+// at place 4 completed, the acceptance's run of no entry kept, and its row completed at the moment
+// of the sign-off, as the loader presents it.
+func caseSignedOff() workflow.State {
+	s := caseAt(4, false)
+	s.Tasks[0].Line = slices.Insert(s.Tasks[0].Line, 4,
+		workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true})
+	s.Tasks[0].At = 5
+	s.MovedAt = 200
+	s.Runs = append(s.Runs, workflow.Run{Task: "a", Place: 5, Role: workflow.Architect, Claim: genOwner})
+	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
+		Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 160,
+		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}},
+		workflow.Row{Task: "a", Place: 5, Role: workflow.Architect, Completed: 200})
+	return s
+}
+
+// caseRoundOrder is core/workflow's TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove state: on a plan that
+// attests, with a line of no merge (implementer, reviewer, the owner's acceptance, the retro), task a stands signed
+// off at its acceptance (place 3) and task b waits there for its attestation, its acceptance's row completed too.
+func caseRoundOrder() workflow.State {
+	line := []workflow.LineStep{
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+		{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
+		{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Owner: true},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+	}
+	reviewed := func(task string) workflow.Row {
+		return workflow.Row{Task: task, Place: 2, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
+			Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 200,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}}
+	}
+	accepted := func(task string) workflow.Row {
+		return workflow.Row{Task: task, Place: 3, Role: workflow.Architect, Completed: 200}
+	}
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, MovedAt: 200, LastEffect: 4, Attests: true,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: line, At: 3, State: workflow.TaskRunning},
+			{ID: "b", Line: line, At: 3, State: workflow.TaskRunning, Wait: workflow.WaitAttestation},
+		},
+		Runs: []workflow.Run{
+			caseRun("a", 2, workflow.Reviewer, 1), {Task: "a", Place: 3, Role: workflow.Architect, Claim: genOwner},
+			caseRun("b", 2, workflow.Reviewer, 1), {Task: "b", Place: 3, Role: workflow.Architect, Claim: genOwner},
+		},
+		Rows: []workflow.Row{reviewed("a"), accepted("a"), reviewed("b"), accepted("b")},
+	}
+}
+
+// caseTestedPastAcceptance is core/workflow's testedPastAcceptance: task a, on a plan that does not attest, on the line
+// implementer, owner's acceptance, tester, at its tester's place 3, the tester's first entry given; the owner signed
+// the acceptance at place 2 off at 150 on the earlier visit, and that sign-off still stands, so its row is completed.
+func caseTestedPastAcceptance() workflow.State {
+	implemented := caseImplemented()
+	implemented.Place = 1
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, MovedAt: 160,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"},
+		Tasks: []workflow.Task{{ID: "a", At: 3, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+			{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Owner: true},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+		}}},
+		Runs: []workflow.Run{caseRun("a", 1, workflow.Implementer, 1), {Task: "a", Place: 2, Role: workflow.Architect, Claim: genOwner},
+			caseRun("a", 3, workflow.Tester, 1)},
+		Rows: []workflow.Row{implemented, {Task: "a", Place: 2, Role: workflow.Architect, Completed: 150}},
+	}
+}
+
+// caseFailToAcceptance is the tester's fail of task a that names the acceptance, place 2, to return to.
+func caseFailToAcceptance() workflow.Report {
+	return workflow.Report{Key: "tester-fail-to-acceptance", Claim: genClaim(workflow.Tester), Role: workflow.Tester, Task: "a",
+		Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Verdict: workflow.VerdictFail, Summary: "tests fail", Body: caseFailBody,
+		Record: "rec-test", Version: 1, Session: "s-tester", ReturnTo: 2}
+}
+
+// caseRejoinedAcceptance is core/workflow's TestARejoinedAcceptanceWaitsForAFreshSignOff start: on a plan that attests,
+// a implements and passed at a2; c, whose one step is the owner's acceptance, needs a and passed on a join of a at a1,
+// its acceptance's row completed at 150, so the settle joins c again at its acceptance.
+func caseRejoinedAcceptance() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, Attests: true, MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+				Type: workflow.TypeImplementation}}, At: 1, State: workflow.TaskPassed, Pass: 1, PassedHead: "a2", JoinedHead: "a2",
+				JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a2"}}},
+			{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Owner: true}},
+				At: 1, State: workflow.TaskPassed, Needs: []string{"a"}, PassedHead: "a1", JoinedHead: "a1",
+				JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1},
+		},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 2, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Architect, Claim: genOwner}},
+		Rows: []workflow.Row{{Task: "c", Place: 1, Role: workflow.Architect, Completed: 150}},
+	}
+}
+
+// caseWorkerAcceptance is core/workflow's workerAcceptanceReport state: task a of the default steps' line at its
+// acceptance, place 3, unsigned, whose step a stored line presents as a non-owner role "acceptance" with its worker's run
+// of entry 1 given. With other, task b implements and has no place for that role, so b's report resolves through the
+// role's highest-entry run to a's acceptance.
+func caseWorkerAcceptance(other bool) workflow.State {
+	line := []workflow.LineStep{
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+		{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
+		{Phase: workflow.Accepting, Role: "acceptance", Claim: "acceptance-worker"},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer)},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+	}
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, MovedAt: 200, LastEffect: 4,
+		Tasks: []workflow.Task{{ID: "a", Line: line, At: 3, State: workflow.TaskRunning}},
+		Runs: []workflow.Run{caseRun("a", 2, workflow.Reviewer, 1),
+			{Task: "a", Place: 3, Phase: workflow.Accepting, Role: "acceptance", Claim: "acceptance-worker", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "a", Place: 2, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Commit: "h2",
+			Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer", Completed: 200,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}}},
+	}
+	if other {
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/impl-b", Implements: true}}})
+	}
+	return s
+}
+
+// caseWorkerAcceptanceReport is the worker's report of the acceptance, of task a, or with other of task b.
+func caseWorkerAcceptanceReport(other bool) workflow.Report {
+	r := workflow.Report{Key: "worker-acceptance", Task: "a", Role: "acceptance", Claim: "acceptance-worker", Generation: 3,
+		Serving: 3, Entry: 1, Verdict: workflow.VerdictPass}
+	if other {
+		r.Task = "b"
+	}
+	return r
+}
+
+// checkAcceptanceReportRefused is core/workflow's checkAcceptanceReportRefused: the report is refused, spent, with
+// ACCEPTANCE_IS_SIGN_OFF as its one effect, and no task, run or row changes.
+func checkAcceptanceReportRefused(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+	t.Helper()
+	wantKinds(t, "the worker's report to an acceptance", effects[0], workflow.EffectRefuse)
+	if f := effects[0][0]; f.Refuse.Code != "ACCEPTANCE_IS_SIGN_OFF" || f.Refuse.Status != 409 {
+		t.Fatalf("the worker's report answered %+v, want 409 ACCEPTANCE_IS_SIGN_OFF", f.Refuse)
+	}
+	got := states[0]
+	if a := got.Tasks[0]; a.At != 3 || a.State != workflow.TaskRunning || a.Wait != "" {
+		t.Fatalf("the worker's report left task a at %d (%s, wait %q), want it at its acceptance, 3", a.At, a.State, a.Wait)
+	}
+	for _, row := range got.Rows {
+		if row.Task == "a" && row.Place == 3 {
+			t.Fatalf("the worker's report wrote the acceptance's row %+v", row)
+		}
+	}
+	if len(got.Applied) != 1 || got.Applied[0].Key != "worker-acceptance" {
+		t.Fatalf("the worker's report left applied %+v, want it spent", got.Applied)
+	}
+}
+
+// checkReportRefusedUnchanged holds that a case's one report, of key, is refused 409 with code and spent, and that it
+// leaves the tasks, runs and rows of the state start builds as they were.
+func checkReportRefusedUnchanged(start func() workflow.State, key, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		t.Helper()
+		wantKinds(t, "the report", effects[0], workflow.EffectRefuse)
+		if f := effects[0][0]; f.Refuse.Code != code || f.Refuse.Status != 409 {
+			t.Fatalf("the report answered %+v, want 409 %s", f.Refuse, code)
+		}
+		got, want := states[0], start()
+		if len(got.Applied) != len(want.Applied)+1 || !slices.ContainsFunc(got.Applied, func(a workflow.Applied) bool { return a.Key == key }) {
+			t.Fatalf("the report left applied %+v, want it spent", got.Applied)
+		}
+		if !reflect.DeepEqual(got.Tasks, want.Tasks) || !reflect.DeepEqual(got.Runs, want.Runs) || !reflect.DeepEqual(got.Rows, want.Rows) {
+			t.Fatalf("the refused report changed the tasks, runs or rows:\ntasks %+v\nruns %+v\nrows %+v", got.Tasks, got.Runs, got.Rows)
+		}
+	}
+}
+
 // takeOwnStart is the one-merge trace of Faults/MergeTakenOffMain.lean (oneMerge): m, the one task that
 // merges, needs x and waits at its merge's gate; x runs at its implementation step. x's own pull
 // request #31 is in state xPull, and the loader gives the state #31 for x's report; m's own #32 is in
@@ -3340,6 +3552,12 @@ func stepCases() []stepCase {
 
 	testingOpen := caseAt(3, false)
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	// ungivenAcceptance is caseWorkerAcceptance with task b, a's acceptance run never given.
+	ungivenAcceptance := func() workflow.State {
+		s := caseWorkerAcceptance(true)
+		s.Runs[1].Given = false
+		return s
+	}
 	busy := caseAt(3, false)
 	busy.Tasks = append(busy.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}}})
@@ -4502,6 +4720,287 @@ func stepCases() []stepCase {
 					a.JoinAttempt != 1 {
 					t.Fatalf("the settle left t %s, wait %q, Pass %d, attempt %d; want it rejoined at attempt 1", a.State,
 						a.Wait, a.Pass, a.JoinAttempt)
+				}
+			},
+		},
+		{
+			name:   "sign_off_moves_on",
+			start:  caseSignedOff(),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(400)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				wantKinds(t, "a second settle", effects[1])
+				if at, report := states[0].Tasks[0].At, effects[0][0].Owe.Report; at != 6 || report.Word != "review" || report.Role != workflow.Reviewer ||
+					effects[0][2].Step.Place != 5 || effects[0][2].Step.Result != workflow.ResultPassed {
+					t.Fatalf("the sign-off left task a at %d, owed with %+v, ending %+v; want its retro, 6, owed with the review's report, and the acceptance's run, 5, ended passed",
+						at, report, effects[0][2].Step)
+				}
+			},
+		},
+		{
+			name: "sign_off_held",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a sign-off an open child holds", effects[0])
+				if states[0].Tasks[0].At != 5 {
+					t.Fatalf("the held sign-off left task a at %d, want its acceptance, 5", states[0].Tasks[0].At)
+				}
+			},
+		},
+		{
+			name: "sign_off_attesting_silent",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Attests, s.Tasks[0].Wait = true, workflow.WaitAttestation
+				s.Tasks[0].Line = s.Tasks[0].Line[:6]
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the attestation settle of the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				if states[0].Tasks[0].At != 6 {
+					t.Fatalf("the attesting sign-off left task a at %d, want its retro, 6", states[0].Tasks[0].At)
+				}
+			},
+		},
+		{
+			name: "sign_off_event_moves",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Rows = s.Rows[:len(s.Rows)-1]
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSignOff(300, ""), workflow.NewSignOff(400, "")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the sign-off", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
+				wantKinds(t, "a second sign-off", effects[1], workflow.EffectRefuse)
+				if states[0].Tasks[0].At != 6 || effects[1][0].Refuse.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
+					t.Fatalf("the sign-off left task a at %d and the second answered %+v; want its retro, 6, and SIGNOFF_OUTSIDE_ACCEPTING",
+						states[0].Tasks[0].At, effects[1][0].Refuse)
+				}
+			},
+		},
+		{
+			// worker_report_to_other_acceptance_refused with its run recording Reviewing (core/workflow's
+			// TestAWorkerReportCannotCompleteAnotherTasksAcceptance/reviewing): the
+			// report reads the run's recorded phase, yet the row it would complete is still a's acceptance, so it is refused.
+			name: "worker_report_to_other_acceptance_refused_reviewing_run",
+			start: func() workflow.State {
+				s := caseWorkerAcceptance(true)
+				s.Runs[1].Phase = workflow.Reviewing
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(true))},
+			check:  checkAcceptanceReportRefused,
+		},
+		{
+			name: "sign_off_event_refused",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Beneath = []string{"LEG-9", "LEG-10"}
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSignOff(300, ""), workflow.NewSignOff(310, "z"), workflow.NewSignOff(320, "a")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for i, code := range []string{"SIGNOFF_CHILD_IN_WORKFLOW", "TASK_NOT_AT_PHASE", "SIGNOFF_CHILD_IN_WORKFLOW"} {
+					wantKinds(t, "a refused sign-off", effects[i], workflow.EffectRefuse)
+					if effects[i][0].Refuse.Code != code {
+						t.Fatalf("sign-off %d answered %+v, want %s", i+1, effects[i][0].Refuse, code)
+					}
+				}
+			},
+		},
+		{
+			name: "sign_off_event_waiting",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Tasks[0].At, s.Tasks[0].State = 4, workflow.TaskAwaitingChildren
+				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSignOff(300, "")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the sign-off of a waiting issue", effects[0], workflow.EffectRefuse)
+				if effects[0][0].Refuse.Code != "WAITING_ON_CHILDREN" {
+					t.Fatalf("the sign-off answered %+v, want WAITING_ON_CHILDREN", effects[0][0].Refuse)
+				}
+			},
+		},
+		{
+			// core/workflow's TestAWorkerReportCannotCompleteItsAcceptance (rule 10a): a worker's report to its task's own
+			// acceptance, of a non-owner role a stored line can present, is refused, spent, with no row change, no move and
+			// no start.
+			name:   "worker_report_to_own_acceptance_refused",
+			start:  caseWorkerAcceptance(false),
+			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(false))},
+			check:  checkAcceptanceReportRefused,
+		},
+		{
+			// core/workflow's TestAWorkerReportCannotCompleteAnotherTasksAcceptance (rule 10a): task b has no place for the
+			// role, so its report resolves through the role's highest-entry run to task a's acceptance, and is refused.
+			name:   "worker_report_to_other_acceptance_refused",
+			start:  caseWorkerAcceptance(true),
+			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(true))},
+			check:  checkAcceptanceReportRefused,
+		},
+		{
+			// Rule 10a comes before rule 11: worker_report_to_own_acceptance_refused on a tree that lingers is still
+			// refused ACCEPTANCE_IS_SIGN_OFF. Were 10a read after the lingering tree's refusal, the report would be
+			// answered TREE_LINGERING.
+			name: "worker_report_to_own_acceptance_refused_lingering",
+			start: func() workflow.State {
+				s := caseWorkerAcceptance(false)
+				s.Lingers = true
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(false))},
+			check:  checkAcceptanceReportRefused,
+		},
+		{
+			// Rule 10 comes before rule 10a: worker_report_to_other_acceptance_refused with a's acceptance run never
+			// given. b's report resolves through the role's highest-entry run to a's acceptance, whose phase it reads, not
+			// b's implementing; such a report has left its phase only where it ran unreported, which a run never given
+			// did not, so rule 10 refuses it HANDOFF_NOT_CURRENT_PHASE, spent. Were 10a read before rule 10, the report
+			// would be answered ACCEPTANCE_IS_SIGN_OFF.
+			name:   "worker_report_to_other_acceptance_not_left",
+			start:  ungivenAcceptance(),
+			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(true))},
+			check:  checkReportRefusedUnchanged(ungivenAcceptance, "worker-acceptance", "HANDOFF_NOT_CURRENT_PHASE"),
+		},
+		{
+			// The entry into an owner's acceptance clears the completion of an earlier visit before holdsStart reads the
+			// move (enter), so it clears it where an open child holds the start too (childrenHold): task a, on the
+			// default line with the owner's acceptance after its tester (place 4), signed that acceptance off at 150 on an
+			// earlier visit, and its tester's pass moves it into the acceptance while the issue's child LEG-8 is open. a
+			// waits there for the children, and the acceptance's row holds no completion, so no settle after the wait
+			// reads the earlier sign-off as this visit's. Were the clear made after holdsStart, or only where it holds
+			// no start, the row would keep its completion of 150.
+			name: "children_hold_clears_stale_acceptance",
+			start: func() workflow.State {
+				s := caseAt(3, false)
+				s.Tasks[0].Line = slices.Insert(s.Tasks[0].Line, 3,
+					workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true})
+				s.MovedAt = 160
+				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+				s.Runs = append(s.Runs, workflow.Run{Task: "a", Place: 4, Role: workflow.Architect, Claim: genOwner})
+				s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Architect, Completed: 150})
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the tester's pass into an acceptance an open child holds", effects[0], workflow.EffectAwaitChildren,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				s := states[0]
+				if a := s.Tasks[0]; a.At != 4 || a.State != workflow.TaskAwaitingChildren || s.ChildrenWait.Start != workflow.Accepting {
+					t.Fatalf("the pass left task a at %d (%s), the wait %+v; want it awaiting its children at its acceptance, 4",
+						a.At, a.State, s.ChildrenWait)
+				}
+				i := slices.IndexFunc(s.Rows, func(row workflow.Row) bool {
+					return row.Task == "a" && row.Place == 4 && row.Role == workflow.Architect
+				})
+				if i < 0 || s.Rows[i].Completed != 0 {
+					t.Fatalf("the acceptance's rows after the held entry are %+v, want a's row at 4 kept with its earlier sign-off cleared",
+						s.Rows)
+				}
+			},
+		},
+		{
+			// api's TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting, in the core: task a stands
+			// at its owner's acceptance, unsigned, and its reviewer's late report of reviewing, its claim and entry matching,
+			// is taken. The reviewer's row completes; the acceptance stays unsigned and the task stays there. A guard on
+			// the task's or issue's standing alone would refuse this report.
+			name: "late_review_report_at_acceptance",
+			start: func() workflow.State {
+				s := caseSignedOff()
+				s.Rows = s.Rows[:len(s.Rows)-1]
+				s.Rows[len(s.Rows)-1] = workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
+					Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}}
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(300, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectRefuse {
+						t.Fatalf("the reviewer's late report was refused: %+v", f.Refuse)
+					}
+				}
+				if a := states[0].Tasks[0]; a.At != 5 || a.State != workflow.TaskRunning || a.Wait != "" {
+					t.Fatalf("the late report left task a at %d (%s, wait %q), want it at its acceptance, 5", a.At, a.State, a.Wait)
+				}
+				for _, row := range states[0].Rows {
+					if row.Task == "a" && row.Place == 4 && row.Role == workflow.Reviewer && row.Completed != 300 {
+						t.Fatalf("the reviewer's row after its late report is %+v, want it completed at 300", row)
+					}
+					if row.Task == "a" && row.Place == 5 && row.Completed != 0 {
+						t.Fatalf("the acceptance's row after the late report is %+v, want it unsigned", row)
+					}
+				}
+			},
+		},
+		{
+			// TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove (core/workflow): each round of the settle runs the
+			// owner's sign-off pass before the attestation pass, so a's sign-off move is emitted before b's attestation move.
+			name:   "sign_off_round_order",
+			start:  caseRoundOrder(),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(400)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of a signed-off task and an attestation move", effects[0], workflow.EffectOweTask,
+					workflow.EffectOpen, workflow.EffectEndStep, workflow.EffectAwaitAgent, workflow.EffectOpen, workflow.EffectEndStep)
+				if effects[0][0].Owe.Task != "a" || effects[0][3].Owe.Task != "b" {
+					t.Fatalf("the settle moved %q first and %q second, want a's sign-off move before b's attestation move",
+						effects[0][0].Owe.Task, effects[0][3].Owe.Task)
+				}
+				wantKinds(t, "the settle after it", effects[1])
+			},
+		},
+		{
+			// TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere (core/workflow): the entry into an owner's acceptance
+			// clears its row's completion, the sign-off of an earlier visit, so the step's settle leaves the task there;
+			// a sign-off of this visit then moves it on.
+			name:   "return_into_signed_off_acceptance",
+			start:  caseTestedPastAcceptance(),
+			events: []workflow.Event{workflow.NewReport(200, caseFailToAcceptance()), workflow.NewSignOff(300, "")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.At != 2 || a.State != workflow.TaskRunning || a.Wait != "" {
+					t.Fatalf("the return left task a at %d (%s, wait %q), want it running at its acceptance, 2", a.At, a.State, a.Wait)
+				}
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectEndStep && f.Step.Task == "a" && f.Step.Place == 2 {
+						t.Fatalf("the return ended the acceptance's run: %+v", f)
+					}
+				}
+				for _, row := range states[0].Rows {
+					if row.Task == "a" && row.Place == 2 && row.Role == workflow.Architect && row.Completed != 0 {
+						t.Fatalf("the acceptance's row after the return is %+v, want its completion cleared", row)
+					}
+				}
+				if a := states[1].Tasks[0]; a.At != 3 {
+					t.Fatalf("the sign-off of this visit left task a at %d, want its tester, 3", a.At)
+				}
+			},
+		},
+		{
+			// TestARejoinedAcceptanceWaitsForAFreshSignOff (core/workflow): the rejoin of an acceptance-only task clears
+			// its acceptance row's completion (rejoinedRow), the sign-off of the visit before the rejoin.
+			name:   "rejoined_acceptance_clears_sign_off",
+			start:  caseRejoinedAcceptance(),
+			events: []workflow.Event{workflow.NewSettle(200)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c := states[0].Tasks[1]
+				if c.At != 1 || c.State != workflow.TaskRunning || c.Wait != workflow.WaitJoin || c.JoinAttempt != 2 ||
+					!slices.Contains(kinds(effects[0]), workflow.EffectJoin) {
+					t.Fatalf("the settle left c at %d (%s, wait %q, attempt %d) with %v, want it joined again at its acceptance at attempt 2",
+						c.At, c.State, c.Wait, c.JoinAttempt, kinds(effects[0]))
+				}
+				for _, row := range states[0].Rows {
+					if row.Task == "c" && row.Place == 1 && row.Role == workflow.Architect && row.Completed != 0 {
+						t.Fatalf("c's acceptance row after the rejoin is %+v, want its completion cleared", row)
+					}
 				}
 			},
 		},
@@ -5986,6 +6485,24 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Errorf("no fixed seed reaches these rules of doc.go: %q", missed)
 		}
 	})
+}
+
+// TestS4SeedsAgreeWithLean compares Go and the copy on each seed's recorded step (s4Seeds, s4_seeds_test.go). That Go
+// still gives each record's answer is TestS4SeedsKeepTheirRecordedAnswer's, which that file runs in every build, this
+// one included.
+func TestS4SeedsAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, seed := range s4Seeds {
+		recorded := readS4Seed(t, seed)
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, recorded.Before, []workflow.Event{recorded.Event}, nil)
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		if d != nil {
+			t.Errorf("seed %d's recorded step: Go and the copy disagree: %+v", seed, *d)
+		}
+	}
 }
 
 // fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the

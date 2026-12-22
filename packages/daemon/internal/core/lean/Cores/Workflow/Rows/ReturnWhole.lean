@@ -225,6 +225,12 @@ theorem opensSince_forget {issue owner : String} {pre : List Effect} (st : Stepp
   · dsimp only
     split <;> exact h
 
+theorem opensSince_clearSignOff {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task)
+    (h : OpensSince issue owner pre st) : OpensSince issue owner pre (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]
+  exact h
+
 theorem opensSince_remember {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (step : LineStep)
     (claim : String) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (rememberRunningAgent st t step claim) := by
@@ -309,11 +315,11 @@ words it. -/
 theorem opensSince_enter {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (enter st t mb c reason ended) := by
-  have h1 := opensSince_holdsStart (forgetRunningAgent st t.id) t mb c ended (reason := reason)
-    (opensSince_forget _ _ h)
+  have h1 := opensSince_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (opensSince_clearSignOff _ _ (opensSince_forget _ _ h))
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_since

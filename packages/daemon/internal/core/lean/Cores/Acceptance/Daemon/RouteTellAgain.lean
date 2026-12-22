@@ -36,16 +36,16 @@ theorem tell_again_control :
     owners stepWorkflow 1 = [(passedRef, "L-1/architect")] ∧ owners stepWorkflow 2 = [] ∧
     owners tellAgain 1 = [(passedRef, "L-1/architect")] ∧
     owners tellAgain 2 = [(passedRef, "L-1/architect")] := by
-  decide
+  decide +kernel
 
 /-- `WorkflowActsOnce` refuses `tellAgain`: from the empty table, steps 1 and 2 of `twice` both
 answer an `owner_notice` of the implementer's obligation. -/
 theorem tellAgain_rejected : ¬ WorkflowActsOnce tellAgain := by
   intro h
   have hf : ∃ f ∈ wfEffectsAt tellAgain defaultLimits opening twice 1, f.part = partTable ∧
-      f.table.kind = "owner_notice" ∧ f.table.ref = passedRef := by decide
+      f.table.kind = "owner_notice" ∧ f.table.ref = passedRef := by decide +kernel
   have hg : ∃ g ∈ wfEffectsAt tellAgain defaultLimits opening twice 2, g.part = partTable ∧
-      g.table.kind = "owner_notice" ∧ g.table.ref = passedRef := by decide
+      g.table.kind = "owner_notice" ∧ g.table.ref = passedRef := by decide +kernel
   obtain ⟨f, hf, hfp, hfk, hfr⟩ := hf
   obtain ⟨g, hg, hgp, hgk, hgr⟩ := hg
   exact h.2 defaultLimits opening twice 1 2 f g rfl (by decide) hf hg hfp hgp

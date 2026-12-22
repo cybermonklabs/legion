@@ -227,6 +227,12 @@ theorem opensIn_forget {issue owner : String} (st : Stepping) (task : String) (h
   · dsimp only
     split <;> exact h
 
+theorem opensIn_clearSignOff {issue owner : String} (st : Stepping) (t : Task) (h : OpensIn issue owner st) :
+    OpensIn issue owner (clearSignOff st t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq st t
+  rw [hr]
+  exact h
+
 theorem opensIn_remember {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (h : OpensIn issue owner st) : OpensIn issue owner (rememberRunningAgent st t step claim) := by
   unfold rememberRunningAgent
@@ -307,10 +313,11 @@ theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (st
 by its open as doc.go words it. -/
 theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (enter st t mb c reason ended) := by
-  have h1 := opensIn_holdsStart (forgetRunningAgent st t.id) t mb c ended (reason := reason) (opensIn_forget _ _ h)
+  have h1 := opensIn_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (opensIn_clearSignOff _ _ (opensIn_forget _ _ h))
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_in

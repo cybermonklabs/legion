@@ -35,10 +35,11 @@ def releasePassed (st : Stepping) : Stepping := Id.run do
     st := enter st t false (lastReport st.s t) "" default
   return st
 
-/-- The copy's `settle` with that release pass. -/
+/-- The copy's `settle` with that release pass: the release of the waits for a verifying first, then the attestation
+settle, the run end, that release pass, the carried joins and the return pass. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releasePassed (endOverRuns (settleAttestations st) none)))
+  let st := returnLacking (joinCarried (releasePassed (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 /-- The copy, but a settle's later tell of a retro hold words it as a pass. -/
