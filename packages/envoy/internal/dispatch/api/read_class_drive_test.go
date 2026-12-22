@@ -106,6 +106,14 @@ var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
+// issueMessageRootsStatement is the read of an issue's message threads' roots, which both
+// versions of the issue's message list run (listIssueMessageRootsQuery).
+var issueMessageRootsStatement = statementOf(`\bfrom\s+comments\s+where\s+issue_key\s*=\s*\$1\s+and\s+reply_to\s+is\s+null\s+and\s+ask_id\s+is\s+null\s+and\s+anchor\s+is\s+null\b`)
+
+// messageThreadStatement is the walk of a root comment's replies (replyChainQuery), which a
+// message read by id runs on the head of the message's conversation.
+var messageThreadStatement = statementOf(`\bwith\s+recursive\s+replies\s+as\b.*?\bfrom\s+comments\s+c\s+where\s+c\.reply_to\s*=\s*\$1\b`)
+
 // searchEngineReadingStatement is the search's reading of its query (searchEngineReadingSQL).
 var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*` + regexp.QuoteMeta(searchWebsearchText) + `\)\s+as\s+full\)`)
 
@@ -249,9 +257,11 @@ var readRowDrives = map[string]rowDrive{
 			{"checks.*.results.*.commit_stands.basis.learned_at.at", "the same moment, on the basis each result stands at"},
 			{"checks.*.pass_stands.subjects.*.basis.learned_at.at", "the same moment, on the basis each subject's pass stands at"},
 		}},
-	"GET /api/v1/issues/{key}/coverage":      {target: "/api/v1/issues/$issue/coverage", statement: statementOf(`\bt\.type\s*=\s*'requirement'`)},
-	"GET /api/v1/issues/{key}/messages":      {target: "/api/v1/issues/$issue/messages", statement: statementOf(`\bfrom\s+messages\s+where\s+issue_key\s*=\s*\$1\s+and\s+in_reply_to\s+is\s+null\b`)},
-	"GET /api/v1/issues/{key}/messages/{id}": {target: "/api/v1/issues/$issue/messages/$message", statement: statementOf(`\bfrom\s+messages\s+where\s+id\s*=\s*\$1\s+and\s+issue_key\s*=\s*\$2\b`)},
+	"GET /api/v1/issues/{key}/coverage": {target: "/api/v1/issues/$issue/coverage", statement: statementOf(`\bt\.type\s*=\s*'requirement'`)},
+	// A message is its comment: each message read runs the comment statement its route answers
+	// from, the issue's roots (listIssueMessageRootsQuery) and a root's replies (replyChainQuery).
+	"GET /api/v1/issues/{key}/messages":      {target: "/api/v1/issues/$issue/messages", statement: issueMessageRootsStatement},
+	"GET /api/v1/issues/{key}/messages/{id}": {target: "/api/v1/issues/$issue/messages/$message", statement: messageThreadStatement},
 	"GET /api/v1/issues/{key}/handoffs":      {target: "/api/v1/issues/$issue/handoffs", statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+order\s+by\b`)},
 	"GET /api/v1/issues/{key}/handoffs/bodies": {target: "/api/v1/issues/$issue/handoffs/bodies?ids=$handoff",
 		statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+id\s*=\s*any\b`)},
@@ -263,8 +273,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/role-holders": {target: "/api/v1/issues/$issue/role-holders", statement: statementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
 	"GET /api/v1/issues/{key}/legion":       {target: "/api/v1/issues/$issue/legion", statement: statementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)},
 	"GET /api/v1/handoffs/{id}":             {target: "/api/v1/handoffs/$handoff", statement: statementOf(`\bfrom\s+handoffs\s+where\s+id\s*=\s*\$1\b`)},
-	"GET /api/v1/messages/{id}":             {target: "/api/v1/messages/$message", statement: statementOf(`\bwith\s+recursive\s+thread\s+as\b`)},
-	"GET /api/v1/messages/{id}/blocks":      {target: "/api/v1/messages/$message/blocks", statement: statementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},
+	"GET /api/v1/messages/{id}":             {target: "/api/v1/messages/$message", statement: messageThreadStatement},
+	"GET /api/v1/messages/{id}/blocks":      {target: "/api/v1/messages/$message/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/messages/{id}/history":     {target: "/api/v1/messages/$correctedMessage/history", statement: statementOf(postHistoryStatement)},
 	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
 		alsoStatement: gateVersionProbe},
@@ -303,7 +313,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/agents/states":                {target: "/api/v1/agents/states?id=$session", statement: statementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
 	"GET /api/v1/agents/{session_id}/answers":  {target: "/api/v1/agents/$session/answers?since=$answersSince", statement: statementOf(`\bwith\s+reached_by_destination\s+as\b`)},
 	"GET /api/v1/agents/{session_id}/comments": {target: "/api/v1/agents/$session/comments", statement: statementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+c\.id\s+as\s+root_id\b`)},
-	"GET /api/v1/agents/{session_id}/messages": {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
+	"GET /api/v1/agents/{session_id}/messages": {target: "/api/v1/agents/$session/messages", statement: statementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+c\.id\s+as\s+root_id\b`)},
 	"GET /api/v1/agents/{session_id}/stream/history": {
 		target:     "/api/v1/agents/" + plannerSessionID + "/stream/history?before=probe",
 		fromMemory: "it relays the session's own answer without reading Postgres; this fixture has no relay",
@@ -372,7 +382,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/me/state":                 {target: "/api/v1/me/state", statement: statementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
-	"GET /api/v1/me/agents/state":          {target: "/api/v1/me/agents/state", statement: statementOf(`\bwith\s+recursive\s+direct_roots\s+as\b`)},
+	"GET /api/v1/me/agents/state":          {target: "/api/v1/me/agents/state", statement: statementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+id\s+as\s+root_id,\s*direct_session_id\s+as\s+session_id\b`)},
 	"GET /api/v1/me/documents/{id}/read":   {target: "/api/v1/me/documents/$notes/read", statement: statementOf(`\bfrom\s+user_document_reads\b`)},
 	"GET /api/v1/events/log":               {target: "/api/v1/events/log?after=0", statement: statementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
 	"GET /api/v1/credential-requests":      {target: "/api/v1/credential-requests?approver=me", fromMemory: noBroker},

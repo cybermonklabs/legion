@@ -508,7 +508,8 @@ func routeProbeBody(route apiRoute) string {
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
 		return `{"state":"approved"}`
-	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
+	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply",
+		"POST /api/v1/comments/{id}/direct-replies", "POST /api/v2/comments/{id}/direct-replies":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
 	}
 	if probe, _, _, union := unionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}); union {

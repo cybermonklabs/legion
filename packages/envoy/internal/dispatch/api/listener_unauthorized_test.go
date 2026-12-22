@@ -48,7 +48,7 @@ func TestAListenerRefusingTheTokenSettlesTheSendAtOnce(t *testing.T) {
 			"listener's answer, not a take-over to wait out (envoy Client.Session maps the 401 to ErrUnavailable, "+
 			"which the take-over wait retries)", tries)
 	}
-	if states := attemptStates(t, database, "message_deliveries", "message_id", message.ID); !slices.Equal(states, []string{"1:failed"}) {
+	if states := attemptStates(t, database, message.ID); !slices.Equal(states, []string{"1:failed"}) {
 		t.Fatalf("attempts = %v, want attempt 1 alone, failed", states)
 	}
 }

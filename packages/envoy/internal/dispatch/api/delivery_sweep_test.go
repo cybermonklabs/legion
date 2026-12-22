@@ -150,7 +150,9 @@ func (l *holdingListener) answered(key string) int {
 	return count
 }
 
-// sweepRoute is one write that delivers to a session, and where its attempt's row lives.
+// sweepRoute is one write that delivers to a session. Its attempt is a comment's, keyed
+// <comment id>:<target>:<mode>: a message is an issue comment whose target is its one mention,
+// and a send to a session or a broadcast's copy a direct post to that session.
 type sweepRoute struct {
 	path func(issue, document string) string
 	body map[string]any
@@ -158,9 +160,6 @@ type sweepRoute struct {
 	// broadcast and a comment's mentions, which the relay delivers after the response.
 	// Every other route answers once its own attempt has settled.
 	atCommit bool
-	// comment says the attempt is a comment mention's, keyed <comment id>:<target>:<the mention's
-	// mode>; any other is a message's, keyed <message id>:<mode>.
-	comment bool
 }
 
 // sweepRoutes is every route whose write delivers to a session.
@@ -188,7 +187,6 @@ var sweepRoutes = map[string]sweepRoute{
 			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
 		},
 		atCommit: true,
-		comment:  true,
 	},
 	"a document comment's mention": {
 		path: func(_, document string) string { return "/api/v1/artifacts/" + document + "/comments" },
@@ -196,7 +194,6 @@ var sweepRoutes = map[string]sweepRoute{
 			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
 		},
 		atCommit: true,
-		comment:  true,
 	},
 }
 
@@ -222,13 +219,9 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// moves the clock to that window, which is what ends the relay's first try.
 			clock := clocktest.New(time.Now())
 			start := clock.Now()
-			table, column := "message_deliveries", "message_id"
-			if route.comment {
-				table, column = "comment_deliveries", "comment_id"
-			}
 			// The repeat below must find the claim the held send took live; the tracer dates that
 			// claim from the database's now() at the repeat's first read of the attempts.
-			fresh := newRestampAtFirstRead(table)
+			fresh := newRestampAtFirstRead("comment_deliveries")
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.url, clock: clock, tracer: fresh, relay: true,
 			})
@@ -313,8 +306,8 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// lapse model.DeliveryClaimLapse after it, and a repeat that read it lapsed would take
 			// the attempt over and send it. A repeat that took a fresh claim for lapsed sends it too.
 			fresh.arm(func(ctx context.Context) (int64, error) {
-				tag, err := database.Pool.Exec(ctx, `update `+table+` set claimed_at = now()
-					where `+column+` = $1 and claimed_at is not null`, owner)
+				tag, err := database.Pool.Exec(ctx, `update comment_deliveries set claimed_at = now()
+					where comment_id = $1 and claimed_at is not null`, owner)
 				return tag.RowsAffected(), err
 			})
 			repeat := keyedRequest(t, handler, http.MethodPost, path, route.body, "alice", "swept")
@@ -331,9 +324,9 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			// The claim lapses with nobody asking again. This build's sweep sends nothing at all:
 			// it settles what nothing can send and leaves every attempt a relay can finish to the
 			// relay (settleOwedDeliveries), so neither pass sends anything here.
-			if _, err := database.Pool.Exec(context.Background(), `update `+table+`
+			if _, err := database.Pool.Exec(context.Background(), `update comment_deliveries
 				set claimed_at = now() - interval '2 minutes', created_at = now() - interval '2 minutes'
-				where `+column+` = $1`, owner); err != nil {
+				where comment_id = $1`, owner); err != nil {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
@@ -358,15 +351,11 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 					var attempts, receipts int
 					var state string
 					if err := database.Pool.QueryRow(context.Background(),
-						`select count(*), coalesce(min(state), '') from `+table+` where `+column+` = $1`, owner).Scan(&attempts, &state); err != nil {
+						`select count(*), coalesce(min(state), '') from comment_deliveries where comment_id = $1`, owner).Scan(&attempts, &state); err != nil {
 						t.Fatal(err)
 					}
-					receiptType, receiptField := "message.delivery", "message_id"
-					if route.comment {
-						receiptType, receiptField = "comment.delivery", "comment_id"
-					}
 					if err := database.Pool.QueryRow(context.Background(),
-						`select count(*) from events where type = $1 and payload ->> $2 = $3`, receiptType, receiptField, owner,
+						`select count(*) from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1`, owner,
 					).Scan(&receipts); err != nil {
 						t.Fatal(err)
 					}
@@ -477,7 +466,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	at := newRestampAtFirstRead("message_deliveries")
+	at := newRestampAtFirstRead("comment_deliveries")
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
 	// machine cannot cut off the pass's send to the stand-in, which answers it at once.
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held(), tracer: at, relay: true})
@@ -485,10 +474,12 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each message is seeded with its attempts in one transaction: the relay beside the server
-	// reads the attempts at any moment, and the overtaken message's attempt 1 alone, before its
-	// attempt 2, is an owed attempt the relay rightly adopts (the latest attempt, its claim lapsed:
-	// owedCarriedAttemptOf in internal/dispatch/outbox). A shape "-" is an attempt opened now that no sender claimed.
+	// Each message is seeded as a build before release 1 writes it, with its attempts in one
+	// transaction, and the mirror carries it into its comment and each attempt into the comment's:
+	// the relay beside the server reads the attempts at any moment, and the overtaken message's
+	// attempt 1 alone, before its attempt 2, is an owed attempt the relay rightly adopts (the latest
+	// attempt, its claim lapsed: owedCarriedAttemptOf in internal/dispatch/outbox). A shape "-" is an
+	// attempt opened now that no sender claimed.
 	message := func(attempts ...string) string {
 		t.Helper()
 		ctx := context.Background()
@@ -532,15 +523,15 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	owed := message("5 minutes/5 minutes")
 	at.arm(func(ctx context.Context) (int64, error) {
 		tag, err := database.Pool.Exec(ctx, `
-			update message_deliveries d set claimed_at = case
-					when d.message_id = $1 then now() - interval '10 seconds'
-					when d.message_id = $2 then now() - interval '1 second'
+			update comment_deliveries d set claimed_at = case
+					when d.comment_id = $1 then now() - interval '10 seconds'
+					when d.comment_id = $2 then now() - interval '1 second'
 					else d.claimed_at end,
 				created_at = case
-					when d.message_id = $1 then now() - interval '2 minutes'
-					when d.message_id = $2 then now() - interval '1 minute'
+					when d.comment_id = $1 then now() - interval '2 minutes'
+					when d.comment_id = $2 then now() - interval '1 minute'
 					else now() end
-			where (d.message_id = $1 and d.attempt = 1) or (d.message_id = $2 and d.attempt = 2) or (d.message_id = $3 and d.attempt = 1)
+			where (d.comment_id = $1 and d.attempt = 1) or (d.comment_id = $2 and d.attempt = 2) or (d.comment_id = $3 and d.attempt = 1)
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
@@ -553,11 +544,11 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		sent := keysOf(sends)
 		return sent, len(sent) > 0
 	})
-	// The restamp runs at the first read of message_deliveries the code under test makes. This
-	// build's sweep reads none - it settles comment attempts and sends nothing - so that read is
-	// the relay's own, of the attempts it adopts (readOwedAttempts in internal/dispatch/outbox),
-	// and the send above says it has run (dispatch://INFRA-7343).
-	at.requireRestamped(t, "the relay's intent pass", 3)
+	// The restamp runs at the first read of comment_deliveries the code under test makes, which
+	// holds every attempt, a carried post's among them: this build's sweep's settle passes, which
+	// send nothing, or else the relay's own read of the attempts it adopts (readOwedAttempts in
+	// internal/dispatch/outbox); the send above says the relay has run (dispatch://INFRA-7343).
+	at.requireRestamped(t, "the sweep and the relay's intent pass", 3)
 	if !equalStrings(keys, want) {
 		t.Fatalf("the sends were %v, want only the owed %s (live %s, overtaken %s, unclaimed %s, old %s)",
 			keys, owed, live, overtaken, unclaimed, old)
@@ -785,13 +776,8 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	rig.exec(`
 		update comment_deliveries set state = 'pending', envelope_id = null,
 		       claimed_at = now() - interval '5 minutes', created_at = now() - interval '5 minutes'
-		where comment_id = $1
-	`, closedMention)
-	rig.exec(`
-		update message_deliveries set state = 'pending', envelope_id = null,
-		       claimed_at = now() - interval '5 minutes', created_at = now() - interval '5 minutes'
-		where message_id = $1
-	`, closedMessage)
+		where comment_id = any($1::uuid[])
+	`, []string{closedMention, closedMessage})
 	strandIntentsOf(t, database, closedMention, closedMessage)
 	if closing := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed,
 		map[string]string{"status": "done"}, "alice"); closing.Code != http.StatusOK {
@@ -802,7 +788,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			len(goneMentions), len(documentMentions), unsendable)
 	}
 
-	mentionKey, messageKey := closedMention+":session:s1:steer", closedMessage+":steer"
+	mentionKey, messageKey := closedMention+":session:s1:steer", closedMessage+":session:s1:steer"
 	// Each of the two the relay takes again is sent twice: once by its own write's relay, and
 	// once more when the relay takes the attempt the test stranded. The keyed send with no
 	// attempt row of its own is sent by nobody in this build: the relay takes attempts, and that
@@ -812,8 +798,8 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	settledCounts := func() map[string]int {
 		return map[string]int{
 			"the closed issue's message attempts sent": rig.count(`
-				select count(*) from message_deliveries
-				where message_id = any($1::uuid[]) and attempt = 1 and state = 'sent'`,
+				select count(*) from comment_deliveries
+				where comment_id = any($1::uuid[]) and attempt = 1 and state = 'sent'`,
 				[]string{closedMessage, closedKeyed}),
 			"the closed issue's mention attempts sent": rig.count(`
 				select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'sent'`,

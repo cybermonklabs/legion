@@ -392,12 +392,14 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 	}
 }
 
-// A Retry of an attempt still pending completes that attempt in the mode the attempt holds, not
-// in the mode the Retry asked for; a Retry of a settled one opens its own attempt in the asked
-// mode. The modes the stand-in took are written on its own goroutine - the sends are the
-// relay's, made after each write - so the test reads them under a lock
-// (dispatch://INFRA-7343).
-func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
+// A Retry in another mode of a mention attempt still pending, which no sender holds, follows a
+// message's rule: the pending attempt settles failed, superseded by the mode change, and an
+// attempt of the Retry's own opens and is sent in the asked mode; a Retry of a settled attempt
+// opens its own attempt in the asked mode too. A Retry that completed the pending attempt in the
+// mode it holds, as a comment's Retry did before release 1, fails. The modes the stand-in took are
+// written on its own goroutine - the sends are the relay's, made after each write - so the test
+// reads them under a lock (dispatch://INFRA-7343).
+func TestAPendingMentionRetryInAnotherModeSupersedesTheAttempt(t *testing.T) {
 	t.Parallel()
 	var modes sync.Mutex
 	sentModes := []string{}
@@ -446,49 +448,51 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Pending mention mode", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Keep the original mode.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
+		"body": "Retried in another mode.", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw",
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = null
 		where comment_id = $1 and target = 'session:s1' and attempt = 1
 	`, comment.ID); err != nil {
-		t.Fatalf("restore pending BTW attempt: %v", err)
+		t.Fatalf("restore the pending BTW attempt: %v", err)
 	}
-	// An attempt a test moves back to pending moves its intent with it, and the Retry resumes it
-	// under that intent (Decision 1); nothing wakes the relay for a row a test wrote.
+	// An attempt a test moves back to pending moves its intent with it (Decision 1), which the
+	// Retry settles beside the attempt; nothing wakes the relay for a row a test wrote.
 	strandIntentsForARetry(t, database, comment.ID)
 	modes.Lock()
 	sentModes = nil
 	modes.Unlock()
-	completePending := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
+	supersede := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
-	if completePending.Code != http.StatusCreated {
-		t.Fatalf("complete pending BTW attempt: status=%d body=%s", completePending.Code, completePending.Body.String())
+	if supersede.Code != http.StatusCreated {
+		t.Fatalf("retry the pending BTW attempt in steer: status=%d body=%s", supersede.Code, supersede.Body.String())
 	}
 	wakeTheRelay(t, database)
 	// Each Retry's own answer carries the attempt as the relay left it inside the request's wait,
 	// so each outcome is read off the settled row.
-	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 1 ||
-		attempts[0].Attempt != 1 || attempts[0].Delivery != "btw" || attempts[0].State != "sent" {
-		t.Fatalf("completed pending attempt = %#v, want the stored BTW attempt", attempts)
+	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 2 ||
+		attempts[0].Attempt != 1 || attempts[0].Delivery != "btw" || attempts[0].State != "failed" ||
+		deref(attempts[0].Error) != supersededByModeChangeText ||
+		attempts[1].Attempt != 2 || attempts[1].Delivery != "steer" || attempts[1].State != "sent" {
+		t.Fatalf("attempts after the Retry in steer = %#v, want the BTW attempt failed superseded and a second attempt sent in steer", attempts)
 	}
-	if sent := taken(); len(sent) != 1 || sent[0] != "btw" {
-		t.Fatalf("completed pending modes = %#v, want [btw]", sent)
+	if sent := taken(); len(sent) != 1 || sent[0] != "steer" {
+		t.Fatalf("modes sent after the Retry in steer = %#v, want [steer]", sent)
 	}
 	newRetry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if newRetry.Code != http.StatusCreated {
-		t.Fatalf("create fresh steer retry: status=%d body=%s", newRetry.Code, newRetry.Body.String())
+		t.Fatalf("retry the settled steer attempt: status=%d body=%s", newRetry.Code, newRetry.Body.String())
 	}
-	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 2 ||
-		attempts[1].Attempt != 2 || attempts[1].Delivery != "steer" || attempts[1].State != "sent" {
-		t.Fatalf("fresh retry attempt = %#v, want a second steer attempt", attempts)
+	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 3 ||
+		attempts[2].Attempt != 3 || attempts[2].Delivery != "steer" || attempts[2].State != "sent" {
+		t.Fatalf("attempts after the Retry of the settled attempt = %#v, want a third attempt sent in steer", attempts)
 	}
 	if sent := taken(); len(sent) != 2 || sent[1] != "steer" {
-		t.Fatalf("sent modes = %#v, want [btw steer]", sent)
+		t.Fatalf("modes sent = %#v, want [steer steer]", sent)
 	}
 }
 
