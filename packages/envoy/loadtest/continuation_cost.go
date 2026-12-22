@@ -24,12 +24,14 @@ import (
 
 // continuationTimed is what the timed phases of one list read of it: its total and the pages of
 // its walk, the readings of pg_stat_wal before and after its first pages (zero where the phases
-// read none), and the phases whose continuations were made again because the database went quiet
-// too late in their life.
+// read none), how many of its timed first pages made a continuation, counted before any renewal,
+// and the phases whose continuations were made again because the database went quiet too late in
+// their life.
 type continuationTimed struct {
 	Total   int           `json:"total"`
 	Pages   int           `json:"pages"`
 	WAL     [2]walReading `json:"wal"`
+	Made    int           `json:"continuations_made"`
 	Renewed []string      `json:"renewed,omitempty"`
 }
 
@@ -62,8 +64,9 @@ func quietAt(ctx context.Context, quiet func(ctx context.Context, phase string) 
 // the second pages or a new walk for the last pages, and the database waited for again, so no
 // phase reads an expired list; timed.Renewed names each phase they were made again for. wal, where
 // set, reads pg_stat_wal before the first pages, once the database is quiet, and after them (after
-// set), and timed.WAL holds the two readings. A first page that answers other than 200 with a link
-// leaves no second page, and the judge counts its group short.
+// set), and timed.WAL holds the two readings. timed.Made counts the timed first pages that answered
+// 200 with a link, before any renewal replaces their continuations, so the judge holds every one
+// of them to it (continuationVerdict.requireContinuations).
 func timeContinuationList(ctx context.Context, c *continuationClient, list continuationList, wal func(ctx context.Context, at string, after bool) (walReading, error),
 	quiet func(ctx context.Context, phase string) (time.Time, error), pages func(ctx context.Context, phase string) error) (continuationTimed, error) {
 	var timed continuationTimed
@@ -85,6 +88,7 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 	if err != nil {
 		return timed, err
 	}
+	timed.Made = len(continuations)
 	if wal != nil {
 		if timed.WAL[1], err = wal(ctx, "after-first-"+list.Name, true); err != nil {
 			return timed, err
@@ -151,23 +155,26 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 
 // continuationCost is one cost run: its client, its session on the database (continuationDB,
 // through costDatabase), the gate that holds each timed phase until the database is quiet, the
-// clock it waits on between two reads (sleep, time.Sleep), where it writes, the stack's PostgreSQL
-// log directory the judge reads the checkpoints from (pgLogDir, none where empty), and what it has
-// read so far; summary holds its inputs, the measured caller among them.
+// clock it waits on between two reads (sleep, time.Sleep), where it writes, where the judge reads
+// the checkpoints from: the stack's PostgreSQL log directory (pgLogDir) or, for a database whose
+// log is not on this machine, a poll of checkpointTime (pollCheckpoints) from the run's start to
+// its judge, neither where both are unset; and what it has read so far; summary holds its inputs,
+// the measured caller among them.
 type continuationCost struct {
-	client   *continuationClient
-	limited  *continuationClient
-	db       costDatabase
-	gate     *quietGate
-	sleep    func(time.Duration)
-	out      string
-	log      string
-	pgLogDir string
-	project  string
-	summary  continuationCostSummary
-	sizes    []continuationSizes
-	wal      []walReading
-	reads    []counterReading
+	client         *continuationClient
+	limited        *continuationClient
+	db             costDatabase
+	gate           *quietGate
+	sleep          func(time.Duration)
+	out            string
+	log            string
+	pgLogDir       string
+	checkpointTime func(context.Context) (time.Time, error)
+	project        string
+	summary        continuationCostSummary
+	sizes          []continuationSizes
+	wal            []walReading
+	reads          []counterReading
 }
 
 // continuationLastPlace is the place of the last page of a list of total at continuationLimit, and
@@ -181,8 +188,7 @@ func continuationLastPlace(total int) (place, chunk int) {
 // caller's first page of each of the two lists without continuation, and stops unless the first
 // page's total of each equals its SQL count, and, where expectTotal is set (the seed's corpus), the
 // largest list's equals it, so a list of another size, whose last page lies in another chunk, is
-// never timed. The project's list is r.project's. It then reads issue_list_times beside issues
-// (readIssueListTimes).
+// never timed. It then reads issue_list_times beside issues (readIssueListTimes).
 func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error {
 	counts, err := r.db.visibleCounts(ctx, r.summary.Caller)
 	if err != nil {
@@ -336,15 +342,16 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 // autovacuum off on issue_continuations and issue_continuation_keys from before its first try to
 // after its last (continuationTablesAutovacuumOffStatement says why), and back on
 // as the migration leaves it at its end, whatever its tries answered. A failure to turn it off or
-// back on ends the run as a harness failure naming it.
+// back on ends the run as a harness failure naming it, beside the failure of its tries where they
+// failed too.
 func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (read pageRead, again []string, err error) {
-	if _, err := r.issuesStatement(ctx, continuationTablesAutovacuumOffStatement); err != nil {
+	if _, err := r.statement(ctx, continuationTablesAutovacuumOffStatement); err != nil {
 		return pageRead{}, nil, fmt.Errorf("%s: turn autovacuum off on %s and %s for the window: %w", name, headerTable, keysTable, err)
 	}
 	fmt.Printf("continuation-cost: %s: autovacuum off on %s and %s for the window\n", name, headerTable, keysTable)
 	defer func() {
-		if _, resetErr := r.issuesStatement(context.WithoutCancel(ctx), continuationTablesAutovacuumResetStatement); resetErr != nil && err == nil {
-			read, err = pageRead{}, fmt.Errorf("%s: put autovacuum back on %s and %s after the window: %w", name, headerTable, keysTable, resetErr)
+		if _, resetErr := r.statement(context.WithoutCancel(ctx), continuationTablesAutovacuumResetStatement); resetErr != nil {
+			read, err = pageRead{}, errors.Join(err, fmt.Errorf("%s: put autovacuum back on %s and %s after the window: %w", name, headerTable, keysTable, resetErr))
 		}
 	}()
 	return r.measureTries(ctx, name, target)
@@ -362,7 +369,7 @@ func (r *continuationCost) measureWindow(ctx context.Context, name, target strin
 func (r *continuationCost) measureTries(ctx context.Context, name, target string) (pageRead, []string, error) {
 	var again []string
 	for try := 1; try <= continuationTries; try++ {
-		if err := r.db.vacuum(ctx); err != nil {
+		if _, err := r.statement(ctx, continuationVacuumStatement); err != nil {
 			return pageRead{}, again, fmt.Errorf("%s try %d: vacuum %s and %s before the window: %w", name, try, headerTable, keysTable, err)
 		}
 		fmt.Printf("continuation-cost: %s try %d: vacuumed and analyzed %s and %s before the window\n", name, try, headerTable, keysTable)
@@ -456,10 +463,10 @@ func (r *continuationCost) readIssuesPages(ctx context.Context, phase string) er
 	return err
 }
 
-// issuesStatement runs statement, one of the statements execIssues runs, and answers the rows it
-// affected; an error names the statement, its whitespace folded.
-func (r *continuationCost) issuesStatement(ctx context.Context, statement string) (int64, error) {
-	rows, err := r.db.execIssues(ctx, statement)
+// statement runs statement and answers the rows it affected; an error names the statement, its
+// whitespace folded.
+func (r *continuationCost) statement(ctx context.Context, statement string) (int64, error) {
+	rows, err := r.db.exec(ctx, statement)
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", strings.Join(strings.Fields(statement), " "), err)
 	}
@@ -496,14 +503,14 @@ func dirtyShareError(phase string, dirty issuesVisibility, start *issuesVisibili
 // phase and refuses a group that dirtied outside 9% to 12% of them or left under 9% not all-visible
 // (dirtyShareError, naming start's share where it is set). It puts nothing back.
 func (r *continuationCost) dirtyIssues(ctx context.Context, phase string, start *issuesVisibility) error {
-	if _, err := r.issuesStatement(ctx, continuationAutovacuumOffStatement); err != nil {
+	if _, err := r.statement(ctx, continuationAutovacuumOffStatement); err != nil {
 		return err
 	}
-	dirtied, err := r.issuesStatement(ctx, continuationDirtyStatement)
+	dirtied, err := r.statement(ctx, continuationDirtyStatement)
 	if err != nil {
 		return err
 	}
-	if _, err := r.issuesStatement(ctx, continuationAnalyzeIssuesStatement); err != nil {
+	if _, err := r.statement(ctx, continuationAnalyzeIssuesStatement); err != nil {
 		return err
 	}
 	dirty, err := r.recordIssuesPages(ctx, phase, dirtied)
@@ -583,20 +590,20 @@ func (r *continuationCost) dirtyGroup(ctx context.Context, list continuationList
 	err := r.dirtyFirstPages(ctx, list, phase)
 	if err == nil && last {
 		logged = true
-		if _, err = r.issuesStatement(ctx, continuationLogAutovacuumStatement); err == nil {
+		if _, err = r.statement(ctx, continuationLogAutovacuumStatement); err == nil {
 			if before, err = r.db.autovacuum(ctx); err != nil {
 				err = fmt.Errorf("before the reset of autovacuum on issues: %w", err)
 			}
 		}
 	}
-	if _, rerr := r.issuesStatement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
+	if _, rerr := r.statement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
 		err = errors.Join(err, rerr)
 	}
 	if err == nil && last {
 		err = r.waitAutovacuum(ctx, before)
 	}
 	if logged {
-		if _, rerr := r.issuesStatement(context.WithoutCancel(ctx), continuationLogAutovacuumResetStatement); rerr != nil {
+		if _, rerr := r.statement(context.WithoutCancel(ctx), continuationLogAutovacuumResetStatement); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}
@@ -651,8 +658,13 @@ func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuum
 // largest list (windowDirtyGroups); only then, for each list in the same order, the measurements
 // of its pages' reads, whose windows vacuum the continuation tables (measureWindow), so no manual
 // VACUUM of any table comes before a timed phase or a dirty group; and the judge, which names each
-// group that a checkpoint of the stack's PostgreSQL log fell in (markCheckpoints).
+// group that a checkpoint fell in (markCheckpoints).
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
+	var stopPoll func() ([]checkpointSpan, error)
+	if r.checkpointTime != nil {
+		stopPoll = r.startCheckpointPoll(ctx)
+		defer func() { _, _ = stopPoll() }()
+	}
 	if err := r.preflight(ctx, expectTotal); err != nil {
 		return err
 	}
@@ -669,6 +681,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		list.Pages = timed.Pages
 		list.WAL = timed.WAL[:]
 		list.WALFirstPages = walBytesBetween(timed.WAL[0], timed.WAL[1])
+		list.Made = timed.Made
 		list.Renewed = timed.Renewed
 		if timed.Total != list.FirstTotal {
 			return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
@@ -737,16 +750,20 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		return err
 	}
 	verdict.addGrowth(growth)
-	verdict.requireContinuations(r.summary.GroupWAL)
+	verdict.requireContinuations(r.summary.continuationsMade())
 	verdict.addFilteredGroups(lines, r.summary.FilteredGroups)
 	verdict.requireIssueListTimes(r.summary.IssueListTimes)
-	if r.pgLogDir != "" {
-		spans, err := readCheckpoints(r.pgLogDir)
-		if err != nil {
-			return err
-		}
-		verdict.markCheckpoints(lines, spans)
+	var spans []checkpointSpan
+	switch {
+	case r.pgLogDir != "":
+		spans, err = readCheckpoints(r.pgLogDir)
+	case stopPoll != nil:
+		spans, err = stopPoll()
 	}
+	if err != nil {
+		return err
+	}
+	verdict.markCheckpoints(lines, spans)
 	r.summary.Judge = &verdict
 	if err := r.writeSummary("judged"); err != nil {
 		return err
@@ -811,6 +828,7 @@ func runContinuationCost(args []string) error {
 	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list, whose priority= and priority=none filtered groups the run times")
 	limitedCaller := fs.String("limited-caller", "", "with -limited-token-file, that caller's login")
 	pgLogDir := fs.String("pg-log-dir", "", "the stack's PostgreSQL log directory, whose checkpoint lines the judge reads to name each group a checkpoint fell in")
+	checkpointPoll := fs.Bool("checkpoint-poll", false, "for a database whose PostgreSQL log is not on this machine: read pg_control_checkpoint() every 2 s on a connection of its own, and name each group a checkpoint fell in from those readings")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -819,6 +837,9 @@ func runContinuationCost(args []string) error {
 	}
 	if *caller == "" || *project == "" || *logPath == "" || *out == "" {
 		return errors.New("continuation-cost takes -url, -pg-file, -token-file, -caller, -project, -log and -out")
+	}
+	if *pgLogDir != "" && *checkpointPoll {
+		return errors.New("-pg-log-dir and -checkpoint-poll each name where the checkpoints are read: give one")
 	}
 	if *quietWait < quietFirstReads*quietEvery {
 		return fmt.Errorf("-quiet-wait %s is shorter than the first wait's %d reads %s apart", *quietWait, quietFirstReads, quietEvery)
@@ -861,6 +882,18 @@ func runContinuationCost(args []string) error {
 		},
 		summary: continuationCostSummary{Started: time.Now().UTC(), BaseURL: baseURL, Caller: *caller, Node: *node, ExpectTotal: *expectTotal,
 			QuietWaitBoundSeconds: int64(*quietWait / time.Second)},
+	}
+	if *checkpointPoll {
+		polled, err := pgx.Connect(ctx, pg)
+		if err != nil {
+			return errors.New("connect to the Postgres -pg-file names for -checkpoint-poll: the URL or the server refused it")
+		}
+		defer func() { _ = polled.Close(context.Background()) }()
+		cost.checkpointTime = func(ctx context.Context) (time.Time, error) {
+			var started time.Time
+			err := polled.QueryRow(ctx, continuationCheckpointTimeStatement).Scan(&started)
+			return started, err
+		}
 	}
 	if limitedToken != "" {
 		cost.limited = newContinuationClient(baseURL, limitedToken)

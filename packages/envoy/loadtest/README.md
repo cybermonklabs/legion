@@ -5009,8 +5009,8 @@ script's header describes in full:
   Job's own PostgreSQL 18, its captured fixtures in `continuation-fixtures.tgz` (the place section
   10's test runs where the issue pod cannot compile it); then `stack.sh reset` and
   `loadgen continuation-cost`, below; then the run's updates of `issues` and how many of them were
-  heap-only (`pg_stat_user_tables`), read until two readings 11 s apart agree, in
-  `issues-updates.tsv`; then, where the judge gave a verdict, once the reads' continuations are
+  heap-only, the growth of `pg_stat_user_tables`' counters from right before `continuation-cost` to
+  its end, each reading taken once two readings 11 s apart agree, in `issues-updates.tsv`; then, where the judge gave a verdict, once the reads' continuations are
   truncated and `issues` vacuumed, `loadgen continuation-writes -project P01` on the same database,
   below, into `writes/`, whose figures no term judges, with `checkpoint_timeout` and
   `max_wal_size` put back after it as `postgresql.auto.conf` held them (`writes-settings.tsv`); and
@@ -5033,18 +5033,25 @@ script's header describes in full:
   `CONTINUATION_CMD_TESTS` name (space-separated), as `issue-list-run.sh`'s `check-stream` runs a
   test binary, so a test too heavy for the issue pod runs here. Each named test must pass.
 - `copy`, on [INFRA-7159](dispatch://INFRA-7159)'s copy of production's data, in namespace
-  `dispatch-scratch` of cluster `dispatch`: the same builds, then `envoy-dispatch` started on
+  `dispatch-scratch` of cluster `dispatch`: the same builds and `stack.sh start`, for the stack's
+  listener (its own Postgres stays unused), then `envoy-dispatch` started on
   `CONTINUATION_DATABASE_URL`, the copy's database as its `postgres` user, which the manifest takes
-  from the Secret the copy's instructions name, so its boot runs the head's migrations there; no
-  seed; the caller the copy's instructions name (`CONTINUATION_COPY_CALLER`) gets a personal agent
+  from the Secret the copy's instructions name, so its boot runs the head's migrations there, with
+  the stack's listener as its `ENVOY_URL`, so `route_status=no_holder` reads the listener's roster;
+  no seed. The copy's URL, the server's agent token and the listener's bearer reach the server
+  through its environment alone, and `psql` reads the copy's password from a passfile, so no
+  command line holds one. Then `issues_rank_list_order` is built again on the copy
+  (`rank_index_build`, `rank-index-build.tsv`); the caller the copy's instructions name (`CONTINUATION_COPY_CALLER`) gets a personal agent
   token through `POST /api/v1/me/agent-tokens` sent as that person, and so does
   `continuation-limited`, a login the run then makes a restricted member on the access list of the
   copy's largest project alone (`copy_limited_caller`, `limited-caller.log`), the limited caller.
   The same `loadgen continuation-cost` runs on the same database with `-project` that largest
   project and the limited caller's filtered groups, and, where its judge gave a verdict, the same
   write phases as `cost`'s on that project's issues (`measure_writes`), the two settings put back
-  after them. Only the data's source, the preflight's expectations and the limited caller differ
-  from `cost`.
+  after them. The copy's PostgreSQL log is not on the Job's machine, so `continuation-cost` reads
+  the checkpoints with `-checkpoint-poll` (below), and the run's updates of `issues` go to
+  `issues-updates.tsv` as `cost`'s do. Only the data's source, the preflight's expectations, the
+  limited caller and the checkpoints' source differ from `cost`.
 - `bed JOB [NAMESPACE]` is the submitter's, run in its own pod once the Job's pod has a node, with
   `KUBECONFIG` naming the cluster that runs the pod (the worker `job-where` names for a Job of
   `builds`, cluster `dispatch` for the copy's Job in `dispatch-scratch`): it records what the Job
@@ -5190,7 +5197,9 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    on the largest list as that caller (`filtered-limited-<filter>`). A first page that does not
    answer within the client's 2 minutes counts against its group, which stops at its second, so a
    form that never answers costs the run 4 minutes. Each group names its caller, the keys its list
-   holds (its first pages' `total`), its first pages sent, unanswered and that made a continuation.
+   holds (the largest `total` its first pages answered) and each `total` they answered (`totals`),
+   its first pages sent, unanswered, that made a continuation, and that answered more keys than a
+   page and made none (`unlinked`).
    Right after each group of an `updated_from` or a `closed_from`, alone or with the label, the run
    sends its request once without `continuation=true` (`total-<form>`) and keeps that `total`
    (`total_without_continuation`), which the plain list reads from `issues` and the continued one
@@ -5228,6 +5237,12 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    checkpoint that ran while its requests did, from the log's `checkpoint starting` and
    `checkpoint complete` lines (`summary.json`'s `judge.groups[].checkpoints`, and a list under the
    verdict's table); the checkpoints judge nothing, so a group's p95 and p99 count every page.
+   With `-checkpoint-poll`, for a database whose log is not on this machine, the run instead reads
+   `checkpoint_time` of `pg_control_checkpoint()` every 2 s on a connection of its own, from its
+   start to the judge (`pollCheckpoints`): pg_control takes a checkpoint's start time only once it
+   completes, so each new value is a checkpoint that started then and completed by that reading,
+   and a checkpoint still running at the judge is named on no group. A reading that fails ends the
+   run with no verdict. `-pg-log-dir` and `-checkpoint-poll` are not given together.
 
 It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,
 after each reading of the pages of `issues` and after the wait for its autovacuum, prints the
@@ -5245,17 +5260,21 @@ p95 at most 300 ms and p99 at most 1 s of `elapsed_ms`; with `-counters`, the gr
 list passes when its last page reads at most two key rows and at most one chunk row's bytes (the
 largest key row's, as the whole 8,192-byte blocks it fills) more of `issue_continuation_keys` than
 its second page, and the verdict names each page's rows and bytes of both tables. The cost run's
-own verdict also fails `first-issues-rank` or a dirty group where fewer than its 200 first pages
-made a continuation (answered 200 with a `rel="next"` link; `summary.json`'s
-`first_page_group_wal[].continuations_made`), as a list's timed first pages that made fewer leave
-its second-page group short. It fails a filtered group, whatever its list's size, whose access
+own verdict also fails a list's timed first pages (`first-issues`, `first-project`),
+`first-issues-rank` or a dirty group where fewer than its 200 first pages made a continuation
+(answered 200 with a `rel="next"` link; `summary.json`'s `lists[].continuations_made`, counted
+before any renewal, and `first_page_group_wal[].continuations_made`): a renewal makes the second
+pages' continuations again, so their group's 200 lines alone do not show that every timed first
+page made one (`requireContinuations`). It fails a filtered group, whatever its list's size, whose access
 lines do not account for the first pages it sent (`summary.json`'s `filtered_groups[].sent` and
 `unanswered`), naming both counts: each answered first page has exactly one line, and a first page
 the client gave up on at its two minutes has one or none, since the server writes a line when its
-handler ends. It holds each filtered group whose list holds more keys than a page,
-or that left a first page unanswered, to the same p95 and p99, and fails it for each first page that
-did not answer and for each answered one that made no continuation; a filtered group whose list fits
-one page is shown and judged by nothing but its total (`addFilteredGroups`). It fails a group of a
+handler ends. It fails a filtered group whose first pages answered more than one `total`, naming
+each, and for each first page that answered more keys than a page and made no continuation. It
+holds each filtered group where a first page answered more keys than a page, or did not answer, to
+the same p95 and p99, and fails it for each first page that did not answer; a filtered group whose
+first pages all answered one page or fewer is shown and judged by nothing but its total
+(`addFilteredGroups`). It fails a group of a
 time window whose request without `continuation=true` answered another `total`, or none, and the
 whole verdict where a reading of `issue_list_times` holds other than one row for each issue
 (`requireIssueListTimes`). `continuation-judge` alone reads no

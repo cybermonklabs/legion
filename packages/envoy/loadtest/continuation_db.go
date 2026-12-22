@@ -144,18 +144,16 @@ const (
 type continuationDB struct{ conn *pgx.Conn }
 
 // costDatabase is what the cost run reads and runs on the database the server serves:
-// continuationDB, or a test's fake of a window's database calls and of the statements it runs on
-// issues.
+// continuationDB, or a test's fake of it.
 type costDatabase interface {
 	visibleCounts(ctx context.Context, caller string) ([]continuationProjectCount, error)
 	wal(ctx context.Context, at string) (walReading, error)
 	sizes(ctx context.Context, sent int) (continuationSizes, error)
 	largest(ctx context.Context) (continuationSize, error)
-	vacuum(ctx context.Context) error
 	boundary(ctx context.Context) (int64, error)
 	counters(ctx context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error)
 	issuesPages(ctx context.Context) (relationVisibility, error)
-	execIssues(ctx context.Context, statement string) (int64, error)
+	exec(ctx context.Context, statement string) (int64, error)
 	autovacuum(ctx context.Context) (autovacuumReading, error)
 	filterValues(ctx context.Context) (continuationFilterValues, error)
 	issueListTimes(ctx context.Context, at string) (issueListTimesReading, error)
@@ -192,16 +190,6 @@ func (d continuationDB) issueListTimes(ctx context.Context, at string) (issueLis
 		return reading, fmt.Errorf("read issue_list_times %s: %w", at, err)
 	}
 	return reading, nil
-}
-
-// vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner.
-// continuationDB opens no transaction on conn, and passing QueryExecModeSimpleProtocol sends the
-// single statement on Postgres's simple query protocol outside any transaction block.
-func (d continuationDB) vacuum(ctx context.Context) error {
-	if _, err := d.conn.Exec(ctx, continuationVacuumStatement, pgx.QueryExecModeSimpleProtocol); err != nil {
-		return fmt.Errorf("vacuum (analyze) %s, %s: %w", headerTable, keysTable, err)
-	}
-	return nil
 }
 
 // issuesPages reads continuationIssuesPagesStatement: the pages of issues and those of them
@@ -261,12 +249,10 @@ func (d continuationDB) filterValues(ctx context.Context) (continuationFilterVal
 	return v, nil
 }
 
-// execIssues runs statement, one of the cost run's statements that alter, update or analyze issues
-// or turn autovacuum off and on for the continuation tables (the constants above), outside any
-// transaction block on the simple query protocol, as vacuum runs its statement, and answers the
-// rows it affected. A statement of two commands, as each continuation-tables statement is, runs as
-// one implicit transaction.
-func (d continuationDB) execIssues(ctx context.Context, statement string) (int64, error) {
+// exec runs statement on the simple query protocol and answers the rows it affected.
+// continuationDB opens no transaction on conn, so a statement of one command runs outside any
+// transaction block, as VACUUM must, and one of two commands as one implicit transaction.
+func (d continuationDB) exec(ctx context.Context, statement string) (int64, error) {
 	tag, err := d.conn.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return 0, err

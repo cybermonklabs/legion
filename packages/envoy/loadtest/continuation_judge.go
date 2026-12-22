@@ -254,19 +254,28 @@ func (v *continuationVerdict) addGrowth(growth []continuationGrowth) {
 	v.settle()
 }
 
-// requireContinuations fails each group of v that groups names (a first-page group outside a
-// list's timed phases) where fewer than continuationRequests of its first pages made a
-// continuation, as a list's timed first pages that made fewer leave its second-page group short;
-// v then passes only where none did.
-func (v *continuationVerdict) requireContinuations(groups []groupWAL) {
-	for _, group := range groups {
-		if group.Made == continuationRequests {
-			continue
-		}
-		for i := range v.Groups {
-			if v.Groups[i].Name == group.Phase {
-				v.Groups[i].Failures = append(v.Groups[i].Failures, fmt.Sprintf("%d of its first pages made a continuation, not %d", group.Made, continuationRequests))
-			}
+// continuationsMade answers, by its form, how many first pages of each first-page group of s made
+// a continuation: each list's timed first pages (first-<list>), counted before any renewal, and
+// each group outside the timed phases (first_page_group_wal).
+func (s continuationCostSummary) continuationsMade() map[string]int {
+	made := make(map[string]int, len(s.Lists)+len(s.GroupWAL))
+	for _, list := range s.Lists {
+		made["first-"+list.Name] = list.Made
+	}
+	for _, group := range s.GroupWAL {
+		made[group.Phase] = group.Made
+	}
+	return made
+}
+
+// requireContinuations fails each group of v that made names where fewer than
+// continuationRequests of its first pages made a continuation: a renewal makes the second pages'
+// continuations again, so the second-page group's count alone does not show that every timed first
+// page made one. v then passes only where none did.
+func (v *continuationVerdict) requireContinuations(made map[string]int) {
+	for i := range v.Groups {
+		if n, ok := made[v.Groups[i].Name]; ok && n != continuationRequests {
+			v.Groups[i].Failures = append(v.Groups[i].Failures, fmt.Sprintf("%d of its first pages made a continuation, not %d", n, continuationRequests))
 		}
 	}
 	v.settle()

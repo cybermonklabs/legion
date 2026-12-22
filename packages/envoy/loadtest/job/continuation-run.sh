@@ -56,8 +56,8 @@
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
 #                     each write; pg_stat_io's WAL rows, read every 15 s while continuation-cost
 #                     runs, go to wal-io.tsv (wal_io_start). Then the run's updates of issues on
-#                     dispatch and how many of them were heap-only, to issues-updates.tsv
-#                     (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
+#                     dispatch since right before continuation-cost and how many of them were
+#                     heap-only, to issues-updates.tsv (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
 #                     dispatch (the SQL hooks, below). Then, where the judge gave a verdict, once the
 #                     reads' continuations are truncated and issues vacuumed, loadgen
 #                     continuation-writes on dispatch: each kind's 1,000 writes on issues of P01
@@ -91,11 +91,14 @@
 #                     Each named test must report PASS.
 #   copy              c-continuation-cost on INFRA-7159's copy of production's data, in namespace
 #                     dispatch-scratch of cluster dispatch: stack.sh setup with
-#                     LOADTEST_DISPATCH_COMMIT at the head (the same builds as cost; its own Postgres
-#                     stays unused), then envoy-dispatch started on CONTINUATION_DATABASE_URL, the
-#                     copy's database as its postgres user, which the copy's instructions name and
-#                     the manifest takes from the copy's Secret, whose boot runs the head's
-#                     migrations on it; no seed. The caller the copy's instructions name
+#                     LOADTEST_DISPATCH_COMMIT at the head (the same builds as cost) and start, for
+#                     its listener (its own Postgres stays unused), then envoy-dispatch started on
+#                     CONTINUATION_DATABASE_URL, the copy's database as its postgres user, which the
+#                     copy's instructions name and the manifest takes from the copy's Secret, with
+#                     the stack's listener as its ENVOY_URL, so route_status reads its roster, and
+#                     whose boot runs the head's migrations on the copy; no seed. Then
+#                     issues_rank_list_order is built again on the copy (rank_index_build). The
+#                     caller the copy's instructions name
 #                     (CONTINUATION_COPY_CALLER, one that reads every project) gets a personal agent
 #                     token through POST /api/v1/me/agent-tokens, sent as that person in the identity
 #                     header, as seed-tokens mints the seed's; so does continuation-limited, a login
@@ -105,10 +108,13 @@
 #                     project, with the limited caller's filtered groups: its preflight holds each
 #                     list's first-page total to the copy's own SQL count under the caller's
 #                     access, and it measures the copy's own largest list and last page, whose place
-#                     and chunk summary.json names. Then, where the judge gave a verdict, the write
+#                     and chunk summary.json names; the copy's PostgreSQL log is not on the Job's
+#                     machine, so the run reads its checkpoints from pg_control_checkpoint()
+#                     (-checkpoint-poll). Then the run's updates of issues on the copy and how many
+#                     were heap-only (issues_updates), and, where the judge gave a verdict, the write
 #                     phases on the copy as cost runs them (measure_writes), on issues of its largest
-#                     project. Only the data's source, the preflight's expectations and the limited
-#                     caller differ from cost.
+#                     project. Only the data's source, the preflight's expectations, the limited
+#                     caller and the checkpoints' source differ from cost.
 #   bed JOB           the submitter's, in its own pod, once the Job JOB's pod has a node: the bed the
 #                     run measures on, which the Job cannot read from inside its pod, to bed.json and
 #                     bed.txt in the run's prefix of the bucket (bed, below). Touches no Job.
@@ -735,11 +741,22 @@ measure_cost() {
 }
 
 # pgfile_psql PGFILE ARG...: the image's psql with no psqlrc and ON_ERROR_STOP on the database whose
-# URL the file PGFILE holds.
+# URL the file PGFILE holds. A password in the URL reaches psql through a passfile beside PGFILE
+# (PGPASSFILE, mode 600 under the run's umask), never its command line, which every process of the
+# node may read; the passfile's line takes any host, and escapes ':' and '\' as libpq reads them.
 pgfile_psql() {
-  local url
+  local url password passfile=$1.pass
   url=$(<"$1")
   shift
+  if [[ $url =~ ^([a-z]+://[^:@/]*):([^@/]*)@(.*)$ ]]; then
+    url=${BASH_REMATCH[1]}@${BASH_REMATCH[3]}
+    password=${BASH_REMATCH[2]//\\/\\\\}
+    printf -v password '%b' "${password//%/\\x}"
+    password=${password//\\/\\\\}
+    printf '*:*:*:*:%s\n' "${password//:/\\:}" >"$passfile"
+    PGPASSFILE=$passfile "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "$url" "$@"
+    return
+  fi
   "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "$url" "$@"
 }
 
@@ -873,15 +890,18 @@ run_sql_hook() {
   note "CONTINUATION_SQL_${name^^}: $uri ran on $db (sql-$name.log)"
 }
 
-# rank_index_build PORT: issues_rank_list_order built again on the seeded template dispatch_seed by
-# its migration's own statement, concurrently as a boot builds it. The migration built it at setup,
-# over an empty issues; the seed then wrote 178,440 issues into it, so the build a deployed
-# database runs at that size is measured here. A checkpoint first, so the WAL bytes count each
-# page's first write after it, as a build on a database in service writes it. The index's bytes,
-# the build's milliseconds and its WAL bytes to rank-index-build.tsv and the bucket.
+# rank_index_build DATABASE PSQL...: issues_rank_list_order built again by its migration's own
+# statement, concurrently as a boot builds it, on DATABASE (its name in the run's lines), which the
+# psql command PSQL... connects to: the seeded template dispatch_seed, whose index the migration
+# built at setup over an empty issues before the seed wrote 178,440 issues into it, or the copy,
+# whose boot built it; so the build a deployed database runs at that size is measured here. A
+# checkpoint first, so the WAL bytes count each page's first write after it, as a build on a
+# database in service writes it. The index's bytes, the build's milliseconds and its WAL bytes to
+# rank-index-build.tsv and the bucket.
 rank_index_build() {
-  local port=$1 migration=$src/packages/envoy/internal/dispatch/store/migrations/20261218234549_issues_rank_list_order.up.sql
+  local database=$1 migration=$src/packages/envoy/internal/dispatch/store/migrations/20261218234549_issues_rank_list_order.up.sql
   local sql=$work/sql/rank-index-build.sql
+  shift
   [ -f "$migration" ] || fail "the tree at $head_commit holds no migration $(basename -- "$migration")"
   mkdir -p -- "$work/sql"
   {
@@ -893,29 +913,40 @@ rank_index_build() {
     printf "select pg_relation_size('issues_rank_list_order') as bytes, :build_ms as build_ms, :wal_bytes as wal_bytes,\n"
     printf "  count(*) as issues from issues;\n"
   } >"$sql"
-  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -A -F $'\t' -P footer=off \
-    -d "postgres://postgres@127.0.0.1:$port/dispatch_seed?sslmode=disable" -f "$sql" >"$out/rank-index-build.tsv" 2>"$out/rank-index-build.log" ||
-    fail "the build of issues_rank_list_order on dispatch_seed failed (rank-index-build.log)"
+  "$@" -q -A -F $'\t' -P footer=off -f "$sql" >"$out/rank-index-build.tsv" 2>"$out/rank-index-build.log" ||
+    fail "the build of issues_rank_list_order on $database failed (rank-index-build.log)"
   upload "$out/rank-index-build.tsv"
-  note "issues_rank_list_order built again on dispatch_seed: $(tail -n 1 "$out/rank-index-build.tsv")"
+  note "issues_rank_list_order built again on $database: $(tail -n 1 "$out/rank-index-build.tsv")"
 }
 
-# issues_updates PORT: the run's updates of issues on dispatch, the database the timed phases ran
-# on, and how many of them were heap-only (pg_stat_user_tables' n_tup_upd and n_tup_hot_upd), to
-# issues-updates.tsv and the bucket. A backend reports its counters within PGSTAT_IDLE_INTERVAL
-# (10 s) of going idle, so the counters are read 11 s apart until two readings agree.
-issues_updates() {
-  local port=$1 last="" reading try
-  local query="select n_tup_upd as updates, n_tup_hot_upd as heap_only, round(100.0 * n_tup_hot_upd / nullif(n_tup_upd, 0), 2) as heap_only_percent from pg_stat_user_tables where relid = 'public.issues'::regclass"
+# issues_counters PSQL...: pg_stat_user_tables' n_tup_upd and n_tup_hot_upd of issues,
+# tab-separated, on the database the psql command PSQL... connects to. A backend reports its
+# counters within PGSTAT_IDLE_INTERVAL (10 s) of going idle, so they are read 11 s apart until two
+# readings agree.
+issues_counters() {
+  local last="" reading try
   for try in 1 2 3 4 5 6; do
-    reading=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -A -F $'\t' -P footer=off \
-      -d "postgres://postgres@127.0.0.1:$port/dispatch?sslmode=disable" -c "$query") ||
-      fail "could not read the counters of issues on dispatch"
+    reading=$("$@" -q -A -t -F $'\t' -c "select n_tup_upd, n_tup_hot_upd from pg_stat_user_tables where relid = 'public.issues'::regclass") ||
+      return 1
     [ "$reading" != "$last" ] || break
     last=$reading
     ((try == 6)) || sleep 11
   done
-  printf '%s\n' "$reading" >"$out/issues-updates.tsv"
+  printf '%s\n' "$reading"
+}
+
+# issues_updates BEFORE PSQL...: the run's updates of issues on the database the timed phases ran
+# on, which the psql command PSQL... connects to, and how many of them were heap-only: its counters
+# (issues_counters) less BEFORE, their reading before the timed phases, since a copy's counters
+# hold every update since its restore; to issues-updates.tsv and the bucket.
+issues_updates() {
+  local before=$1 after updates0 heap_only0 updates1 heap_only1
+  shift
+  after=$(issues_counters "$@") || fail "could not read the counters of issues after the timed phases"
+  IFS=$'\t' read -r updates0 heap_only0 <<<"$before"
+  IFS=$'\t' read -r updates1 heap_only1 <<<"$after"
+  awk -v u="$((updates1 - updates0))" -v h="$((heap_only1 - heap_only0))" \
+    'BEGIN { printf "updates\theap_only\theap_only_percent\n%d\t%d\t%s\n", u, h, u ? sprintf("%.2f", 100 * h / u) : "" }' >"$out/issues-updates.tsv"
   upload "$out/issues-updates.tsv"
   note "the run's updates of issues: $(tail -n 1 "$out/issues-updates.tsv")"
 }
@@ -982,7 +1013,7 @@ limited_caller() {
 
 # run_cost: cost and negative-control (the header says each step).
 run_cost() {
-  local pg_port dispatch_port pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited
+  local pg_port dispatch_port before pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited
   fetch_sql_hooks
   [ "$mode" != negative-control ] || apply_negative_control
   setup_stack
@@ -1005,7 +1036,7 @@ run_cost() {
     fail "the seeded corpus is not ProductionAt($issues) with P01 its largest project (issue-list-corpus.json)"
   # dispatch_seed: the template stack.sh seed leaves and stack.sh reset copies to dispatch.
   check_stack_collation "$pg_port" dispatch_seed
-  rank_index_build "$pg_port"
+  rank_index_build dispatch_seed "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$pg_port/dispatch_seed?sslmode=disable"
   limited_caller "$pg_port"
   run_sql_hook before "$pg_port" dispatch_seed
 
@@ -1026,6 +1057,7 @@ run_cost() {
   printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$pg_port" >"$pgfile"
   jq -er '."person-0"' "$LOADTEST_ROOT/tokens.json" >"$tokenfile" 2>/dev/null || fail "the people's tokens hold none of person-0 ($LOADTEST_ROOT/tokens.json)"
   jq -er '."person-2"' "$LOADTEST_ROOT/tokens.json" >"$limitedfile" 2>/dev/null || fail "the people's tokens hold none of person-2 ($LOADTEST_ROOT/tokens.json)"
+  before=$(issues_counters pgfile_psql "$pgfile") || fail "could not read the counters of issues before the timed phases"
   cgroup_reading >"$out/cgroup-start.txt"
   wal_io_start "$pg_port"
   measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues" \
@@ -1033,7 +1065,7 @@ run_cost() {
   wal_io_stop
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv"
-  issues_updates "$pg_port"
+  issues_updates "$before" pgfile_psql "$pgfile"
   # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
   run_sql_hook after "$pg_port" dispatch
   if [ "$mode" = cost ] && grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
@@ -1069,24 +1101,34 @@ copy_limited_caller() {
     fail "could not make $copy_limited a restricted member of $3 on the copy (limited-caller.log)"
 }
 
-# run_copy: copy (the header says each step). The copy's database URL and the callers' tokens stay
-# in files of mode 600 and in the processes that read them; no line prints either.
+# run_copy: copy (the header says each step). The copy's database URL, the callers' tokens, the
+# server's agent token and the listener's bearer stay in files of mode 600 and in the processes
+# that read them; no command line and no output line holds one.
 run_copy() {
-  local port project pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token limitedfile=$work/secrets/limited log=$out/dispatch.log started=$SECONDS
+  local port listener project before secrets=$work/secrets log=$out/dispatch.log started=$SECONDS
+  local pgfile=$secrets/pg-url tokenfile=$secrets/token limitedfile=$secrets/limited
   [ -n "${CONTINUATION_DATABASE_URL:-}" ] || fail "the Job holds no CONTINUATION_DATABASE_URL: the copy's Secret did not reach it"
   [[ $caller =~ ^[A-Za-z0-9._@+-]+$ ]] || fail "CONTINUATION_COPY_CALLER='$caller' is not the login of the copy's caller"
   setup_stack
-  mkdir -p -- "$work/secrets" "$work/dispatch-home"
+  logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
+  mkdir -p -- "$secrets" "$work/dispatch-home"
   printf '%s\n' "$CONTINUATION_DATABASE_URL" >"$pgfile"
+  head -c 24 /dev/urandom | base64 | tr -d '/+=' >"$secrets/agent-token"
+  jq -er .listener_token "$stack_json" >"$secrets/listener-token" || fail "stack.json records no listener token"
   port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
-  # The Dispatch of the stack's own launch on the copy: the identity header, no NATS, nothing of this
-  # shell's environment; its boot runs the head's migrations on the copy.
+  listener=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
+  # The Dispatch of the stack's own launch on the copy: the identity header, no NATS, the stack's
+  # listener for the route roster, nothing of this shell's environment; its boot runs the head's
+  # migrations on the copy. The inner shell exports the secrets from their files and execs the
+  # server, so they are in its environment and in no command line.
+  # shellcheck disable=SC2016 # the inner shell expands them.
   env -i HOME="$work/dispatch-home" TMPDIR="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home" \
     XDG_DATA_HOME="$work/dispatch-home" PATH=/usr/bin:/bin GOMAXPROCS="$cpus" \
-    DATABASE_URL="$CONTINUATION_DATABASE_URL" DISPATCH_AGENT_TOKEN="$(head -c 24 /dev/urandom | base64 | tr -d '/+=')" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 \
     DISPATCH_PORT="$port" DISPATCH_WEB_DIST="$work/dispatch-home" DISPATCH_NATS_DISABLED=1 \
-    "$LOADTEST_ROOT/bin/envoy-dispatch" >"$log" 2>&1 &
+    ENVOY_URL="http://127.0.0.1:$listener" ENVOY_ACCOUNT_TOKEN_FILE="$LOADTEST_ROOT/run/dispatch-listener-token" \
+    "$BASH" -c 'export DATABASE_URL=$(<"$1") DISPATCH_AGENT_TOKEN=$(<"$2") ENVOY_TOKEN=$(<"$3") && exec "$4"' run_copy \
+    "$pgfile" "$secrets/agent-token" "$secrets/listener-token" "$LOADTEST_ROOT/bin/envoy-dispatch" >"$log" 2>&1 &
   own_dispatch=$!
   until curl -sf -o /dev/null "http://127.0.0.1:$port/healthz"; do
     kill -0 "$own_dispatch" 2>/dev/null || fail "Dispatch exited before it served /healthz on the copy (dispatch.log)"
@@ -1095,6 +1137,7 @@ run_copy() {
   done
   curl -sf "http://127.0.0.1:$port/healthz" >"$out/healthz.json" || fail "GET /healthz of Dispatch on the copy failed"
   upload "$out/healthz.json"
+  rank_index_build "the copy" pgfile_psql "$pgfile"
   mint_token "$port" "$caller" "$tokenfile"
   # The project's list is the copy's largest project, as continuation-cost would choose it for a
   # caller who reads every project: the most issues, then the least key.
@@ -1102,11 +1145,13 @@ run_copy() {
     fail "could not read the copy's largest project"
   [ -n "$project" ] || fail "the copy holds no issue"
   copy_limited_caller "$port" "$pgfile" "$project" "$limitedfile"
+  before=$(issues_counters pgfile_psql "$pgfile") || fail "could not read the counters of issues before the timed phases"
   cgroup_reading >"$out/cgroup-start.txt"
   measure_cost "http://127.0.0.1:$port" "$pgfile" "$tokenfile" "$caller" "$log" -project "$project" \
-    -limited-token-file "$limitedfile" -limited-caller "$copy_limited"
+    -limited-token-file "$limitedfile" -limited-caller "$copy_limited" -checkpoint-poll
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt"
+  issues_updates "$before" pgfile_psql "$pgfile"
   if grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
     measure_writes "http://127.0.0.1:$port" "$pgfile" "$project"
   fi

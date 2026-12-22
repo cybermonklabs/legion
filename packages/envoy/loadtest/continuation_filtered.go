@@ -45,26 +45,29 @@ type continuationFilter struct {
 
 // continuationFilteredGroup is one filtered group as the run sent it: its form (the User-Agent its
 // requests carry and the judge groups them by), its target, the caller that read it, the pages of
-// issues at its start, the count of keys its list holds (its first pages' total), how many first
-// pages it sent, how many did not answer, and how many made a continuation. A group of a time
-// window also holds the total of the same request read without continuation=true right after it
-// (PlainTotal), which the plain list reads from issues and the continued one from issue_list_times,
-// or why that read gave none (PlainUnread).
+// issues at its start, the count of keys its list holds (the largest total its first pages
+// answered) and each total they answered, how many first pages it sent, how many did not answer,
+// how many made a continuation, and how many answered a total above a page and made none. A group
+// of a time window also holds the total of the same request read without continuation=true right
+// after it (PlainTotal), which the plain list reads from issues and the continued one from
+// issue_list_times, or why that read gave none (PlainUnread).
 type continuationFilteredGroup struct {
 	Form          string             `json:"form"`
 	Target        string             `json:"target"`
 	Caller        string             `json:"caller"`
 	Pages         relationVisibility `json:"issues_pages_at_start"`
 	Keys          int                `json:"keys"`
+	Totals        []int              `json:"totals,omitempty"`
 	Sent          int                `json:"sent"`
 	Unanswered    int                `json:"unanswered"`
 	Continuations int                `json:"continuations"`
+	Unlinked      int                `json:"unlinked"`
 	PlainTotal    *int               `json:"total_without_continuation,omitempty"`
 	PlainUnread   string             `json:"total_without_continuation_unread,omitempty"`
 }
 
-// judged reports whether the read limits hold the group: its list holds more keys than a page, or
-// a first page of it did not answer, so its list's size is not known.
+// judged reports whether the read limits hold the group: a first page of it answered more keys
+// than a page, or did not answer, so its list's size is not known.
 func (g continuationFilteredGroup) judged() bool {
 	return g.Keys > continuationLimit || g.Unanswered > 0
 }
@@ -230,13 +233,21 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 		}
 		g.Sent++
 		if page.Status == http.StatusOK {
-			g.Keys = page.Total
-			if page.Next != "" {
+			g.Keys = max(g.Keys, page.Total)
+			if !slices.Contains(g.Totals, page.Total) {
+				g.Totals = append(g.Totals, page.Total)
+			}
+			switch {
+			case page.Next != "":
 				g.Continuations++
+			case page.Total > continuationLimit:
+				g.Unlinked++
 			}
 		}
 	}
-	fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d keys\n", g.Form, g.Sent, g.Unanswered, g.Continuations, g.Keys)
+	slices.Sort(g.Totals)
+	fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d answered more keys than a page and made none, totals %v\n",
+		g.Form, g.Sent, g.Unanswered, g.Continuations, g.Unlinked, g.Totals)
 	if p.windowed {
 		if err := r.readPlainTotal(ctx, p, &g); err != nil {
 			return err
@@ -266,7 +277,7 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 		if err == nil {
 			err = r.sendFilteredGroup(ctx, filteredPlan{phase, r.summary.FilteredGroups[i].Target, r.summary.Caller, r.client, true})
 		}
-		if _, rerr := r.issuesStatement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
+		if _, rerr := r.statement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 		if err != nil {
@@ -282,13 +293,15 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 // one line, and a first page the client gave up on at its two minutes has one or none, since the
 // server writes a request's line when its handler ends, which can come after the client gave up and
 // after the log was read; so a group's lines number from its answered first pages to all it sent,
-// and the failure names both counts. A group whose list holds more keys than a page is held to the
-// read limits and fails for each first page that did not answer and for each that made no
-// continuation; any other is shown and judged by its total alone. A group with a first page
-// answered another status than 200 fails, naming each status's count, whatever its list's size: a
-// group refused whole reads no key, so its size would leave it unjudged. A group of a time window
-// fails where the same request without continuation=true gave no total or another one than its
-// first pages, whatever its list's size. v then passes only where every group it holds does.
+// and the failure names both counts. A group fails where its first pages answered more than one
+// total, naming each, and for each first page that answered more keys than a page and made no
+// continuation. A group where any first page answered more keys than a page, or did not answer, is
+// held to the read limits and fails for each first page that did not answer; any other is shown
+// and judged by its total alone. A group with a first page answered another status than 200 fails,
+// naming each status's count, whatever its list's size: a group refused whole reads no key, so its
+// size would leave it unjudged. A group of a time window fails where the same request without
+// continuation=true gave no total or another one than its first pages, whatever its list's size. v
+// then passes only where every group it holds does.
 func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []continuationFilteredGroup) {
 	byForm := map[string][]accessLine{}
 	for _, l := range lines {
@@ -304,13 +317,20 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 		if g.Lines < answered || g.Lines > fg.Sent {
 			g.Failures = append(g.Failures, fmt.Sprintf("access lines: %d for its %d first pages sent, %d of them answered", g.Lines, fg.Sent, answered))
 		}
+		if len(fg.Totals) > 1 {
+			totals := make([]string, len(fg.Totals))
+			for i, total := range fg.Totals {
+				totals[i] = strconv.Itoa(total)
+			}
+			g.Failures = append(g.Failures, fmt.Sprintf("its first pages answer %d totals: %s", len(fg.Totals), strings.Join(totals, ", ")))
+		}
+		if fg.Unlinked > 0 {
+			g.Failures = append(g.Failures, fmt.Sprintf("%d of its first pages answered more keys than a page and made no continuation", fg.Unlinked))
+		}
 		if fg.judged() {
 			g.judgeLatency()
 			if fg.Unanswered > 0 {
 				g.Failures = append(g.Failures, fmt.Sprintf("%d of its first pages did not answer within %s", fg.Unanswered, continuationClientTimeout))
-			}
-			if fg.Continuations < answered {
-				g.Failures = append(g.Failures, fmt.Sprintf("%d of its %d answered first pages made a continuation", fg.Continuations, answered))
 			}
 		}
 		if refused := refusedAnswers(byForm[fg.Form]); refused != "" {

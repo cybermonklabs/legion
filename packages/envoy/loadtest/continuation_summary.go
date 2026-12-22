@@ -39,9 +39,10 @@ type continuationCostSummary struct {
 }
 
 // continuationListSummary is one list's figures: its SQL count and the first page's total, its
-// walk, the place and chunk of its last page, the WAL bytes of its first pages, the timed phases
-// whose continuations were made again (continuationTimed.Renewed), and what its second and last
-// pages read of the continuation.
+// walk, the place and chunk of its last page, the WAL bytes of its first pages, how many of its
+// timed first pages made a continuation (continuationTimed.Made), the timed phases whose
+// continuations were made again (continuationTimed.Renewed), and what its second and last pages
+// read of the continuation.
 type continuationListSummary struct {
 	continuationList
 	SQLTotal        int           `json:"sql_total"`
@@ -51,6 +52,7 @@ type continuationListSummary struct {
 	LastChunk       int           `json:"last_page_chunk"`
 	WAL             []walReading  `json:"wal,omitempty"`
 	WALFirstPages   int64         `json:"wal_bytes_first_pages,omitempty"`
+	Made            int           `json:"continuations_made"`
 	Renewed         []string      `json:"renewed,omitempty"`
 	Reads           *pageReadPair `json:"reads,omitempty"`
 	MeasuredWindows []string      `json:"measured_again,omitempty"`
@@ -59,7 +61,7 @@ type continuationListSummary struct {
 // groupWAL is one first-page group outside a list's timed phases (its sort=rank group and its
 // dirty group): the WAL it wrote, pg_stat_wal read before its first request and after its last,
 // and how many of its first pages made a continuation, all of which the run's verdict requires
-// (continuationVerdict.requireContinuations).
+// (continuationsMade).
 type groupWAL struct {
 	Phase  string     `json:"phase"`
 	Before walReading `json:"before"`

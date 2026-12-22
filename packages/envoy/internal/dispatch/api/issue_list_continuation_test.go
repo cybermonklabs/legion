@@ -4020,10 +4020,7 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 }
 
 // Every page of a continued list, and a changed_after page that links its next cursor, answers
-// each item's display tree under `Dispatch-Trees: 1` as a plain page does (writeIssueListPageV2):
-// the first page with continuation=true, the later page its Link names, and the changed_after
-// page each carry an issue's reason for touching no component with its tree beside it under the
-// header and without it otherwise.
+// each item's display tree under `Dispatch-Trees: 1`, and none without it, as a plain page does.
 func TestEveryContinuedPageCarriesItsItemsTreesUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler, _ := newComponentTreeServer(t)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -9,11 +10,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
-// checkpointSpan is one checkpoint of the stack's PostgreSQL log: when it started, what started it
-// (the reason its starting line names), and when it completed, zero where the log holds no
+// checkpointSpan is one checkpoint of the stack's PostgreSQL log, or of a poll of pg_control
+// (pollCheckpoints): when it started, what started it (the reason its starting line names, or
+// pg_control_checkpoint() for a polled one), and when it completed, zero where the log holds no
 // completion.
 type checkpointSpan struct {
 	Start  time.Time `json:"start"`
@@ -123,4 +126,61 @@ func (v *continuationVerdict) markCheckpoints(lines []accessLine, spans []checkp
 			}
 		}
 	}
+}
+
+// continuationCheckpointTimeStatement reads the start time of the newest completed checkpoint:
+// pg_control takes a checkpoint's checkpoint_time, set when it starts, only once it completes.
+const continuationCheckpointTimeStatement = `select checkpoint_time from pg_control_checkpoint()`
+
+// checkpointPollEvery is how often -checkpoint-poll reads continuationCheckpointTimeStatement.
+const checkpointPollEvery = 2 * time.Second
+
+// pollCheckpoints reads read (continuationCheckpointTimeStatement) at once and then after each wait
+// of sleep, which answers false once the run stops the poll, and answers a span for each checkpoint
+// a reading found that the one before it had not: it starts at the checkpoint's checkpoint_time and
+// ends at the reading that found it, since the checkpoint completed between that reading and the
+// one before. A checkpoint still running when the poll stops is in no span. A reading that fails
+// ends the poll with its error, unless the run stopped it.
+func pollCheckpoints(ctx context.Context, read func(context.Context) (time.Time, error), sleep func(context.Context) bool, now func() time.Time) ([]checkpointSpan, error) {
+	last, err := read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read pg_control_checkpoint(): %w", err)
+	}
+	var spans []checkpointSpan
+	for sleep(ctx) {
+		started, err := read(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return spans, nil
+		case err != nil:
+			return spans, fmt.Errorf("read pg_control_checkpoint(): %w", err)
+		case started.After(last):
+			spans = append(spans, checkpointSpan{Start: started, End: now(), Reason: "pg_control_checkpoint()"})
+			last = started
+		}
+	}
+	return spans, nil
+}
+
+// startCheckpointPoll runs pollCheckpoints over r.checkpointTime, read every checkpointPollEvery,
+// until the function it answers stops it and answers its spans; that function may run more than
+// once.
+func (r *continuationCost) startCheckpointPoll(ctx context.Context) func() ([]checkpointSpan, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	type polled struct {
+		spans []checkpointSpan
+		err   error
+	}
+	done := make(chan polled, 1)
+	go func() {
+		spans, err := pollCheckpoints(ctx, r.checkpointTime, func(ctx context.Context) bool {
+			return sleepUntil(ctx, time.Now().Add(checkpointPollEvery))
+		}, time.Now)
+		done <- polled{spans, err}
+	}()
+	return sync.OnceValues(func() ([]checkpointSpan, error) {
+		cancel()
+		p := <-done
+		return p.spans, p.err
+	})
 }

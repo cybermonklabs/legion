@@ -2454,9 +2454,9 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 	return largest, false
 }
 
-// writeChangedAfterPageV2 answers a changed_after page (newChangedAfterPageV2) through
-// writeIssueListPageV2 and, while it is not complete, adds Link: <its next target>; rel="next"
-// (changedAfterNextLink) with Header().Add, so a Link value another layer set stays beside it.
+// writeChangedAfterPageV2 answers a changed_after page (newChangedAfterPageV2) and, while it is not
+// complete, adds Link: <its next target>; rel="next" (changedAfterNextLink) with Header().Add, so a
+// Link value another layer set stays beside it.
 func (s *server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, query pageQuery, through int64, complete bool) {
 	if !complete {
 		w.Header().Add("Link", changedAfterNextLink(r, through))

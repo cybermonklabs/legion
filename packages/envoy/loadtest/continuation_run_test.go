@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -289,48 +290,64 @@ func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 
 // TestTheContinuationCopyRunsTheLimitedCallerAndTheWritePhases runs continuation-run.sh's copy mode
 // (run_copy) with its builds, its Dispatch, curl, psql, continuation-cost and the stack's loadgen
-// faked: it mints the caller's token and the limited caller's, makes continuation-limited a
-// restricted member of the copy's largest project by the one statement the seed's limited_caller
-// sends for person-2 on P01, with the login, the project and the lister as psql variables, times
-// that project's list with the limited caller's groups, runs the write phases on that project's
-// issues once the judge gave a verdict, and puts checkpoint_timeout and max_wal_size back as
-// postgresql.auto.conf held them.
+// faked: it starts the stack, whose listener the copy's Dispatch reads its route roster from, and
+// gives that Dispatch the copy's URL, its agent token and the listener's bearer in its environment
+// alone; it builds issues_rank_list_order again on the copy; it mints the caller's token and the
+// limited caller's, makes continuation-limited a restricted member of the copy's largest project
+// by the one statement the seed's limited_caller sends for person-2 on P01, with the login, the
+// project and the lister as psql variables, times that project's list with the limited caller's
+// groups and the checkpoints read from pg_control, records the run's updates of issues as the
+// counters' growth across the timed phases, runs the write phases on that project's issues once
+// the judge gave a verdict, and puts checkpoint_timeout and max_wal_size back as
+// postgresql.auto.conf held them; and no command line holds the copy's password, which psql reads
+// from a passfile, the agent token or the listener's bearer.
 func TestTheContinuationCopyRunsTheLimitedCallerAndTheWritePhases(t *testing.T) {
 	definitions := scriptDefinitions(t, continuationRunScript)
 	work := t.TempDir()
 	tools := writeFakeTools(t, map[string]string{
 		"psql": `printf 'psql %s\n' "$*" >>"$TEST_WORK/calls.log"
+[ -z "${PGPASSFILE:-}" ] || cp "$PGPASSFILE" "$TEST_WORK/passfile"
 login=""
 for arg; do case $arg in login=*) login=${arg#login=} ;; esac; done
 if [ -n "$login" ]; then cat >"$TEST_WORK/member-$login.sql"; else [ -t 0 ] || cat >>"$TEST_WORK/calls.log"; fi
 case "$*" in
   *"select project_key from issues"*) echo INFRA ;;
   *pg_file_settings*) printf 'checkpoint_timeout\t\nmax_wal_size\t2GB\n' ;;
+  *n_tup_upd*) if [ -f "$TEST_WORK/out/cost.log" ]; then printf '1100\t1090\n'; else printf '100\t95\n'; fi ;;
 esac
 `,
 		"stack.sh": `printf 'stack.sh %s\n' "$*" >>"$TEST_WORK/calls.log"
 echo 'continuation-writes: done'
 `,
-		"envoy-dispatch": "exec sleep 30\n",
+		// The server's environment holds HOME, $TEST_WORK/dispatch-home, and none of the test's.
+		"envoy-dispatch": "env >\"$HOME/../dispatch-env\"\nexec sleep 30\n",
 	})
 	script := definitions + `
 set +E
 trap - ERR
 mode=copy work=$TEST_WORK out=$TEST_WORK/out bucket=gs://example-bucket/out/infra-7641/copy-1 caller=copy-caller cpus=2 node=gke-node-1
+src=$TEST_WORK/src head_commit=0123456789abcdef0123456789abcdef01234567
 syncer="" own_dispatch="" cost_rc=0 writes_rc=0
 sync_outputs() { :; }
+sleep() { :; }
+env() {
+  printf 'env %s\n' "$*" >>"$TEST_WORK/calls.log"
+  command env "$@"
+}
 pg_bin=$TEST_TOOLS
-mkdir -p "$out"
+mkdir -p "$out" "$src/packages/envoy/internal/dispatch/store/migrations"
+printf 'create index concurrently issues_rank_list_order on issues (rank);\n' >"$src/packages/envoy/internal/dispatch/store/migrations/20261218234549_issues_rank_list_order.up.sql"
 setup_stack() {
   LOADTEST_ROOT=$work/root stack_json=$work/stack.json lt=$work/lt
   mkdir -p "$LOADTEST_ROOT/bin" "$lt"
   cp "$TEST_TOOLS/envoy-dispatch" "$LOADTEST_ROOT/bin/envoy-dispatch"
   cp "$TEST_TOOLS/stack.sh" "$lt/stack.sh"
-  printf '{"ports": {"dispatch": 1}}' >"$stack_json"
+  printf '{"ports": {"dispatch": 1, "listener": 7}, "listener_token": "listener-bearer"}' >"$stack_json"
 }
 curl() {
   local who=""
   printf 'curl %s\n' "$*" >>"$work/calls.log"
+  [[ $* != *healthz* || -f $work/dispatch-env ]] || return 7
   while (($#)); do
     case $1 in -H) [[ $2 != X-Dispatch-User:* ]] || who=${2#X-Dispatch-User: }; shift ;; esac
     shift
@@ -348,7 +365,8 @@ limited_caller 5432
 run_copy
 `
 	cmd := exec.Command("bash", writeIssueListHarness(t, t.TempDir(), script))
-	cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_TOOLS="+tools, "CONTINUATION_DATABASE_URL=postgres://postgres:secret@db.internal.example:5432/dispatch")
+	copyURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("postgres", "pw:of-the-copy"), Host: "db.internal.example:5432", Path: "/dispatch"}).String()
+	cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_TOOLS="+tools, "CONTINUATION_DATABASE_URL="+copyURL)
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "continuation-run: copy pass") {
 		t.Fatalf("run_copy: %v\n%s", err, out)
@@ -359,11 +377,13 @@ run_copy
 	}
 	calls := string(raw)
 	for _, want := range []string{
+		"stack.sh start",
+		"-d postgres://postgres@db.internal.example:5432/dispatch -q -A -F \t -P footer=off -f " + work + "/sql/rank-index-build.sql",
 		"X-Dispatch-User: copy-caller",
 		"X-Dispatch-User: continuation-limited",
 		`-v login=person-2 -v project=P01 -v added_by={"kind": "user", "id": "person-0"}`,
 		`-v login=continuation-limited -v project=INFRA -v added_by={"kind": "user", "id": "copy-caller"}`,
-		"measure_cost http://127.0.0.1:1 " + work + "/secrets/pg-url " + work + "/secrets/token copy-caller " + work + "/out/dispatch.log -project INFRA -limited-token-file " + work + "/secrets/limited -limited-caller continuation-limited",
+		"measure_cost http://127.0.0.1:1 " + work + "/secrets/pg-url " + work + "/secrets/token copy-caller " + work + "/out/dispatch.log -project INFRA -limited-token-file " + work + "/secrets/limited -limited-caller continuation-limited -checkpoint-poll",
 		"stack.sh loadgen continuation-writes -url http://127.0.0.1:1 -pg-file " + work + "/secrets/pg-url -project INFRA -out " + work + "/out/writes -node gke-node-1",
 		"-c alter system reset checkpoint_timeout -c alter system set max_wal_size = '2GB' -c select pg_reload_conf()",
 	} {
@@ -373,6 +393,33 @@ run_copy
 	}
 	if writes, restore := strings.Index(calls, "loadgen continuation-writes"), strings.Index(calls, "alter system reset checkpoint_timeout"); writes < 0 || restore < writes {
 		t.Errorf("the copy run put the settings back at %d, before the write phases at %d:\n%s", restore, writes, calls)
+	}
+	environ, err := os.ReadFile(filepath.Join(work, "dispatch-env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := os.ReadFile(filepath.Join(work, "secrets", "agent-token"))
+	for _, want := range []string{
+		"\nDATABASE_URL=" + copyURL + "\n",
+		"\nENVOY_URL=http://127.0.0.1:7\n",
+		"\nENVOY_TOKEN=listener-bearer\n",
+		"\nENVOY_ACCOUNT_TOKEN_FILE=" + work + "/root/run/dispatch-listener-token\n",
+		"\nDISPATCH_AGENT_TOKEN=" + strings.TrimSpace(string(agent)) + "\n",
+	} {
+		if len(strings.TrimSpace(string(agent))) < 16 || !strings.Contains("\n"+string(environ), want) {
+			t.Errorf("the copy's Dispatch ran with an environment holding no %q:\n%s", strings.TrimSpace(want), environ)
+		}
+	}
+	for _, secret := range []string{"of-the-copy", "listener-bearer", strings.TrimSpace(string(agent))} {
+		if strings.Contains(calls, secret) {
+			t.Errorf("a command line of the copy run holds %q:\n%s", secret, calls)
+		}
+	}
+	if passfile, err := os.ReadFile(filepath.Join(work, "passfile")); err != nil || string(passfile) != "*:*:*:*:pw\\:of-the-copy\n" {
+		t.Errorf("psql read the passfile %q (%v), want the copy's password for any host", passfile, err)
+	}
+	if updates, err := os.ReadFile(filepath.Join(work, "out", "issues-updates.tsv")); err != nil || string(updates) != "updates\theap_only\theap_only_percent\n1000\t995\t99.50\n" {
+		t.Errorf("issues-updates.tsv holds %q (%v), want the 1000 updates and 995 heap-only ones of the timed phases", updates, err)
 	}
 	seed, seedErr := os.ReadFile(filepath.Join(work, "member-person-2.sql"))
 	copied, copyErr := os.ReadFile(filepath.Join(work, "member-continuation-limited.sql"))
@@ -386,7 +433,7 @@ run_copy
 		if err != nil || d.IsDir() {
 			return err
 		}
-		if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), "secret") {
+		if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), "of-the-copy") {
 			t.Errorf("%s, which goes to the bucket, holds the copy's password (%v)", path, err)
 		}
 		return nil
