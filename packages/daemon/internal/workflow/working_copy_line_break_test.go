@@ -94,7 +94,7 @@ func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 			composedLine: line(under(plainRoot), left), follows: " Continue root.", send: under(plainRoot), asKept: true},
 		{name: "a task an earlier release composed, whose new directory holds a full stop and a space",
 			kept:         earlierOpening + line(under(plainRoot), left) + resume,
-			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot), asKept: true},
+			composedLine: line(under(plainRoot), left), at: len(earlierOpening), follows: resume, send: under(fullStopRoot)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.HasPrefix(tc.kept[tc.at:], tc.composedLine+tc.follows) {
