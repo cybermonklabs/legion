@@ -110,6 +110,12 @@ type ProductionCheck struct {
 	OwedCloses []OwedClose
 }
 
+// CanRecheckHold rejects a probe whose look ended its hold, or whose bound took precedence.
+func (c *ProductionCheck) CanRecheckHold(look int, now time.Time) bool {
+	return c != nil && c.Open() && !c.Last && !c.LookOpen && c.Looks == look &&
+		c.WakeAt == nil && now.Before(c.BoundAt)
+}
+
 // OwedClose is one close of a production check whose close-wait-no-result judgement is still owed
 // (ProductionCheck.OwedCloses), with the facts that judgement reads, kept apart from the check's
 // ClosedAt and Outcome, which a further look clears: when the check closed, its outcome, and the
