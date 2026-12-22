@@ -44,8 +44,9 @@ const missedEndOverLine = "a turn that held an unread phase task is over"
 // in a turn of its own, drops that turn's agent_end on its way to the daemon, and holds the task to
 // reach the tester within one sweep of the rig's runtime and the agent's answer to that sweep's ask
 // (localObserveInterval plus WorkerRPCTimeout) of the drop, under the delivery id it was queued with.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	run := startFirstMessagePhase(t, "scripts/e2e/missed-turn-end.sh", "Missed turn end proof")
 	r, issue, implementer, tester, call := run.r, run.issue, run.implementer, run.tester, run.call
 	message := "MISSED-TURN-END-MESSAGE-" + issue

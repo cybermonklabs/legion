@@ -197,6 +197,22 @@ harness_test(
     data = glob(["*.go"]) + ["//:go_work"],
 )
 
+# The Stage 1 skeleton proof shares the port keeper and its process checks with the other rigs.
+# keep
+filegroup(
+    name = "reads_stage1_skeleton",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
 # sources process-tree.sh, run-server.sh holds its port through held-port.py, and lib-baseline.sh
 # runs held-port.py on the python3 host-tools.sh names).

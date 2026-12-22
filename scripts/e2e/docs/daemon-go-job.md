@@ -109,6 +109,8 @@ The defaults come from the runs that took them, 2026-12-14 to 2026-12-20.
 Disk is their largest use, 17.6 GiB, plus a tenth, rounded up to a whole GiB.
 Memory is the pod's high-water mark: without `--race` it reached 28.6 GiB, which plus a tenth gives 32 GiB.
 Runs under `--race` reached the 32 GiB limit itself, so their unbounded peak is unmeasured, and they keep the 32 GiB they ran at.
+For a `--race` run of several hundred tests of `./internal/daemon` or `./cmd/legion`, pass `--memory 40Gi`: race runs of 669 to 693 of their tests reached up to 31.4 GiB on December 11–13.
+For large `./internal/store` runs such as the pause-hold test that used about 34 GiB, pass `--disk 48Gi`.
 A per-minute sample of memory can sit well below the peak: a run of all of `./internal/dispatch/api` at 14 GiB was killed for memory, though no sample showed more than 11.8 GiB.
 Some runs need more disk: from 2026-12-11 to 2026-12-13, a long store test wrote 33.9 GiB.
 When the test container runs out of memory, the kernel kills it, and the client prints the failed Job's reason, which names the container's exit code 137, and exits 3.

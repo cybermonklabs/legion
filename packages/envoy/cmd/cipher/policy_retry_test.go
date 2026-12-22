@@ -103,11 +103,14 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 
 func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 	t.Parallel()
-	binary := buildAgentSecrets(t)
+	binary := buildStampedAgentSecrets(t)
 	key := newProofKey(t)
 	var creates, releases atomic.Int32
 	var broker *httptest.Server
 	broker = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.UserAgent(); got != "legion-cipher/9.9.9" {
+			t.Errorf("%s %s User-Agent = %q, want legion-cipher/9.9.9", r.Method, r.URL.Path, got)
+		}
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/settings" {
 			fmt.Fprint(w, `{"store":"memory"}`)
 			return

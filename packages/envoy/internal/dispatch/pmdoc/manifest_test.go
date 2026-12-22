@@ -255,8 +255,9 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 // this build's own version and every version below it are admitted, and a declaration above it is
 // refused as an element this build does not know, naming both versions. The refusal is the
 // installed manifest's, so a build installed at an earlier version refuses what this one reads.
+//
+//nolint:paralleltest // it installs an earlier manifest (pmdoc.UseManifestForTest), a package variable.
 func TestAdmitDeclared(t *testing.T) {
-	// Not parallel: it installs an earlier manifest (pmdoc.UseManifestForTest), a package variable.
 	reads := SchemaVersion()
 	for _, declared := range []int{0, 1, reads - 1, reads} {
 		if err := AdmitDeclared(declared); err != nil {
@@ -500,8 +501,9 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadFromAndWrittenFrom), while it
 // still reads a plan task carrying parent. Each build is the embedded manifest as of its version
 // (manifestAsOf), so each assertion holds whatever this build's version is.
+//
+//nolint:paralleltest // it installs the process-wide manifest at each version from N-1 to 19.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at each version from N-1 to 19.
 	// n is the first version that reads plan_role, and creates the version that writes it.
 	const n, creates = 13, 19
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
@@ -576,8 +578,9 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each
 // build is the embedded manifest as of its version (manifestAsOf), so each assertion holds
 // whatever this build's version is.
+//
+//nolint:paralleltest // it installs the process-wide manifest at each version from N-1 to 19.
 func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at each version from N-1 to 19.
 	// n is the first version that reads branches, and creates the version that writes it.
 	const n, creates = 18, 19
 	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
@@ -669,8 +672,9 @@ func planTaskWithMerges(value string) string {
 
 // Version 11 reads plan_task.merges without creating it. Version 10 can read and write plan
 // tasks, but it cannot read or write one that holds merges.
+//
+//nolint:paralleltest // it installs the process-wide manifest at two versions.
 func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at two versions.
 	const reads, creates = 11, 12
 	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
@@ -839,8 +843,9 @@ const (
 // version 14 reads a stored check that names a repository and edits a document that holds one, and
 // refuses a write that puts ci_repo into a document that holds none, saying it cannot write it yet.
 // Version 13 reads and writes a check, but it cannot read or write one that holds ci_repo.
+//
+//nolint:paralleltest // it installs the process-wide manifest at two versions.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at two versions.
 	// reads is the first version that reads ci_repo, and creates the version that writes it.
 	const reads, creates = 14, 19
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
@@ -1156,8 +1161,9 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 
 // Skills and docs are created by this release, not a later writer. A build of the preceding
 // manifest cannot read or write either.
+//
+//nolint:paralleltest // it installs the process-wide manifest at version 15.
 func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at version 15.
 	for _, row := range []struct {
 		name, value string
 	}{
@@ -1199,8 +1205,9 @@ const planTaskSizeCreatableSince = 19
 // does, its count followed by one `m`, in a new document too; a build of 15 declares no size,
 // refuses a write naming one as an element it does not know and reads a stored document that holds
 // one as such (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT).
+//
+//nolint:paralleltest // it installs the process-wide manifest at several versions.
 func TestPlanTaskSizeIsReadAt16AndCreatedAt19(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at several versions.
 	const markdown = ":::plan_task{#task size=\"90\"}\nBody.\n:::\n"
 	size := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}
 	if version := SchemaVersion(); version < planTaskSizeCreatableSince {
@@ -1526,8 +1533,9 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 // write sets, nor a value no document holds (the string "90m", 1.5), a removal (nil), another
 // attribute or a node that is no typed block. Its refusal names size and the bound. A build before
 // the raise sets any count, so there it reports none.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestSetOutsideBoundReportsTheCountsNoWriteSetsASizeTo(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise.
 	cases := []struct {
 		node, key string
 		value     any
@@ -1602,9 +1610,9 @@ func TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds
 // build that creates size does, the size is written as the plain integer, and a write giving the
 // count it holds in the `m` form is refused (TestPlanTaskSizeIsWholeMinutes holds the grammar of
 // that build's writes).
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise, and it makes the process create what the manifest stages (CreateStagedForTest).
 func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise, and it
-	// makes the process create what the manifest stages (CreateStagedForTest).
 	restoreManifest, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince-1))
 	if err != nil {
 		t.Fatal(err)
@@ -1706,10 +1714,9 @@ var releaseBeforeRefusedSizes = []string{
 // fragment written into it, an attribute edit and Update - and writes it as its count followed by
 // one `m`. It refuses every other spelling, as that build does, and an attribute edit giving a
 // value no document holds (-1, 1.5, the string "90m", 2^53) in that build's words.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise, and TestAStoredPlanTaskSizeIsKeptBeforeTheRaise makes the process create what the manifest stages (CreateStagedForTest), which this test must not run beside.
 func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise, and
-	// TestAStoredPlanTaskSizeIsKeptBeforeTheRaise makes the process create what the manifest stages
-	// (CreateStagedForTest), which this test must not run beside.
 	restore, err := UseManifestForTest(manifestAsOf(t, planTaskSizeCreatableSince-1))
 	if err != nil {
 		t.Fatal(err)
@@ -1790,8 +1797,9 @@ func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
 // a fragment over the copy's text, as the accept then writes it (SpliceCut), keeps the copy's own
 // size. The whole document written over it pairs its blocks by place: kept in their order, their
 // sizes are taken, and swapped, the first is refused.
+//
+//nolint:paralleltest // it makes the process create what the manifest stages (CreateStagedForTest).
 func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T) {
-	// Not parallel: it makes the process create what the manifest stages (CreateStagedForTest).
 	live, err := Parse(":::plan_task{#a size=\"0m\"}\nFirst.\n:::\n\n:::plan_task{#b size=\"12000m\"}\nCopy.\n:::\n")
 	if err != nil {
 		t.Fatal(err)
