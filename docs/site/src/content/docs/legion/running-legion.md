@@ -443,16 +443,16 @@ it bounds the points of every call of the daemon's that GitHub charged up to tha
 line carries neither. An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
-The used count is the largest observed in the established window, not necessarily the latest
-answer. An answer with used zero is idle: it starts no window and moves none. A live window
-accepts non-idle resets within five minutes of its first reset, so its stored expiry cannot move
-beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
-non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
-It carries `counter`, the raw `core_used`, `core_limit` and `core_reset` (or the `graphql_` fields),
-and the reading's `program`, `process`, `app_id`, `owner` and `installation_id`. The reason is
-in `conflict`, not an `error` field. Include those raw used counts in an owner's hourly peak,
-even when the normal reading keeps lower held counters without an error. A new window starts
-only after the stored reset passes.
+The own-call ledger keeps the largest used count in its established window. An idle
+answer with zero use opens no window. The ledger accepts non-idle resets within five
+minutes of the first reset. The accepted reset schedules the next last-minute read.
+The daemon logs other non-idle resets as `github_rate_conflict`. That line includes the
+raw used count, limit and reset for `counter`, along with `program`, `process`, `app_id`,
+`owner`, `installation_id` and the reason in `conflict`. Include these raw readings when finding
+an installation's peak use. Keep resets separate and do not add readings across processes.
+A paid core reply with a later reset also supplies the core tuple on the regular
+`github_rate_reading` line. That line omits `core_own`, because those calls belong to
+another window. The conflict does not move the own-call ledger or its schedule.
 The own counts include idle answers in the live window but exclude conflicting non-idle answers.
 They count calls, not quota: GraphQL queries can spend several points, and GitHub can charge
 nothing for a REST call, so subtracting own counts measures nobody's use. The reading mints a
@@ -500,6 +500,35 @@ in a counter's last minute first, the soonest reset first, then the rest. When t
 App's key, it says once as the reading starts that it reads each installation of those Apps,
 naming their ids and the interval. An App on `token_command` holds no key to list its
 installations with, so it is not read, and the daemon says so once as the reading starts.
+
+**Scrape the daemon's live GitHub quota.**
+Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the environment of
+`legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
+cannot bind the address or if it runs without its own workflow GitHub counting transport.
+The daemon reserves the port before booting the workflow and releases it if startup fails.
+Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
+authentication, so use an address reachable only from the scraper. Do not expose it through
+the daemon API, the worker stream, or a public service.
+
+The `github_api_rate_limit_*` metrics come from real upstream replies to the daemon's existing
+GitHub traffic, including boot requests. Each reported reset keeps its highest observed
+utilization with the used, limit, and remaining values from the same reply. An absent series
+means no measurement for that installation and resource, not zero use or zero refusals.
+Scraping sends no GitHub requests and does not change the periodic reading above. It does not
+measure the short-lived `legion gh` child or a separate proxy's upstream calls.
+
+The daemon and Dispatch count a refusal from rate-limit evidence in a GitHub
+reply, not from the pacing decision that controls when to retry. A permission
+denial that only mentions rate limits does not count. If the body cannot be
+inspected, `github_quota_inspection_gap` records the response time, status,
+resource and known installation. Independently valid headers still count.
+
+When `legion gh` can open the worker's log pipe, it logs usable direct GitHub
+budgets as `legion_gh_quota_response` and confirmed refusals as `github_quota_refusal`.
+No log pipe means no receipt, not no traffic. A `legion_gh_quota_gap` with
+`uninspected` retains the response time, status, resource and known installation
+without claiming a refusal. An `unwritten` gap counts receipts lost before logging;
+it does not identify which replies were lost. The relay does not count cache replays.
 
 **Native GitHub costs.**
 The daemon's owned GitHub clients also emit `github-native-cost-receipt/v1` records through the
@@ -1840,9 +1869,10 @@ place of the `default` line.
 
 ## Check and start the daemon
 
-Validate the file first. `legion config check` makes every refusal boot would make from the
-configuration, the environment (but `LEGION_ALERT_TOPIC`, [Alerts](#alerts)) and the files it
-names, without starting anything, running a key command or writing a file:
+Validate the file first. `legion config check` checks the configuration, environment and files
+without starting anything, running a key command or writing a file. It does not check the
+boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
+Daemon startup checks those settings and binds the quota port when enabled.
 
 ```sh
 legion config check --config legion.yaml
@@ -2137,7 +2167,12 @@ Closing the terminal leaves the project without one, and the daemon logs
    <token>` starts it again, because the retry reaches a retired claim as well as a failed one:
    an architect is relaunched on its kept session, as above, and a phase worker whose
    issue stands in its phase has that phase started again (`--failed` passes over a retired
-   claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
+   claim).
+   A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
+   A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.
+   If another role still runs in the previous Sandbox, Legion waits without spending a launch attempt.
+   It checks again at `probe_interval_seconds`, which defaults to 30 seconds.
+   A workflow start can also bring a claim back, for example a start of the phase it owns
    or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
    first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
    or retry by hand a claim of a lingering tree or of an issue parked out of the workflow:

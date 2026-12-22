@@ -125,6 +125,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.Resources":                           "runtime.kubernetes.resources",
 	"Kubernetes.AgentSecrets":                        "runtime.kubernetes.agent_secrets",
 	"Kubernetes.SessionStore":                        "runtime.kubernetes.session_store (the kind alone: neither the Secret key nor the instance and login behind it is emitted)",
+	"Kubernetes.CaptureSessionEvidence":              "runtime.kubernetes.capture_session_evidence",
 	"Kubernetes.Plugins":                             "runtime.kubernetes.plugins",
 	"Kubernetes.Setup":                               "runtime.kubernetes.setup",
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",

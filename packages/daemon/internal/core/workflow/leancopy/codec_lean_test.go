@@ -228,8 +228,9 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
+// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest and Tells.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Own: g.flag(), Tells: g.flag()}
+	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
 }
 
 func (g *codecGen) report() workflow.Report {
@@ -302,7 +303,7 @@ func (g *codecGen) failedInput() workflow.FailedInput {
 
 func (g *codecGen) handoff() workflow.Handoff {
 	return workflow.Handoff{Word: g.text(), Version: g.num(), Role: g.text(), Session: g.text(), Head: g.text(),
-		Verdict: g.text(), Summary: g.text(), Body: g.text()}
+		Verdict: g.text(), Summary: g.text(), Body: g.text(), Record: g.text()}
 }
 
 func (g *codecGen) notice() workflow.Notice {

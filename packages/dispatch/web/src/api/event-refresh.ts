@@ -1368,6 +1368,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",
@@ -1381,6 +1382,7 @@ export const QUESTION_MAP_RULES: Record<
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
   "settings.spec_source.updated": "none",
+  "step.recorded": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1764,6 +1766,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "references.published") {
     // This positions cursor readers; it changes no page's content.
+    return [];
+  }
+  if (event.type === "step.recorded" || event.type === "plan.recorded") {
+    // A record of a run is a row of the event log no issue owns, published on its own family
+    // (`notifications.dispatch.record.<PROJECT>.<KEY>.<type>`): the events view carries it to
+    // every page with no issue key and no document, and no read of this page shows it. The Steps
+    // tab and the Legion block read the runs again on their own (`StepsTab`'s catch-up,
+    // `LegionBlock`'s `runs_revision`). Read as a document's event below, it would throw for its
+    // missing artifact id, and the page would offer a reload on every write of a step.
     return [];
   }
   if (event.type === "priority.updated") {

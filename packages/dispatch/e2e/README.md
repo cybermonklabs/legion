@@ -38,11 +38,10 @@ built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads
 `e2e/playwright.config.ts` before it runs any hook, and that config imports the
 package, so a run that has not built it is already dead when the hook is
-reached. Whoever starts Playwright builds it instead: `bun run e2e` and the
-package's other e2e scripts run `build:contracts` first, every CI job that runs
-the suite carries a `Build contracts for dispatch e2e` step
-(`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
-yourself needs `bun run build:contracts` once.
+reached. The Bazel full shards take `//packages/contracts:dist` as a declared
+input and load it through their private workspace's `node_modules`.
+`bun run e2e` and the other local e2e scripts run `build:contracts` first.
+Before running Playwright directly, run `bun run build:contracts` once.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
@@ -535,6 +534,8 @@ Both servers sign cookies with one key the run generates, so a person stays sign
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode (`DISPATCH_E2E_WITNESS=1`): CI runs its rows in a job of their own ("The Playwright configuration", the paragraph of `twoProcessWitnessSpecs`).
+The same-build dashboard shards run `e2e/newer-content.multiprocess.e2e.ts` and `e2e/rum.multiprocess.e2e.ts` against each process.
+The first checks that a page refuses to replace a document containing a newer element and leaves its stored tree and update head unchanged. The second checks that each server forwards the Inbox view to the loopback browser-monitoring intake and returns its receipt.
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
 Each relayed HTTP response also carries `X-Dispatch-E2E-Response`: JSON containing its `process`, upstream `origin` and unique request `id`.
@@ -703,7 +704,7 @@ Bazel builds the web app and every Go program the profile runs: `//packages/disp
 It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
 It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
 Each run writes its traces under the target's undeclared outputs (`test.outputs` beside its `test.log`).
-Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64; it needs no install, contracts build, browser download or Postgres of the machine's, though Playwright runs on the machine's Node and Chromium loads the machine's system libraries and fonts, whose digests its repository records (`host-runtime.json`):
+Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64. Bazel supplies Chromium, its libraries and fonts, and PostgreSQL, so the machine needs no browser or database install. Playwright uses the machine's Node, and Chromium uses its glibc runtime:
 
 ```bash
 bazel test //packages/dispatch:e2e_verified_github

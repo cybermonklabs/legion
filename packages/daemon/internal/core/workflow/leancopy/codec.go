@@ -547,6 +547,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.ReadComparedKnown)
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
+	w.Bool(t.EndedUnmerged)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -558,7 +559,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
-		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64()}
+		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64(),
+		EndedUnmerged: r.Bool()}
 	return t
 }
 
@@ -581,7 +583,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadCompared:            leancodec.MarkList(at+22, t.ReadCompared, MarkInput),
 		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
-		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber)}
+		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
+		EndedUnmerged:           leancodec.MarkBool(at+26, t.EndedUnmerged)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -791,21 +794,21 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest and Tells. Whether the
+// pull request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)
-	w.Bool(p.Own)
 	w.Bool(p.Tells)
 }
 
 func GetPullRequestEvent(r *leancodec.Reader) workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Own: r.Bool(), Tells: r.Bool()}
+	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool()}
 }
 
 func MarkPullRequestEvent(at int64, p workflow.PullRequestEvent) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: leancodec.MarkString(at+1, p.Task),
-		PullRequest: MarkPullRequest(at+2, p.PullRequest), Own: leancodec.MarkBool(at+3, p.Own),
-		Tells: leancodec.MarkBool(at+4, p.Tells)}
+		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells)}
 }
 
 func PutReport(w *leancodec.Writer, p workflow.Report) {
@@ -1117,18 +1120,20 @@ func PutHandoff(w *leancodec.Writer, h workflow.Handoff) {
 	w.String(h.Verdict)
 	w.String(h.Summary)
 	w.String(h.Body)
+	w.String(h.Record)
 }
 
 func GetHandoff(r *leancodec.Reader) workflow.Handoff {
 	return workflow.Handoff{Word: r.String(), Version: r.Int64(), Role: r.String(), Session: r.String(),
-		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String()}
+		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String(), Record: r.String()}
 }
 
 func MarkHandoff(at int64, h workflow.Handoff) workflow.Handoff {
 	return workflow.Handoff{Word: leancodec.MarkString(at+1, h.Word), Version: leancodec.MarkInt64(at+2, h.Version),
 		Role: leancodec.MarkString(at+3, h.Role), Session: leancodec.MarkString(at+4, h.Session),
 		Head: leancodec.MarkString(at+5, h.Head), Verdict: leancodec.MarkString(at+6, h.Verdict),
-		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body)}
+		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body),
+		Record: leancodec.MarkString(at+9, h.Record)}
 }
 
 func PutNotice(w *leancodec.Writer, n workflow.Notice) {

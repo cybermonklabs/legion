@@ -523,6 +523,45 @@ A call that runs longer writes a line every 50 seconds while gh runs, with `fina
 Each line counts only what no earlier successful line carried, so their sum counts each request once.
 `unwritten` counts earlier lines the log did not take within two seconds.
 
+The direct child relay writes quota receipts for GitHub's actual responses, not cache or
+keyed-write answers. `msg: "legion_gh_quota_response"` carries
+`source: "response"`, `resource`, `status` and `observed_timestamp_seconds`, with the measured
+`used`, `remaining`, `limit` and `reset_timestamp_seconds` together. A refusal uses
+`msg: "github_quota_refusal"` instead, adds `class` (`primary` or `secondary`) and may carry
+GitHub's request ID as `request_id`. A refusal with incomplete budget headers omits the whole tuple.
+An ordinary permission denial is not a rate-limit refusal. For an HTTP 200 GraphQL response,
+the relay checks the top-level `errors` array for GitHub's `RATE_LIMITED` type or its explicit
+secondary-limit wording. A served reply does not count as a refusal even when GitHub sends
+`Retry-After` or reports no remaining points. The relay checks the response as it is read,
+without a second request or a replay copy, and passes identity and gzip bodies on unchanged.
+The free `/rate_limit` endpoint supplies no budget tuple. Neither GitHub's 304 nor the cached
+200 served in its place supplies a receipt.
+
+The `installation` field comes from the lease in the selected `hosts.yml` under the worker shim's
+launch-time bundle root. It is omitted if the actual authorization does not match that lease, gh
+was given a caller's token, or Legion cannot read the binding or the shim's root. The receipt does
+not carry the credential, body, path, repository, or arbitrary headers. The secrets broker's
+airlock path does not use these direct-relay receipts.
+
+The pod's `roles` container log is the collection point. A collector strips the role prefix
+before parsing these JSON objects. To publish response quota gauges, group receipts with a tuple by
+installation, resource and exact reset value; keep the highest `used / limit` with its original
+tuple and observation time, and track the latest observation separately. Keep a bounded slot for
+each retained reset; do not use the reset, request ID or command's process ID as a metric label.
+Count each `github_quota_refusal` entry separately from gauge samples. Leave unidentified calls
+and missing periods unknown. Legion neither sends these logs to a metrics service nor serves a
+scrape from this short-lived command.
+
+The relay inspects bodies as it forwards them. It does not wait for the rest of a refusal before
+forwarding the bytes already received. If a body cannot be inspected, the relay reports any
+valid budget or refusal evidence from the headers and emits `msg: "legion_gh_quota_gap"` with
+`source: "response"` and `uninspected: 1`. The gap includes response status, resource,
+observation time, and the installation when known. A gap by itself does not prove a refusal.
+The relay does not wait for log space. A gap with `unwritten` counts receipts the pipe did not
+take, if the log is reachable when the command ends. A killed command or unavailable log can
+leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard's curl fallback,
+nor the permanent daemon's own GitHub client is covered here.
+
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
@@ -567,8 +606,9 @@ guard's curl read and `legion git-credential`'s fork read do the same. With the 
 `GH_TOKEN` or `GITHUB_TOKEN`, which under `agent-secrets GH_TOKEN` is the airlock's placeholder,
 gh keeps the airlock's proxy, which alone puts the real token in its place: that read works where
 the machine's trust store holds the airlock's roots and fails verifying the airlock where it does
-not. The airlock is known by its URL's user, `agent-secrets` (`cipheraddr.NamesAirlockProxy`), a
-convention and no proof: any proxy URL with that user is left out the same way. Two limits
+not. The airlock is known by its URL's user, `agent-secrets` alone or `agent-secrets+` and the
+caller's session, machine and invocation (`cipheraddr.NamesAirlockProxy`), a convention and no
+proof: any proxy URL with such a user is left out the same way. Two limits
 follow. A deployment whose only route to GitHub is a proxy has none for a read with a directory's
 token inside such a command, for one of two causes: `agent-secrets` replaced a proxy named in
 `HTTPS_PROXY` or `https_proxy` with the airlock's, and the guard itself leaves out a proxy named
@@ -912,12 +952,11 @@ wrapper put first on a pane's `PATH` would be one the pane can replace, and a `c
 pinned for it one the pane can override.
 A copy of them here would read as a guard and hold nothing.
 What a pane does run the guard in is `legion gh`, the same binary, which resolves the shared
-public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs the deployment's private-name
-rule file that the pane's launch hands it, or no private-name rule where the deployment names none
-([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)).
-The daemon resolves it rather than the pane: one resolution per launch, in the daemon's own
+public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs any private-name rules the pane's launch hands it.
+The daemon resolves the shared check once per launch in its own
 environment, so every pane of this deployment runs the check the machine the daemon runs on
 holds, found where the daemon finds it.
+The wrapper also checks [GitHub writes to Legion](kubernetes/the-deployments-private-name-rules.md) with a separate rules file.
 A pane inherits the operator's `PUBLIC_LEAK_CHECK`, `PATH` and configuration home, which name
 whatever check that shell was set up with, and the runtime writes the daemon's answer over that
 name on every pane.
@@ -1026,9 +1065,9 @@ the pane's `legion gh` reads through `LEGION_PRIVATE_NAME_RULES_FILE`. The daemo
 once at boot, from `private_name_rules_file` in `legion.yaml` or else
 `LEGION_PRIVATE_NAME_RULES_FILE` in its own environment, and hands its bytes to every launch. A
 pane keeps the copy its launch was handed, so a changed file reaches a pane after the daemon
-restarts and that pane launches again. Where neither setting names a file, no launch carries the
-secret, and a pane's `legion gh` runs no private-name rule and prints nothing of it; the daemon
-logs once, at boot, that the deployment names no rule file.
+restarts and that pane launches again.
+Where neither setting names a file, no launch carries the secret, and `legion gh` skips the deployment's rule file.
+The daemon logs this once at boot.
 `legion controller start` passes the operator's own environment to its controller, so an operator
 who wants that controller's guard to run the rules exports `LEGION_PRIVATE_NAME_RULES_FILE` there.
 `docs/kubernetes/the-deployments-private-name-rules.md`, "The deployment's private-name rules", has the rest.

@@ -30,6 +30,8 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 // the document service: one place for the order, as liveSocketHandler is for the live socket's.
 // From the outside in:
 //
+//   - the caller's writer (NameCaller), which names on every answer, the upgrade's own included,
+//     the caller the layers inside it resolved;
 //   - the access-log line, which names the caller the layers inside it decided;
 //   - the process name (nameDocumentSocketProcess), set before any layer inside it answers, so
 //     every answer the api package writes for the socket names the process that wrote it;
@@ -57,10 +59,10 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.decideBrokerToken(
+	return NameCaller(accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.decideBrokerToken(
 		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
 			s.decideDocumentSocketCaller(s.whileCallerResolves(s.documentSocketStillResolves,
-				s.seenDocumentSocket(socket)))))))), s.clock(), s.deps.Logger)
+				s.seenDocumentSocket(socket)))))))), s.clock(), s.deps.Logger))
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides
@@ -141,10 +143,11 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 //     configured, and a failure written by writeAuthenticationError, 401 NO_IDENTITY or 503
 //     SIGNIN_UNAVAILABLE.
 //
-// A person the sign-in resolves is noted on the access-log line as optionalActor notes one, and
-// handed on as that person (docs.PersonCaller), Proven, who may write wherever the document
-// service's own conditions let the socket write, and whose sight is that person's browser's
-// (model.BrowserActor), which the project check reads the room's project by (seenDocumentSocket).
+// A person the sign-in resolves is noted on the access-log line as optionalActor notes one, held
+// for the answer to name (holdCaller), and handed on as that person (docs.PersonCaller), Proven,
+// who may write wherever the document service's own conditions let the socket write, and whose
+// sight is that person's browser's (model.BrowserActor), which the project check reads the room's
+// project by (seenDocumentSocket).
 // A token's caller is handed on by decideDocumentSocketCaller.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +171,7 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 			return
 		}
 		accesslog.Note(r.Context(), accesslog.KindUser, login)
+		holdCaller(r.Context(), signedInPerson(login), true)
 		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.PersonCaller(login), model.BrowserActor(login))))
 	}
 }

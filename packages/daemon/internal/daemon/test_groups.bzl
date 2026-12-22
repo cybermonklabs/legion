@@ -1637,7 +1637,7 @@ GROUPS = [
         "TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow",
         "TestACloseWebhookAppliedDuringTheStartReadQueuesOneBranchRead",
         "TestAClosedIssueIsNotReopenedByItsLinks",
-        "TestAClosedPullRequestFromBeforeTheRunIsNotAnInRunClose",
+        "TestAClosedPullRequestFromBeforeTheRunIsTheTasksCloseOnlyAtItsMerge",
         "TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart",
         "TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect",
         "TestACommitsRefusalForGoodStillSendsTheVariant",
@@ -1843,7 +1843,6 @@ GROUPS = [
         "TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds",
         "TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead",
         "TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead",
-        "TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart",
         "TestAMessageRowAPostTriedIsNoOpenWindow",
         "TestAMissingBranchIsMadeAtTheBase",
         "TestAMissingPullRequestIsOfTheCompletingTask",
@@ -2907,5 +2906,6 @@ STEP_MODELS_CHAIN = [
     "TestAStandInSettlesOnlyOnceEverySubagentHasReported",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
+    "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]

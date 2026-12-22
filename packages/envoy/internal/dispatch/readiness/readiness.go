@@ -13,25 +13,30 @@ import (
 )
 
 const (
-	PassDocumentSearchFill = "document-search-fill"
-	PassSessionTitlesFill  = "session-titles-fill"
-	PassVersionCountsFill  = "version-counts-fill"
-	PassIssueSessionsFill  = "issue-sessions-fill"
-	PassDecisionsPhase1    = "decisions-phase-1"
-	PassParentStatusFix    = "parent-status-fix"
-	PassProjectOwners      = "project-owners"
-	PassDashboardAssets    = "dashboard-assets"
+	PassDocumentSearchFill         = "document-search-fill"
+	PassSessionTitlesFill          = "session-titles-fill"
+	PassVersionCountsFill          = "version-counts-fill"
+	PassIssueSessionsFill          = "issue-sessions-fill"
+	PassAgentProjectionFill        = "agent-projection-fill"
+	PassUserAgentUnreadFill        = "user-agent-unread-fill"
+	PassCommentAnchorArtifactsFill = "comment-anchor-artifacts-fill"
+	PassDecisionsPhase1            = "decisions-phase-1"
+	PassParentStatusRepair         = "parent-status-repair"
+	PassProjectOwners              = "project-owners"
+	PassDashboardAssets            = "dashboard-assets"
 )
 
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
 
 // Build identifies the executable and dashboard and the passes their settings require.
 type Build struct {
-	ReleaseBuild      string
-	DashboardBuild    string   // Empty when the web dist has no index.html.
-	DashboardAssets   []string // Sorted asset keys from dashboard.ListAssets.
-	ParentStatusRule  bool
-	HoldDecisionsStep bool
+	ReleaseBuild    string
+	DashboardBuild  string   // Empty when the web dist has no index.html.
+	DashboardAssets []string // Sorted asset keys from dashboard.ListAssets.
+	// ParentStatusRepair is whether DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project, so that
+	// the parent status repair must record its end for this release build.
+	ParentStatusRepair bool
+	HoldDecisionsStep  bool
 }
 
 // Report lists every missing prerequisite in migration and pass order.
@@ -127,11 +132,18 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
 		{name: PassIssueSessionsFill, table: "issue_sessions_fill",
 			query: `select not exists (select 1 from public.issue_sessions_fill)`},
+		{name: PassAgentProjectionFill, table: "agent_activity_fill",
+			query: `select not exists (select 1 from public.agent_activity_fill)`},
+		{name: PassUserAgentUnreadFill, table: "user_agent_unread_fill",
+			query: `select not exists (select 1 from public.user_agent_unread_fill)`},
+		{name: PassCommentAnchorArtifactsFill, table: "comment_anchor_artifacts_fill",
+			query: `select not exists (select 1 from public.comment_anchor_artifacts_fill)`},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},
-		{name: PassParentStatusFix, table: "parent_status_fix",
-			query: `select exists (select 1 from public.parent_status_fix)`, skip: !build.ParentStatusRule},
+		{name: PassParentStatusRepair, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},
 	} {
 		if pass.skip {
 			continue

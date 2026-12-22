@@ -600,7 +600,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// one word `--resume=<id>` and needs no l.omp.resume. A launch that resumes by id, with no id
 	// Oh My Pi can read as one, is refused here, before anything of the pod is touched, and a
 	// launch that trades nothing resumes by its file as before (ompResumeRefusal).
-	if !l.trades(r) {
+	trades := l.trades(r)
+	if r.captureSessionEvidence && !trades && !l.runsClaude() {
+		// Staging must release old pods before opting in. Do not classify evidence-only
+		// drift as breaking: that could let a replacement discard unrelated unpushed work.
+		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
+	}
+	if !trades {
 		l.omp = ompInputs{}
 	}
 	if err := l.ompResumeRefusal(); err != nil {
@@ -1150,12 +1156,7 @@ func (r *Runtime) dispatchCredential(l *launch, pod *corev1.Pod) error {
 
 // awaitsPodRound is whether a launch into a pod that trades as trades says (tradesIn) is refused
 // until the pod's update round replaces it: the pod carries no identity the exchange trades, and
-// its role would then hold no credential it needs, for Dispatch where the deployment sets
-// dispatch_token_broker and names no dispatch_token_transition_file (dispatchAwaitsPodRound), or
-// for the listener where the daemon holds no Envoy bearer (listenerAwaitsPodRound). It is the one
-// statement of that condition. dispatchCredential and listenerCredential refuse a launch on its
-// two parts, and PodDrift marks a drift of the pod's exchange identity as one that breaks the pod
-// on it, read of the live pod for the claim's role, so the refusal and the mark cannot come apart.
+// its role would hold no required Dispatch or Envoy credential.
 func (r *Runtime) awaitsPodRound(trades bool) bool {
 	return r.dispatchAwaitsPodRound(trades) || r.listenerAwaitsPodRound(trades)
 }
@@ -1698,8 +1699,16 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
 				}
 				if running != "" {
-					return nil, fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+					home, err := r.store.IssueSandboxHome(ctx, r.project, l.spec.Issue)
+					if err != nil {
+						return nil, fmt.Errorf("read the home of sandbox %s: %w", l.name, err)
+					}
+					conflict := fmt.Errorf("sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
 						l.name, s.Labels[labelTree], tree, running)
+					if home != "" && home == l.spec.Tree {
+						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
+					}
+					return nil, conflict
 				}
 				// The patch ends the old tree's pod, so its end is recorded as the daemon's first,
 				// under the relabel's own act, and the patch sends the mode's operation, the one

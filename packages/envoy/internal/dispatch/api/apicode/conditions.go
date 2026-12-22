@@ -500,6 +500,12 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
+	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
+	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
+	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
+	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
+	// person nor the project's proven controller.
+	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
@@ -607,6 +613,20 @@ var (
 	CredentialNamesNobody = Condition{"going credential names nobody"}
 	// GoingWordsBlank is a going request whose words are blank.
 	GoingWordsBlank = Condition{"going words blank"}
+	// GoingStreamsFull is an event stream beyond the per-process limit for a run or its author.
+	GoingStreamsFull = Condition{"going streams full"}
+	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
+	RunCredentialNotPersonal = Condition{"run credential is not personal"}
+	// GoingRunModeUnknown is an unrecognized mode on a run start.
+	GoingRunModeUnknown = Condition{"going run mode unknown"}
+	// GoingRunMissing names a run that is missing or not the caller's.
+	GoingRunMissing = Condition{"going run missing"}
+	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
+	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
+	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
+	GoingRunPredecessorNotEnded = Condition{"going run predecessor not ended"}
+	// GoingRunQueueAtLimit is a start after the person filled their queue.
+	GoingRunQueueAtLimit = Condition{"going run queue at limit"}
 	// BodyProjectMalformed is a project a request's body names that is no project key: POST
 	// /api/v2/going-requests.
 	BodyProjectMalformed = Condition{"body project malformed"}
@@ -751,6 +771,10 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
+	// AgentRosterNotStored is a page of GET /api/v2/agents whose request accepted a listener
+	// answer the database has not stored: the page is read from the rows the roster's store
+	// keeps, which are older, and is refused rather than answered from an older roster.
+	AgentRosterNotStored = Condition{"agent roster not stored"}
 	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
 	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.

@@ -2,6 +2,8 @@ package appauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -48,5 +50,31 @@ func TestEveryDirectoryHoldsTheLeaseOfTheOwnerItsNameMeans(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type quotaBundleTokens struct{ ownerTokens }
+
+func (t quotaBundleTokens) Token(ctx context.Context, role AppRole, owner string) (Lease, error) {
+	lease, err := t.ownerTokens.Token(ctx, role, owner)
+	lease.Installation = map[string]string{"acme": "101", "example-org": "202"}[owner]
+	return lease, err
+}
+
+func TestGitHubBundleBindsInstallationToItsOwnLease(t *testing.T) {
+	credential := GitHubCredential(sourceOf(quotaBundleTokens{}, installedOnOwners("acme", "example-org")),
+		servesOneOf("acme/widgets", "example-org/widgets"), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())
+	bundle, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("acme/widgets"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ owner, installation, token string }{
+		{"acme", "101", "implement-token-for-acme"},
+		{"example-org", "202", "implement-token-for-example-org"},
+	} {
+		prefix := fmt.Sprintf("# legion-installation %s %x\n", want.installation, sha256.Sum256([]byte(want.token)))
+		if !strings.HasPrefix(bundle.Dirs[want.owner].Hosts, prefix) {
+			t.Errorf("directory %s did not carry its own lease's installation and token binding", want.owner)
+		}
 	}
 }

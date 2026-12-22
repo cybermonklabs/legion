@@ -179,11 +179,29 @@ func appendSessionEvent(ctx context.Context, broker *events.Broker, tx pgx.Tx, i
 	})
 }
 
+// issueSessionsFirings are the two ways each concurrent case fires its transactions' deferred
+// triggers at each statement: the issue_sessions triggers the case names, or every deferred
+// trigger (`set constraints all immediate`), so each row's other triggers, the kept values' settle
+// among them, run beside those in the order a commit fires them.
+var issueSessionsFirings = []struct {
+	name string
+	all  bool
+}{{name: "named_triggers"}, {name: "in_commit_order", all: true}}
+
+// issueSessionsConstraints is the `set constraints … immediate` of one transaction of a case.
+func issueSessionsConstraints(all bool, named string) string {
+	if all {
+		return `set constraints all immediate`
+	}
+	return `set constraints ` + named + ` immediate`
+}
+
 // TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime verifies the six concurrent pair-write
 // cases against recompute_issue_session and events_issue_sessions_inserted/updated/deleted,
 // checking issue_sessions against main's group by both BEFORE and AFTER store.FillIssueSessions
 // runs (so the fill cannot mask a missing row in case (vi)). Cases with an insert run both through
-// events.Broker.Append and as a bare INSERT INTO events.
+// events.Broker.Append and as a bare INSERT INTO events, and each case runs under both
+// issueSessionsFirings.
 //
 // Negative controls (each in its own database, paused deterministically with an advisory lock):
 //   - an update function with no row lock pausing between read and write leaves 12:00 in (i);
@@ -203,45 +221,252 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 
 	// Case (i): an existing pair's only event moves from 11:00 to 12:00 while an 11:30 event of
 	// the pair is inserted -> 11:30.
-	for _, viaBroker := range []bool{false, true} {
-		mode := "bare_insert"
-		if viaBroker {
-			mode = "broker_append"
+	for _, firing := range issueSessionsFirings {
+		for _, viaBroker := range []bool{false, true} {
+			mode := "bare_insert"
+			if viaBroker {
+				mode = "broker_append"
+			}
+			t.Run("case_i_update_moves_later_while_insert_adds_middle/"+mode+"/"+firing.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+				seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
+
+				var oldAt, newAt, wantInsertAt time.Time
+				if viaBroker {
+					var dbNow time.Time
+					if err := db.Pool.QueryRow(ctx, `select now()`).Scan(&dbNow); err != nil {
+						t.Fatalf("read db now: %v", err)
+					}
+					// Anchor around DB now() so Broker.Append's default now() lands strictly between
+					// oldAt (like 11:00) and newAt (like 12:00).
+					oldAt = dbNow.Add(-30 * time.Minute).UTC().Truncate(time.Microsecond)
+					newAt = dbNow.Add(30 * time.Minute).UTC().Truncate(time.Microsecond)
+				} else {
+					oldAt = t1100
+					newAt = t1200
+					wantInsertAt = t1130
+				}
+				insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", oldAt)
+				syncIssueLastSeq(t, ctx, db, "CONC-1")
+
+				tx1, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx1: %v", err)
+				}
+				defer tx1.Rollback(context.Background())
+				if _, err := tx1.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_updated")); err != nil {
+					t.Fatalf("tx1 set constraints immediate: %v", err)
+				}
+				if _, err := tx1.Exec(ctx, `update events set created_at = $1 where issue_key = 'CONC-1' and seq = 1`, newAt); err != nil {
+					t.Fatalf("tx1 update: %v", err)
+				}
+
+				tx2, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx2: %v", err)
+				}
+				defer tx2.Rollback(context.Background())
+				if _, err := tx2.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_inserted")); err != nil {
+					t.Fatalf("tx2 set constraints immediate: %v", err)
+				}
+
+				broker := events.NewBroker()
+				tx2Done := make(chan error, 1)
+				var wg sync.WaitGroup
+				wg.Go(func() {
+					if viaBroker {
+						ev, err := appendSessionEvent(ctx, broker, tx2, "CONC-1", "ses_1")
+						if err == nil {
+							wantInsertAt = ev.CreatedAt
+						}
+						tx2Done <- err
+						return
+					}
+					_, err := tx2.Exec(ctx, `
+					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+					values ('CONC-1', 2, 'comment.created', '{"kind":"session","id":"ses_1"}'::jsonb, '{}', false, $1)
+				`, t1130)
+					tx2Done <- err
+				})
+				defer wg.Wait()
+
+				storetest.WaitForLockWaiters(t, tx1, 1)
+
+				if err := tx1.Commit(ctx); err != nil {
+					t.Fatalf("commit tx1: %v", err)
+				}
+				if err := testwait.Receive(t, "tx2 insert after tx1 commit", tx2Done); err != nil {
+					t.Fatalf("tx2 insert: %v", err)
+				}
+				if err := tx2.Commit(ctx); err != nil {
+					t.Fatalf("commit tx2: %v", err)
+				}
+
+				got := store.ReadIssueSessionsForTest(t, ctx, db)
+				want := store.ReadMainIssueSessionsForTest(t, ctx, db)
+				store.RequireSameIssueSessionsForTest(t, "case (i) before fill", got, want)
+				if !got[pair].Equal(wantInsertAt) {
+					t.Fatalf("case (i) (%s): first_at = %s, want %s", mode, got[pair], wantInsertAt)
+				}
+
+				if _, err := db.FillIssueSessions(ctx); err != nil {
+					t.Fatalf("FillIssueSessions: %v", err)
+				}
+				store.RequireSameIssueSessionsForTest(t, "case (i) after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
+			})
 		}
-		t.Run("case_i_update_moves_later_while_insert_adds_middle/"+mode, func(t *testing.T) {
+	}
+
+	// Case (ii): insert of a 10:00 event of a new pair holds open while an update moves an 11:00
+	// event into that pair -> 10:00.
+	// Case (iii): the same two writes in the other order -> 10:00.
+	for _, firing := range issueSessionsFirings {
+		for _, tc := range []struct {
+			name        string
+			insertFirst bool
+			viaBroker   bool
+		}{
+			{name: "case_ii_insert_holds_while_update_waits/bare_insert", insertFirst: true, viaBroker: false},
+			{name: "case_ii_insert_holds_while_update_waits/broker_append", insertFirst: true, viaBroker: true},
+			{name: "case_iii_update_holds_while_insert_waits/bare_insert", insertFirst: false, viaBroker: false},
+			{name: "case_iii_update_holds_while_insert_waits/broker_append", insertFirst: false, viaBroker: true},
+		} {
+			t.Run(tc.name+"/"+firing.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+				seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
+
+				var insertAt, movedAt time.Time
+				if tc.viaBroker {
+					var dbNow time.Time
+					if err := db.Pool.QueryRow(ctx, `select now()`).Scan(&dbNow); err != nil {
+						t.Fatalf("read db now: %v", err)
+					}
+					movedAt = dbNow.Add(1 * time.Hour).UTC().Truncate(time.Microsecond)
+				} else {
+					insertAt = t1000
+					movedAt = t1100
+				}
+				// Existing non-target event (seq 1) to be updated into (CONC-1, ses_1).
+				insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_other", movedAt)
+				syncIssueLastSeq(t, ctx, db, "CONC-1")
+
+				broker := events.NewBroker()
+				runInsert := func(tx pgx.Tx) error {
+					if tc.viaBroker {
+						ev, err := appendSessionEvent(ctx, broker, tx, "CONC-1", "ses_1")
+						if err == nil {
+							insertAt = ev.CreatedAt
+						}
+						return err
+					}
+					_, err := tx.Exec(ctx, `
+					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+					values ('CONC-1', 2, 'comment.created', '{"kind":"session","id":"ses_1"}'::jsonb, '{}', false, $1)
+				`, t1000)
+					return err
+				}
+				runUpdate := func(tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `
+					update events
+					   set actor = '{"kind":"session","id":"ses_1"}'::jsonb
+					 where issue_key = 'CONC-1' and seq = 1
+				`)
+					return err
+				}
+
+				tx1, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx1: %v", err)
+				}
+				defer tx1.Rollback(context.Background())
+				tx2, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx2: %v", err)
+				}
+				defer tx2.Rollback(context.Background())
+
+				if _, err := tx1.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_inserted, events_issue_sessions_updated")); err != nil {
+					t.Fatalf("tx1 set constraints immediate: %v", err)
+				}
+				if _, err := tx2.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_inserted, events_issue_sessions_updated")); err != nil {
+					t.Fatalf("tx2 set constraints immediate: %v", err)
+				}
+
+				var wg sync.WaitGroup
+				tx2Done := make(chan error, 1)
+				if tc.insertFirst {
+					if err := runInsert(tx1); err != nil {
+						t.Fatalf("tx1 insert: %v", err)
+					}
+					wg.Go(func() { tx2Done <- runUpdate(tx2) })
+				} else {
+					if err := runUpdate(tx1); err != nil {
+						t.Fatalf("tx1 update: %v", err)
+					}
+					wg.Go(func() { tx2Done <- runInsert(tx2) })
+				}
+				defer wg.Wait()
+
+				storetest.WaitForLockWaiters(t, tx1, 1)
+
+				if err := tx1.Commit(ctx); err != nil {
+					t.Fatalf("commit tx1: %v", err)
+				}
+				if err := testwait.Receive(t, "tx2 after tx1 commit", tx2Done); err != nil {
+					t.Fatalf("tx2 write: %v", err)
+				}
+				if err := tx2.Commit(ctx); err != nil {
+					t.Fatalf("commit tx2: %v", err)
+				}
+
+				got := store.ReadIssueSessionsForTest(t, ctx, db)
+				want := store.ReadMainIssueSessionsForTest(t, ctx, db)
+				store.RequireSameIssueSessionsForTest(t, tc.name+" before fill", got, want)
+				if !got[pair].Equal(insertAt) {
+					t.Fatalf("%s: first_at = %s, want %s", tc.name, got[pair], insertAt)
+				}
+
+				if _, err := db.FillIssueSessions(ctx); err != nil {
+					t.Fatalf("FillIssueSessions: %v", err)
+				}
+				store.RequireSameIssueSessionsForTest(t, tc.name+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
+			})
+		}
+	}
+
+	// Case (iv): two deletes, each of one of a pair's two events written before the trigger
+	// migration (so the pair has no row in issue_sessions) -> no row.
+	for _, firing := range issueSessionsFirings {
+		t.Run("case_iv_two_concurrent_deletes_of_pre_trigger_pair_leave_no_row/"+firing.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+			db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
 			seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
-
-			var oldAt, newAt, wantInsertAt time.Time
-			if viaBroker {
-				var dbNow time.Time
-				if err := db.Pool.QueryRow(ctx, `select now()`).Scan(&dbNow); err != nil {
-					t.Fatalf("read db now: %v", err)
-				}
-				// Anchor around DB now() so Broker.Append's default now() lands strictly between
-				// oldAt (like 11:00) and newAt (like 12:00).
-				oldAt = dbNow.Add(-30 * time.Minute).UTC().Truncate(time.Microsecond)
-				newAt = dbNow.Add(30 * time.Minute).UTC().Truncate(time.Microsecond)
-			} else {
-				oldAt = t1100
-				newAt = t1200
-				wantInsertAt = t1130
+			insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
+			insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatalf("migrate to head: %v", err)
 			}
-			insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", oldAt)
-			syncIssueLastSeq(t, ctx, db, "CONC-1")
+
+			// Pair has no row before the concurrent deletes.
+			if got := store.ReadIssueSessionsForTest(t, ctx, db); len(got) != 0 {
+				t.Fatalf("issue_sessions before deletes = %v, want empty", got)
+			}
 
 			tx1, err := db.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin tx1: %v", err)
 			}
 			defer tx1.Rollback(context.Background())
-			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated immediate`); err != nil {
+			if _, err := tx1.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_deleted")); err != nil {
 				t.Fatalf("tx1 set constraints immediate: %v", err)
 			}
-			if _, err := tx1.Exec(ctx, `update events set created_at = $1 where issue_key = 'CONC-1' and seq = 1`, newAt); err != nil {
-				t.Fatalf("tx1 update: %v", err)
+			if _, err := tx1.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 1`); err != nil {
+				t.Fatalf("tx1 delete seq 1: %v", err)
 			}
 
 			tx2, err := db.Pool.Begin(ctx)
@@ -249,26 +474,14 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("begin tx2: %v", err)
 			}
 			defer tx2.Rollback(context.Background())
-			if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_inserted immediate`); err != nil {
+			if _, err := tx2.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_deleted")); err != nil {
 				t.Fatalf("tx2 set constraints immediate: %v", err)
 			}
 
-			broker := events.NewBroker()
 			tx2Done := make(chan error, 1)
 			var wg sync.WaitGroup
 			wg.Go(func() {
-				if viaBroker {
-					ev, err := appendSessionEvent(ctx, broker, tx2, "CONC-1", "ses_1")
-					if err == nil {
-						wantInsertAt = ev.CreatedAt
-					}
-					tx2Done <- err
-					return
-				}
-				_, err := tx2.Exec(ctx, `
-					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-					values ('CONC-1', 2, 'comment.created', '{"kind":"session","id":"ses_1"}'::jsonb, '{}', false, $1)
-				`, t1130)
+				_, err := tx2.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 2`)
 				tx2Done <- err
 			})
 			defer wg.Wait()
@@ -278,8 +491,8 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			if err := tx1.Commit(ctx); err != nil {
 				t.Fatalf("commit tx1: %v", err)
 			}
-			if err := testwait.Receive(t, "tx2 insert after tx1 commit", tx2Done); err != nil {
-				t.Fatalf("tx2 insert: %v", err)
+			if err := testwait.Receive(t, "tx2 delete after tx1 commit", tx2Done); err != nil {
+				t.Fatalf("tx2 delete: %v", err)
 			}
 			if err := tx2.Commit(ctx); err != nil {
 				t.Fatalf("commit tx2: %v", err)
@@ -287,395 +500,210 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 
 			got := store.ReadIssueSessionsForTest(t, ctx, db)
 			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (i) before fill", got, want)
-			if !got[pair].Equal(wantInsertAt) {
-				t.Fatalf("case (i) (%s): first_at = %s, want %s", mode, got[pair], wantInsertAt)
+			store.RequireSameIssueSessionsForTest(t, "case (iv) before fill", got, want)
+			if len(got) != 0 {
+				t.Fatalf("case (iv) before fill: got %v, want empty", got)
 			}
 
 			if _, err := db.FillIssueSessions(ctx); err != nil {
 				t.Fatalf("FillIssueSessions: %v", err)
 			}
-			store.RequireSameIssueSessionsForTest(t, "case (i) after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
+			gotAfter := store.ReadIssueSessionsForTest(t, ctx, db)
+			store.RequireSameIssueSessionsForTest(t, "case (iv) after fill", gotAfter, store.ReadMainIssueSessionsForTest(t, ctx, db))
+			if len(gotAfter) != 0 {
+				t.Fatalf("case (iv) after fill: got %v, want empty", gotAfter)
+			}
 		})
 	}
-
-	// Case (ii): insert of a 10:00 event of a new pair holds open while an update moves an 11:00
-	// event into that pair -> 10:00.
-	// Case (iii): the same two writes in the other order -> 10:00.
-	for _, tc := range []struct {
-		name        string
-		insertFirst bool
-		viaBroker   bool
-	}{
-		{name: "case_ii_insert_holds_while_update_waits/bare_insert", insertFirst: true, viaBroker: false},
-		{name: "case_ii_insert_holds_while_update_waits/broker_append", insertFirst: true, viaBroker: true},
-		{name: "case_iii_update_holds_while_insert_waits/bare_insert", insertFirst: false, viaBroker: false},
-		{name: "case_iii_update_holds_while_insert_waits/broker_append", insertFirst: false, viaBroker: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
-			seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
-
-			var insertAt, movedAt time.Time
-			if tc.viaBroker {
-				var dbNow time.Time
-				if err := db.Pool.QueryRow(ctx, `select now()`).Scan(&dbNow); err != nil {
-					t.Fatalf("read db now: %v", err)
-				}
-				movedAt = dbNow.Add(1 * time.Hour).UTC().Truncate(time.Microsecond)
-			} else {
-				insertAt = t1000
-				movedAt = t1100
-			}
-			// Existing non-target event (seq 1) to be updated into (CONC-1, ses_1).
-			insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_other", movedAt)
-			syncIssueLastSeq(t, ctx, db, "CONC-1")
-
-			broker := events.NewBroker()
-			runInsert := func(tx pgx.Tx) error {
-				if tc.viaBroker {
-					ev, err := appendSessionEvent(ctx, broker, tx, "CONC-1", "ses_1")
-					if err == nil {
-						insertAt = ev.CreatedAt
-					}
-					return err
-				}
-				_, err := tx.Exec(ctx, `
-					insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-					values ('CONC-1', 2, 'comment.created', '{"kind":"session","id":"ses_1"}'::jsonb, '{}', false, $1)
-				`, t1000)
-				return err
-			}
-			runUpdate := func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `
-					update events
-					   set actor = '{"kind":"session","id":"ses_1"}'::jsonb
-					 where issue_key = 'CONC-1' and seq = 1
-				`)
-				return err
-			}
-
-			tx1, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin tx1: %v", err)
-			}
-			defer tx1.Rollback(context.Background())
-			tx2, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin tx2: %v", err)
-			}
-			defer tx2.Rollback(context.Background())
-
-			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_inserted, events_issue_sessions_updated immediate`); err != nil {
-				t.Fatalf("tx1 set constraints immediate: %v", err)
-			}
-			if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_inserted, events_issue_sessions_updated immediate`); err != nil {
-				t.Fatalf("tx2 set constraints immediate: %v", err)
-			}
-
-			var wg sync.WaitGroup
-			tx2Done := make(chan error, 1)
-			if tc.insertFirst {
-				if err := runInsert(tx1); err != nil {
-					t.Fatalf("tx1 insert: %v", err)
-				}
-				wg.Go(func() { tx2Done <- runUpdate(tx2) })
-			} else {
-				if err := runUpdate(tx1); err != nil {
-					t.Fatalf("tx1 update: %v", err)
-				}
-				wg.Go(func() { tx2Done <- runInsert(tx2) })
-			}
-			defer wg.Wait()
-
-			storetest.WaitForLockWaiters(t, tx1, 1)
-
-			if err := tx1.Commit(ctx); err != nil {
-				t.Fatalf("commit tx1: %v", err)
-			}
-			if err := testwait.Receive(t, "tx2 after tx1 commit", tx2Done); err != nil {
-				t.Fatalf("tx2 write: %v", err)
-			}
-			if err := tx2.Commit(ctx); err != nil {
-				t.Fatalf("commit tx2: %v", err)
-			}
-
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, tc.name+" before fill", got, want)
-			if !got[pair].Equal(insertAt) {
-				t.Fatalf("%s: first_at = %s, want %s", tc.name, got[pair], insertAt)
-			}
-
-			if _, err := db.FillIssueSessions(ctx); err != nil {
-				t.Fatalf("FillIssueSessions: %v", err)
-			}
-			store.RequireSameIssueSessionsForTest(t, tc.name+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
-		})
-	}
-
-	// Case (iv): two deletes, each of one of a pair's two events written before the trigger
-	// migration (so the pair has no row in issue_sessions) -> no row.
-	t.Run("case_iv_two_concurrent_deletes_of_pre_trigger_pair_leave_no_row", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
-		seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
-		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
-		insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 2, "ses_1", t1000)
-		if err := db.Migrate(ctx); err != nil {
-			t.Fatalf("migrate to head: %v", err)
-		}
-
-		// Pair has no row before the concurrent deletes.
-		if got := store.ReadIssueSessionsForTest(t, ctx, db); len(got) != 0 {
-			t.Fatalf("issue_sessions before deletes = %v, want empty", got)
-		}
-
-		tx1, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin tx1: %v", err)
-		}
-		defer tx1.Rollback(context.Background())
-		if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_deleted immediate`); err != nil {
-			t.Fatalf("tx1 set constraints immediate: %v", err)
-		}
-		if _, err := tx1.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 1`); err != nil {
-			t.Fatalf("tx1 delete seq 1: %v", err)
-		}
-
-		tx2, err := db.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin tx2: %v", err)
-		}
-		defer tx2.Rollback(context.Background())
-		if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_deleted immediate`); err != nil {
-			t.Fatalf("tx2 set constraints immediate: %v", err)
-		}
-
-		tx2Done := make(chan error, 1)
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			_, err := tx2.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 2`)
-			tx2Done <- err
-		})
-		defer wg.Wait()
-
-		storetest.WaitForLockWaiters(t, tx1, 1)
-
-		if err := tx1.Commit(ctx); err != nil {
-			t.Fatalf("commit tx1: %v", err)
-		}
-		if err := testwait.Receive(t, "tx2 delete after tx1 commit", tx2Done); err != nil {
-			t.Fatalf("tx2 delete: %v", err)
-		}
-		if err := tx2.Commit(ctx); err != nil {
-			t.Fatalf("commit tx2: %v", err)
-		}
-
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		store.RequireSameIssueSessionsForTest(t, "case (iv) before fill", got, want)
-		if len(got) != 0 {
-			t.Fatalf("case (iv) before fill: got %v, want empty", got)
-		}
-
-		if _, err := db.FillIssueSessions(ctx); err != nil {
-			t.Fatalf("FillIssueSessions: %v", err)
-		}
-		gotAfter := store.ReadIssueSessionsForTest(t, ctx, db)
-		store.RequireSameIssueSessionsForTest(t, "case (iv) after fill", gotAfter, store.ReadMainIssueSessionsForTest(t, ctx, db))
-		if len(gotAfter) != 0 {
-			t.Fatalf("case (iv) after fill: got %v, want empty", gotAfter)
-		}
-	})
 
 	// Case (v): an update that moves an 11:00 event into a pair with no row, beside a delete of
 	// that pair's only other event at 09:00 -> 11:00 (both orders).
-	for _, updateFirst := range []bool{true, false} {
-		order := "delete_first"
-		if updateFirst {
-			order = "update_first"
-		}
-		t.Run("case_v_update_into_unfilled_pair_beside_delete/"+order, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
-			seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
-			insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
-			// Second event is a person event so only the moved target pair matters before fill.
-			if _, err := db.Pool.Exec(ctx, `
+	for _, firing := range issueSessionsFirings {
+		for _, updateFirst := range []bool{true, false} {
+			order := "delete_first"
+			if updateFirst {
+				order = "update_first"
+			}
+			t.Run("case_v_update_into_unfilled_pair_beside_delete/"+order+"/"+firing.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
+				seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
+				insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
+				// Second event is a person event so only the moved target pair matters before fill.
+				if _, err := db.Pool.Exec(ctx, `
 				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 				values ('CONC-1', 2, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb, '{}', false, $1)
 			`, t1100); err != nil {
-				t.Fatalf("seed non-session event: %v", err)
-			}
-			if err := db.Migrate(ctx); err != nil {
-				t.Fatalf("migrate to head: %v", err)
-			}
-
-			tx1, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin tx1: %v", err)
-			}
-			defer tx1.Rollback(context.Background())
-			tx2, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin tx2: %v", err)
-			}
-			defer tx2.Rollback(context.Background())
-
-			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
-				t.Fatalf("tx1 set constraints immediate: %v", err)
-			}
-			if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
-				t.Fatalf("tx2 set constraints immediate: %v", err)
-			}
-
-			doUpdate := func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `update events set actor = '{"kind":"session","id":"ses_1"}'::jsonb where issue_key = 'CONC-1' and seq = 2`)
-				return err
-			}
-			doDelete := func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 1`)
-				return err
-			}
-
-			tx2Done := make(chan error, 1)
-			var wg sync.WaitGroup
-			if updateFirst {
-				if err := doUpdate(tx1); err != nil {
-					t.Fatalf("tx1 update: %v", err)
+					t.Fatalf("seed non-session event: %v", err)
 				}
-				wg.Go(func() { tx2Done <- doDelete(tx2) })
-			} else {
-				if err := doDelete(tx1); err != nil {
-					t.Fatalf("tx1 delete: %v", err)
+				if err := db.Migrate(ctx); err != nil {
+					t.Fatalf("migrate to head: %v", err)
 				}
-				wg.Go(func() { tx2Done <- doUpdate(tx2) })
-			}
-			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+				tx1, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx1: %v", err)
+				}
+				defer tx1.Rollback(context.Background())
+				tx2, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx2: %v", err)
+				}
+				defer tx2.Rollback(context.Background())
 
-			if err := tx1.Commit(ctx); err != nil {
-				t.Fatalf("commit tx1: %v", err)
-			}
-			if err := testwait.Receive(t, "tx2 after tx1 commit", tx2Done); err != nil {
-				t.Fatalf("tx2 write: %v", err)
-			}
-			if err := tx2.Commit(ctx); err != nil {
-				t.Fatalf("commit tx2: %v", err)
-			}
+				if _, err := tx1.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_updated, events_issue_sessions_deleted")); err != nil {
+					t.Fatalf("tx1 set constraints immediate: %v", err)
+				}
+				if _, err := tx2.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_updated, events_issue_sessions_deleted")); err != nil {
+					t.Fatalf("tx2 set constraints immediate: %v", err)
+				}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (v) "+order+" before fill", got, want)
-			if !got[pair].Equal(t1100) {
-				t.Fatalf("case (v) (%s) before fill: first_at = %s, want %s", order, got[pair], t1100)
-			}
+				doUpdate := func(tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `update events set actor = '{"kind":"session","id":"ses_1"}'::jsonb where issue_key = 'CONC-1' and seq = 2`)
+					return err
+				}
+				doDelete := func(tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 1`)
+					return err
+				}
 
-			if _, err := db.FillIssueSessions(ctx); err != nil {
-				t.Fatalf("FillIssueSessions: %v", err)
-			}
-			store.RequireSameIssueSessionsForTest(t, "case (v) "+order+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
-		})
+				tx2Done := make(chan error, 1)
+				var wg sync.WaitGroup
+				if updateFirst {
+					if err := doUpdate(tx1); err != nil {
+						t.Fatalf("tx1 update: %v", err)
+					}
+					wg.Go(func() { tx2Done <- doDelete(tx2) })
+				} else {
+					if err := doDelete(tx1); err != nil {
+						t.Fatalf("tx1 delete: %v", err)
+					}
+					wg.Go(func() { tx2Done <- doUpdate(tx2) })
+				}
+				defer wg.Wait()
+
+				storetest.WaitForLockWaiters(t, tx1, 1)
+
+				if err := tx1.Commit(ctx); err != nil {
+					t.Fatalf("commit tx1: %v", err)
+				}
+				if err := testwait.Receive(t, "tx2 after tx1 commit", tx2Done); err != nil {
+					t.Fatalf("tx2 write: %v", err)
+				}
+				if err := tx2.Commit(ctx); err != nil {
+					t.Fatalf("commit tx2: %v", err)
+				}
+
+				got := store.ReadIssueSessionsForTest(t, ctx, db)
+				want := store.ReadMainIssueSessionsForTest(t, ctx, db)
+				store.RequireSameIssueSessionsForTest(t, "case (v) "+order+" before fill", got, want)
+				if !got[pair].Equal(t1100) {
+					t.Fatalf("case (v) (%s) before fill: first_at = %s, want %s", order, got[pair], t1100)
+				}
+
+				if _, err := db.FillIssueSessions(ctx); err != nil {
+					t.Fatalf("FillIssueSessions: %v", err)
+				}
+				store.RequireSameIssueSessionsForTest(t, "case (v) "+order+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
+			})
+		}
 	}
 
 	// Case (vi): an update moving an 11:00 event into a pair whose only committed event and
 	// derived row are at 09:00, beside a concurrent delete of that 09:00 event and its derived
 	// row, in both orders -> 11:00 BEFORE FillIssueSessions runs, and again after.
-	for _, deleteFirst := range []bool{true, false} {
-		order := "update_first"
-		if deleteFirst {
-			order = "delete_first"
-		}
-		t.Run("case_vi_update_into_committed_pair_beside_delete/"+order, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
-			seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
-			insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
-			if _, err := db.Pool.Exec(ctx, `
+	for _, firing := range issueSessionsFirings {
+		for _, deleteFirst := range []bool{true, false} {
+			order := "update_first"
+			if deleteFirst {
+				order = "delete_first"
+			}
+			t.Run("case_vi_update_into_committed_pair_beside_delete/"+order+"/"+firing.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+				seedProjectAndIssues(t, ctx, db, "CONC", "CONC-1")
+				insertSessionEventRaw(t, ctx, db.Pool, "CONC-1", 1, "ses_1", t0900)
+				if _, err := db.Pool.Exec(ctx, `
 				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 				values ('CONC-1', 2, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb, '{}', false, $1)
 			`, t1100); err != nil {
-				t.Fatalf("seed non-session event: %v", err)
-			}
-
-			// Confirm the 09:00 derived row is committed in issue_sessions.
-			if before := store.ReadIssueSessionsForTest(t, ctx, db); !before[pair].Equal(t0900) {
-				t.Fatalf("initial derived row = %v, want 09:00", before)
-			}
-
-			tx1, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin tx1: %v", err)
-			}
-			defer tx1.Rollback(context.Background())
-			tx2, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin tx2: %v", err)
-			}
-			defer tx2.Rollback(context.Background())
-
-			if _, err := tx1.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
-				t.Fatalf("tx1 set constraints immediate: %v", err)
-			}
-			if _, err := tx2.Exec(ctx, `set constraints events_issue_sessions_updated, events_issue_sessions_deleted immediate`); err != nil {
-				t.Fatalf("tx2 set constraints immediate: %v", err)
-			}
-
-			doDelete := func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 1`)
-				return err
-			}
-			doUpdate := func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `update events set actor = '{"kind":"session","id":"ses_1"}'::jsonb where issue_key = 'CONC-1' and seq = 2`)
-				return err
-			}
-
-			tx2Done := make(chan error, 1)
-			var wg sync.WaitGroup
-			if deleteFirst {
-				if err := doDelete(tx1); err != nil {
-					t.Fatalf("tx1 delete: %v", err)
+					t.Fatalf("seed non-session event: %v", err)
 				}
-				wg.Go(func() { tx2Done <- doUpdate(tx2) })
-			} else {
-				if err := doUpdate(tx1); err != nil {
-					t.Fatalf("tx1 update: %v", err)
+
+				// Confirm the 09:00 derived row is committed in issue_sessions.
+				if before := store.ReadIssueSessionsForTest(t, ctx, db); !before[pair].Equal(t0900) {
+					t.Fatalf("initial derived row = %v, want 09:00", before)
 				}
-				wg.Go(func() { tx2Done <- doDelete(tx2) })
-			}
-			defer wg.Wait()
 
-			storetest.WaitForLockWaiters(t, tx1, 1)
+				tx1, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx1: %v", err)
+				}
+				defer tx1.Rollback(context.Background())
+				tx2, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin tx2: %v", err)
+				}
+				defer tx2.Rollback(context.Background())
 
-			if err := tx1.Commit(ctx); err != nil {
-				t.Fatalf("commit tx1: %v", err)
-			}
-			if err := testwait.Receive(t, "tx2 after tx1 commit", tx2Done); err != nil {
-				t.Fatalf("tx2 write: %v", err)
-			}
-			if err := tx2.Commit(ctx); err != nil {
-				t.Fatalf("commit tx2: %v", err)
-			}
+				if _, err := tx1.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_updated, events_issue_sessions_deleted")); err != nil {
+					t.Fatalf("tx1 set constraints immediate: %v", err)
+				}
+				if _, err := tx2.Exec(ctx, issueSessionsConstraints(firing.all, "events_issue_sessions_updated, events_issue_sessions_deleted")); err != nil {
+					t.Fatalf("tx2 set constraints immediate: %v", err)
+				}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (vi) "+order+" before fill", got, want)
-			if !got[pair].Equal(t1100) {
-				t.Fatalf("case (vi) (%s) before fill: first_at = %s, want %s", order, got[pair], t1100)
-			}
+				doDelete := func(tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `delete from events where issue_key = 'CONC-1' and seq = 1`)
+					return err
+				}
+				doUpdate := func(tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `update events set actor = '{"kind":"session","id":"ses_1"}'::jsonb where issue_key = 'CONC-1' and seq = 2`)
+					return err
+				}
 
-			if _, err := db.FillIssueSessions(ctx); err != nil {
-				t.Fatalf("FillIssueSessions: %v", err)
-			}
-			store.RequireSameIssueSessionsForTest(t, "case (vi) "+order+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
-		})
+				tx2Done := make(chan error, 1)
+				var wg sync.WaitGroup
+				if deleteFirst {
+					if err := doDelete(tx1); err != nil {
+						t.Fatalf("tx1 delete: %v", err)
+					}
+					wg.Go(func() { tx2Done <- doUpdate(tx2) })
+				} else {
+					if err := doUpdate(tx1); err != nil {
+						t.Fatalf("tx1 update: %v", err)
+					}
+					wg.Go(func() { tx2Done <- doDelete(tx2) })
+				}
+				defer wg.Wait()
+
+				storetest.WaitForLockWaiters(t, tx1, 1)
+
+				if err := tx1.Commit(ctx); err != nil {
+					t.Fatalf("commit tx1: %v", err)
+				}
+				if err := testwait.Receive(t, "tx2 after tx1 commit", tx2Done); err != nil {
+					t.Fatalf("tx2 write: %v", err)
+				}
+				if err := tx2.Commit(ctx); err != nil {
+					t.Fatalf("commit tx2: %v", err)
+				}
+
+				got := store.ReadIssueSessionsForTest(t, ctx, db)
+				want := store.ReadMainIssueSessionsForTest(t, ctx, db)
+				store.RequireSameIssueSessionsForTest(t, "case (vi) "+order+" before fill", got, want)
+				if !got[pair].Equal(t1100) {
+					t.Fatalf("case (vi) (%s) before fill: first_at = %s, want %s", order, got[pair], t1100)
+				}
+
+				if _, err := db.FillIssueSessions(ctx); err != nil {
+					t.Fatalf("FillIssueSessions: %v", err)
+				}
+				store.RequireSameIssueSessionsForTest(t, "case (vi) "+order+" after fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
+			})
+		}
 	}
 
 	// Negative control 1 (case (i)): an update function with no row lock that pauses between its

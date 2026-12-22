@@ -419,7 +419,11 @@ func deref(value *string) string {
 // write a status for a caller). It returns the issue as Dispatch answers the write: as the write
 // left it, at the sequence of the last event the write made on the issue (issue.updated, or
 // issue.closed for done, and the release of a claim the close ends). Dispatch appends that event
-// for every status it is sent, the issue's own status included.
+// for every status it is sent, the issue's own status included, but one: an undo of the daemon's
+// own acceptance close that a person's later close of an ancestor supersedes, which Dispatch takes
+// and answers with the issue as it stands, writing nothing. That answer names another status than
+// the write's at the very sequence the write was fenced on, since no event was appended, and
+// returns, beside the issue, a *StatusKept.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	return c.setStatus(ctx, issue, status, "")
 }
@@ -442,7 +446,11 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	}, &response); err != nil {
 		return Issue{}, err
 	}
-	return response.issue(), nil
+	answered := response.issue()
+	if answered.Status != "" && answered.Status != status && answered.LastSeq == issue.LastSeq {
+		return answered, &StatusKept{Asked: status, Issue: answered}
+	}
+	return answered, nil
 }
 
 // SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off
@@ -521,23 +529,28 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
-// ProjectControllerRecord is the binding and revision Dispatch retained.
-type ProjectControllerRecord struct {
-	Session   *string    `json:"session"`
-	WrittenAt *time.Time `json:"written_at"`
-	Revision  *int64     `json:"revision"`
+// ProjectControllerPublication sends the status and P0 grants at one durable revision.
+type ProjectControllerPublication struct {
+	Session       *string `json:"session"`
+	StatusSession *string `json:"status_session"`
+	Revision      int64   `json:"revision"`
 }
 
-// PutProjectController sends the daemon's current binding and its durable revision.
-// A nil session revokes the binding. Only a workflow with a broker credential calls this method.
-// Dispatch can retain a different binding or revision when it ignores a stale publication.
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+// ProjectControllerRecord is the binding and revision Dispatch retained.
+type ProjectControllerRecord struct {
+	Session       *string    `json:"session"`
+	StatusSession *string    `json:"status_session"`
+	WrittenAt     *time.Time `json:"written_at"`
+	Revision      *int64     `json:"revision"`
+}
+
+// PutProjectController reports the binding Dispatch retained, which can differ after a stale write.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, publication ProjectControllerPublication) (ProjectControllerRecord, error) {
 	var stored ProjectControllerRecord
 	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session  *string `json:"session"`
-		Revision int64   `json:"revision"`
-		Actor    actor   `json:"actor"`
-	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+		ProjectControllerPublication
+		Actor actor `json:"actor"`
+	}{publication, c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil
@@ -684,6 +697,12 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite
 	}, nil)
 }
 
+func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error {
+	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
+		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
+	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
+}
+
 // HandOver writes issue's status for its hand-over to Legion, on the issue's sequence as the client
 // read it (expected_sequence), so a person's move since that read is refused (ISSUE_CHANGED) rather
 // than overwritten. An issue that does not yet carry LegionLabel has it added in the same PATCH
@@ -698,10 +717,11 @@ func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) e
 	return c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), write, nil)
 }
 
-// PostMessage writes a durable notice. Dispatch replays the answer for the same key and request;
-// an empty idempotencyKey sends an unkeyed request.
-func (c *HTTPClient) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
-	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/messages", idempotencyKey, daemonWrite{
+// PostComment writes a durable notice as a comment on the issue, as the daemon's own session (POST
+// /api/v1/issues/{key}/comments). Dispatch replays the answer for the same key and request; an
+// empty idempotencyKey sends an unkeyed request.
+func (c *HTTPClient) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
+	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/comments", idempotencyKey, daemonWrite{
 		Body:  body,
 		Actor: c.actor(key),
 	}, nil)
@@ -996,16 +1016,25 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-// MessageBodiesSince reads newest-first issue events until the bounded outbox recovery window.
-// Message bodies are carried by message.created events, which hold at most the first part of a
-// long body (contracts.DispatchEventBodyMax) and say so with body_truncated; the whole of such a
-// body is read from GET /api/v1/issues/{key}/messages/{id}, since the outbox's marker closes a
-// body and the cut would drop it. A message its author deleted keeps its message.created event,
-// whose every read carries deleted_at and no body: it is no notice the outbox posted, so the read
-// passes over it, and any other event with no body is still refused.
-func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
+// NoticeBody is the body of one post of an issue, with Event, the type of the event that created
+// it: comment.created, or message.created for a notice a daemon before comments posted.
+type NoticeBody struct {
+	Event string
+	Body  string
+}
+
+// NoticeBodiesSince reads the issue's events newest first, back to since, and answers the body of
+// each post they create: each comment (comment.created) and each message (message.created), where
+// a daemon before comments posted its notices. An event carries at most the first part of a long
+// body (contracts.DispatchEventBodyMax) and says so with body_truncated; the whole of such a body
+// is read from its post (commentBody, messageBody), since the outbox's marker closes a body and the
+// cut would drop it. A post its author deleted keeps its created event, whose every read carries
+// deleted_at and no body, and a suggestion on a document of the issue is a comment.created that may
+// carry no body: neither is a notice the outbox posted, so the read passes over both, and any other
+// created event with no body is still refused.
+func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
 	before := int64(0)
-	bodies := []string{}
+	bodies := []NoticeBody{}
 	for {
 		query := url.Values{}
 		query.Set("order", "desc")
@@ -1025,33 +1054,40 @@ func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since t
 			if event.CreatedAt.Before(since) {
 				return bodies, nil
 			}
-			if event.Type != "message.created" {
+			var whole func(ctx context.Context, key, id string) (string, error)
+			switch event.Type {
+			case "comment.created":
+				whole = c.commentBody
+			case "message.created":
+				whole = c.messageBody
+			default:
 				continue
 			}
-			var message struct {
+			var post struct {
 				ID            string          `json:"id"`
 				Body          string          `json:"body"`
 				BodyTruncated bool            `json:"body_truncated"`
 				DeletedAt     json.RawMessage `json:"deleted_at"`
+				Suggestion    json.RawMessage `json:"suggestion"`
 			}
-			if err := json.Unmarshal(event.Payload, &message); err != nil {
-				return nil, fmt.Errorf("decode message.created event %d for %s: %w", event.Seq, key, err)
+			if err := json.Unmarshal(event.Payload, &post); err != nil {
+				return nil, fmt.Errorf("decode %s event %d for %s: %w", event.Type, event.Seq, key, err)
 			}
-			if len(message.DeletedAt) > 0 && string(message.DeletedAt) != "null" {
+			if present(post.DeletedAt) || present(post.Suggestion) {
 				continue
 			}
-			if message.Body == "" {
-				return nil, fmt.Errorf("decode message.created event %d for %s: payload body is required", event.Seq, key)
+			if post.Body == "" {
+				return nil, fmt.Errorf("decode %s event %d for %s: payload body is required", event.Type, event.Seq, key)
 			}
-			body := message.Body
-			if message.BodyTruncated {
-				whole, err := c.messageBody(ctx, key, message.ID)
+			body := post.Body
+			if post.BodyTruncated {
+				read, err := whole(ctx, key, post.ID)
 				if err != nil {
 					return nil, err
 				}
-				body = whole
+				body = read
 			}
-			bodies = append(bodies, body)
+			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil
@@ -1064,10 +1100,33 @@ func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since t
 	}
 }
 
+// present is whether a payload member holds a value: it is there, and not null.
+func present(member json.RawMessage) bool {
+	return len(member) > 0 && string(member) != "null"
+}
+
+// commentBody is the whole stored body of comment id of issue key, read from GET
+// /api/v1/comments/{id}, whose answer is the comment with its thread (the Dispatch server's
+// commentRead). It is what an event carrying only the first part of a long body points at.
+func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (string, error) {
+	var response struct {
+		Comment struct {
+			Body string `json:"body"`
+		} `json:"comment"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/comments/"+url.PathEscape(id), nil, &response); err != nil {
+		return "", fmt.Errorf("read Dispatch comment %s of %s: %w", id, key, err)
+	}
+	if response.Comment.Body == "" {
+		return "", fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
+	}
+	return response.Comment.Body, nil
+}
+
 // messageBody is the whole stored body of message id on issue key, read from
 // GET /api/v1/issues/{key}/messages/{id}, whose answer is the message with its deliveries and its
-// replies (the Dispatch server's messageRead). It is what an event carrying only the first part of
-// a long body points at.
+// replies (the Dispatch server's messageRead): the body of a notice a daemon before comments
+// posted.
 func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, error) {
 	var response struct {
 		Message struct {
@@ -1636,10 +1695,12 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		if json.Unmarshal(response.Issues, &holding) != nil {
 			return refusal
 		}
-		// The rule names the parent too where it holds the rule, which holds no child: only the
-		// child entries are the children that hold the write.
+		// A close is refused for the open issues below it: each open child, and the nearest open
+		// issue below each closed child (relation descendant). A create or a move names the closed
+		// parent instead, which holds no issue below the write: only the entries below are the
+		// issues that hold the close.
 		for _, issue := range holding {
-			if issue.Relation == "child" {
+			if issue.Relation == "child" || issue.Relation == "descendant" {
 				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
 			}
 		}

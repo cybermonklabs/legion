@@ -32,7 +32,6 @@ the migrations the [Dispatch store's rolling-release rules](https://github.com/c
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
 and the release that moves live updates to `/ws/live` and adds keyed writes (immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named under Stored documents in [Two builds at once](#two-builds-at-once): an upgrade of ygo that changes its update encoding, which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
-Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).
 
 **A build keeps the earlier build's requests answerable while both serve** (see [Two builds at once](#two-builds-at-once) for each surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that [Two builds at once](#two-builds-at-once), Request bodies, names.
@@ -59,17 +58,9 @@ the earlier build's broadcast send reads and writes the table `0141` drops, so e
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
-**Turning `DISPATCH_PARENT_STATUS_RULE` on (INFRA-4731) deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
-With the setting on, a process refuses a write that leaves a parent's status out of line with its children's (`409 PARENT_STATUS_CONFLICT`, see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), and its boot runs the one-time fix of the pairs that break that rule (below).
-A process with the setting off still takes such a write after the fix ran, and the fix does not run again.
-So no process of the earlier setting may serve once a process with the setting on serves, whether the deploy changes the setting or first brings an image that reads it.
-Turn the setting on only when two conditions hold.
-First, each Legion daemon that writes to this Dispatch runs the releases with the daemon's side of the rule, which send the options of `POST /api/v1/issues/{key}/status-change`.
-Second, each project's instructions retry a failed root architect with a status write of `todo` alone, not `backlog` and then `todo`, and that project's daemon and controller have read them.
-The rule refuses that `backlog` while an issue under the root is in work.
-Stop every process of the earlier setting, or scale it to zero, before a process with the setting on serves.
-At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernetes Deployment's `strategy: Recreate`, which stops the old pod before the new one starts (its input `parentStatusRule`, `packages/envoy/infra/README.md`).
-A deployment that runs more than one replica rolls, so scale it to zero first, as for the release that moves live updates to `/ws/live` and adds keyed writes, above.
+**A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
+An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
+The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server once it is ready ([The parent status repair](#parent-status-repair)).
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
@@ -174,10 +165,12 @@ What the two processes share, and what each keeps to itself:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
 - Route status and the agents list come from one stored listener answer.
-  Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list, and `GET /api/v1/agents` lists that row's sessions, so both processes read a route the same way, list the same agents, and a `route_status` page read on either is cut from the same answer.
+  Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list; `GET /api/v1/agents` lists that row's sessions, and `GET /api/v2/agents` pages `agent_roster`, which a trigger on `route_roster` keeps equal to the newest answered roster (`20261218171505`), so both processes read a route the same way, list the same agents, and a `route_status` or agents page read on either is cut from the same answer.
   A process that finds the row older than five seconds by the database's clock asks the listener once, however many of its reads wait, and stores the answer, unless the other process stored one from a later call;
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
+  Where the listener answered and the database refused to store that answer, `GET /api/v1/agents` still lists the accepted roster, while `GET /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` rather than paging an older `agent_roster`.
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
+  `GET /api/v2/agents` pages by position, newest heartbeat first, so a heartbeat only moves a session toward the first page: no walk reads a session twice, and a session that has not been read yet and heartbeats during the walk is not read until the next walk from the first page.
 
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
@@ -216,27 +209,27 @@ What the two processes share, and what each keeps to itself:
   `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and its comment names each caller and why it holds a connection.
   The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
 
-- The parent status fix runs once per database, before any server of the release serves.
-  With `DISPATCH_PARENT_STATUS_RULE=on`, it is a release pass (`api.RunParentStatusFix`, `parentStatusReleasePass` in `cmd/dispatch/release_passes.go`): `envoy-dispatch migrate` runs it, or, with `DISPATCH_MIGRATE_STEP` off, the boot runs it after every caller of the lease pool has reserved its connection.
-  A step-on process runs no fix; `/readyz` names `pass parent-status-fix` until the fix is recorded.
-  With the step off, the optional profiler, the receipt-stream checkpoint worker in `configureRuntime`, and the boot passes and fills before `buildAppContext` can start before the fix.
-  A step-off process's HTTP listener and the background loops it starts after `buildAppContext`, including the events outbox, wait for the fix to finish;
-  a step-on process listens before it opens the database, its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the fix is recorded and the registry of live servers admits the process, and it starts those loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
-  One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
-  Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
-  That process then writes the record of the fix, the one row of `parent_status_fix` ([migration `20261120131444`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261120131444_parent_status_fix.up.sql)).
-  A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and goes on only once the record is there: `envoy-dispatch migrate` to its next pass, a step-off boot to serve.
-  A migrate run or a step-off boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
-  A SIGTERM or Ctrl-C during the wait is a clean stop for a step-off boot: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0;
-  `envoy-dispatch migrate` sets no signal handler, so the signal ends it at once with its run unfinished; the next run starts the same way: it goes on if the record is there by then, waits again if another process still holds the lease, and otherwise runs the fix itself.
-  A change that fails ends the migrate run or the step-off boot with exit 1 and no record, and the next run plans the fix again from what stands.
-  Each change and its comment commit together, so no issue is changed or commented twice.
-  With the setting off, `envoy-dispatch migrate` and the boot read or write nothing for the fix.
-  A server process still reserves the fix's connection of the lease pool, so it holds the same count of connections either way; `envoy-dispatch migrate` opens its lease pool only with the setting on.
-  Since no second fix runs, a parent and a child that came to break the rule while the setting was off still break it once the setting is on again.
-  The rule judges each status change of such a child against its parent, a move within a group too (`parentStatusConflictOf`, `api/parent_status_rule.go`), so a daemon's move of the child from `in_progress` to `testing` under a `done` parent is refused with `409 PARENT_STATUS_CONFLICT`.
-  Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
-  `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
+- <a id="parent-status-repair"></a>The parent status repair runs before any process of a release serves, with projects in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
+  Dispatch refuses to start, and `envoy-dispatch migrate` refuses its run, if a listed key does not name an existing project.
+  It is a release pass (`api.RunParentStatusRepairAtBoot`, `parentStatusReleasePass` in `cmd/dispatch/release_passes.go`): `envoy-dispatch migrate` runs it on every run, also where this build's receipt is recorded already, since what it finds was left by a process of an older build or of a build a rollback restored; with `DISPATCH_MIGRATE_STEP` off, the boot runs it after building the API dependencies.
+  Either way it runs before granting fallback project owners, and a step-off process runs it before starting the events outbox or serving HTTP.
+  It then records its end for the release build in `release_pass_receipts`, and a step-on process's `/readyz` names `pass parent-status-repair` until that receipt is recorded.
+  A step-on process listens before it opens the database: its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the receipt is recorded and the registry of live servers admits the process, and it starts the events outbox and its background loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
+  A step-on process runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
+  During a roll that adds a project, a process of the earlier list can still close a newly listed issue over an open one until it stops; the next start or migrate run repairs it.
+  With the step off, the optional profiler, issuer discovery and receipt-stream checkpoint work can already be running during repair.
+  Dispatch reopens each closed issue in a listed project with an open descendant, regardless of that descendant's project.
+  Each reopen and its comment commit together, and it also reopens any closed ancestor in a listed project.
+  The repair changes no links and leaves open issues, including held issues, alone.
+  The repair itself takes no lease: the same issue owner locks as for an HTTP reopen prevent two processes reopening an issue twice; the boot repair's lease only keeps two step-on processes from running it at once.
+  The repair logs its `reopened` and `failed` counts.
+  A failed read or reopen ends the migrate run or the step-off boot with exit 1 and no receipt, so no process of the new release serves.
+  Fix the failure and run it again.
+  To restore serving with the rule disabled for the affected project, remove its key from the setting and run it again.
+  If the open descendant should be closed or no longer belongs under the parent, close it or change its parent before retrying the repair.
+  A stop during the repair exits a step-off boot cleanly; `envoy-dispatch migrate` sets no signal handler, so the signal ends it at once with its run unfinished, and the next run repairs again.
+  A step-on process's repair after its gate opens logs a failed reopen and tries again on the boot repairs' backoff, without leaving the process unready.
+  With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
@@ -269,9 +262,11 @@ What the two processes share, and what each keeps to itself:
   its state travels in the browser's [signed `dispatch_oauth_state` cookie](/legion/dispatch/server/identity/), not in a process, given the same `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` on every process.
 
 - `server.started` names the build every live process serves, once each time that build changes.
-  A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders);
+  A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders), `emits` the event kinds its build publishes for the Legion daemon's step and plan writes (`model.RecordEventTypes`: `step.recorded` and `plan.recorded`), and `emits_fields` the fields its build adds to events that existed before it, each `<event type>:<field>` (`model.RecordEventFields`, empty for this build);
   a process whose heartbeat lapsed is no live process, so the fleet it reads can agree on another build's commit, and it inserts nothing for that commit, which it would otherwise name with its own build's kinds;
-  any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>` and `started_at` the database's time of the announcement.
+  any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>`, `started_at` the database's time of the announcement, and `emits` and `emits_fields` the row's lists, each left out where the row holds none and written as `[]` where the row holds an empty one.
+  The row is the record a reader holds a build to, since a bus message can expire: a build whose row lists no `emits`, one of an earlier release or a later build without the events such as a revert, publishes neither event, and one whose row lists no `emits_fields` adds no field, so a reader that copies step and plan records reads from the table which announced builds publish the events, and with which fields, and opens and closes each window at the build's `announced_at`.
+  No record names the build that wrote it, and a build is announced only once every process serves it (below): a roll to a build without the events writes without them before its announcement, and such a roll stopped before every process serves it is never announced, so the writes its processes made have no event and no row shows them.
   Each process looks every 5 seconds, and an advisory lock keeps two from inserting or publishing at once.
   So a roll announces nothing until its last old process is gone, a restart of every process on one commit announces nothing, and a rollback to an earlier commit announces it again.
   A process whose NATS is down announces into the table and leaves the publish to one whose bus answers.
@@ -497,6 +492,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}` accept and ignore `include_parent` so a request from an older client still applies its other fields.
+  That member does not change any ancestor's status; a reopen can still reopen closed ancestors in listed projects under the parent status rule.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**

@@ -1889,7 +1889,9 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // records what GitHub shows, save two. A read of a link marked read with nothing recorded
 // (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
 // too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it: MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
+// nothing of it unless the record holds it open as the own pull request of a task standing at its
+// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
+// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
 // which no merge or close is later than, says it only where it is before the run began. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
@@ -3359,9 +3361,10 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), or one that moves the merge away from a running task
-// (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
-// the sentence alone reads every reason the list holds.
+// its text (plan.RunningChange), one that moves the merge away from a running task
+// (MergeMovedFromRunningTask), or one with a task no step attests that is new or newly so
+// (plan.Unattested, plan.UnattestedSince). The message holds every reason given, in its order, so a
+// reader of the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
@@ -3586,6 +3589,17 @@ func FinishedTask(issue, task string, state record.TaskState, act TaskAct) *Refu
 func TaskAwaitsPerson(issue, task string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_AWAITING_PERSON", Message: fmt.Sprintf(
 		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
+}
+
+// TaskWhileWorkVerifies is the 409 MERGED_WORK_VERIFIES refusal of stop_task for task of issue
+// while a task of issue verifies (workflow's stopWhileVerifyingRefusal): no task of the issue runs
+// while its merged work verifies, and a stop taken then would hold the issue where its close, its
+// next change and a todo move nothing. A later version of the plan that adds a task opens the
+// issue's next change.
+func TaskWhileWorkVerifies(issue, task string) *Refusal {
+	return &Refusal{Status: 409, Code: "MERGED_WORK_VERIFIES", Message: fmt.Sprintf(
+		"the merged work of %s verifies, and no task of it runs until its close or its next change, so Legion cannot stop task %s now. A later version of the plan that adds a task opens the issue's next change (register_plan). This stop changed nothing.",
+		issue, task)}
 }
 
 // TaskRequired is the 409 TASK_REQUIRED refusal of an owner's call on issue that names no task

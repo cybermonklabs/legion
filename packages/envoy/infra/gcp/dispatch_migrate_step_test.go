@@ -240,7 +240,7 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 		a.FormerOrigins = []string{dispatchFormerOrigin}
 		a.TrustedProxyRanges = []string{"192.0.2.0/24"}
 		a.ConversationFrameOrigins = []string{"https://evals.example"}
-		a.ParentStatusRule = true
+		a.ParentStatusRuleProjects = []string{"ACME"}
 		a.ProjectOwnerFallback = "owner@example.com"
 		a.PprofPort = pulumi.IntRef(6060)
 		a.ApiV1End = dispatchAPIV1End
@@ -513,7 +513,7 @@ func TestARolloutChangeChangesTheMigrateJobsTemplate(t *testing.T) {
 			case "image":
 				args.EnvoyImage = strings.Replace(args.EnvoyImage, "envoy@", "envoy-next@", 1)
 			case "env":
-				args.ParentStatusRule = true
+				args.ParentStatusRuleProjects = []string{"ACME"}
 			case "secret checksum":
 				compute := m.Computed
 				m.Computed = func(r pulumi.MockResourceArgs) (string, resource.PropertyMap) {

@@ -84,6 +84,8 @@ type Runtime struct {
 	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
 	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
 	dispatchProject string
+
+	retireProjectRulesConfigMap string
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -120,6 +122,7 @@ type Runtime struct {
 	providersSecrets        []string
 	natsUser                string
 	sessionStore            ompsessions.Store
+	captureSessionEvidence  bool
 	agentSecrets            *AgentSecrets
 	controllerSlackChannels []string
 	agent                   []string
@@ -400,6 +403,7 @@ func configure(opts Options) (*Runtime, error) {
 	if err := checkSupervision(opts); err != nil {
 		return nil, err
 	}
+	r.retireProjectRulesConfigMap = opts.RetireProjectRulesConfigMap
 	return r, nil
 }
 
@@ -490,6 +494,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
+	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
+		opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("capture_session_evidence requires the PostgreSQL session store and a broker exchange audience")
 	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
 		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
@@ -605,7 +612,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
+		sessionStore: opts.SessionStore, captureSessionEvidence: opts.CaptureSessionEvidence, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
@@ -1673,18 +1680,25 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located = append(located, *k.Locator)
 	}
 	r.adopt(located)
+	var retirementCandidates []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
 			continue
 		}
 		r.warnPodDrift(u)
-		if age := r.now().Sub(u.GetCreationTimestamp().Time); age < grace {
-			continue
+		if age := r.now().Sub(u.GetCreationTimestamp().Time); age >= grace {
+			if err := r.sweep(ctx, u, controllers); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
-		if err := r.sweep(ctx, u, controllers); err != nil {
-			errs = append(errs, err)
+		if target := r.retireProjectRulesConfigMap; target != "" && projectRulesCandidate(u, target) {
+			retirementCandidates = append(retirementCandidates, u)
 		}
+	}
+	if len(retirementCandidates) != 0 {
+		r.retireProjectRulesTemplates(ctx, retirementCandidates)
 	}
 	return errors.Join(errs...)
 }

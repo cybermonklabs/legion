@@ -30,21 +30,25 @@ func TestTheServerProgramImportsNoFixtureWriter(t *testing.T) {
 	)
 }
 
-func TestTheCensusExemptsBothOfflineFixtures(t *testing.T) {
+// The census exempts the fixtures as imported by no package of the server (exemptFixtures); a
+// census that exempts none, one fewer or one more is reported at the server's package clause, since
+// the rule would hold none of the exemptions it was written for, or one it was not.
+func TestTheCensusExemptsTheFixtures(t *testing.T) {
 	t.Parallel()
 	exempt := func(path string) issuecolumns.Writer {
 		return issuecolumns.Writer{Path: path, Reason: "a fixture no package of the server imports", ServerImportsNone: true}
 	}
 	for _, writers := range [][]issuecolumns.Writer{
 		nil,
-		{exempt("internal/dispatch/delivery/deliveryseed/deliveryseed.go")},
-		{exempt("going/eval/write.go"), exempt("internal/dispatch/delivery/deliveryseed/deliveryseed.go"), exempt("internal/dispatch/legion/legiontest/legiontest.go")},
+		{exempt("going/eval/write.go"), exempt("internal/dispatch/delivery/deliveryseed/deliveryseed.go")},
+		{exempt("going/eval/write.go"), exempt("internal/dispatch/delivery/deliveryseed/deliveryseed.go"), exempt("internal/dispatch/store/storetest/listseed/listseed.go"),
+			exempt("internal/dispatch/legion/legiontest/legiontest.go")},
 	} {
 		analysistest.Run(t, filepath.Join(analysistest.TestData(), "count"), newAnalyzer(writers), "github.com/sjawhar/envoy/cmd/dispatch")
 	}
 	if count := len(slices.DeleteFunc(slices.Clone(issuecolumns.Writers), func(writer issuecolumns.Writer) bool {
 		return !writer.ServerImportsNone
-	})); count != 2 {
-		t.Errorf("issuecolumns.Writers exempts %d writers, want 2 offline fixtures", count)
+	})); count != exemptFixtures {
+		t.Errorf("issuecolumns.Writers exempts %d writers as imported by no package of the server, and the rule's rows hold %d", count, exemptFixtures)
 	}
 }

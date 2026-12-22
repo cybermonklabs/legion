@@ -134,7 +134,8 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
@@ -282,7 +283,8 @@ def returnAttestedMovedBack (st : Stepping) (ti : Nat) (carried : Handoff) : Boo
       continue
     let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                                reviewHead := row.decision.head, reviewBody := row.decision.body }
-    input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+    input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1,
+                          endedUnmerged := false }
     st := { st with s.tasks := putTask st.s.tasks ii input }
     let owed := st.effects.length
     st := enterMovedBack st input true carried "" default
@@ -368,20 +370,18 @@ def settleAttestationsMovedBack (st : Stepping) : Stepping := Id.run do
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                   head := row.commit, verdict := row.verdict, summary := row.summary,
-                                  body := row.report } ended worked
+                                  body := row.report, record := row.record } ended worked
   return st
 
 def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
@@ -394,7 +394,7 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                                    body := row.report } ended worked
+                                    body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -519,7 +519,8 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row

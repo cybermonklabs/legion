@@ -235,6 +235,10 @@ var IndexPasses = map[string]string{
 	// run's rows. Its input is the run's age, which its row or its node gives, and the node itself;
 	// it reads no row of either side to decide what the other should say, and mends neither.
 	"api/going.go#goRunGone": "the interaction node of a run more than an hour old, as the store holds it, and the run's going_requests row",
+	// A command-bar run projects its identity and conversation, not its words or frames.
+	// The sweep marks stored nodes gone before deleting their expired conversation's rows.
+	"goingrun/interaction.go#writeGoingRunInteraction": "the run's id, owner, project, conversation and creation time, supplied by creation or by the row of a run with no node",
+	"goingrun/interaction.go#sweepGoingConversation":   "the newest run's age and the interaction nodes of the expired conversation",
 	// The backfill's passes over what a process of the release before writes of a run during a
 	// roll: the frames it appended with no value, whose input is each going_events row's own
 	// content, found by an anti-join with the run's frame values and stated from the row, never
@@ -303,6 +307,10 @@ var IndexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
+	// The lists' corpus fixture: the big issue's and document's comments that Seed writes, drawn
+	// from listseed.Sizes into the database of a list-page test or of the load stack's seed
+	// (loadgen seed-lists), before the reads they measure.
+	"store/storetest/listseed/listseed.go#Seed": "the list seed's own plan",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the

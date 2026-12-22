@@ -153,6 +153,10 @@ type statusRecorder struct {
 	lostAnswer       error
 	lostStatusAnswer error
 	writeBackErr     error
+	// keeps, when set, is the status Dispatch keeps the issue at for every write fenced on a
+	// sequence: it answers the issue as it stands at the write's own sequence, with a
+	// *dispatch.StatusKept built from the write it was sent, as its client reads Dispatch's kept answer.
+	keeps string
 	// keys is each key the fake's keyed layer holds with its first run's answer, and keyedRuns
 	// how many keyed requests ran (SetAcceptanceStatus). statusKeys is the key of every keyed
 	// status write sent (SetStatusAtKeyed), in order, a repeat under a key included.
@@ -320,6 +324,9 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
 	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
+	}
 	if err := r.changedSince(reading); err != nil {
 		return dispatch.Issue{}, err
 	}
@@ -346,6 +353,9 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 	r.actBefore(reading.Key)
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
+	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
 	}
 	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
 		if r.keys == nil {
@@ -375,6 +385,17 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 		return dispatch.Issue{}, r.lostStatusAnswer
 	}
 	return written, err
+}
+
+// kept is Dispatch's kept answer to a write of status fenced on reading, where r.keeps is set: the
+// issue as it stands, at r.keeps and at the write's own sequence, and the *dispatch.StatusKept the
+// client reads from it. It answers no error where r.keeps is not set.
+func (r *statusRecorder) kept(reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	if r.keeps == "" {
+		return dispatch.Issue{}, nil
+	}
+	issue := dispatch.Issue{Key: reading.Key, Status: r.keeps, LastSeq: reading.LastSeq}
+	return issue, &dispatch.StatusKept{Asked: status, Issue: issue}
 }
 
 // SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.
@@ -527,11 +548,11 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
-	r.taken = append(r.taken, "PostMessage "+key)
+func (r *statusRecorder) PostComment(_ context.Context, key, _, _ string) error {
+	r.taken = append(r.taken, "PostComment "+key)
 	return nil
 }
-func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (r *statusRecorder) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 
@@ -705,6 +726,10 @@ func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ disp
 }
 func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
 	r.taken = append(r.taken, "PutPlan "+key)
+	return nil
+}
+func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.AttestationWrite) error {
+	r.taken = append(r.taken, "PutAttestation "+key)
 	return nil
 }
 func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {
@@ -2014,7 +2039,7 @@ func TestAnArchitectClosesItsAdmittedRoot(t *testing.T) {
 		"grantId": worker.grant(t), "issue": "LEGION-208", "reason": "moot",
 	}, nil), http.StatusForbidden, "ARCHITECT_REQUIRED")
 
-	// The close's row posts the reason as a message once the route has written done, so a reason
+	// The close's row posts the reason as a comment once the route has written done, so a reason
 	// whose one block passes Dispatch's bound is refused here, naming the bound and how far over it
 	// is. Nothing is written or recorded: Dispatch takes no write, no fact reached the intake, and
 	// no outbox row carries the close.

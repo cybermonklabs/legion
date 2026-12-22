@@ -2,10 +2,15 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 func TestRouteMixRendersEachPlaceholder(t *testing.T) {
@@ -38,11 +43,11 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected route name %q", r.Name)
 		}
-		if got := r.render(is, "LGB"); got != w.path {
+		if got := r.render(is, "LGB", ""); got != w.path {
 			t.Errorf("%s renders %q, want %q", r.Name, got, w.path)
 		}
-		if r.Person != w.person {
-			t.Errorf("%s person = %t, want %t", r.Name, r.Person, w.person)
+		if (r.Identity == identityPerson) != w.person {
+			t.Errorf("%s identity = %s, want person %t", r.Name, r.Identity, w.person)
 		}
 	}
 }
@@ -82,7 +87,7 @@ func TestCommittedDefaultRouteMixParses(t *testing.T) {
 	groups := map[string]float64{}
 	for _, r := range mix.Routes {
 		groups[r.Caller] += r.Weight
-		if path := r.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA"); strings.ContainsAny(path, "{}") {
+		if path := r.render(seedIssue{Key: "LGA-1", ArtifactID: "id"}, "LGA", ""); strings.ContainsAny(path, "{}") {
 			t.Errorf("%s leaves a placeholder in %q", r.Name, path)
 		}
 	}
@@ -126,8 +131,8 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 		if r.Weight != w {
 			t.Errorf("%s weighs %g, want %g", r.Name, r.Weight, w)
 		}
-		if r.Caller != "loop" || r.Person {
-			t.Errorf("%s is caller %q person %t, want the loop driver's agent", r.Name, r.Caller, r.Person)
+		if r.Caller != "loop" || r.Identity != identityAgent {
+			t.Errorf("%s is caller %q identity %s, want the loop driver's agent", r.Name, r.Caller, r.Identity)
 		}
 		total += r.Weight
 	}
@@ -154,7 +159,7 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 	seen := map[string]bool{}
 	for _, rt := range mix.Routes {
 		for range 50 {
-			path := rt.renderLoop(ls, 0, rng)
+			path := rt.renderLoop(ls, 0, rng, "")
 			if strings.ContainsAny(path, "{}") {
 				t.Fatalf("%s leaves a placeholder in %q", rt.Name, path)
 			}
@@ -264,7 +269,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 		t.Fatalf("{artifact_id} without a loop seed is refused with %v, want the seed.json render", err)
 	}
 	is := seedIssue{Key: "LGA-7", ArtifactID: "0b6f1c3e-1111-2222-3333-444455556666"}
-	if got, want := rt.render(is, "LGB"), "/api/v1/artifacts/0b6f1c3e-1111-2222-3333-444455556666/text"; got != want {
+	if got, want := rt.render(is, "LGB", ""), "/api/v1/artifacts/0b6f1c3e-1111-2222-3333-444455556666/text"; got != want {
 		t.Errorf("a plain seed renders %q, want %q", got, want)
 	}
 	none := &loopSeed{Project: "LOOP", SearchTerms: []string{"alpha"}, StatusTerms: loopStatusNames[:],
@@ -280,7 +285,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(5, 11))
 	for range 200 {
-		path := rt.renderLoop(ls, ls.pick(rt.need, rng.Float64()), rng)
+		path := rt.renderLoop(ls, ls.pick(rt.need, rng.Float64()), rng, "")
 		if !strings.HasPrefix(path, "/api/v1/artifacts/") || strings.HasSuffix(path, "//text") {
 			t.Fatalf("a draw rendered %q, which reads no part document", path)
 		}
@@ -345,8 +350,8 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 		if !rt.usesPolls() {
 			t.Errorf("{%s}: usesPolls() = false, want true", tc.placeholder)
 		}
-		if rt.Person != tc.person {
-			t.Errorf("{%s}: person = %t, want %t", tc.placeholder, rt.Person, tc.person)
+		if (rt.Identity == identityPerson) != tc.person {
+			t.Errorf("{%s}: identity = %s, want person %t", tc.placeholder, rt.Identity, tc.person)
 		}
 		if err := checkRouteMixPolls(one, nil); err == nil || !strings.Contains(err.Error(), "{"+tc.placeholder+"}") {
 			t.Errorf("{%s}: without polls seed refused with %v, want refusal naming {%s}", tc.placeholder, err, tc.placeholder)
@@ -360,8 +365,70 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 		if err := checkRouteMixSeed(one, loopTestSeed(t)); err == nil || !strings.Contains(err.Error(), "{"+tc.placeholder+"}") {
 			t.Errorf("{%s}: under a loop seed refused with %v, want refusal naming {%s}", tc.placeholder, err, tc.placeholder)
 		}
-		if got := rt.renderPolls(is, "LGA", ps, rng); got != tc.wantPath {
+		if got := rt.renderPolls(is, "LGA", ps, rng, ""); got != tc.wantPath {
 			t.Errorf("{%s}: renderPolls = %q, want %q", tc.placeholder, got, tc.wantPath)
 		}
+	}
+}
+
+// TestTheRosterPlaceholdersNamePositionsBeforeTheRequestsOwnTime: {roster_middle} and
+// {roster_end} fill, in each of render, renderPolls and renderLoop, with a position of
+// GET /api/v2/agents' after: the time the route's clock gives at that request less 45 s and less
+// 89 s, the middle and near the end of the roster front's heartbeat cycle, in RFC 3339 in UTC with
+// milliseconds, followed by a comma and no session id. A later request fills a later time. The
+// INFRA-7293 mix reads the list at its head and at both positions, at its weights, and at no
+// offset, which the server refuses above 0.
+func TestTheRosterPlaceholdersNamePositionsBeforeTheRequestsOwnTime(t *testing.T) {
+	mix, err := parseRouteMix("test", strings.Join([]string{
+		"1 browser person GET /api/v2/agents?limit=200&after={roster_middle}",
+		"1 browser person GET /api/v2/agents?limit=200&after={roster_end}",
+	}, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clocktest.New(time.Date(2026, 12, 19, 10, 0, 0, 123_456_789, time.UTC))
+	ls := loopTestSeed(t)
+	is := seedIssue{Key: "LGA-1", ArtifactID: "spec-1"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for _, at := range []struct {
+		advance     time.Duration
+		middle, end string
+	}{
+		{0, "2026-12-19T09:59:15.123Z,", "2026-12-19T09:58:31.123Z,"},
+		{10*time.Second + 900*time.Millisecond, "2026-12-19T09:59:26.023Z,", "2026-12-19T09:58:42.023Z,"},
+	} {
+		clk.Advance(at.advance)
+		for i, position := range []string{at.middle, at.end} {
+			rt := mix.Routes[i]
+			rt.clock = clk
+			want := "/api/v2/agents?limit=200&after=" + position
+			for name, got := range map[string]string{
+				"render":      rt.render(is, "LGA", ""),
+				"renderPolls": rt.renderPolls(is, "LGA", &pollsSeed{}, rng, ""),
+				"renderLoop":  rt.renderLoop(ls, 0, rng, ""),
+			} {
+				if got != want {
+					t.Errorf("%s of %s at %s = %q, want %q", name, rt.Name, clk.Now().Format(time.RFC3339Nano), got, want)
+				}
+			}
+		}
+	}
+
+	lists, err := loadRouteMix(listsMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agents []string
+	for _, rt := range lists.Routes {
+		if strings.HasPrefix(rt.Template, "/api/v2/agents") {
+			agents = append(agents, fmt.Sprintf("%g %s", rt.Weight, rt.Template))
+		}
+	}
+	if want := []string{
+		"0.34 /api/v2/agents?limit=200",
+		"0.33 /api/v2/agents?limit=200&after={roster_middle}",
+		"0.33 /api/v2/agents?limit=200&after={roster_end}",
+	}; !slices.Equal(agents, want) {
+		t.Errorf("%s reads GET /api/v2/agents as %q, want %q", listsMixName, agents, want)
 	}
 }

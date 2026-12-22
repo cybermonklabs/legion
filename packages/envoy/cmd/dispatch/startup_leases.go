@@ -98,14 +98,10 @@ func (startup *startupState) reserveLeases() {
 	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
-	// The step-off parent status fix (buildAppContext) takes this lease only when the rule is on.
-	// Reserve it in both modes so every configuration has the same lease pool size.
-	leases.parentStatusFix = reserve("parent status fix")
-	// The three sequential one-shot boot repairs take their leases on the same caller: a step-off
-	// process finishes the parent status fix above before serve starts them (startBootRepairs),
-	// and a step-on process does not run the fix, so the fix and a repair never hold a connection
-	// at once.
-	leases.bootRepairs = leases.parentStatusFix
+	// The four sequential one-shot boot repairs (startBootRepairs) take their leases on one
+	// caller: each runs only once the one before it has returned, so no two hold a connection at
+	// once.
+	leases.bootRepairs = reserve("boot repairs")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")

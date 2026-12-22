@@ -21,7 +21,7 @@ const (
 	middleVersion = 136
 	middleMissing = "migration 0136_dashboard_assets"
 	newerVersion  = 99991231235959
-	noParentRow   = "delete from parent_status_fix"
+	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
 )
@@ -44,12 +44,19 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
 		{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
 		{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
+		{name: "agent projection row present", change: `insert into agent_activity_fill default values`, missing: "pass agent-projection-fill"},
+		{name: "agent projection table absent", change: `drop table agent_activity_fill`, missing: "pass agent-projection-fill"},
+		{name: "user agent unread row present", change: `insert into user_agent_unread_fill default values`, missing: "pass user-agent-unread-fill"},
+		{name: "user agent unread table absent", change: `drop table user_agent_unread_fill`, missing: "pass user-agent-unread-fill"},
+		{name: "comment anchor artifacts row present", change: `insert into comment_anchor_artifacts_fill default values`, missing: "pass comment-anchor-artifacts-fill"},
+		{name: "comment anchor artifacts table absent", change: `drop table comment_anchor_artifacts_fill`, missing: "pass comment-anchor-artifacts-fill"},
 		{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
 		{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
-		{name: "parent status fix required", change: noParentRow, missing: "pass parent-status-fix"},
-		{name: "parent status fix not required", change: noParentRow, configure: func(build *readiness.Build) { build.ParentStatusRule = false }},
+		{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
+		{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
+		{name: "parent status repair not required", change: noRepair, configure: func(build *readiness.Build) { build.ParentStatusRepair = false }},
 		{name: "ownerless project", change: `
 			alter table projects disable trigger projects_owner_from_default;
 			insert into projects (key, name, default_assignee) values ('OTHER', 'Other Project', 'unregistered')`, missing: "pass project-owners"},
@@ -86,12 +93,14 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := make([]string, 0, len(versions)+8)
+	want := make([]string, 0, len(versions)+11)
 	for _, migration := range versions {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
-	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill", "pass decisions-phase-1", "pass parent-status-fix", "pass project-owners", "assets")
-	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRule: true}, want...)
+	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill",
+		"pass agent-projection-fill", "pass user-agent-unread-fill", "pass comment-anchor-artifacts-fill",
+		"pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
+	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRepair: true}, want...)
 }
 
 func TestReadinessAcceptsMigrationsANewerBuildAdded(t *testing.T) {
@@ -127,10 +136,10 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
 	build := readiness.Build{
-		ReleaseBuild:     "release",
-		DashboardBuild:   "dashboard",
-		DashboardAssets:  []string{"assets/main.js", "assets/style.css"},
-		ParentStatusRule: true,
+		ReleaseBuild:       "release",
+		DashboardBuild:     "dashboard",
+		DashboardAssets:    []string{"assets/main.js", "assets/style.css"},
+		ParentStatusRepair: true,
 	}
 	exec(t, database, `insert into dashboard_builds (build, entry, owner_lock_protocol) values ('dashboard', 'assets/main.js', $1)`,
 		store.OwnerLockProtocol)
@@ -138,14 +147,16 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		update document_search_backfill set done = true;
 		delete from session_titles_backfill;
 		delete from issue_sessions_fill;
-		insert into parent_status_fix (unlinked, moved) values (0, 0);
+		delete from agent_activity_fill;
+		delete from user_agent_unread_fill;
+		delete from comment_anchor_artifacts_fill;
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'owner');
 		insert into dashboard_assets (path, content, size, sha256)
 			select path, ''::bytea, 0, sha256(''::bytea)
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

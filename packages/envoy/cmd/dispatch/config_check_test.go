@@ -163,7 +163,7 @@ var configCheckCases = map[string]configCheckCase{
 	"ENVOY_SESSION_GONE_HORIZON":                 {"-6572ms", nil},
 	"DISPATCH_PROJECT_OWNER_FALLBACK":            {"invalid-secret", nil},
 	"DISPATCH_SPEC_ROOTS":                        {"invalid-secret", nil},
-	"DISPATCH_PARENT_STATUS_RULE":                {"invalid-secret", nil},
+	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":       {"invalid-secret", nil},
 	"DISPATCH_MIGRATE_STEP":                      {"invalid-secret", nil},
 	"DISPATCH_APP_PEM_B64":                       {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_APP_ID":                            {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
@@ -220,6 +220,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":   {"invalid-secret", nil},
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":          {"invalid-secret", nil},
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":         {"invalid-secret", nil},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
@@ -1337,7 +1338,7 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "never-print-this-path")
 	out, errOut := requireConfigCheck(t, map[string]string{
-		"DISPATCH_FOO": "secretvalue", "DISPATCH_PARENT_STATUS_RULE": "maybe",
+		"DISPATCH_FOO": "secretvalue", "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "maybe",
 		"DISPATCH_MAX_LIVE_ROOMS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
 		"NATS_NKEY_SEED_FILE": path, "NATS_URLS": "not-a-nats-url://hidden",
 		"DISPATCH_SERVER_URL": "https://example.com/secret-path", "DATABASE_URL": "",
@@ -1346,7 +1347,7 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		"ENVOY_SESSION_LIVE_WINDOW":              "hidden-warning-duration", "DISPATCH_REVIEWER_APP_ID": "hidden-warning-id",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "hidden-window-cap", "DISPATCH_MERGE_GROUP_CANCELS": "hidden-cancel-list",
 		"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "hidden-cancel-id", "DISPATCH_CANCEL_APP_PEM_B64": "hidden-cancel-key",
-	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE: invalid", "DISPATCH_MAX_LIVE_ROOMS: invalid",
+	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_LIVE_ROOMS: invalid",
 		"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_URLS:", "DISPATCH_SERVER_URL:", "DATABASE_URL: required",
 		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid", "DISPATCH_MERGE_GROUP_CANCELS: invalid", "DISPATCH_CANCEL_APP_ID: invalid")
@@ -1359,7 +1360,7 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 
 func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	t.Parallel()
-	out, errOut := requireConfigCheck(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE": "on"}, 0, "OK")
+	out, errOut := requireConfigCheck(t, map[string]string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "ACME"}, 0, "OK")
 	if strings.Count(out, "\n") != 1 || errOut != "" {
 		t.Errorf("config check: want one OK line and no stderr, got %q, %q", out, errOut)
 	}
@@ -1371,7 +1372,7 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 func TestConfigCheckIgnoresAnEmptyRemovedSetting(t *testing.T) {
 	t.Parallel()
 	out, errOut := requireConfigCheck(t, map[string]string{
-		"DISPATCH_PARENT_STATUS_RULE": "on", "DISPATCH_DEFAULT_PROJECT": "",
+		"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "ACME", "DISPATCH_DEFAULT_PROJECT": "",
 	}, 0, "OK")
 	if strings.Contains(out, "DISPATCH_DEFAULT_PROJECT") || errOut != "" {
 		t.Errorf("config check reported an empty removed setting: stdout %q, stderr %q", out, errOut)

@@ -110,10 +110,8 @@ type outbox struct {
 	tokens     appauth.Tokens
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
-	// the registered session only while it is on, and null otherwise, which clears the binding
-	// Dispatch grants the controller its P0 writes by (publishProjectController).
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	// controllerP0 adds the P0 grant to the controller's separate status authority.
 	controllerP0 bool
 	project      string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
@@ -503,11 +501,7 @@ func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 			}
 			// One line per claim while its hold refuses.
 			if _, seen := r.unheldWarned.LoadOrStore(token, true); !seen {
-				log := r.log
-				if log == nil {
-					log = slog.Default()
-				}
-				log.Warn("outbox: not publishing to a claim that records a session it does not hold",
+				r.logger().Warn("outbox: not publishing to a claim that records a session it does not hold",
 					"topic", topic, "claim", token, "key", dedupeKey, "error", err)
 			}
 			return fmt.Errorf("%w: %s records a session it does not hold, so nothing is published to it: %w", notify.ErrNoHolder, token, err)
@@ -580,6 +574,15 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		_ = r.runRow(ctx, row)
 	}
 	return nil
+}
+
+// logger is the runner's logger, or slog's default where it has none: newOutbox and RunOnce give
+// it one, and a caller that runs a row itself (execute, as a test does) may have given none.
+func (r *outbox) logger() *slog.Logger {
+	if r.log == nil {
+		return slog.Default()
+	}
+	return r.log
 }
 
 // outboxErrorInFull is the message of the lines that carry a failed run's whole error, in parts
@@ -894,7 +897,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
 		told = func() {
-			r.log.Error("outbox Dispatch message refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
+			r.logger().Error("outbox Dispatch comment refused and dropped; its architect is told", "row", row.ID, "issue", row.Issue, "error", kept)
 		}
 	case record.ClaimRelease:
 		// Nobody is told: the claim stands where it was, which is the state the daemon would
@@ -982,6 +985,17 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// Nobody is told, for the step record's reasons: the plan is history of a run that went
 		// on without it, and the line is what says Dispatch does not hold it.
 		told = r.recordDropped(row, "plan", value.ID, cause)
+	case record.AttestationRecord:
+		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
+		// With no step record, there is no *dispatch.Error for the shared log helper to read.
+		if errors.Is(cause, errAttestationNoStep) {
+			told = func() {
+				r.log.Warn("outbox attestation record names no step record and is dropped; Dispatch does not hold the attestation",
+					"row", row.ID, "issue", row.Issue, "attestation", key, "error", kept)
+			}
+		} else {
+			told = r.recordDropped(row, "attestation", key, cause)
+		}
 	case record.HookPrompt:
 		// The issue is told, since the prompt's words reach nobody otherwise, in one message for
 		// each role and each hour (tellHookPromptUndelivered): the first prompt of the role that
@@ -1094,18 +1108,17 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 	return nil
 }
 
-// recordDropped is the one line that says Dispatch refused a record of the record lane for good
-// and its row dropped it: kind is the record's kind, step or plan, which names the record in the
-// message and is the log key its id goes under (refusalDropped).
+// recordDropped logs a permanent refusal of a record-lane write. The kind (step, plan or
+// attestation) names the log field that carries its record ID or attestation key.
 func (r *outbox) recordDropped(row record.OutboxRow, kind, id string, cause error) func() {
 	return r.refusalDropped("outbox "+kind+" record refused by Dispatch and dropped", row, kind, id, cause)
 }
 
 // refusalDropped is the Warn line message that says Dispatch refused a write of the record lane
-// for good and its row was finished: it names the row, its issue, the record's id under idKey,
-// and the status and the code Dispatch refused the write with. The refusal is read as Dispatch's
-// own error, not through dispatch.PermanentRefusal, which answers nothing for a 403 such as
-// STEP_WRITER; recordRefused ended the row only on a *dispatch.Error, so the refusal is set.
+// for good and its row was finished. It names the row, the issue, the record ID or attestation
+// key under idKey, and the status and code of the refusal. It reads Dispatch's own error, not
+// dispatch.PermanentRefusal, which answers nothing for a 403 such as STEP_WRITER. recordRefused
+// ends a row only on a *dispatch.Error, so the refusal is set.
 func (r *outbox) refusalDropped(message string, row record.OutboxRow, idKey, id string, cause error) func() {
 	var refusal *dispatch.Error
 	errors.As(cause, &refusal)
@@ -1115,21 +1128,22 @@ func (r *outbox) refusalDropped(message string, row record.OutboxRow, idKey, id 
 	}
 }
 
-// messageRefusedPreview is how much of a refused message's first line its notice quotes: enough to
-// know which message it was, short enough that the notice is one readable paragraph whatever the
-// message was.
+// messageRefusedPreview is how much of a refused notice's first line its architect notice quotes:
+// enough to know which notice it was, short enough that the architect notice is one readable
+// paragraph whatever the notice was.
 const messageRefusedPreview = 200
 
-// messagePostRefused is the architect's notice of a Dispatch message the daemon could not post:
-// Dispatch refused the body the way it would refuse every attempt (dispatch.PermanentRefusal), a
-// block over its own bound among them, so the row is finished and the message is on no issue.
-// Nothing else would tell anyone, since the message is the daemon's only word on the issue for
-// what it carries. The reason names the issue, how long the message is, its first line (a READY
-// packet opens with its own `READY #<n> at <sha>` line) and Dispatch's own refusal, bounded as a
-// far side's error text is (storetext.FarSideError).
+// messagePostRefused is the architect's notice of a comment the daemon could not post: Dispatch
+// refused the body the way it would refuse every attempt (dispatch.PermanentRefusal), a block over
+// its own bound among them, so the row is finished and the comment is on no issue. Nothing else
+// would tell anyone, since the comment is the daemon's only word on the issue for what it carries.
+// The reason names the issue, how long the comment is, its first line (a READY packet opens with
+// its own `READY #<n> at <sha>` line) and Dispatch's own refusal, bounded as a far side's error
+// text is (storetext.FarSideError). Its kind keeps the name message-refused, which its readers
+// match.
 func messagePostRefused(issue string, payload record.MessagePost, cause error) record.Notice {
 	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Dispatch refused the message Legion was posting on %s, so it is on no issue and the daemon will not post it again. The message is %d characters and begins %q. Dispatch answered: %s",
+		Reason: fmt.Sprintf("Dispatch refused the comment Legion was posting on %s, so it is on no issue and the daemon will not post it again. The comment is %d characters and begins %q. Dispatch answered: %s",
 			issue, utf8.RuneCountInString(payload.Body), refusedPreview(payload.Body), storetext.FarSideError(cause.Error()))}
 }
 
@@ -1344,12 +1358,13 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // claimContendedWait), and each wraps no *dispatch.Error on purpose, because this is computed
 // before settle tests wait.ErrWaiting and a wait that let the refusal through here would be
 // finished rather than retried. A 404, and every other coded 4xx, stay permanent and end the row.
-// A step record and a plan record end on exactly the refusals their routes make for good
-// (recordRefused), so a credential answer retries. The router's 404 of a Dispatch that has no
-// route for the write of a kind that waits for its route (waitsForTheRoute: a record, the role
-// holders' or the project controller's publication, an outage write), NOT_FOUND for an /api/v1
-// path and NO_ROUTE for an /api/v2 one (both dispatch.NoRoute), never reaches this: execute makes
-// it a wait, which wraps nothing of it. For every other kind it is the coded 404 it says. An
+// Step, plan and attestation records end on permanent route refusals (recordRefused), so a
+// credential answer retries. A missing step record also ends an attestation row
+// (errAttestationNoStep). The router's 404 for a route not yet supported by Dispatch never
+// reaches this for a kind that waits for its route (waitsForTheRoute: a record, the role holders'
+// or project controller's publication, an outage write). execute makes both NOT_FOUND for
+// /api/v1 and NO_ROUTE for /api/v2 (both dispatch.NoRoute) a wait;
+// the wait does not wrap the router error. For every other kind it is the coded 404 it says. An
 // issue's branch row ends on GitHub's refusal of its create or its move that
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
 // and tell nobody, while every start of its issue's roles waits behind it. A controller notice
@@ -1397,6 +1412,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
+	case record.OutboxKindAttestationRecord:
+		return errors.Is(err, errAttestationNoStep) || recordRefused(err)
 	case record.OutboxKindHookPrompt:
 		// A prompt whose role will not hold its topic in time (keptRoleMessageEnded): a retry
 		// meets the same answer, and the finish posts the message on the issue that says so.
@@ -1605,6 +1622,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return nil
 	case record.PlanRecord:
 		return r.publishPlanRecord(ctx, row, value)
+	case record.AttestationRecord:
+		return r.publishAttestationRecord(ctx, row, value)
 	case record.IssueBranch:
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
@@ -2047,6 +2066,10 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	if err == nil {
 		return false, nil
 	}
+	if payload.Kind == record.ReassertStatusRow && dispatch.Kept(err) {
+		r.log.Info("outbox set-back finished without writing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
+		return false, r.finishUnwrittenReading(ctx, row, payload)
+	}
 	var refusal *dispatch.Error
 	if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
@@ -2459,7 +2482,7 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 // landed by this read, and after an answer the act did not settle, or a daemon that stopped
 // mid-write, it may still be in flight in front of Dispatch, where a later commit would stand with
 // nothing left to undo it. Dispatch refuses a request fenced on a sequence after which any event
-// came (expected_sequence), so the row posts a fence, a message, as its own message (posted once
+// came (expected_sequence), so the row posts a fence, a comment, as its own notice (posted once
 // whatever its retries), and answers the read made after it: the request's status where it
 // landed first, which the row then sets back; the status before it otherwise, off which no request
 // fenced on ObservedSeq can now move it. Once Dispatch is past ObservedSeq, the request's outcome is
@@ -2470,8 +2493,8 @@ func (r *outbox) fenceUnlanded(ctx context.Context, row record.OutboxRow, payloa
 	if payload.Kind != record.ReassertStatusRow || issue.LastSeq != payload.ObservedSeq || issue.Status == payload.ObservedStatus {
 		return issue, nil
 	}
-	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this message ends any chance that it lands later. "+
-		"If it landed before this message, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
+	fence := fmt.Sprintf("The daemon's %s write of %s may not have landed when it was made: this comment ends any chance that it lands later. "+
+		"If it landed before this comment, the daemon writes %s back.", payload.ObservedStatus, row.Issue, payload.Status)
 	if err := r.message(ctx, row, record.MessagePost{Body: fence}); err != nil {
 		return issue, fmt.Errorf("post the fence of %s's %s write: %w", row.Issue, payload.ObservedStatus, err)
 	}
@@ -2584,12 +2607,8 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	return nil
 }
 
-// publishProjectController reads the session and revision on every attempt, including retries of
-// a publication queued before a later registration or mint. Dispatch orders the effects by
-// revision even if this runner has lost the lease by the time the request arrives. With
-// controller_p0 off it sends null in place of the session, at the same revision: Dispatch then
-// holds no controller session, and refuses the controller a P0 write as it refuses every other
-// role, and a binding an earlier boot published with the setting on is cleared at the next boot.
+// Read the registration on each attempt: a retry can run after the controller changes.
+// Dispatch uses the revision to fence delivery after the runner loses its lease.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -2606,29 +2625,38 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 	}); err != nil {
 		return err
 	}
-	var controller *string
-	if session != "" && r.controllerP0 {
-		controller = &session
+	publication := dispatch.ProjectControllerPublication{Revision: revision}
+	if session != "" {
+		publication.StatusSession = &session
+		if r.controllerP0 {
+			publication.Session = &session
+		}
 	}
-	stored, err := r.putProjectController(ctx, project, controller, revision)
+	stored, err := r.putProjectController(ctx, project, publication)
 	if err != nil {
 		return fmt.Errorf("publish the controller of %s: %w", project, err)
 	}
-	sameSession := (controller == nil && stored.Session == nil) ||
-		(controller != nil && stored.Session != nil && session == *stored.Session)
-	if !sameSession || stored.Revision == nil || *stored.Revision != revision {
-		var sentSession, returnedSession, returnedRevision any
-		if controller != nil {
+	sameP0 := (publication.Session == nil && stored.Session == nil) ||
+		(publication.Session != nil && stored.Session != nil && session == *stored.Session)
+	sameStatus := (publication.StatusSession == nil && stored.StatusSession == nil) ||
+		(publication.StatusSession != nil && stored.StatusSession != nil && session == *stored.StatusSession)
+	if !sameP0 || !sameStatus || stored.Revision == nil || *stored.Revision != revision {
+		var sentSession, returnedSession, returnedStatusSession, returnedRevision any
+		if publication.Session != nil {
 			sentSession = session
 		}
 		if stored.Session != nil {
 			returnedSession = *stored.Session
+		}
+		if stored.StatusSession != nil {
+			returnedStatusSession = *stored.StatusSession
 		}
 		if stored.Revision != nil {
 			returnedRevision = *stored.Revision
 		}
 		r.log.Warn("Dispatch kept a different project controller publication", "project", project,
 			"sent_session", sentSession, "returned_session", returnedSession,
+			"sent_status_session", session, "returned_status_session", returnedStatusSession,
 			"sent_revision", revision, "returned_revision", returnedRevision)
 	}
 	return nil
@@ -2779,7 +2807,14 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask(task)
+		tasks[i] = dispatch.PlanTask{ID: task.ID, Steps: task.Steps, Needs: task.Needs}
+		if task.Attesters != nil {
+			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
+			for j, attester := range *task.Attesters {
+				attesters[j] = dispatch.PlanAttester(attester)
+			}
+			tasks[i].Attesters = &attesters
+		}
 	}
 	plan := dispatch.PlanWrite{Generation: payload.Generation, Source: payload.Source,
 		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks}
@@ -2789,12 +2824,31 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	return nil
 }
 
-// recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant
-// or a plan in a way no retry changes: an issue it does not have (404 ISSUE_NOT_FOUND), a body it
-// will never take (a coded 400 the shared rule calls final, which leaves out the refusal of a field
-// this daemon added by a Dispatch from before #2461; a refusal naming the rating is no such
-// refusal, since no Dispatch refused the rating by name), a writer its route refuses (403
-// STEP_WRITER, which the step, the rating, the commits, the experiment and the plan routes all
+var errAttestationNoStep = errors.New("the attestation names no step record: no run of its step raised its entry")
+
+func (r *outbox) publishAttestationRecord(ctx context.Context, row record.OutboxRow, payload record.AttestationRecord) error {
+	if r.dispatch == nil {
+		return errors.New("attestation record executor has no Dispatch client")
+	}
+	err := errAttestationNoStep
+	if payload.Step != "" {
+		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
+		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
+		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
+	}
+	if err != nil {
+		return fmt.Errorf("write the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, row.Issue, err)
+	}
+	return nil
+}
+
+// recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant,
+// a plan or an attestation in a way no retry changes: an issue it does not have (404
+// ISSUE_NOT_FOUND), a body it will never take (a coded 400 the shared rule calls final, which
+// leaves out the refusal of a field this daemon added by a Dispatch from before #2461; no Dispatch
+// refused the rating by name), a writer its route refuses (403
+// STEP_WRITER, which the step, rating, commits, experiment, plan and attestation routes all
 // answer: the daemon names its own session on every write, so the route's rule and the daemon's
 // disagree) and an id of another issue (409 STEP_OTHER_ISSUE, or PLAN_OTHER_ISSUE for a plan).
 // Everything else retries: a handler's 404 NOT_FOUND, which the code, not the status, tells from
@@ -2929,19 +2983,23 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
-// message posts under a row's key and checks the marker first. The marker also settles a retry
-// after KEY_REUSED or after the key expires. A linked artifact is put on the issue first.
+// message posts a notice as a comment under a row's key, and checks first for the row's marker in
+// the issue's comments and in the messages a daemon before comments posted its notices as, so a
+// notice posted just before an upgrade is not posted again. The marker also settles a retry after
+// KEY_REUSED or after the key expires. A linked artifact is put on the issue first.
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
 	}
 	marker := record.MessageMarker(row.ID)
-	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
+	posts, err := r.dispatch.NoticeBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
 	if err != nil {
-		return fmt.Errorf("read Dispatch messages for %s: %w", row.Issue, err)
+		return fmt.Errorf("read Dispatch posts for %s: %w", row.Issue, err)
 	}
-	for _, body := range bodies {
-		if strings.Contains(body, marker) {
+	for _, post := range posts {
+		if strings.Contains(post.Body, marker) {
+			r.logger().Info("outbox notice found posted already, so it is not posted again",
+				"row", row.ID, "issue", row.Issue, "event", post.Event)
 			return nil
 		}
 	}
@@ -2951,11 +3009,11 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			return err
 		}
 		if refusal != nil {
-			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this message links, with status %d and code %s.", refusal.Status, refusal.Code)
+			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this comment links, with status %d and code %s.", refusal.Status, refusal.Code)
 		}
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
+	err = r.dispatch.PostComment(ctx, row.Issue, payload.Posted(row.ID), key)
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
@@ -2964,10 +3022,10 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
 			// A prior attempt may have posted before an artifact refusal changed the body. Retry
 			// without wrapping the refusal so the next marker read can find that post.
-			return fmt.Errorf("post Dispatch message for %s under %s: %v", row.Issue, key, err)
+			return fmt.Errorf("post Dispatch comment for %s under %s: %v", row.Issue, key, err)
 		}
 	}
-	return fmt.Errorf("post Dispatch message for %s: %w", row.Issue, err)
+	return fmt.Errorf("post Dispatch comment for %s: %w", row.Issue, err)
 }
 
 func messageKey(project string, row int64) string {
@@ -2992,15 +3050,15 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
 	}
 	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
-		r.log.Error("outbox Dispatch message's document refused by Dispatch; the message is posted and says so",
+		r.logger().Error("outbox Dispatch comment's document refused by Dispatch; the comment is posted and says so",
 			"row", row.ID, "issue", row.Issue, "artifact", artifact.Name, "status", refusal.Status, "code", refusal.Code, "error", err)
 		return refusal, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: %w", artifact.Name, row.Issue, err)
+		return nil, fmt.Errorf("put the document %s of a Dispatch comment on %s: %w", artifact.Name, row.Issue, err)
 	}
 	if slug != artifact.Name {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: Dispatch filed it under %s, so the message's link would name no document", artifact.Name, row.Issue, slug)
+		return nil, fmt.Errorf("put the document %s of a Dispatch comment on %s: Dispatch filed it under %s, so the comment's link would name no document", artifact.Name, row.Issue, slug)
 	}
 	return nil, nil
 }

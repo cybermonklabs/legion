@@ -21,7 +21,7 @@ func readinessBuild(boot bootConfig) (readiness.Build, error) {
 // readinessBuildForDist also returns the entry chunk the serving process gives its router.
 // Each pass receipt is read for this release ID, the decisions one too unless its step is held.
 func readinessBuildForDist(boot bootConfig, dist string) (readiness.Build, string, error) {
-	build := readiness.Build{ParentStatusRule: boot.ParentStatusRule, HoldDecisionsStep: boot.HoldDecisionsStep}
+	build := readiness.Build{ParentStatusRepair: len(boot.ParentStatusRuleProjects) > 0, HoldDecisionsStep: boot.HoldDecisionsStep}
 	var err error
 	build.ReleaseBuild, err = releaseBuild()
 	if err != nil {

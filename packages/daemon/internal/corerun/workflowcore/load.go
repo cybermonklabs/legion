@@ -292,18 +292,27 @@ func reportTask(s workflow.State, r workflow.Report) string {
 }
 
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+// owner's retro and the holds of its retro already told, its needs, heads and joins, whether a need
+// carried from an ended change did not merge there (EndedUnmerged), what its step waits for, whether
+// a running task's join wait has no task_branch row of the issue's generation and the task's attempt
+// to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull
+// request, and whether it merged into another issue's branch (record.PullRequest.MergedIntoIssueBase,
+// which the engine decides when it records the merge). Its own pull request merged as the issue's
+// work is one of the facts its standing in verifying reads (line.verifiesOver).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
 	}
+	var pr *record.PullRequest
+	if l.planned {
+		if pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID); err != nil {
+			return workflow.Task{}, err
+		}
+	}
+	merged := pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase
 	counts := l.task.Counts
-	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
+	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue, merged),
 		Pass: int64(counts.Pass)}
 	if !l.planned {
 		return t, nil
@@ -312,6 +321,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
+	t.EndedUnmerged = l.task.EndedUnmerged
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
@@ -320,10 +330,6 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 			return workflow.Task{}, err
 		}
 		t.JoinUnqueued = !queued
-	}
-	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
-	if err != nil {
-		return workflow.Task{}, err
 	}
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)

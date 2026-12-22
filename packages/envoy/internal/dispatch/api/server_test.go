@@ -92,7 +92,8 @@ const apiTestParallelism = 8
 // built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share (removeCountedWalkBuild).
+// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
+// binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -448,8 +449,9 @@ type testServerOptions struct {
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
 	exclusionRosterReaders   map[string]string
-	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
-	parentStatusRule bool
+	// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects the parent
+	// status rule holds in.
+	parentStatusRuleProjects []string
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
@@ -731,7 +733,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
-		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
+		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
@@ -2966,28 +2968,9 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 // the work that runs on it.
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
-	awaitQuiet(t, database, settled, nil)
-}
-
-// quietRead is what a read of the quiet wait tells the one hearing it (awaitQuiet): joining names a
-// writer the read is about to join, before a join that blocks for as long as that writer runs, and
-// busy is what the read found busy, told as the read ends and empty for a read that found nothing.
-type quietRead struct {
-	joining string
-	busy    string
-}
-
-// awaitQuiet is awaitQuietDatabase on any testing.TB, telling heard, when it is set, of each join
-// a read is about to block on and of each read's end: the quiet wait's state table
-// (quiet_wait_test.go) reads that the wait found its held writer busy through it.
-func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(quietRead)) {
-	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
 	if len(quietServersOn(name)) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
-	}
-	if heard == nil {
-		heard = func(quietRead) {}
 	}
 	ctx := testwait.Context(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
@@ -2995,8 +2978,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 		what = "every document to settle, " + what
 	}
 	testwait.Until(t, what, func() (string, bool) {
-		busy := quietBusy(t, ctx, database, name, settled, heard)
-		heard(quietRead{busy: busy})
+		busy := quietBusy(t, ctx, database, name, settled)
 		return busy, busy == ""
 	})
 }
@@ -3005,7 +2987,7 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 // what it found busy, the first in the wait's order, or "" when it found nothing. A join of a
 // statistics refresh that found one running reads busy too, once that refresh has ended, so the
 // next read asks every server again.
-func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool, heard func(quietRead)) string {
+func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {
 	t.Helper()
 	servers := quietServersOn(name)
 	for index, quiet := range servers {
@@ -3033,7 +3015,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
 		for _, project := range projects {
 			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
-			heard(quietRead{joining: refresh})
 			select {
 			case result := <-served.termStats.DoChan(project, func() (any, error) { return nil, nil }):
 				if result.Shared {
@@ -3047,7 +3028,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			continue
 		}
 		joined[quiet.documents] = true
-		heard(quietRead{joining: at + ": its document service's work"})
 		if err := quiet.documents.IdleForTest(ctx); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
@@ -3156,4 +3136,11 @@ func quietServersOn(name string) []*quietServer {
 	quietServers.Lock()
 	defer quietServers.Unlock()
 	return slices.Clone(quietServers.byDatabase[name])
+}
+
+func listedForTest(enabled bool, projects ...string) []string {
+	if !enabled {
+		return nil
+	}
+	return projects
 }

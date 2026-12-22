@@ -557,5 +557,5 @@ func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease
 	if err != nil {
 		return ghconfig.Rendered{}, err
 	}
-	return ghconfig.Render(lease.Token, string(appRole), lease.ExpiresAt), nil
+	return ghconfig.RenderInstallation(lease.Token, string(appRole), lease.ExpiresAt, lease.Installation), nil
 }

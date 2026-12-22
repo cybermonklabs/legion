@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -64,8 +64,7 @@ bun_script_test(
     data = [":typecheck_files"],
 )
 
-# Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
-# own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+# Job test-arm64: exercise the developer's `bun run build` command.
 bun_script_test(
     name = "build",
     data = glob(
@@ -73,6 +72,16 @@ bun_script_test(
         exclude = _GENERATED,
     ),
     deadline = 900,
+)
+
+# Node consumes the default exports from this directory. Naming the output dist
+# puts it at the exact path the Bun runner's workspace symlinks resolve.
+bun_build(
+    name = "dist",
+    srcs = [":srcs"],
+    out_dir = "dist",
+    script = "build",
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
@@ -330,6 +339,21 @@ exports_files(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# A run's step.recorded and plan.recorded events as the bus carries them on the record family,
+# which outbox_test captures under -update and holds the committed copies to otherwise, and which
+# telemetry_test holds the event store's dispatch-record case to.
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-events/plan-recorded.json",
+        "fixtures/dispatch-events/step-recorded.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
 )
 
@@ -639,6 +663,12 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/dispatchtool:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["src/dispatch-api-constants.ts"],
+    visibility = ["//packages/daemon/internal/answerloop:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

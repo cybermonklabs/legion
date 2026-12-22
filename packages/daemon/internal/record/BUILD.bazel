@@ -231,6 +231,7 @@ go_test(
         "intake_held_review_test.go",
         "intake_notice_test.go",
         "issue_roles_test.go",
+        "join_inputs_carried_test.go",
         "join_reports_test.go",
         "joined_review_plan_test.go",
         "judged_tables_test.go",
@@ -282,6 +283,7 @@ go_test(
         "phase_row_now_statements_test.go",
         "phase_rows_test.go",
         "plan_agent_claim_test.go",
+        "plan_attesters_test.go",
         "plan_base_test.go",
         "plan_branch_test.go",
         "plan_givers_test.go",
@@ -358,6 +360,7 @@ go_test(
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
         # TestEveryRecordStatementThatReadsClaimsUsesItsIndex reads the store's list of callers.
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     ],

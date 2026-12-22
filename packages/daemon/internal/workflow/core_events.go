@@ -15,11 +15,13 @@ import (
 // Events): each event of the core is applied to its issue's state in the transaction of the
 // engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
-	// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-	// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
-	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
-	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
+	// PullRequest applies the core's pull_request event under key to issue: the pull request pr
+	// names, opened, reopened, moved, merged or closed, wherever task stands, as the record holds it
+	// after the handler's write; the core alone judges where it stands and whether it is the task's
+	// own pull request. tells says that a head other than the commit of the implementer's held
+	// completion is told to the architect. at is GitHub's clock of the fact, the event's source
+	// time.
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.
@@ -52,6 +54,17 @@ type CoreEvents interface {
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
+	// TaskVerifies says whether a task of issue verifies as the workflow core reads the record
+	// (workflow.ATaskVerifies over the tasks its loader reads): the task the issue's verifying stands
+	// over, while its close waits. While one does, a version of the issue's plan starts nothing
+	// (afterVersion), and one that adds a task starts the issue's next change (versionChange).
+	TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// NameVerifyingTask names the task the issue's verifying stands over
+	// (record.PlanTask.VerifyingOver) where the record names none, before a version's write can move
+	// the plan's sink (planGiven): the task the workflow core's loader reads as verifying, else the
+	// one done task no other done task needs. It writes nothing where a task is named, outside
+	// verifying, for a run with no plan rows, and where more than one task fits.
+	NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

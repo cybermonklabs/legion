@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 
@@ -11,46 +10,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // buildAppContext answers closeWatch, the end of the CI verify requests watch of the CI reconcile
 // pass it builds before the app context, for main to defer. ok is false for a stop during the
-// parent status fix's wait, which comes before the watch is made, and closeWatch is then nil.
+// step-off boot's parent status repair, which ends the watch itself, and closeWatch is then nil.
 func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
-	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	broker, boot, built := startup.broker, startup.boot, startup.built
+	ctx, database := startup.ctx, startup.database
+	boot, built := startup.boot, startup.built
 	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
-	releaseEnv := startup.releaseEnv
-	if !boot.MigrateStep {
-		// Finish the status fix before assigning owners and before the server can write.
-		releaseEnv.ParentStatusRule = boot.ParentStatusRule
-		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
-		releaseEnv.ParentStatusLeases = startup.leases.parentStatusFix
-		// Boot pass.
-		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
-			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-				slog.Info("dispatch: stopped while waiting for the parent status fix")
-				return nil, false
-			}
-			slog.Error("dispatch: run the parent status fix", "error", err)
-			os.Exit(1)
-		}
-	}
-	parentStatusRule, err := api.ReadParentStatusFix(ctx, database.Pool, boot.ParentStatusRule)
+	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
-		if !boot.MigrateStep && ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			return nil, false
-		}
-		slog.Error("dispatch: read the parent status fix", "error", err)
+		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
-	}
-	if !boot.MigrateStep {
-		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
-		// Boot pass.
-		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
-			slog.Error("dispatch: give every project an owner", "error", err)
-			os.Exit(1)
-		}
 	}
 	// The CI reconcile pass is built here, before the app context, and startGitHubLoops starts it
 	// with the loops that read GitHub: whether it runs decides how the check states settler treats
@@ -70,11 +43,11 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	ciVerifyWatch := newCIVerifyWatch()
 	// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets it
 	// on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
-	closeWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
+	endWatch := func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
 	returned := false
 	defer func() {
 		if !returned {
-			closeWatch()
+			endWatch()
 		}
 	}()
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
@@ -93,8 +66,6 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		// publishes the head's state from what the bucket then holds.
 		built.CheckStatesCurrentHeadExpiry = reconciler == nil
 	}
-	// The app context is built only now, so the rule the fix answered reaches the server
-	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -105,6 +76,31 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: build app context", "error", err)
 		startup.exitBoot()
 	}
+	if !boot.MigrateStep {
+		releaseEnv := startup.releaseEnv
+		// The passes write through this context's store, which a caller that builds the context
+		// without openDatabase, as a test does, gives only here.
+		releaseEnv.Database = database
+		// The repair restores asks as a person's reopen does, so it runs on the API's own
+		// dependencies (appCtx.APIDeps), which the routes run on. It can restore asks and take the
+		// copy lock, so it runs before the owner grants append events.
+		releaseEnv.ParentStatusDeps = appCtx.APIDeps()
+		// Boot pass.
+		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
+			if ctx.Err() != nil {
+				slog.Info("dispatch: stopped during the parent status repair")
+				return nil, false
+			}
+			slog.Error("dispatch: run the parent status repair", "error", err)
+			os.Exit(1)
+		}
+		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
+		// Boot pass.
+		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: give every project an owner", "error", err)
+			os.Exit(1)
+		}
+	}
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = ciInstance
@@ -113,5 +109,5 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// Reconciliation can retry a timed-out read; intake instead needs the envelope's deadline.
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	returned = true
-	return closeWatch, true
+	return endWatch, true
 }

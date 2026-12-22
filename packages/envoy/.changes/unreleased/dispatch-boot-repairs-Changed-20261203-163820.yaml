@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    Dispatch no longer waits for the plain-text refresh-token, decided-ask wording, review-hash and issue-ask repairs before serving. The first three run under separate leases in sequence on one reserved connection and retry unfinished work; the issue-ask repair uses its own lease for a full first sweep and then runs every ten minutes. The first three use the lease-pool connection the parent status fix already reserves, and the issue-ask repair uses the one it already reserves, so neither the lease pool nor the ceiling of Postgres connections per serving process changes.
+    Dispatch no longer waits for the plain-text refresh-token, decided-ask wording, review-hash and issue-ask repairs before serving. The first three run under separate leases in sequence on one reserved connection and retry unfinished work; the issue-ask repair uses its own lease for a full first sweep and then runs every ten minutes. The first three, and a step-on server's parent status repair once its gate opens, share one lease-pool connection of their own, so the lease pool holds 36 connections and a serving process at most 128; the issue-ask repair uses the one it already reserves.
 time: 2026-12-03T16:38:20Z
 custom:
     Issue: INFRA-7368
