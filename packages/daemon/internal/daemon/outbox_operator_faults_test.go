@@ -65,8 +65,26 @@ func TestEachAlertKindIsAFault(t *testing.T) {
 				if alerts := alertRows(t, runner, id); alerts != 0 {
 					t.Fatalf("the alert still has %d rows after settlement", alerts)
 				}
-				if topics := listener.attemptedTopics(); len(topics) != 0 {
-					t.Fatalf("alert was sent to Envoy topics %v", topics)
+				if !withTopic {
+					if err := runner.RunOnce(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				const operatorTopic = "notifications.role.legion-legion-operator"
+				if topics := listener.attemptedTopics(); len(topics) != 1 || topics[0] != operatorTopic {
+					t.Fatalf("alert notified Envoy topics %v, want only %s and no controller copy", topics, operatorTopic)
+				}
+				publishes := listener.publishes()
+				if len(publishes) != 1 || publishes[0].Payload == nil {
+					t.Fatalf("operator fault has no stored evidence: %+v", publishes)
+				}
+				var delivered struct {
+					Issue, Kind string
+					Evidence    record.ControllerNotice
+				}
+				if err := json.Unmarshal([]byte(*publishes[0].Payload), &delivered); err != nil ||
+					delivered.Issue != issue || delivered.Kind != string(kind) || delivered.Evidence.Reason != notice.Reason {
+					t.Fatalf("operator fault = %+v (%v), want %s on %s with the original reason", delivered, err, kind, issue)
 				}
 				wantPosts := 1
 				if kind == "session-store-fault" {
