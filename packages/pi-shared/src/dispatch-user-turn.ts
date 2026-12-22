@@ -1,7 +1,7 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import type { UserInputResult } from "@legion/pi-shared/pi-types";
 import { customData } from "./custom-entry";
-import { grownFold, grownWalk } from "./grown-fold";
+import { grownFold } from "./grown-fold";
 
 /**
  * A person's direct message from Dispatch's Agents page, delivered as the session's own user turn
@@ -60,32 +60,29 @@ function handledRecord(
   return { attempt: data.attempt, messageId: data.message_id };
 }
 
-/** The records of a session's entries (`handledRecord`), in the order written, walked once as
- *  they grow. */
-const handledRecords = grownWalk(handledRecord);
+/** What a session's entries record it handled (`handledRecord`), folded once as they grow: each
+ *  attempt, by key, and each Dispatch message it is an attempt of. */
+const handled = grownFold(
+  () => ({ attempts: new Set<string>(), messages: new Set<string>() }),
+  (state, entry) => {
+    const record = handledRecord(entry);
+    if (record === undefined) return;
+    state.attempts.add(handledAttemptKey(record.messageId, record.attempt));
+    state.messages.add(record.messageId);
+  }
+);
 
-/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */
+/** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key: a copy
+ *  the caller may add to. */
 export function handledAttempts(entries: readonly unknown[]): Set<string> {
-  return new Set(
-    handledRecords(entries).map(({ attempt, messageId }) => handledAttemptKey(messageId, attempt))
-  );
+  return new Set(handled(entries).attempts);
 }
 
 /** The Dispatch messages a session's entries record it handled an attempt of: among them, every
- *  message the session took as its typed turn, which the host tags with that message's id. It is
- *  folded once as the entries grow (`grownFold`), so a later call can add to the set it answered;
- *  each message a later entry adds was handled too. */
+ *  message the session took as its typed turn, which the host tags with that message's id. */
 export function handledMessages(entries: readonly unknown[]): ReadonlySet<string> {
-  return handledMessageIds(entries);
+  return handled(entries).messages;
 }
-
-const handledMessageIds = grownFold<Set<string>>(
-  () => new Set(),
-  (ids, entry) => {
-    const record = handledRecord(entry);
-    if (record !== undefined) ids.add(record.messageId);
-  }
-);
 
 /** What became of a person's text sent to `pi.sendUserInput`: the host's answer, the error it
  *  failed with, or, on a host without the method, that host's version. A line the host is never

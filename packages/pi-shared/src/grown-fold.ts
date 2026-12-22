@@ -13,8 +13,9 @@ const SLICE_MS = 10;
 
 /** A fold of a session's entries that folds only what an array gained since its last walk. */
 export interface GrownFold<S> {
-  /** The state of `entries`, folded to their end. It goes on growing with later calls and
-   *  advances, so a caller reads it before the next call and keeps none of it. */
+  /** The state of `entries`, folded to their end. Later calls and advances fold more entries into
+   *  it in place: a caller that keeps it sees it gain what later entries add, and nothing else,
+   *  since a walk takes up only an array that holds the entries it walked. */
   (entries: readonly unknown[]): S;
   /** Folds what `entries` gained into the walk the next call takes up, a slice of the event loop
    *  at a time, so that call folds nothing it read here. */
@@ -53,6 +54,13 @@ export function grownFold<S>(
     }
     return walk;
   };
+  // The walk ends after each entry it folded, so a step that throws leaves it at the entries
+  // folded before, and the next call folds none of them again.
+  const stepNext = (walk: Walk<S>, entries: readonly unknown[]): void => {
+    step(walk.state, entries[walk.length]);
+    walk.length += 1;
+    walk.tip = entries[walk.length - 1];
+  };
   const fold = (entries: readonly unknown[]): S => {
     const walk = walkOf(entries);
     if (walk === undefined) {
@@ -60,11 +68,7 @@ export function grownFold<S>(
       for (const entry of entries) step(state, entry);
       return state;
     }
-    for (let index = walk.length; index < entries.length; index += 1) {
-      step(walk.state, entries[index]);
-    }
-    walk.length = entries.length;
-    walk.tip = entries.at(-1);
+    while (walk.length < entries.length) stepNext(walk, entries);
     return walk.state;
   };
   const advance = async (entries: readonly unknown[]): Promise<void> => {
@@ -77,9 +81,7 @@ export function grownFold<S>(
       walk.length < entries.length &&
       (walk.length === 0 || entries[walk.length - 1] === walk.tip)
     ) {
-      step(walk.state, entries[walk.length]);
-      walk.length += 1;
-      walk.tip = entries[walk.length - 1];
+      stepNext(walk, entries);
       if (performance.now() - sliceStart < SLICE_MS) continue;
       await new Promise<void>((resolve) => setImmediate(resolve));
       sliceStart = performance.now();

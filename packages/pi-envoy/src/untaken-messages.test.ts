@@ -159,6 +159,7 @@ test("a prepared read of a session that grew walks only the entries it gained si
     coldCard(`g${index}`, `m-g${index}`, reads)
   );
   await readTakesAhead(entries);
+  expect(reads.count).toBe(300);
   // Each request hands a new array of the same entries and those it gained; count what it reads.
   const touched = new Set<number>();
   const grown = new Proxy([...entries, coldCard("g300", "m-g300", reads)], {
@@ -169,6 +170,7 @@ test("a prepared read of a session that grew walks only the entries it gained si
   });
   await readTakesAhead(grown);
   expect([...touched].filter((index) => index > 0 && index < 299)).toEqual([]);
+  expect(reads.count).toBe(301);
   expect(sessionTakes(grown, "ses_a").taken.has("m-g300")).toBe(true);
 });
 

@@ -339,6 +339,15 @@ import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn"
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
+  type TranscriptBranchPosition,
+  type TranscriptBranchRebuild,
+  transcriptBranchDecision,
+  transcriptBranchId,
+  transcriptBranchLeaf,
+  transcriptHistoryStart,
+  transcriptMayHaveHistory,
+} from "../src/transcript-branch";
+import {
   DISPATCH_FIRST_ENTRY,
   isControllerStartTurn,
   journalMessageFingerprint,
@@ -352,14 +361,7 @@ import {
   placedByWholeBranch,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
-  type TranscriptBranchPosition,
-  type TranscriptBranchRebuild,
-  transcriptBranchDecision,
-  transcriptBranchId,
-  transcriptBranchLeaf,
   transcriptEntryId,
-  transcriptHistoryStart,
-  transcriptMayHaveHistory,
   transcriptMessage,
   transcriptMessageStream,
   transcriptMessages,

@@ -35,7 +35,6 @@ import {
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
   type AgentStreamInterruptAnswer,
-  type AgentStreamReplay,
   type AgentStreamTurnFrame,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -91,6 +90,7 @@ import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
+  handledMessages,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
@@ -134,6 +134,7 @@ import {
 } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "../src/stop-withdrawn";
+import { transcriptHistoryStart } from "../src/transcript-branch";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import { sessionTakes } from "../src/untaken-messages";
@@ -21814,20 +21815,39 @@ describe("envoy OMP extension", () => {
       for (let index = 0; index < 10; index += 1) await Promise.resolve();
     };
 
-    /** The frames the session answers a replay with, as the Dispatch relay asks for it: the
-     *  history, and the settings, context and command frames of its tail. */
-    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> => {
+    /** The session's answer to a request on its control subject, as the Dispatch relay asks on
+     *  `inbox`: a replay's or a history page's frames, and the cursor of its older rows. */
+    const controlAnswer = async (
+      request: unknown,
+      inbox: string
+    ): Promise<{ readonly frames: readonly AgentStreamFrame[]; readonly earlier?: string }> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
       const answered = Promise.withResolvers<void>();
       natsState.onPublish = (subject) => {
         if (subject === inbox) answered.resolve();
       };
-      control.push(JSON.stringify({ type: "replay", v: 1 }), inbox);
+      control.push(JSON.stringify(request), inbox);
       await answered.promise;
       const published = natsState.published.findLast((each) => each.subject === inbox);
-      const replay: AgentStreamReplay = JSON.parse(new TextDecoder().decode(published?.data));
-      return replay.frames;
+      return JSON.parse(new TextDecoder().decode(published?.data));
+    };
+
+    /** The frames the session answers a replay with, as the Dispatch relay asks for it: the
+     *  history, and the settings, context and command frames of its tail. */
+    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> =>
+      (await controlAnswer({ type: "replay", v: 1 }, inbox)).frames;
+
+    /** A viewer watches, and the replay the session answers once the watch has armed its ring. */
+    let armedAsks = 0;
+    const armedReplay = async () => {
+      await attachViewer();
+      let replay = await controlAnswer({ type: "replay", v: 1 }, `inbox-armed-${armedAsks++}`);
+      await until("the watch arms the ring", async () => {
+        replay = await controlAnswer({ type: "replay", v: 1 }, `inbox-armed-${armedAsks++}`);
+        return replay.frames.length > 0;
+      });
+      return replay;
     };
 
     test("replays background and plug-in events once before their answer, including after resume", async () => {
@@ -22807,39 +22827,15 @@ describe("envoy OMP extension", () => {
         branch,
         entries: [...branch],
       });
-      const control = natsState.controls.get("agentstream.ses_delivery.control");
-      if (control === undefined) throw new Error("the agent stream's control was not subscribed");
-      const answer = async (request: unknown, inbox: string) => {
-        const answered = Promise.withResolvers<void>();
-        natsState.onPublish = (subject) => {
-          if (subject === inbox) answered.resolve();
-        };
-        control.push(JSON.stringify(request), inbox);
-        await answered.promise;
-        const published = natsState.published.findLast((each) => each.subject === inbox);
-        return JSON.parse(new TextDecoder().decode(published?.data)) as {
-          readonly frames: readonly AgentStreamFrame[];
-          readonly earlier?: string;
-        };
-      };
-      let asks = 0;
-      const armedReplay = async () => {
-        await attachViewer();
-        let replay = await answer({ type: "replay", v: 1 }, `inbox-reads-${asks++}`);
-        await until("the watch arms the ring", async () => {
-          replay = await answer({ type: "replay", v: 1 }, `inbox-reads-${asks++}`);
-          return replay.frames.length > 0;
-        });
-        return replay;
-      };
+      let pages = 0;
       // Up to two pages, while the history holds older rows.
       const twoPages = async (earlier: string | undefined) => {
         let cursor = earlier;
         for (let page = 0; page < 2 && cursor !== undefined; page++) {
           const before = new Map(reads);
-          const read = await answer(
+          const read = await controlAnswer(
             { type: "history", v: 1, before: cursor },
-            `inbox-page-${asks++}`
+            `inbox-page-${pages++}`
           );
           expect(read.frames.length).toBeGreaterThan(0);
           const added = readsSince(before, reads);
@@ -22883,6 +22879,15 @@ describe("envoy OMP extension", () => {
       await request();
 
       expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
+      // A background job's card names nothing a reader keys: its details, which read back its
+      // whole record, are never read.
+      const jobCards = new Set(
+        branch.flatMap((entry) =>
+          entry.customType === "async-result" ? [`${String(entry.id)} details`] : []
+        )
+      );
+      expect(jobCards.size).toBeGreaterThan(0);
+      expect([...reads.keys()].filter((key) => jobCards.has(key))).toEqual([]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -22890,49 +22895,71 @@ describe("envoy OMP extension", () => {
       const session = "ses_delivery";
       // Every walk of an entry reads its type, which Oh My Pi keeps in memory: count those reads.
       let typeReads = 0;
-      const branch = storedSession(400, new Map(), "w", session).map(
-        (entry) =>
-          new Proxy(entry, {
-            get(target, key, receiver) {
-              if (key === "type") typeReads += 1;
-              return Reflect.get(target, key, receiver);
-            },
-          })
+      const counted = (entry: Record<string, unknown>) =>
+        new Proxy(entry, {
+          get(target, key, receiver) {
+            if (key === "type") typeReads += 1;
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(400, new Map(), "w", session).map(counted);
+      const entries = [...branch];
+      const { context, fixture } = await bootDirectSession("page-walks", { branch, entries });
+      const replay = await armedReplay();
+      const first = await controlAnswer(
+        { type: "history", v: 1, before: replay.earlier },
+        "inbox-walks-1"
       );
-      const { context, fixture } = await bootDirectSession("page-walks", {
-        branch,
-        entries: [...branch],
-      });
-      const control = natsState.controls.get("agentstream.ses_delivery.control");
-      if (control === undefined) throw new Error("the agent stream's control was not subscribed");
-      let asks = 0;
-      const answer = async (request: unknown) => {
-        const inbox = `inbox-walks-${asks++}`;
-        const answered = Promise.withResolvers<void>();
-        natsState.onPublish = (subject) => {
-          if (subject === inbox) answered.resolve();
-        };
-        control.push(JSON.stringify(request), inbox);
-        await answered.promise;
-        const published = natsState.published.findLast((each) => each.subject === inbox);
-        return JSON.parse(new TextDecoder().decode(published?.data)) as {
-          readonly frames: readonly AgentStreamFrame[];
-          readonly earlier?: string;
-        };
-      };
-      await attachViewer();
-      let replay = await answer({ type: "replay", v: 1 });
-      await until("the watch arms the ring", async () => {
-        replay = await answer({ type: "replay", v: 1 });
-        return replay.frames.length > 0;
-      });
-      const first = await answer({ type: "history", v: 1, before: replay.earlier });
       expect(first.earlier).toBeDefined();
 
+      // The session gains a handled delivery and two turns between the pages.
+      let parentId = String(branch.at(-1)?.id);
+      const append = (entry: Record<string, unknown>) => {
+        const id = `gained-${branch.length}`;
+        const kept = counted({ ...entry, id, parentId, timestamp: new Date().toISOString() });
+        parentId = id;
+        branch.push(kept);
+        entries.push(kept);
+      };
+      const turn = (text: string) =>
+        append({
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() },
+        });
+      turn("One more thing.");
+      append({
+        type: "custom",
+        customType: HANDLED_ATTEMPT_ENTRY,
+        data: { message_id: "msg-gained", attempt: 1 },
+      });
+      turn("And another.");
+      const gained = 3;
+
       const before = typeReads;
-      const second = await answer({ type: "history", v: 1, before: first.earlier });
-      expect(second.frames.length).toBeGreaterThan(0);
-      expect(typeReads - before).toBeLessThan(branch.length / 20);
+      const second = await controlAnswer(
+        { type: "history", v: 1, before: first.earlier },
+        "inbox-walks-2"
+      );
+      const pageReads = typeReads - before;
+      expect(pageReads).toBeGreaterThanOrEqual(gained);
+      expect(pageReads).toBeLessThan(branch.length / 20);
+      // The page goes on to the rows older than the first page's.
+      const ids = (frames: readonly AgentStreamFrame[]) =>
+        frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []));
+      expect(ids(second.frames).length).toBeGreaterThan(0);
+      expect(ids(second.frames).filter((id) => ids(first.frames).includes(id))).toEqual([]);
+      // The page's walk took in the delivery the session gained: no walk is left to do.
+      const settled = typeReads;
+      expect(handledMessages(entries).has("msg-gained")).toBe(true);
+      expect(typeReads).toBe(settled);
+
+      // A `/clear` among the next entries moves the history's start past it, walking only them.
+      append({ type: "reset_boundary" });
+      const cut = branch.length;
+      turn("After the clear.");
+      const walked = typeReads;
+      expect(transcriptHistoryStart(branch)).toBe(cut);
+      expect(typeReads - walked).toBeLessThanOrEqual(2);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

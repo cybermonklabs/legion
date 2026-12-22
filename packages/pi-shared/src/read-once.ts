@@ -49,6 +49,13 @@ const IDENTITY_DETAILS = [
   "prompt",
 ];
 
+/** The custom message types whose `details` a reader of `storedFacts` keys: an Envoy card and a
+ *  typed `/skill:` invocation. Oh My Pi keeps a short `customType` in memory, but no custom message's
+ *  `details` past a few hundred bytes: reading them parses the whole stored record, and every 16 MiB
+ *  of records parsed runs a full collection (`paceCollection`, `cold-entry-store.ts`), so the
+ *  details of any other type, a background job's output among them, are never read here. */
+const KEYED_CUSTOM_TYPES: ReadonlySet<unknown> = new Set(["envoy-message", "skill-prompt"]);
+
 /** What a message the host wrote says of itself, as `storedFacts` read it. */
 export interface StoredFacts {
   /** A user or custom message's `tag`, when it is a string. */
@@ -67,12 +74,11 @@ export interface StoredFacts {
 
 const NO_FACTS: StoredFacts = {};
 
-function named(
-  details: Readonly<Record<string, unknown>> | undefined,
-  field: string
-): string | undefined {
-  const value = details?.[field];
-  return typeof value === "string" && value !== "" ? value : undefined;
+/** A string field of an object the host handed over, if it is one and not empty. */
+export function stringField(value: unknown, field: string): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const found: unknown = Reflect.get(value, field);
+  return typeof found === "string" && found !== "" ? found : undefined;
 }
 
 function readFacts(value: object): StoredFacts | undefined {
@@ -81,7 +87,8 @@ function readFacts(value: object): StoredFacts | undefined {
   if (!custom && role !== "user") return undefined;
   const rawTag: unknown = "tag" in value ? value.tag : undefined;
   const tag = typeof rawTag === "string" ? rawTag : undefined;
-  if (!custom) return tag === undefined ? undefined : { tag };
+  const keyed = custom && "customType" in value && KEYED_CUSTOM_TYPES.has(value.customType);
+  if (!keyed) return tag === undefined ? undefined : { tag };
   const raw: unknown = "details" in value ? value.details : undefined;
   let details: Record<string, unknown> | undefined;
   if (typeof raw === "object" && raw !== null) {
@@ -95,14 +102,14 @@ function readFacts(value: object): StoredFacts | undefined {
     ...(details === undefined ? {} : { details }),
   };
   if (!("customType" in value) || value.customType !== "envoy-message") return facts;
-  const card = named(details, "envoyCard");
-  const event = named(details, "event_id");
+  const card = stringField(details, "envoyCard");
+  const event = stringField(details, "event_id");
   if (event !== undefined) return { ...facts, cardKey: card ?? event };
   const content: unknown = "content" in value ? value.content : undefined;
   const cardEvent = cardEventID(cardText(content));
   return {
     ...facts,
-    cardKey: card ?? named(details, "dispatchMessageId") ?? cardContentDigest(content),
+    cardKey: card ?? stringField(details, "dispatchMessageId") ?? cardContentDigest(content),
     ...(cardEvent === undefined ? {} : { cardEvent }),
   };
 }

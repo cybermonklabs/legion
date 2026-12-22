@@ -58,10 +58,26 @@ test("an advance folds what an array gained so the next call folds none of it, a
   const branch = entriesOf(6, "a");
   const advanced = walk.advance(branch.slice(0, 4));
   // The advance yielded after its first slice; this call folds the rest of a longer array.
+  expect(read).toEqual(["a0"]);
   expect(walk(branch.slice())).toEqual(branch.map(({ id }) => id));
   await advanced;
   expect(read).toEqual(branch.map(({ id }) => id));
   read.length = 0;
   expect(walk(branch.slice())).toEqual(branch.map(({ id }) => id));
   expect(read).toEqual([]);
+});
+
+test("a step that throws leaves the walk after the entries it folded, so the next call folds none of them twice", () => {
+  let unreadable = true;
+  const walk = grownWalk((entry) => {
+    const { id } = entry as { id: string };
+    if (id === "t2" && unreadable) {
+      unreadable = false;
+      throw new Error("the record could not be read");
+    }
+    return id;
+  });
+  const branch = entriesOf(4, "t");
+  expect(() => walk(branch.slice())).toThrow("the record could not be read");
+  expect(walk(branch.slice())).toEqual(["t0", "t1", "t2", "t3"]);
 });

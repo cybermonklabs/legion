@@ -53,7 +53,7 @@ import {
   type UncountedRows,
 } from "./agent-stream-history";
 import { contentText } from "./card-content";
-import { storedFacts, storedTag } from "./read-once";
+import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
@@ -415,13 +415,6 @@ function readMessage(raw: unknown, untimed?: number): ReadableMessage | null {
 function readTag(message: HostMessage): string | undefined {
   if (message.role === "user" || message.role === "custom") return storedTag(message);
   return typeof message.tag === "string" ? message.tag : undefined;
-}
-
-/** A string field of an object the host handed over, if it is one. */
-function stringField(value: unknown, field: string): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const found: unknown = Reflect.get(value, field);
-  return typeof found === "string" && found !== "" ? found : undefined;
 }
 
 /** Whether `host` is an Envoy card this stream carries: every `envoy-message` the session
