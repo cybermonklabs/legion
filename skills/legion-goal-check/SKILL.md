@@ -83,7 +83,14 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
    If Legion refuses the version, record no change and give the reason.
    If you cannot confirm the exact version, record that registration is unconfirmed and say why.
 
-6. **Record the check.**
+6. **Read the current state.**
+   Read the running plan and current records after the plan decision.
+   List the next required results and each hold on the work.
+   Give each hold one line with its evidence link, its start time from the record and who can act.
+   If the start time is unknown, say so.
+   Write `None` only if you confirmed that a list is empty.
+
+7. **Record the check.**
    Write the whole document below to a file.
    Name the spec and plan versions the council read, not the new plan version it prompted.
    Read `date -u` for `Checked at`.
@@ -107,6 +114,14 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
 
    ## Outcome
    <plan decision and its reason>
+
+   ## State
+
+   ### Next required results
+   - <next required result>
+
+   ### Holds
+   - <hold>. Evidence: <link>. Since: <recorded time or unknown>. Who can act: <person or role>.
 
    ## Critical-path skeptic
    <findings and evidence>
