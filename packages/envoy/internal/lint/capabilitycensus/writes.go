@@ -28,23 +28,25 @@ import (
 // The route's transaction is the variable the handler's read-only BeginTx answers, followed down
 // each call that hands it to a parameter. A statement sent there passes where each of its
 // statements reads, or is one read-only mode refuses whatever it names: DDL, a select into among
-// it, of a temporary table too (statementReads). Any other statement reports: a write, and a call
-// of a function of keyedwrite.WritingSQLFunctions, since Postgres runs it there where its table is
-// temporary, which a name with no schema is once the session has made one; and a set, a prepare, a
-// listen and the like, which can change what the check's later statements read or outlive the check
-// on its connection. So does a copy of pgx, whose table the census does not read. A statement sent
-// elsewhere, on the pool or on a transaction of its own, is judged by its SQL: a read (a select, a
-// with ... select, values or table that holds no write and no into) passes; a
+// it, of a temporary table too (statementReads); and where it calls no function but a built-in
+// readOnlyBuiltins names (provenCall), since a read can call one that changes what outlives the
+// check, as pg_current_xact_id's assignment of a transaction id does. Any other statement reports:
+// a write, and a call of a function of keyedwrite.WritingSQLFunctions, since Postgres runs it there
+// where its table is temporary, which a name with no schema is once the session has made one; and a
+// set, a prepare, a listen and the like, which can change what the check's later statements read or
+// outlive the check on its connection. So does a copy of pgx, whose table the census does not read.
+// A statement sent elsewhere, on the pool or on a transaction of its own, is judged by its SQL: a
+// read (a select, a with ... select, values or table that holds no write and no into) passes; a
 // write (keyedwrite.Writes, or a call of a function of keyedwrite.WritingSQLFunctions) passes only
 // at a site of the caller resolution's list (Census.Resolution) that the walk from the handler
 // reaches and no judge does, with the table and the columns the list names; and any other
-// statement, or one whose SQL the census cannot read, reports. A statement whose SQL is a
-// parameter of its function is judged where each reached caller names it. Wherever it is sent, a
-// statement reports that begins or ends a transaction, but the handler's own begin and a rollback
-// of the route's transaction, or that takes a lock, notifies, moves a sequence or sets the session
-// (writeLock, lockingFunction), unless the list names its site; and so does one whose functions
-// the census cannot read (readSQL). A statement's functions are those Postgres's scanner reads it
-// as calling, each by its name past any schema, quoted or not.
+// statement, or one whose SQL the census cannot read, reports. A statement whose SQL is a parameter
+// of its function is judged where each reached caller names it. Wherever it is sent, a statement
+// reports that begins or ends a transaction, but the handler's own begin and a rollback of the
+// route's transaction, or that takes a lock, notifies, moves a sequence or sets the session
+// (statementReads, lockingFunction), unless the list names its site; and so does one whose
+// functions the census cannot read (readSQL). A statement's functions are those Postgres's scanner
+// reads it as calling, each by its name past any schema, quoted or not.
 //
 // It reports besides each write that is no SQL: a method of docs.Service Census.DocsReads does not
 // name, the docs ledger's Queue, a graphstore writer, a call of pgx that is neither a statement nor
@@ -98,23 +100,15 @@ const (
 // The patterns write the space between two words of SQL as \s+, so this package's own source
 // folds to no statement a rule refuses; a statement's text has its whitespace collapsed.
 var (
-	// transactionControl is a statement that begins or ends a transaction or a part of one.
-	transactionControl = regexp.MustCompile(`(?:^|;)\s*(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release|prepare\s+transaction|set\s+transaction)\b`)
 	// lockingFunctions are the functions a read-only transaction still runs that take or free a
 	// lock, notify, move a sequence or set the session: Postgres's advisory lock functions, the
 	// migrations' owner_lock, which takes them, pg_notify, nextval, setval and set_config. A
-	// statement that names one reports (writeLock), and so does one the scanner reads as calling
-	// one (lockingFunction).
+	// statement the scanner reads as calling one reports (lockingFunction).
 	lockingFunctions = []string{
 		"nextval", "owner_lock", "pg_advisory_lock", "pg_advisory_lock_shared", "pg_advisory_unlock", "pg_advisory_unlock_all",
 		"pg_advisory_unlock_shared", "pg_advisory_xact_lock", "pg_advisory_xact_lock_shared", "pg_notify", "pg_try_advisory_lock",
 		"pg_try_advisory_lock_shared", "pg_try_advisory_xact_lock", "pg_try_advisory_xact_lock_shared", "set_config", "setval",
 	}
-	// writeLock is a statement that a read-only transaction still runs and that changes what
-	// another transaction or the session sees: a lock of any kind, a notify, a sequence's move and
-	// a setting of the session.
-	writeLock = regexp.MustCompile(`\bfor\s+(?:no\s+key\s+)?update\b|\bfor\s+(?:key\s+)?share\b|(?:^|;)\s*(?:lock|notify)\b|\b(?:` +
-		strings.Join(lockingFunctions, "|") + `)\b`)
 	// writtenTable is the table each write of a statement writes.
 	writtenTable = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate(?:\s+table)?)\s+(?:only\s+)?([a-z_][a-z0-9_."]*)|\bupdate\s+(?:only\s+)?([a-z_][a-z0-9_."]*)(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	// insertedColumns, updatedColumns and conflictColumns read the columns a single-table write

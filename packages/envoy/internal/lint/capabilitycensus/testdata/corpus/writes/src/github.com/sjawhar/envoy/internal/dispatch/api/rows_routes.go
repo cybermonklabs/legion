@@ -149,6 +149,12 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := bumpCommentWatermark(ctx, pool, step.key); err != nil {
 		return nil, err
 	}
+	if err := bumpCommentWatermarkAfterNote(ctx, pool, step.key); err != nil {
+		return nil, err
+	}
+	if err := countStepsCommented(ctx, q); err != nil {
+		return nil, err
+	}
 	if err := bumpCommentWatermarkQuoted(ctx, pool, step.key); err != nil {
 		return nil, err
 	}
@@ -156,6 +162,12 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 		return nil, err
 	}
 	if err := setStepActorStatement(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := seedStepSampling(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := emitStepMessage(ctx, q); err != nil {
 		return nil, err
 	}
 	if err := resetStepActor(ctx, q); err != nil {
@@ -198,6 +210,27 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 		return nil, err
 	}
 	if err := readStepTitled(ctx, pool, step.key); err != nil {
+		return nil, err
+	}
+	if err := holdStepRow(ctx, pool, step.key); err != nil {
+		return nil, err
+	}
+	if err := readStepNotes(ctx, q, step.key); err != nil {
+		return nil, err
+	}
+	if err := readStepXact(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := endStepSession(ctx, q, 0); err != nil {
+		return nil, err
+	}
+	if err := lockStepMembers(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := countStepKeys(ctx, q, nil); err != nil {
+		return nil, err
+	}
+	if err := readStepCounts(ctx, q, nil); err != nil {
 		return nil, err
 	}
 	if err := lockStepSession(ctx, q, step.key); err != nil {

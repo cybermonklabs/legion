@@ -114,6 +114,9 @@ func (s *server) callerOf(ctx context.Context, pool *pgxpool.Pool, r *http.Reque
 		if err := s.touchAgentToken(ctx, pool, token[0]); err != nil {
 			return err
 		}
+		if err := s.markAgentTokenSeen(ctx, pool, token[0]); err != nil {
+			return err
+		}
 	}
 	proof := r.Header["Dpop"]
 	if len(proof) == 0 {
@@ -129,6 +132,23 @@ func (s *server) touchAgentToken(ctx context.Context, pool *pgxpool.Pool, token 
 		return err
 	}
 	return nil
+}
+
+// Writes through sendTokenWrite, a site the caller resolution's list names, of the table and the
+// columns its entry names: one whose text the census reads, and one Postgres's scanner does not
+// read, so no function it calls is known.
+// corpus: writes/unscanned-write-at-resolution-site
+func (s *server) markAgentTokenSeen(ctx context.Context, pool *pgxpool.Pool, token string) error {
+	if err := sendTokenWrite(ctx, pool, `update agent_tokens set last_used_at = now() where token_hash = $1`, token); err != nil {
+		return err
+	}
+	return sendTokenWrite(ctx, pool, `update agent_tokens set last_used_at = now() where token_hash = $1 and kind <> 'agent`, token)
+}
+
+// sendTokenWrite sends sql, a write of an agent token's row, on pool.
+func sendTokenWrite(ctx context.Context, pool *pgxpool.Pool, sql, token string) error {
+	_, err := pool.Exec(ctx, sql, token)
+	return err
 }
 
 // The caller resolution's spend of a broker caller's proof, the write its list names.
