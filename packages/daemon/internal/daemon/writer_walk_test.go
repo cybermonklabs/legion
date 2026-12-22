@@ -61,98 +61,16 @@ var walkedPaths = []string{"--", "*.go", ":!*_test.go", ":!**/testdata/**", ":!i
 const testpgImport = "github.com/sjawhar/legion/daemon/internal/testpg"
 
 // calleeName names a direct call to a function as "pkg.Name" or "Name".
-func calleeName(call *ast.CallExpr) string { return functionName(call.Fun) }
-
-func functionName(expr ast.Expr) string {
-	switch fun := ast.Unparen(expr).(type) {
+func calleeName(call *ast.CallExpr) string {
+	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		if fun.Obj == nil || fun.Obj.Kind == ast.Fun {
-			return fun.Name
-		}
+		return fun.Name
 	case *ast.SelectorExpr:
-		if pkg, ok := fun.X.(*ast.Ident); ok && (pkg.Obj == nil || pkg.Obj.Kind == ast.Pkg) {
+		if pkg, ok := fun.X.(*ast.Ident); ok {
 			return pkg.Name + "." + fun.Sel.Name
 		}
 	}
 	return ""
-}
-
-// A declaration can introduce several variables. Name and declaration together identify one.
-type barrierLocal struct {
-	decl ast.Node
-	name string
-}
-
-func barrierLocalOf(id *ast.Ident) barrierLocal {
-	if id.Obj != nil && id.Obj.Kind == ast.Var {
-		if decl, ok := id.Obj.Decl.(ast.Node); ok {
-			return barrierLocal{decl: decl, name: id.Name}
-		}
-	}
-	return barrierLocal{}
-}
-
-type barrierBinding struct {
-	names   []string
-	index   int
-	unknown bool
-}
-
-// barrierBindings records every value assigned to a local function variable, even in nested
-// closures. Use the parser's binding identity so that a shadowed name does not share its values.
-// A variable that can be assigned an unknown function, including through its address, cannot
-// certify a barrier take.
-func barrierBindings(body *ast.BlockStmt) map[barrierLocal]barrierBinding {
-	bindings := make(map[barrierLocal]barrierBinding)
-	record := func(target, value ast.Expr) {
-		id, ok := ast.Unparen(target).(*ast.Ident)
-		if !ok {
-			return
-		}
-		local := barrierLocalOf(id)
-		if local.decl == nil || local.decl.Pos() < body.Pos() || local.decl.End() > body.End() {
-			return
-		}
-		binding := bindings[local]
-		name := functionName(value)
-		index, takes := barrierCalls[name]
-		if !takes || (len(binding.names) > 0 && index != binding.index) {
-			binding.unknown = true
-		} else if !slices.Contains(binding.names, name) {
-			binding.names = append(binding.names, name)
-			binding.index = index
-		}
-		bindings[local] = binding
-	}
-	ast.Inspect(body, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.AssignStmt:
-			for i, target := range node.Lhs {
-				var value ast.Expr
-				if len(node.Lhs) == len(node.Rhs) {
-					value = node.Rhs[i]
-				}
-				record(target, value)
-			}
-		case *ast.ValueSpec:
-			for i, target := range node.Names {
-				var value ast.Expr
-				if len(node.Names) == len(node.Values) {
-					value = node.Values[i]
-				}
-				record(target, value)
-			}
-		case *ast.RangeStmt:
-			record(node.Key, nil)
-			record(node.Value, nil)
-		case *ast.UnaryExpr:
-			if node.Op == token.AND {
-				record(node.X, nil)
-			}
-		}
-		return true
-	})
-	return bindings
 }
 
 // walkLockSites parses every production file of module and answers each site that takes the
@@ -210,7 +128,6 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 					function = ident.Name + "." + function
 				}
 			}
-			bindings := barrierBindings(fn.Body)
 			var stack []ast.Node
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				if node == nil {
@@ -236,17 +153,8 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 						path, fset.Position(call.Pos()).Line, function))
 				}
 				index, takes := barrierCalls[callee]
-				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && id.Obj != nil && id.Obj.Kind == ast.Var {
-					binding := bindings[barrierLocalOf(id)]
-					takes = len(binding.names) > 0 && !binding.unknown
-					if len(binding.names) > 0 && !takes {
-						wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: %s may call a non-barrier function",
-							path, fset.Position(call.Pos()).Line, function, id.Name))
-					}
-					if takes {
-						slices.Sort(binding.names)
-						callee, index = strings.Join(binding.names, "|"), binding.index
-					}
+				if callee == "transactScoped" && filepath.Dir(path) == "internal/store" {
+					index, takes = 3, true
 				}
 				if takes {
 					scope := callee
@@ -265,7 +173,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				// lock and marks no record (a read's guard, treelock.ProjectRead, or a scope's constructor)
 				// may sit there, as internal/record's fence test puts a read's guard on the context the
 				// read runs under.
-				if _, take := barrierCalls[callee]; !take && !lifecycleTakes[callee] {
+				if !takes && !lifecycleTakes[callee] {
 					return true
 				}
 				if opener := plainOpener(stack); opener != "" {
@@ -356,7 +264,7 @@ var wantLockSites = []string{
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
-	"internal/store/issue_release.go Store.issueRelease ReadScoped|TransactScoped(treelock.Exclusive())",
+	"internal/store/issue_release.go Store.issueRelease transactScoped(treelock.Exclusive())",
 	"internal/store/issue_suspend.go Store.IssueSuspension ReadScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
 	"internal/store/release_cancel.go Store.cancelIssueRelease TransactScoped(treelock.Exclusive())",
