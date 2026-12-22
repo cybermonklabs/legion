@@ -41,7 +41,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   Inbound messages and news start the reminder's count again when their `message_start` arrives, and the session's stop or a closed run's `agent_end` settles the reminder.
 
 - The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
-  It does not replay the goal on an ordinary wake.
+  A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
+  An ordinary wake does not get the context.
   The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
 
 ## Build and deploy
