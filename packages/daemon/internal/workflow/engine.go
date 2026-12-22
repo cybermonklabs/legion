@@ -359,9 +359,17 @@ func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	// An architect's request is judged again on the record as the fact reads it before its
-	// handler runs (requestRefusal); its refusal writes nothing and is left unspent.
+	// An architect's request is judged again on the record as the fact reads it before anything
+	// else (requestRefusal); its refusal writes nothing and is left unspent. It comes first so that
+	// a request whose architect no longer owns the issue, or whose generation the issue has left, is
+	// answered that, and is never answered the hold below, whose words name the plan's tasks.
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+	}
+	// An agent's call on an issue held for its plan's unrecorded needs is refused before
+	// any handler writes (sinksHeldCall), unspent, so the same call is judged again once the version
+	// that ends the hold is registered.
+	if refusal, err := e.sinksHeldCall(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	switch fact := fact.(type) {
@@ -440,6 +448,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
+	case intake.StackedCarryReadDone:
+		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:

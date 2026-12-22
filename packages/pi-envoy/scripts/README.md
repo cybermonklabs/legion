@@ -250,7 +250,7 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 ```bash
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh
 LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
-bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev main@origin   # every row passes at b601d25b
+bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev 'remote_bookmarks(exact:"main", exact:"origin")'
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
 SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
@@ -270,7 +270,7 @@ exit 2 if the directory is not absolute or any of the three files is missing or 
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows
 fail. The eleven of seventeen that once failed there were counted in cybermonklabs/legion#2875
 (`277768d83e`, 2026-11-07) against the main of that day, which did not yet have the listener rule
-those rows drive; main has carried that change since, so `--base-rev main@origin` is no longer a
+those rows drive; main has carried that change since, so using origin's `main` is no longer a
 negative control for them. The INFRA-2747 row passes there too: with nothing taken out of its
 copy, that listener's copy names the restarted holder's role as the claim record does, and that
 row's negative control is `SMOKE_DROP_ROLE_FROM_COPY=1` against a scratch build, below. It reads

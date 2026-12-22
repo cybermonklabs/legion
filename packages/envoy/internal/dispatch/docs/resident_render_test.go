@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+//nolint:paralleltest // countRenders installs documentRenders
 func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders
 	prose := residentLead + proseFixture100KiB(t)
 
 	for _, row := range []struct {
