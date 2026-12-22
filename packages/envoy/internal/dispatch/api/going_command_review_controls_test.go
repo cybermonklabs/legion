@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -307,7 +308,8 @@ func TestSignedCookieCommandUndo(t *testing.T) {
 	e4IssueTitle(t, w.alice, issue, "", "Published chart")
 
 	browser := newCookieCommandWitness(t, w.db)
-	res := dispatchRequest(t, browser.alice, http.MethodPut, path+"/reversal", nil, "")
+	res := httptest.NewRecorder()
+	browser.alice.ServeHTTP(res, httptest.NewRequest(http.MethodPut, path+"/reversal", nil))
 	requireCommandStatus(t, "reverse a landed issue edit with a current signed cookie", res, http.StatusOK)
 	undo := decodeBody[goingplan.Undo](t, res)
 	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 ||
