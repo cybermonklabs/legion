@@ -4238,7 +4238,7 @@ for (const host of ["issue", "document", "unresolved document"] as const) {
             }
       )
     );
-    expect(focused).toHaveBeenCalledWith("comment-1", undefined);
+    expect(focused).toHaveBeenCalledWith("comment-1", undefined, expect.any(AbortSignal));
     await screen.findByText("Only this thread");
     expect(issueList).not.toHaveBeenCalled();
     expect(documentList).not.toHaveBeenCalled();
@@ -4254,7 +4254,7 @@ test("a legacy reply row draws its focused subtree in route order without its an
   const focused = spy("getComment", { comment: selected, replies: [later, earlier] });
   spy("listComments", [ancestor, selected, later, earlier]);
   renderCard(commentRow({ thread_id: "B" }));
-  expect(focused).toHaveBeenCalledWith("B", undefined);
+  expect(focused).toHaveBeenCalledWith("B", undefined, expect.any(AbortSignal));
   await screen.findByText("Selected reply");
   const body = screen.getByTestId("inbox-thread-comment");
   expect(
@@ -4605,7 +4605,7 @@ test("a focused thread draws before its issue read answers", async () => {
   });
   spy("listComments", []);
   renderCard(commentRow());
-  expect(focused).toHaveBeenCalledWith("comment-1", undefined);
+  expect(focused).toHaveBeenCalledWith("comment-1", undefined, expect.any(AbortSignal));
   await screen.findByText("Ready before the issue");
   await act(async () => {
     issue.resolve({ closed_at: "2026-12-01T00:00:00Z" } as IssueDetails);
