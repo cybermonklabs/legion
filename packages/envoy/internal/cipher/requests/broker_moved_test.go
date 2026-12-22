@@ -526,6 +526,44 @@ func TestAStaleRequestEndsWhenALiveGrantAnswersTheAsk(t *testing.T) {
 	}
 }
 
+func TestAskingHereDoesNotEndAnotherSessionsRequestAtAnotherBroker(t *testing.T) {
+	t.Parallel()
+	for _, reuse := range []bool{false, true} {
+		name := "new request"
+		if reuse {
+			name = "reused grant"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, enrollment, key, approver := newFixture(t)
+			var stale, granted Request
+			var grantID string
+			if reuse {
+				granted, grantID, stale = liveGrantBesideAStaleRequest(t, m, enrollment, key, approver)
+				if _, err := m.Store.Pool.Exec(t.Context(), `update requests set session_id='session-a' where id=$1`, granted.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stale = askOfAnotherBroker(t, m, enrollment, key, "DEEL_API_KEY")
+			}
+			if _, err := m.Store.Pool.Exec(t.Context(), `update requests set session_id='session-b' where id=$1`, stale.ID); err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.Create(t.Context(), enrollment, signRequest(t, m, key, "read the invoice", "DEEL_API_KEY"), "session-a")
+			if err != nil {
+				t.Fatalf("session A's ask: %v", err)
+			}
+			requireStillPending(t, m, stale)
+			if reuse {
+				if got.ID != granted.ID || got.GrantID == nil || *got.GrantID != grantID {
+					t.Fatalf("session A got %+v, want its existing grant %s", got, grantID)
+				}
+			} else if got.State != "pending" || got.RecordID == nil || got.ID == stale.ID {
+				t.Fatalf("session A got %+v, want its own pending card", got)
+			}
+		})
+	}
+}
+
 // TestAReuseWithNoStaleRequestWaitsOnNoWriterOfTheEnrollment: an ask a live grant answers, with no
 // request signed for another broker address beside it, opens no transaction and takes no lock, so
 // it waits on no writer of the enrollment row. Every agent-secrets run asks again for names it

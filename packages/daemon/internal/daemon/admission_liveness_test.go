@@ -115,7 +115,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	loops.Go(func() { r.w.wakeForOwedPasses(ctx) })
 	t.Cleanup(func() {
 		cancel()
-		loops.Wait()
+		testwait.Returns(t, "the rank reader's and the owed pass's loops to return after their cancel", loops.Wait)
 	})
 	return r
 }

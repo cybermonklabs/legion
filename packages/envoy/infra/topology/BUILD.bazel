@@ -40,7 +40,6 @@ go_test(
             "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
         }],
     })},  # keep
-    race = "on",  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/infra/core",

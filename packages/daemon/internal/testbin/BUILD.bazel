@@ -17,6 +17,7 @@ go_library(
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
     ],
 )
 

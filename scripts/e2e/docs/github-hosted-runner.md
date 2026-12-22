@@ -227,6 +227,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
+- `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR`
+
 - `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
