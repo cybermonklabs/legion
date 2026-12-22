@@ -87,7 +87,9 @@ function readTimes(page: Page): Promise<ReadTimes> {
           url.searchParams.get("state") === "dismissed" &&
           !url.searchParams.has("cursor")
       ),
-      inbox: ran((url) => url.pathname === "/api/v1/inbox"),
+      inbox: ran(
+        (url) => url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") !== "counts"
+      ),
       whoami: ran((url) => url.pathname === "/auth/whoami"),
     };
   });
