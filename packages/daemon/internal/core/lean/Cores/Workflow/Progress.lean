@@ -86,6 +86,20 @@ def ReportTaken (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (ReportTaken s t) := by unfold ReportTaken; infer_instance
 
+/-- `ci_fix.go`: an active repair can receive its owed start or report from its own matching open run. -/
+def RepairCanMoveAt (s : State) (t : Task) (place : Int64) : Prop :=
+  match t.ciFix with
+  | none => False
+  | some f => CIFix.runsAt t.ciFix place f.entry = true ∧
+      ((∃ o ∈ s.owed, repairOwedMatch t f o = true) ∨
+        ∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = place ∧ r.entry = f.entry ∧
+          r.role = (stepAt t place).1.role ∧ r.generation = s.generation)
+
+instance (s : State) (t : Task) (place : Int64) : Decidable (RepairCanMoveAt s t place) := by
+  unfold RepairCanMoveAt
+  split <;> infer_instance
+
+
 /-! ## M2: a held start and what holds its agent -/
 
 /-- The agent the held start at index `i` waits for, as `agentWaitReady` reads it (`Step.lean:161-168`): the agent its
@@ -110,7 +124,9 @@ instance (s : State) (t : Task) (i : Nat) : Decidable (HeldStart s t i) := by un
 /-- An occupant of the running steps holds the agent the held start at index `i` waits for (`agentRunning`'s branch
 over the record's running steps, `Step.lean:40-45`). -/
 def OccupantHolds (s : State) (i : Nat) (a : AgentOccupant) : Prop :=
-  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧ a.childrenHeld = false ∧
+  a ∈ s.runningAgents ∧
+    (a.task ≠ (s.agentWaiters.getD i default).task ∨ a.place ≠ (s.agentWaiters.getD i default).place) ∧
+    a.childrenHeld = false ∧
     agentsMatch (heldIdentity s i) { planned := a.agent, claim := a.claimAgent } = true
 
 instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s i a) := by
@@ -243,6 +259,8 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
       NextMove reaches s t
   /-- M3 -/
   | report {t : Task} : Idle t → ReportOwed s t → NextMove reaches s t
+  /-- A CI repair has its own place, so its start or report can be the task's next move even while the primary waits. -/
+  | ciRepair {t : Task} (place : Int64) : RepairCanMoveAt s t place → NextMove reaches s t
   /-- M4 -/
   | read {t : Task} : Attesting t → ReadDue s t → NextMove reaches s t
   /-- M5 -/
@@ -556,12 +574,22 @@ loader drops every running step of the task the children wait holds before it ma
 (`record/record_holds.go:341-347`, `besidesChildrenWait`, through `record/store.go:632-638` and
 `corerun/workflowcore/load.go:101-109` at daemon-cutover 3e5132c7), so Go never loads an occupant held for its
 children. -/
+def PrimaryOccupantUnique (s : State) (a : AgentOccupant) (t : Task) : Prop :=
+  CIFix.runsAt t.ciFix a.place 0 = false ∧
+    ∀ b ∈ s.runningAgents, b.task = t.id → CIFix.runsAt t.ciFix b.place 0 = false → b = a
+
+instance (s : State) (a : AgentOccupant) (t : Task) : Decidable (PrimaryOccupantUnique s a t) := by
+  unfold PrimaryOccupantUnique
+  infer_instance
+
+/-- `pods.RunningColumn` (`pods.go:451-486`) reads the one primary and separately includes a running repair.
+`forgetRunningAgent` retains every active repair (`agent_wait.go:76-91`). -/
 def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise OccupantBefore ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
-      (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin ∨
-        CIFix.runsAt t.ciFix a.place 0 = true)
+      (((Idle t ∧ (stepAt t t.«at»).2 = true) ∨ t.state = TaskRunning ∧ t.wait = WaitJoin) ∧
+        PrimaryOccupantUnique s a t ∨ RepairCanMoveAt s t a.place)
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/

@@ -8976,6 +8976,31 @@ end
 
 /-! ## The statement -/
 
+/-- `step.go`: a valid tester failure naming only merged inputs records the defects, then moves with a failed ending. -/
+def ManagedCIFailure (s : State) (t : Core.Time) (r : Report) : Prop :=
+  Valid s r ∧ ¬ LateReviewed s r ∧
+    (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧
+    r.verdict = VerdictFail ∧ ¬ Decides s r ∧
+      ciInputFailure (stepTaken s t r).s (Case.task s r) r = true
+
+def managedCIFailureOut (s : State) (t : Core.Time) (r : Report) : State × List Effect :=
+  let (merged, next) := reportCIMergedDefects (stepTaken s t r) (Case.task s r) r
+  let moved := if merged then moveOn next (Case.index s r) (carried s t r) (ended s t r)
+      { (worked s t r) with result := ResultFailed }
+    else returnWork next (Case.index s r) r.returnTo (carried s t r) "" (ended s t r) (worked s t r)
+  report.settleStep (readStep s t r (rateStep s t r moved))
+
+theorem report_managedCIFailure {s : State} {t : Core.Time} {r : Report} (h : ManagedCIFailure s t r) :
+    report s t r = managedCIFailureOut s t r := by
+  obtain ⟨hv, hlate, hs, hf, hnd, _⟩ := h
+  have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false :=
+    Bool.eq_false_iff.mpr (fun he => hlate ⟨hv.2, he⟩)
+  rw [report_afterTaken hv.1, afterTaken_testing hv.2 hl
+    (by rcases hs with hs | hs <;> rw [stands_beq hs, stands_beq hs] <;> decide)
+    (by rcases hs with hs | hs <;> rw [stands_beq hs] <;> decide)
+    (by rcases hs with hs | hs <;> rw [stands_beq hs, stands_beq hs] <;> decide) (decides_false hnd)]
+  simp only [managedCIFailureOut, hf, VerdictFail, VerdictPass, Bool.false_eq_true, ↓reduceIte]
+
 /-- Repair completions and pinned reviews are classified before the corresponding ordinary report paths. -/
 def CIReportCases (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   (∀ f, ConsumedRepair s r f →
@@ -8985,10 +9010,12 @@ def CIReportCases (s : State) (t : Core.Time) (r : Report) (out : State × List 
       else if code != "" then refuseSpent init r code words
       else report.settleStep (settleCI (reportCIFix init (Case.index s r) (Case.task s r) f r))) ∧
   (Judged s r → BranchCompletionRefused s r → Refused s 409 "HANDOFF_BRANCH_HEAD_CHANGED" out) ∧
-  (PinnedRepairReview s r → out = pinnedRepairReviewOut s t r)
+  (PinnedRepairReview s r → out = pinnedRepairReviewOut s t r) ∧
+  (ManagedCIFailure s t r → out = managedCIFailureOut s t r)
 
 theorem report_ciCases (s : State) (t : Core.Time) (r : Report) : CIReportCases s t r (report s t r) := by
-  refine ⟨fun _ h => report_consumes_repair h, ?_, fun h => report_pinnedRepairReview h⟩
+  refine ⟨fun _ h => report_consumes_repair h, ?_, fun h => report_pinnedRepairReview h,
+    fun h => report_managedCIFailure h⟩
   intro hJ hBranch
   obtain ⟨words, h⟩ := report_branch_head_changed (t := t) hJ hBranch
   rw [h]

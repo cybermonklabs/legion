@@ -876,6 +876,10 @@ theorem moveOnPrimary_ids (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
     (moveOnPrimary st j c n w).s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
   (moveOnPrimary_frame st j c n w hj hN).1.2.2.1
 
+private theorem settlePure {α : Type} (x : α) : (pure x : Id α) = x := rfl
+private theorem settleRun {α : Type} (x : Id α) : Id.run x = x := rfl
+private theorem settleBind {α β : Type} (x : Id α) (f : α → Id β) : (x >>= f) = f x := rfl
+
 private theorem same_ciTell (x : Stepping) (place : Int64) (t : Task) (why : String) : Same x (ciTell x place t why) := by
   unfold ciTell
   cases h : stepAt t place with
@@ -958,7 +962,7 @@ private theorem afterCIFix_frame (x : Stepping) (i : Nat)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) :
     Frame i x (afterCIFix x i) := by
   unfold afterCIFix
-  dsimp only [Id.run, pure, bind]
+  simp only [settleRun, settleBind, settlePure]
   split
   · split
     · exact Frame.refl _ _
@@ -978,7 +982,7 @@ private theorem addFixChecks_ids (x : Stepping) (i : Nat) (f : CIFix) (t : Task)
     (ht : (x.s.tasks.getD i default).id = t.id) :
     (addFixChecks x i f t failed).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
   unfold addFixChecks
-  simp only [Id.run_bind, Id.run_pure]
+  simp only [settleRun, settleBind, settlePure]
   generalize hloop : (forIn failed (x, f) _ : Id (Stepping × CIFix)) = y
   have hY : y.1.s.tasks = x.s.tasks := by
     rw [← hloop]
@@ -1017,7 +1021,7 @@ private theorem ciAttester_ids (x : Stepping) (i : Nat) (t : Task) (head : Strin
     repeat' split
     all_goals exact ⟨_, Or.inl rfl, by simpa only [ciOwner_tasks] using ha⟩
   obtain ⟨a, fresh⟩ := y
-  dsimp only [Id.run, pure, bind] at hY ⊢
+  simp only [settleRun, settleBind, settlePure, Prod.fst, Prod.snd] at hY ⊢
   split
   · rw [hY]
   · split
@@ -1025,8 +1029,9 @@ private theorem ciAttester_ids (x : Stepping) (i : Nat) (t : Task) (head : Strin
     · generalize hmarks : (forIn fresh a _ : Id Stepping) = b
       have hB : b.s.tasks = x.s.tasks := by
         rw [← hmarks]
-        exact forIn_inv' (fun z : Stepping => z.s.tasks = x.s.tasks) _
-          (fun _ _ h => ⟨_, Or.inl rfl, h⟩) _ _ hY
+        refine forIn_inv' (fun z : Stepping => z.s.tasks = x.s.tasks) _ ?_ _ _ hY
+        intro check q hq
+        exact ⟨_, Or.inl rfl, hq⟩
       split
       · rw [wakeCIAttester_ids _ _ _ _ _ (by rwa [hB]) (by rwa [hB]) (by rwa [hB]), hB]
       · rw [ciTell_tasks, hB]
@@ -1053,7 +1058,7 @@ private theorem settleTaskCIWithoutFix_ids (x : Stepping) (i : Nat) (t : Task) (
     (ht : (x.s.tasks.getD i default).id = t.id) :
     (settleTaskCIWithoutFix resumeCIPass x i t head failed).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
   unfold settleTaskCIWithoutFix
-  dsimp only [Id.run, pure, bind]
+  simp only [settleRun, settleBind, settlePure]
   split
   · split
     · exact resumeCIPass_ids _ _ _ hi hn
@@ -1074,7 +1079,7 @@ private theorem settleTaskCIWithoutFix_ids (x : Stepping) (i : Nat) (t : Task) (
               repeat' split
               all_goals exact ⟨_, Or.inl rfl, by simpa only [ciOwner_tasks] using ha⟩
             obtain ⟨a, fresh⟩ := y
-            dsimp only [Id.run, pure, bind] at hY ⊢
+            simp only [settleRun, settleBind, settlePure, Prod.fst, Prod.snd] at hY ⊢
             split
             · rw [hY]
             · let first : Int64 := (t.line.findIdx? (·.implements)).elim 0 (fun n => Int64.ofNat (n + 1))
@@ -1279,6 +1284,14 @@ theorem verifies_frame {x y : Stepping} {n : Nat} (hF : Frame n x y) (hv : aTask
 
 /-! ## The settle's loop -/
 
+/-- `ci_fix.go`'s `deferCITransition` at target zero: an unfinished repair keeps the primary at its place, stores
+the primary report in `stepReport`, and leaves its wait at `WaitCI` instead of starting the next implementation. -/
+def DeferredSettleMove (before after : Task) : Prop :=
+  before.state = TaskRunning ∧
+    ∃ f c, before.ciFix = some f ∧ f.endHead = "" ∧
+      (isStepPlace before (before.«at» + 1) = false ∨ (stepAt before (before.«at» + 1)).1.implements = true) ∧
+      after = { before with wait := WaitCI, ciFix := some { f with deferred := true, stepReport := c } }
+
 /-- What one pass of the settle may have done by `x` to task `j` of `st0`, with `m` the effects it emitted: nothing,
 made it done from passed, or, where the task waited for its attestation or implements nothing, held it waiting for
 attestation (not passed, so no later pass makes it done), or ended its step or asked it to rejoin; or, passed or waiting
@@ -1290,6 +1303,7 @@ def Moved (st0 x : Stepping) (m : List Effect) (j : Nat) : Prop :=
     x.s.tasks.getD j default = { st0.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
   (((st0.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st0.s.tasks.getD j default) = false) ∧
    (((x.s.tasks.getD j default).wait = WaitAttestation ∧ (x.s.tasks.getD j default).state ≠ TaskPassed) ∨
+    DeferredSettleMove (st0.s.tasks.getD j default) (x.s.tasks.getD j default) ∨
     ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st0.s.tasks.getD j default).id) ∨
              (f.kind = EffectJoin ∧ f.join.task = (st0.s.tasks.getD j default).id))) ∨
   (holdable (st0.s.tasks.getD j default) = true ∧ aTaskVerifies x.s.tasks = true ∧
@@ -1315,9 +1329,10 @@ theorem Moved.done {st0 x y : Stepping} {m : List Effect} {j : Nat} (h : Moved s
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
     · refine Or.inr (Or.inr (Or.inl ⟨hpre, ?_⟩))
-      rcases h with h | ⟨f, hf, h⟩
+      rcases h with h | h | ⟨f, hf, h⟩
       · exact Or.inl h
-      · exact Or.inr ⟨f, List.mem_append_left _ hf, h⟩
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr ⟨f, List.mem_append_left _ hf, h⟩)
     · exact Or.inr (Or.inr (Or.inr ⟨h.1, hv h.2.1, h.2.2⟩))
   · rcases h with h | h | ⟨hpre, h⟩ | ⟨-, -, -, h⟩
     · rw [h] at hp hd
@@ -1325,9 +1340,11 @@ theorem Moved.done {st0 x y : Stepping} {m : List Effect} {j : Nat} (h : Moved s
     · rw [h.2] at hp
       exact absurd hp done_ne_passed
     · refine Or.inr (Or.inr (Or.inl ⟨hpre, ?_⟩))
-      rcases h with h | ⟨f, hf, h⟩
+      rcases h with h | ⟨hs, f, c, _, _, _, he⟩ | ⟨f, hf, h⟩
       · exact absurd hp h.2
-      · exact Or.inr ⟨f, List.mem_append_left _ hf, h⟩
+      · rw [he] at hp
+        exact running_ne_passed (hs.symm.trans hp)
+      · exact Or.inr (Or.inr ⟨f, List.mem_append_left _ hf, h⟩)
     · rw [h] at hp hd
       rw [verifyWait_done] at hd
       exact Or.inr (Or.inl ⟨hp, hd⟩)
