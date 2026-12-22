@@ -799,10 +799,22 @@ go run ./cmd/merge-groups --repo <clone> --main <default-branch-tip> \
 ```
 
 If the base contains several planned chains, include their links in landing order.
-When a candidate has already merged an earlier chain head, the planner measures its change
-from that shared commit. If its history contains no squash of a landed lower layer's approved
-head, the upper layer stays out until its owner merges the current base. This prevents the
-planner from discarding an approved edit or restoring a change that a later squash reverted.
+When a candidate has already merged an earlier chain head, the planner can measure its change
+from that shared commit. It leaves the candidate out in these cases:
+
+- The candidate shares a commit with the chain from before the squash of a landed lower layer,
+  or it has a landed lower layer but no single shared fork at or after its fork from `--main`.
+  With `base-conflict` and `merge-base`, merge the current `--base` into the candidate's branch.
+  `members` names the landed lower layer.
+- The candidate forked from an older revision of an active lower layer listed in `members`,
+  and that lower layer is itself stacked or the old revision has no single merge base with
+  `--main`. With `base-conflict` and `merge-base-branch`, merge that lower layer's current
+  branch into the candidate's branch. If the lower is based on the default branch and the
+  old revision has one merge base with `--main`, the planner can use the old revision's own
+  merge base instead.
+
+After either merge, obtain approval at the new head before planning again. The planner does
+not guess which edits belong to an upper layer when it cannot establish the history below it.
 
 ## Operator checks
 

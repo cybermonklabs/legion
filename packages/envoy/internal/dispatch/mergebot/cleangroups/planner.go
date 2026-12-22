@@ -24,7 +24,7 @@ type planner struct {
 	landed       map[int]Landed
 	landedByHead map[string][]Landed
 	landedBelow  [][]Landed
-	behindLanded []int // a lower layer whose squash is not in the candidate's synthetic fork
+	stackRefusal []*Status
 
 	forks     [][]string // forks[i]: i's merge bases with what it is based on: Main, or baseOf's head
 	merged    []Merge    // each candidate merged onto the base with its active lower layers
@@ -65,7 +65,7 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 		git: git, in: in, opts: opts, cands: cands, n: n, index: make(map[int]int, n), after: make([][]int, n),
 		baseOf: make([]int, n), depth: make([]int, n),
 		landed: make(map[int]Landed, len(in.Landed)), landedBelow: make([][]Landed, n),
-		landedByHead: make(map[string][]Landed, len(in.Landed)), behindLanded: make([]int, n),
+		landedByHead: make(map[string][]Landed, len(in.Landed)), stackRefusal: make([]*Status, n),
 		forks: make([][]string, n), merged: make([]Merge, n), paths: make([][]string, n), adds: make([][]string, n),
 		stacked: make([][]int, n), unlanded: make([][]int, n), stackBase: make([]string, n),
 		anc: make([]bitset, n), desc: make([]bitset, n), stackAnc: make([]bitset, n), below: make([]int, n),
@@ -196,10 +196,8 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		case len(p.forks[i]) != 1:
 			statuses[i] = Status{Number: c.Number, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{},
 				Reason: fmt.Sprintf("has %d merge bases with %s, so no merge base names what it changes: merge its base branch", len(p.forks[i]), forkBranch)}
-		case p.behindLanded[i] != 0:
-			number := p.behindLanded[i]
-			statuses[i] = Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{number}, Files: []string{},
-				Reason: fmt.Sprintf("merged a state of the base from before #%d's squash: merge the current base", number)}
+		case p.stackRefusal[i] != nil:
+			statuses[i] = *p.stackRefusal[i]
 		case !p.merged[i].Clean():
 			status := Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
 				Reason: "conflicts with the base in " + fileList(p.merged[i].Conflicts)}
@@ -376,7 +374,7 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 	}
 	mergeBase := forks[0]
 	if lower.Number == 0 {
-		bf, err := p.syntheticFork(ctx, c, mergeBase)
+		bf, err := p.syntheticFork(ctx, i, mergeBase)
 		if err != nil {
 			return err
 		}
@@ -388,7 +386,7 @@ func (p *planner) probeHead(ctx context.Context, i int) error {
 		if err != nil {
 			return err
 		}
-		if p.behindLanded[i] != 0 {
+		if p.stackRefusal[i] != nil {
 			return nil
 		}
 		if !m.Clean() {
@@ -459,15 +457,19 @@ func (p *planner) stackOnBase(ctx context.Context, i int) (Merge, error) {
 	return Merge{Tree: chain.Head}, nil
 }
 
-func (p *planner) syntheticFork(ctx context.Context, c Candidate, mainFork string) (string, error) {
+func (p *planner) syntheticFork(ctx context.Context, i int, mainFork string) (string, error) {
 	if p.in.Base == p.in.Main {
 		return "", nil
 	}
+	c := p.cands[i]
 	forks, err := p.git.ForkPoints(ctx, p.in.Base, c.Head)
 	if err != nil {
 		return "", fmt.Errorf("find #%d's fork point from the synthetic base: %w", c.Number, err)
 	}
-	if len(forks) == 1 && forks[0] != mainFork {
+	if len(forks) == 1 {
+		if forks[0] == mainFork {
+			return "", nil
+		}
 		holds, err := p.git.Contains(ctx, forks[0], mainFork)
 		if err != nil {
 			return "", fmt.Errorf("check #%d's synthetic fork point against its main fork point: %w", c.Number, err)
@@ -476,7 +478,15 @@ func (p *planner) syntheticFork(ctx context.Context, c Candidate, mainFork strin
 			return forks[0], nil
 		}
 	}
+	if landed := p.landedBelow[i]; len(landed) != 0 {
+		p.refuseLandedStack(i, landed[0].Number, "has no single shared fork with the base at or after its default-branch fork")
+	}
 	return "", nil
+}
+
+func (p *planner) refuseLandedStack(i, lower int, why string) {
+	p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{lower}, Files: []string{},
+		Reason: why + ": merge the current base"}
 }
 
 // Fold the lower fork points rather than crediting the upper with their changes. If that
@@ -491,20 +501,43 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		return Merge{}, nil
 	}
 	mainFork := mainForks[0]
-	bf, err := p.syntheticFork(ctx, c, mainFork)
-	if err != nil {
+	bf, err := p.syntheticFork(ctx, i, mainFork)
+	if err != nil || p.stackRefusal[i] != nil {
 		return Merge{}, err
 	}
 	if bf != "" {
-		p.behindLanded[i], err = p.landedAfterFork(ctx, i, bf)
-		if err != nil || p.behindLanded[i] != 0 {
+		behind, err := p.landedAfterFork(ctx, i, bf)
+		if err != nil {
 			return Merge{}, err
 		}
+		if behind != 0 {
+			p.refuseLandedStack(i, behind, fmt.Sprintf("merged a state of the base from before #%d's squash", behind))
+			return Merge{}, nil
+		}
 		return p.foldSyntheticStack(ctx, i, bf, fork)
+	}
+	olderBase := ""
+	if j := p.baseOf[i]; j >= 0 && fork != lower.Head {
+		older := lower
+		older.Head = fork
+		olderBase, err = p.olderActiveBase(ctx, i, j, older)
+		if err != nil || olderBase == "" {
+			return Merge{}, err
+		}
 	}
 	tips, err := p.stackTips(ctx, i, lower, fork)
 	if err != nil {
 		return Merge{}, err
+	}
+	tipFork := func(tip Landed) (string, error) {
+		if olderBase != "" && tip.Number == lower.Number {
+			return olderBase, nil
+		}
+		points, err := p.git.ForkPoints(ctx, mainFork, tip.Head)
+		if err != nil || len(points) != 1 {
+			return "", err
+		}
+		return points[0], nil
 	}
 	if len(tips) == 1 {
 		holds, err := p.git.Contains(ctx, tips[0].Head, mainFork)
@@ -514,14 +547,14 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		if holds {
 			return Merge{Tree: tips[0].Head}, nil
 		}
-		base, err := p.git.ForkPoints(ctx, mainFork, tips[0].Head)
+		base, err := tipFork(tips[0])
 		if err != nil {
 			return Merge{}, fmt.Errorf("find #%d's lower fork point from upstream: %w", c.Number, err)
 		}
-		if len(base) != 1 {
+		if base == "" {
 			return Merge{}, nil
 		}
-		m, err := p.chainMerge(ctx, mainFork, tips[0].Head, base[0])
+		m, err := p.chainMerge(ctx, mainFork, tips[0].Head, base)
 		if err != nil {
 			return Merge{}, fmt.Errorf("merge #%d's lower layer onto its upstream fork: %w", c.Number, err)
 		}
@@ -530,26 +563,26 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 	bases := make([]string, len(tips))
 	foldBase := ""
 	for k, tip := range tips {
-		points, err := p.git.ForkPoints(ctx, mainFork, tip.Head)
+		base, err := tipFork(tip)
 		if err != nil {
 			return Merge{}, fmt.Errorf("find #%d's lower layer #%d fork point from main: %w", c.Number, tip.Number, err)
 		}
-		if len(points) != 1 {
+		if base == "" {
 			return Merge{}, nil
 		}
-		bases[k] = points[0]
+		bases[k] = base
 		switch {
 		case foldBase == "":
-			foldBase = points[0]
-		case foldBase == points[0] || foldBase == mainFork:
+			foldBase = base
+		case foldBase == base || foldBase == mainFork:
 		default:
-			holds, err := p.git.Contains(ctx, points[0], foldBase)
+			holds, err := p.git.Contains(ctx, base, foldBase)
 			if err != nil {
 				return Merge{}, fmt.Errorf("order #%d's lower fork points: %w", c.Number, err)
 			}
 			if holds {
-				foldBase = points[0]
-			} else if holds, err := p.git.Contains(ctx, foldBase, points[0]); err != nil {
+				foldBase = base
+			} else if holds, err := p.git.Contains(ctx, foldBase, base); err != nil {
 				return Merge{}, fmt.Errorf("order #%d's lower fork points: %w", c.Number, err)
 			} else if !holds {
 				// The upper's main fork contains both sides of the default branch.
@@ -655,6 +688,34 @@ nextHead:
 	return 0, nil
 }
 
+func (p *planner) refuseOlderActive(i int, lower Landed, why string) {
+	branch := lower.HeadBranch
+	if branch != "" {
+		branch = "branch " + branch
+	} else {
+		branch = fmt.Sprintf("#%d's branch", lower.Number)
+	}
+	p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBaseBranch, Members: []int{lower.Number}, Files: []string{},
+		Reason: fmt.Sprintf("branched from an older revision of #%d (%s): merge %s", lower.Number, why, branch)}
+}
+
+func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (string, error) {
+	if p.stackBase[j] != "" {
+		p.refuseOlderActive(i, older, "its current head is stacked")
+		return "", nil
+	}
+	// The current head's base can include upstream changes the old revision never merged.
+	points, err := p.git.ForkPoints(ctx, p.in.Main, older.Head)
+	if err != nil {
+		return "", fmt.Errorf("find the historical fork of lower layer #%d for #%d: %w", older.Number, p.cands[i].Number, err)
+	}
+	if len(points) != 1 {
+		p.refuseOlderActive(i, older, fmt.Sprintf("the older revision has %d merge bases with the default branch", len(points)))
+		return "", nil
+	}
+	return points[0], nil
+}
+
 func (p *planner) foldSyntheticStack(ctx context.Context, i int, fork, branchFork string) (Merge, error) {
 	lowers := p.stackAnc[i].members()
 	slices.SortFunc(lowers, func(a, b int) int {
@@ -677,18 +738,23 @@ func (p *planner) foldSyntheticStack(ctx context.Context, i int, fork, branchFor
 			}
 			tip.Head = points[0]
 		}
+		base := p.stackBase[j]
+		switch {
+		case tip.Head != p.cands[j].Head:
+			var err error
+			base, err = p.olderActiveBase(ctx, i, j, tip)
+			if err != nil || base == "" {
+				return Merge{}, err
+			}
+		case base == "":
+			base = p.forks[j][0]
+		}
 		holds, err := p.git.Contains(ctx, fork, tip.Head)
 		if err != nil {
 			return Merge{}, fmt.Errorf("check #%d's synthetic fork against lower layer #%d: %w", c.Number, tip.Number, err)
 		}
 		if holds {
 			continue
-		}
-		// Every ancestor is folded, not just the tips: a layer's own merge base
-		// subtracts the changes of its predecessors.
-		base := p.stackBase[j]
-		if base == "" {
-			base = p.forks[j][0]
 		}
 		pending = append(pending, tip)
 		bases = append(bases, base)
