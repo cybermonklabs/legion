@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -75,22 +76,32 @@ func TestPolicyGateOwnersOnly(t *testing.T) {
 	}{
 		{"resolved", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"Ada@Example.com"}`, 0, nil},
 		{"unresolved", listing, `{"TAG_APP":"eng@example.com","OTHER":"ada@example.com","TYPO":"ada@example.com","DELETED_APP":"ada@example.com"}`, 3,
-			[]string{"TAG_APP (owner-table-differs)", "TABLE_APP (missing from the owner table)", "OTHER (owner table key", "TYPO (owner table key", "DELETED_APP (owner table key"}},
-		{"refused-owner", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"shared"}`, 3, []string{"TABLE_APP (shared is not an owner)"}},
+			[]string{"TAG_APP (owner-table-differs", "TABLE_APP (missing from the owner table)", "OTHER (owner table key", "TYPO (owner table key", "DELETED_APP (owner table key"}},
+		{"refused-owner", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"shared"}`, 3, []string{"TABLE_APP (shared is not an owner", `"shared"`}},
+		{"noncanonical-group", listing, `{"TAG_APP":"Group:ENG@example.com","TABLE_APP":"ada@example.com"}`, 3, []string{"TAG_APP", "Group:ENG@example.com"}},
+		{"duplicate-listing-name", `[{"name":"TAG_APP","type":"github-app"},{"name":"TAG_APP","type":"github-app"}]`, `{}`, 3, []string{"TAG_APP"}},
+		{"missing-listing", "missing", `{}`, 3, []string{"listing"}},
+		{"missing-owner-table", listing, "", 3, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"duplicate-table-key", listing, `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"malformed-table", listing, `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"not-a-listing", `null`, `{}`, 2, []string{"listing"}},
 		{"syntax-only", "", `{"TAG_APP":"group:eng@example.com"}`, 0, nil},
+		{"syntax-only-does-not-resolve", "", `{"TAG_APP":"Group:ENG@example.com"}`, 0, nil},
+		{"syntax-only-missing", "", "", 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"syntax-only-duplicate", "", `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 		{"syntax-only-malformed", "", `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			listingPath, ownerPath := filepath.Join(dir, "listing.json"), filepath.Join(dir, "owners.json")
-			if err := os.WriteFile(listingPath, []byte(tc.listing), 0o600); err != nil {
-				t.Fatal(err)
+			if tc.listing != "missing" {
+				if err := os.WriteFile(listingPath, []byte(tc.listing), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := os.WriteFile(ownerPath, []byte(tc.table), 0o600); err != nil {
+			if tc.table == "" {
+				ownerPath = ""
+			} else if err := os.WriteFile(ownerPath, []byte(tc.table), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var out, stderr bytes.Buffer
@@ -121,7 +132,7 @@ func TestPolicyGateOwnersOnly(t *testing.T) {
 			}
 			if code != 0 || tc.listing == "" {
 				if out.Len() != 0 {
-					t.Errorf("unresolved listing emitted owners: %s", out.String())
+					t.Errorf("unexpected owner report: %s", out.String())
 				}
 				return
 			}
@@ -167,10 +178,78 @@ func TestPolicyGateRequiresAnOwnerTable(t *testing.T) {
 		"BROKER_SECRETS_STORE": "memory", "BROKER_POLICY_GATE_PERSONS": "records",
 		"BROKER_MEMORY_SECRETS_FILE": "/not-mounted/fixture.json",
 	}
-	var out, stderr bytes.Buffer
-	code := runPolicyGate(t.Context(), []string{"gate", "github-apps"}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{})
-	if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_OWNERS") {
-		t.Fatalf("exit %d, stdout %q, stderr %q; want refusal naming the required owner table setting", code, out.String(), stderr.String())
+	for _, tc := range []struct {
+		name, contents string
+		code           int
+	}{
+		{"unset", "", 3},
+		{"unreadable", "", 3},
+		{"directory", "", 3},
+		{"malformed", `{"APP":[]}`, 2},
+		{"duplicate", `{"APP":"ada@example.com","APP":"ada@example.com"}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			termination := filepath.Join(dir, "termination")
+			report := filepath.Join(dir, "report.json")
+			switch tc.name {
+			case "directory":
+				env["BROKER_POLICY_GATE_OWNERS"] = dir
+			case "unset":
+			default:
+				env["BROKER_POLICY_GATE_OWNERS"] = filepath.Join(dir, "owners.json")
+				if tc.contents != "" {
+					if err := os.WriteFile(env["BROKER_POLICY_GATE_OWNERS"], []byte(tc.contents), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var out, stderr bytes.Buffer
+			code := runPolicyGate(t.Context(), []string{"gate", "github-apps", "--report", report}, &out, &stderr, func(key string) string { return env[key] }, gateDependencies{termination: termination})
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d; stdout %q, stderr %q", code, tc.code, out.String(), stderr.String())
+			}
+			if code == 2 {
+				if out.Len() != 0 || !strings.Contains(stderr.String(), "BROKER_POLICY_GATE_OWNERS") {
+					t.Fatalf("malformed table: stdout %q, stderr %q", out.String(), stderr.String())
+				}
+				return
+			}
+			var summary struct {
+				ExitCode int      `json:"exit_code"`
+				Unknown  []string `json:"unknown"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &summary); err != nil || summary.ExitCode != 3 || len(summary.Unknown) != 1 ||
+				!strings.Contains(summary.Unknown[0], "BROKER_POLICY_GATE_OWNERS") {
+				t.Fatalf("summary = %s (%v); want one unknown owner table", &out, err)
+			}
+			if receipt, err := os.ReadFile(termination); err != nil || !bytes.Equal(receipt, out.Bytes()) {
+				t.Fatalf("termination receipt = %q (%v), want %q", receipt, err, out.Bytes())
+			}
+			if full, err := os.ReadFile(report); err != nil || !bytes.Contains(full, []byte("BROKER_POLICY_GATE_OWNERS")) {
+				t.Fatalf("full report did not name owner table: %s (%v)", full, err)
+			}
+		})
+	}
+}
+
+func TestPolicyGateDefaultTerminationLogRefusesInaccessibleMount(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "termination-log")
+	if err := gateTerminationOpenError(path, os.ErrNotExist, false); err != nil {
+		t.Fatalf("absent local termination log: %v", err)
+	}
+	if err := gateTerminationOpenError(path, os.ErrPermission, false); err != nil {
+		t.Fatalf("local termination log absent under restricted /dev: %v", err)
+	}
+	if err := gateTerminationOpenError(path, os.ErrNotExist, true); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing pod termination log did not report the failed open: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := gateTerminationOpenError(path, os.ErrPermission, false); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("open of existing termination log did not report permission refusal: %v", err)
 	}
 }
 
@@ -339,9 +418,12 @@ func TestPolicyGateRejectsMissingAndInvalidOwnersBeforeReadingValues(t *testing.
 	delete(refused.Tags, policy.TagOwner)
 	changed := app("CHANGED_APP")
 	changed.Tags[policy.TagOwner] = "group:reviewers@example.com"
+	badGroup := app("BAD_GROUP_APP")
+	badGroup.Tags[policy.TagOwner] = " Group:Eng@Example.com "
 	f.secrets(t, app("WIDGETS_APP"), app("MISSING_APP"), refused, app("SHARED_APP"),
-		app("SERVICE_APP"), app("EMPTY_APP"), app("ME_APP"), changed)
+		app("SERVICE_APP"), app("EMPTY_APP"), app("ME_APP"), changed, badGroup)
 	f.owners(t, `{
+		"BAD_GROUP_APP":"Group:ENG@example.com",
 		"WIDGETS_APP":"ada@example.com",
 		"SHARED_APP":"shared",
 		"SERVICE_APP":"legion-daemon",
@@ -361,8 +443,11 @@ func TestPolicyGateRejectsMissingAndInvalidOwnersBeforeReadingValues(t *testing.
 		name, _, _ := strings.Cut(problem, ":")
 		names = append(names, name)
 	}
-	if !slices.Equal(names, []string{"CHANGED_APP", "EMPTY_APP", "ME_APP", "MISSING_APP", "REFUSED_APP", "SERVICE_APP", "SHARED_APP"}) {
+	if !slices.Equal(names, []string{"BAD_GROUP_APP", "CHANGED_APP", "EMPTY_APP", "ME_APP", "MISSING_APP", "REFUSED_APP", "SERVICE_APP", "SHARED_APP"}) {
 		t.Fatalf("reported owner problems = %v", summary.Unknown)
+	}
+	if !strings.Contains(summary.Unknown[0], "Group:ENG@example.com") {
+		t.Fatalf("refusal omitted the invalid owner: %v", summary.Unknown)
 	}
 	if !slices.ContainsFunc(summary.Unknown, func(problem string) bool {
 		return strings.HasPrefix(problem, "CHANGED_APP: owner-table-differs")
@@ -379,7 +464,7 @@ func TestPolicyGateKeepsLegacyUnservedAppRefused(t *testing.T) {
 	delete(refused.Tags, policy.TagOwner)
 	noProfile := policytest.TypeSecret("NO_PROFILE_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, "not an App value")
 	f.secrets(t, widgets, refused, noProfile)
-	f.owners(t, `{"WIDGETS_APP":" Ada@Example.com ","REFUSED_APP":" GROUP:Reviewers@Example.com ","NO_PROFILE_APP":"ada@example.com"}`)
+	f.owners(t, `{"WIDGETS_APP":" Ada@Example.com ","REFUSED_APP":"group:reviewers@example.com","NO_PROFILE_APP":"ada@example.com"}`)
 	full := filepath.Join(t.TempDir(), "report.json")
 	f.run(t, 0, "--report", full)
 	data, err := os.ReadFile(full)
@@ -420,6 +505,67 @@ func TestPolicyGateKeepsLegacyUnservedAppRefused(t *testing.T) {
 	}
 	if got := report.Sources["credentials"]; got != 3 {
 		t.Errorf("converted %d credentials, want the served App and both refused Apps", got)
+	}
+}
+
+func TestPolicyGateDoesNotConvertUndecodableAppValueIntoUse(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	const rejected = "fixture-not-an-app-value"
+	f.secrets(t, policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, rejected))
+	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		if in.Values["WIDGETS_APP"] != "" || in.Unserved["WIDGETS_APP"] != policy.ReasonValueMalformed {
+			t.Error("conversion did not receive the decode refusal in place of the value")
+		}
+		change, err := cedarconvert.Convert(in)
+		if err == nil && (len(change.Put.Credentials) != 1 || change.Put.Credentials[0].Attributes.AppID != "" || len(change.Put.Profiles) != 0) {
+			t.Errorf("malformed value was not kept as a credential with no App ID or use profile: %+v", change.Put)
+		}
+		return change, err
+	}
+	out := f.run(t, 0)
+	if strings.Contains(out, rejected) || !strings.Contains(out, `"credential":"WIDGETS_APP","before":"value-malformed","after":"value-malformed"`) {
+		t.Fatalf("expected a refusal without the stored value: %s", out)
+	}
+}
+
+func TestPolicyGateComparesJudgeCapOnlyWhenServingJudgeIsEnabled(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	app := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	app.Tags[policy.TagJudge] = "600"
+	app.Tags[policy.TagMaxGrant] = "1800s"
+	f.secrets(t, app)
+	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(in)
+		if err != nil {
+			return change, err
+		}
+		for i, row := range change.Put.Policies {
+			if strings.Contains(row.ID, "/use/") && strings.Contains(row.Text, `@judgeSeconds("600")`) {
+				change.Put.Policies[i].Text = strings.ReplaceAll(row.Text, `"600`, `"900`)
+				return change, nil
+			}
+		}
+		t.Fatal("missing by-name judge permit in fixture")
+		return change, nil
+	}
+	f.run(t, 0)
+	f.env["BROKER_JUDGE_MODEL_URL"] = "https://model.example"
+	out := f.run(t, 1)
+	summaryAndReport := json.NewDecoder(strings.NewReader(out))
+	var report policygate.Report
+	if err := summaryAndReport.Decode(new(json.RawMessage)); err != nil {
+		t.Fatal(err)
+	}
+	if err := summaryAndReport.Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
+		return d.Case.Profile == "WIDGETS_APP" && d.Case.Variant == "601s" &&
+			d.Before == "lifetime bound 600s" && d.After == "judge by ada@example.com for 601s"
+	}) {
+		t.Fatalf("judge cap change produced no 601s mismatch: %+v", report.Differences)
 	}
 }
 
@@ -499,12 +645,19 @@ func TestPolicyGateGroupPersonsAndConvertedGroup(t *testing.T) {
 
 func (f gateFixture) record(t *testing.T) {
 	t.Helper()
+	f.recordEnrollment(t)
+	if _, err := f.db.Pool.Exec(t.Context(), `insert into audit (kind, enrollment_id, request_id, actor, detail) values ('request.created', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003', 'session:fixture', '{"person":"recorded@example.com","service":"fixture-worker"}')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f gateFixture) recordEnrollment(t *testing.T) {
+	t.Helper()
 	for _, stmt := range []string{
 		`insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at) values ('00000000-0000-0000-0000-000000000001', 'recorded@example.com', 'fixture', 'fixture', '{}', now() + interval '1 day')`,
 		`insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at) values ('00000000-0000-0000-0000-000000000002', 'session', 'fixture', 'recorded@example.com', 'fixture', '00000000-0000-0000-0000-000000000001', now() + interval '1 hour')`,
 		`insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds) values ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000002', 'fixture', 'granted', 'fixture', 60)`,
 		`insert into request_secrets (request_id, name, decision, source) values ('00000000-0000-0000-0000-000000000003', 'WIDGETS_APP', 'automatic', 'fixture')`,
-		`insert into audit (kind, enrollment_id, request_id, actor, detail) values ('request.created', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000003', 'session:fixture', '{"person":"recorded@example.com","service":"fixture-worker"}')`,
 	} {
 		if _, err := f.db.Pool.Exec(t.Context(), stmt); err != nil {
 			t.Fatal(err)
@@ -533,6 +686,60 @@ func TestPolicyGatePersonsRecords(t *testing.T) {
 	}
 	f.env["BROKER_DIRECTORY_ACCOUNT"] = "directory@fixture-project.iam.gserviceaccount.com"
 	f.run(t, 2)
+}
+
+func TestPolicyGateReplaysRecordedVMServiceAndEnumeratesRegisteredServices(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	f.recordEnrollment(t)
+	const account = "runner@fixture-project.iam.gserviceaccount.com"
+	const subject = account + "@fixture-project/zone/1234#fixture-key"
+	const holder = "machine:vm-runner/" + subject
+	f.env["BROKER_VM_SERVICES"] = "vm-runner=" + account
+	f.env["BROKER_SERVICES"] = "pod-runner=system:serviceaccount:fixture:runner"
+	for _, stmt := range []string{
+		`update launcher_credentials set operator=null, subject='` + subject + `', service='vm-runner'`,
+		`update enrollments set operator=null, subject='` + subject + `', owner='` + holder + `', projects=array['PRIV']`,
+		`insert into withheld_secrets (enrollment_id, name) select id, 'WIDGETS_APP' from enrollments`,
+	} {
+		if _, err := f.db.Pool.Exec(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(wantService string) {
+		t.Helper()
+		cfg, err := config.LoadGateInputs(func(key string) string { return f.env[key] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		evidence, err := readGateEvidence(t.Context(), f.db, cfg)
+		if err != nil || len(evidence.principals) != 1 {
+			t.Fatalf("recorded evidence = %+v (%v); want one recorded enrollment", evidence, err)
+		}
+		p := evidence.principals[0]
+		if p.Holder != holder || p.Service != wantService || p.Person ||
+			!slices.Equal(p.Named, []string{"PRIV"}) || !slices.Equal(p.Withheld, []string{"WIDGETS_APP"}) {
+			t.Fatalf("recorded principal = %+v; want holder %s, service %q, named and withheld facts", p, holder, wantService)
+		}
+	}
+	read("vm-runner")
+	if out := f.run(t, 0); !strings.Contains(out, `"named_services":2`) {
+		t.Fatalf("registered settings services missing from census: %s", out)
+	}
+	for _, subject := range []string{
+		"removed@fixture-project.iam.gserviceaccount.com#fixture-key",
+		"signin:ada@example.com|" + account + "#fixture-key",
+	} {
+		if _, err := f.db.Pool.Exec(t.Context(), `update enrollments set subject=$1`, subject); err != nil {
+			t.Fatal(err)
+		}
+		read("")
+	}
+	if _, err := f.db.Pool.Exec(t.Context(), `update enrollments set subject=$1`, subject); err != nil {
+		t.Fatal(err)
+	}
+	f.env["BROKER_VM_SERVICES"] = "other-vm=" + account
+	read("")
 }
 
 func TestPolicyGateRecordsOutsidersCoverProjects(t *testing.T) {

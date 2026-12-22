@@ -19,20 +19,22 @@ import (
 
 type Inputs struct {
 	cedarconvert.Inputs
-	Revision          int64
-	Served            func(credential string) bool
-	Persons           []string
-	PersonGroup       string // Bare address, if the persons source is a group.
-	RosterGroups      []string
-	Principals        []policy.Requester
-	SourcesCount      map[string]Count
-	Unknown           []string
-	AllowUnknown      bool
-	Groups            record.Groups
-	GitHubAppFieldOff bool
-	Projects          func(context.Context, policy.Requester, []string) (policy.Requester, error)
-	Repositories      func(ctx context.Context, credential, owner string) ([]string, error)
-	Convert           func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
+	Revision           int64
+	Served             func(credential string) bool
+	Persons            []string
+	PersonGroup        string // Bare address, if the persons source is a group.
+	RosterGroups       []string
+	Principals         []policy.Requester
+	SourcesCount       map[string]Count
+	Unknown            []string
+	AllowUnknown       bool
+	Groups             record.Groups
+	GitHubAppFieldOff  bool
+	JudgeEnabled       bool
+	RegisteredServices []string
+	Projects           func(context.Context, policy.Requester, []string) (policy.Requester, error)
+	Repositories       func(ctx context.Context, credential, owner string) ([]string, error)
+	Convert            func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
 }
 
 type Count int
@@ -112,7 +114,11 @@ type Report struct {
 func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
 	r.AllowUnknown = false
 	for _, p := range problems {
-		r.Unknown = append(r.Unknown, p.Name+": "+p.Reason)
+		reason := p.DiagnosticName() + ": " + p.Reason
+		if p.Value != "" {
+			reason += " (value " + p.Value + ")"
+		}
+		r.Unknown = append(r.Unknown, reason)
 	}
 }
 
@@ -208,16 +214,45 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	}
 	if len(in.Unserved) != 0 {
 		blocking := make(map[string]bool)
+		credentialOnly := make(map[string]bool, len(in.Unserved))
+		for _, row := range change.Put.Credentials {
+			if _, unserved := in.Unserved[row.Name]; unserved && row.Attributes.Kind == policy.TypeGitHubApp && row.Attributes.AppID == "" && !in.Served(row.Name) {
+				credentialOnly[row.Name] = true
+			}
+		}
+		for _, row := range change.Put.Profiles {
+			if reason, unserved := in.Unserved[row.Credential]; unserved {
+				blocking[row.Credential] = true
+				report.Differences = append(report.Differences, Difference{Gate: "unserved", Case: Case{
+					Credential: row.Credential, Profile: row.Name,
+				}, Before: reason, After: "profile present for an unserved App"})
+			}
+		}
 		for _, d := range report.Differences {
 			if _, unserved := in.Unserved[d.Case.Credential]; unserved && d.Case.Operation != "administer" {
 				blocking[d.Case.Credential] = true
 			}
 		}
+		compiled := snapshot.Compiled()
 		for _, name := range slices.Sorted(maps.Keys(in.Unserved)) {
-			if !blocking[name] {
-				reason := in.Unserved[name]
-				report.Unserved = append(report.Unserved, Case{Credential: name, Before: reason, After: reason})
+			if blocking[name] {
+				continue
 			}
+			reason := in.Unserved[name]
+			if !credentialOnly[name] {
+				report.Differences = append(report.Differences, Difference{Gate: "unserved", Case: Case{Credential: name},
+					Before: reason, After: "unserved credential-only row missing or selectable"})
+				continue
+			}
+			differences, err := unservedApprovals(ctx, compiled, in.Groups, principals, name, reason)
+			if err != nil {
+				return report, err
+			}
+			if len(differences) != 0 {
+				report.Differences = append(report.Differences, differences...)
+				continue
+			}
+			report.Unserved = append(report.Unserved, Case{Credential: name, Before: reason, After: reason})
 		}
 	}
 	if controls {
@@ -226,6 +261,34 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		}
 	}
 	return report, nil
+}
+
+func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, groups record.Groups, principals []policy.Requester, name, reason string) ([]Difference, error) {
+	var differences []Difference
+	for _, principal := range principals {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if principal.Restricted {
+			continue
+		}
+		for _, kind := range []string{"person", "judge"} {
+			for _, life := range []policy.Lifetime{{Seconds: 1}, {Session: true}} {
+				answer := compiled.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: name, ResourceType: "Credential",
+					Requester: principal, Groups: groups, Lifetime: life, Decision: kind})
+				if err := cedarAnswerError(answer); err != nil {
+					return nil, fmt.Errorf("unserved App %s: %w", name, err)
+				}
+				if answer.Kind == kind {
+					differences = append(differences, Difference{Gate: "unserved", Case: Case{
+						Credential: name, Principal: principalLabel(principal), Operation: string(policy.ActionUse),
+					}, Before: reason, After: kind})
+					break
+				}
+			}
+		}
+	}
+	return differences, nil
 }
 
 type comparison func(context.Context, Inputs, *cedarpolicy.Snapshot, []policy.Requester, *Report) error

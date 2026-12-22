@@ -3131,10 +3131,13 @@ BROKER_POLICY_GATE_PERSONS=group:people@example.com \
 Use `group:<email>` to read the members of a group that covers the people in the deployment.
 The gate uses the broker's existing group member reader and does not list directory users.
 Use `records` only without a directory account; the gate then compares the people named by settings, policy and records, plus outsiders.
-`--controls` injects faults into copies of the conversion and checks that each fault changes a compared answer.
+`--controls` injects faults into copies of the deployment's conversion and checks that each fault changes a compared answer.
 It also checks that removing an owner or replacing one with `shared` refuses conversion and names the affected credential in `owner_controls`.
+If a deployment has no case that can expose a fault, the gate adds a case to the copied inputs before it converts them.
 
-An evaluation prints one canonical JSON summary line and copies it to `/dev/termination-log` when the process can open that file for writing.
+An evaluation prints one canonical JSON summary line.
+In Kubernetes, the gate requires `/dev/termination-log` and fails if it cannot write the line there.
+Local runs do not need that file, but cannot ignore an existing file that cannot be written.
 The full report goes to `--report`, or to standard output when no file is named.
 It lists cases where more than one App can serve a request.
 An unchanged ambiguous answer is not a grant change.
@@ -3151,12 +3154,18 @@ If GitHub does not confirm a revocation, the report names the installation and t
 
 An unread or empty group is reported as unknown.
 Missing sources do not block a gate on a database with no stored decisions or live grants.
+The gate uses `BROKER_JUDGE_MODEL_URL` from the serving configuration to tell whether the broker routes eligible requests to a judge.
+It does not call the judge or read the judge's credentials.
 `BROKER_POLICY_GATE_OWNERS` is a required path to the approved owner table.
 The file is one JSON object mapping each App credential name to a person email or `group:<lowercase email>`, for example `{"WIDGETS_APP":"ada@example.com","REVIEW_APP":"group:reviewers@example.com"}`.
 Keys must be unique.
 Keep any existing person or group owner unchanged in the table.
-The gate compares owners after trimming whitespace and lowercasing the address and `group:` prefix; an email and a group with the same address are still different owners.
-The gate exits 3 and converts nothing if an App is missing from the table, a table entry has an invalid owner, or a table key names no listed App, even on an empty database.
+Write group owners in the table as `group:<lowercase email>`.
+The gate compares eligible table values with legacy tags after trimming whitespace and lowercasing.
+An email and a group with the same address are different owners.
+The full gate exits 3 if the owner table is unset or unreadable.
+It also exits 3 if an App is missing from the table, a table entry has an invalid owner, or a table key names no listed App.
+No such failure produces conversion rows, even on an empty database.
 Do not re-tag the stored credentials for conversion.
 The report lists shared credentials whose approval moves from anyone to the table owner; any other change in credential use blocks conversion.
 The report names each App's owner and whether it came from its tag or from the table.
@@ -3169,7 +3178,8 @@ It writes nothing to standard output.
 Add `--listing listing.json` to check the table against saved `agent-secrets secret list --json` output.
 The file is a JSON array of rows with `name`, `type`, and `owner` fields; the command skips rows with a `deleted` timestamp.
 This form prints only the report's `owners` object on success.
-An invalid table file, including a duplicate key, exits 2; an unresolved owner or extra table key is named on standard error and exits 3.
+An invalid table file, including a duplicate key, exits 2.
+An unresolved owner or extra table key is named on standard error and exits 3.
 
 ### The revision fence
 

@@ -96,6 +96,11 @@ func TestLifetimeEquivalencePerDecisionKind(t *testing.T) {
 			{Kind: "judge", Approver: decisionOwner, Seconds: 600}, {Kind: "judge", Approver: decisionOwner, Seconds: 600},
 			{Kind: "judge", Approver: decisionOwner, Seconds: 600}, {MaxSeconds: 600}, {MaxSeconds: 600}, {MaxSeconds: 600}, {MaxSeconds: 600},
 		}},
+		{"judge disabled", decisionOwner, policy.TierAgent, "1800s", "600", 600, 1800, policy.Requester{Holder: "anonymous"}, []decisionResult{
+			{MaxSeconds: 1800}, {MaxSeconds: 1800},
+			{Kind: "person", Approver: decisionOwner, Seconds: 600}, {Kind: "person", Approver: decisionOwner, Seconds: 601},
+			{Kind: "person", Approver: decisionOwner, Seconds: 1800}, {MaxSeconds: 1800}, {MaxSeconds: 1800},
+		}},
 		{"person", decisionOwner, policy.TierHuman, "1800s", "", 0, 1800, policy.Requester{Person: true, Operator: decisionOwner}, []decisionResult{
 			{Kind: "person", Approver: decisionOwner, Seconds: 900}, {MaxSeconds: 1800}, {Kind: "person", Approver: decisionOwner, Seconds: 1800}, {MaxSeconds: 1800},
 		}},
@@ -126,6 +131,7 @@ func TestLifetimeEquivalencePerDecisionKind(t *testing.T) {
 				tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
 			}
 			in := decisionFixture(t, row.owner, row.tier, tags, policytest.ProfilesFile(decisionProfile))
+			in.JudgeEnabled = row.judge != "" && row.name != "judge disabled"
 			secret, ok := in.Set.Secrets[decisionRead]
 			if !ok {
 				t.Fatalf("fixture does not serve %s", decisionRead)
@@ -143,11 +149,11 @@ func TestLifetimeEquivalencePerDecisionKind(t *testing.T) {
 				inputs = append(inputs, decisionLifetime{seconds: 3600})
 			}
 			for i, requested := range inputs {
-				before, err := legacyDecision(in.Set, secret, row.requester, requested)
+				before, err := legacyDecision(in.Set, secret, row.requester, requested, in.JudgeEnabled)
 				if err != nil || before != row.want[i] {
 					t.Fatalf("legacy at %+v = %+v, %v; want %+v", requested, before, err, row.want[i])
 				}
-				after, err := convertedDecision(snapshot, in.Groups, secret, row.requester, requested)
+				after, err := convertedDecision(snapshot, in.Groups, secret, row.requester, requested, in.JudgeEnabled)
 				if err != nil || after != row.want[i] {
 					t.Fatalf("converted at %+v = %+v, %v; want %+v", requested, after, err, row.want[i])
 				}
@@ -294,6 +300,7 @@ func TestConversionRulesHoldInGate(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			in := decisionFixture(t, row.owner, row.tier, row.tags, policytest.ProfilesFile(row.profile))
+			in.JudgeEnabled = row.name == "judge"
 			if len(in.Set.Secrets) != 1 {
 				t.Fatalf("fixture must serve exactly one profile: %+v", in.Set.Refused)
 			}

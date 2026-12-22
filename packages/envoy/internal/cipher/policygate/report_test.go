@@ -187,6 +187,37 @@ func TestPolicyGateReportsLegacyUnservedAppAndChecksItsAdministration(t *testing
 		t.Fatalf("the App gained an automatic use policy without a blocking difference: %+v (%v)", mutated, err)
 	}
 
+	for _, permit := range []struct{ kind, text string }{
+		{"person", `permit (principal, action == Action::"use", resource == Credential::"PENDING_APP") when { context.decision == "person" };`},
+		{"judge", `@judgeSeconds("2") permit (principal, action == Action::"use", resource == Credential::"PENDING_APP") when { context.decision == "judge" && context.lifetime <= duration("2s") };`},
+	} {
+		control.Convert = func(inputs cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+			change, err := cedarconvert.Convert(inputs)
+			change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{
+				ID: "control/unserved-" + permit.kind, Effect: "permit", Text: permit.text,
+			})
+			return change, err
+		}
+		mutated, err = Run(t.Context(), control, false)
+		if err != nil || mutated.ExitCode() != 1 || len(mutated.Unserved) != 0 || !slices.ContainsFunc(mutated.Differences, func(d Difference) bool {
+			return d.Case.Credential == name && d.Before == reason && d.After == permit.kind
+		}) {
+			t.Fatalf("unserved App gained a %s use permit without a blocking difference: %+v (%v)", permit.kind, mutated, err)
+		}
+	}
+
+	control.Convert = func(inputs cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(inputs)
+		change.Put.Profiles = append(change.Put.Profiles, policyrev.ProfileRow{Name: "UNSERVED_PROFILE", Credential: name})
+		return change, err
+	}
+	mutated, err = Run(t.Context(), control, false)
+	if err != nil || mutated.ExitCode() != 1 || len(mutated.Unserved) != 0 || !slices.ContainsFunc(mutated.Differences, func(d Difference) bool {
+		return d.Case.Credential == name && d.Case.Profile == "UNSERVED_PROFILE"
+	}) {
+		t.Fatalf("give a legacy-unserved App a profile: %+v (%v)", mutated, err)
+	}
+
 	report, err := Run(t.Context(), in, false)
 	if err != nil || report.ExitCode() != 0 || report.Sources["credentials"] != 1 || report.Sources["profiles"] != 0 {
 		t.Fatalf("converted legacy-unserved App: %+v (%v)", report, err)

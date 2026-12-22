@@ -74,11 +74,11 @@ func (d decisionResult) String() string {
 	return fmt.Sprintf("%s for %ds", answer, d.Seconds)
 }
 
-func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, requested decisionLifetime) (decisionResult, error) {
+func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, requested decisionLifetime, judgeEnabled bool) (decisionResult, error) {
 	life := requested.effective(secret)
 	maxSeconds := int(secret.MaxGrant / time.Second)
 	judge := false
-	if seconds, ok := set.JudgeSeconds(secret.Name); ok && !secret.PersonApprovesEveryRelease() {
+	if seconds, ok := set.JudgeSeconds(secret.Name); judgeEnabled && ok && !secret.PersonApprovesEveryRelease() {
 		pre, err := set.Evaluate(secret.Name, r)
 		if err != nil {
 			return decisionResult{}, err
@@ -106,11 +106,11 @@ func legacyDecision(set *policy.Set, secret policy.Secret, r policy.Requester, r
 	return asDecisionResult(d, life, judge), nil
 }
 
-func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, secret policy.Secret, r policy.Requester, requested decisionLifetime) (decisionResult, error) {
+func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, secret policy.Secret, r policy.Requester, requested decisionLifetime, judgeEnabled bool) (decisionResult, error) {
 	life := requested.effective(secret)
 	maxSeconds := int(snapshot.MaxGrant(secret.Name) / time.Second)
 	seconds, hasJudge := snapshot.JudgeSeconds(secret.Name)
-	if hasJudge {
+	if judgeEnabled && hasJudge {
 		// Pre-evaluation decides who may approve, independently of the requested lifetime.
 		pre, err := snapshot.Decide(policy.ActionUse, secret.Name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, true, groups)
 		if err != nil {
@@ -127,7 +127,7 @@ func convertedDecision(snapshot *cedarpolicy.Snapshot, groups record.Groups, sec
 	if maxSeconds != 0 && (life.Session || life.Seconds > maxSeconds) {
 		return decisionResult{MaxSeconds: maxSeconds}, nil
 	}
-	d, err := snapshot.Decide(policy.ActionUse, secret.Name, r, life, policy.Target{}, hasJudge, groups)
+	d, err := snapshot.Decide(policy.ActionUse, secret.Name, r, life, policy.Target{}, judgeEnabled && hasJudge, groups)
 	if err != nil {
 		return decisionResult{}, err
 	}
@@ -176,9 +176,6 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		}
 	}
 	for _, row := range rows.Profiles {
-		if reason, unserved := in.Unserved[row.Credential]; unserved {
-			addDecisionDifference(report, Case{Credential: row.Credential, Profile: row.Name}, reason, "converted profile")
-		}
 		profiles[row.Name] = row
 	}
 	if report.Sources == nil {
@@ -240,7 +237,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			d, err := snapshot.Decide(policy.ActionUse, name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, true, in.Groups)
+			d, err := snapshot.Decide(policy.ActionUse, name, r, policy.Lifetime{Seconds: 1}, policy.Target{}, in.JudgeEnabled, in.Groups)
 			if err != nil {
 				return fmt.Errorf("converted-only profile %s for %s: %w", name, principalLabel(r), err)
 			}
@@ -255,13 +252,13 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 
 func compareProfileDecisions(in Inputs, snapshot *cedarpolicy.Snapshot, c Case, legacy, converted policy.Secret, tableOwner string, convertedServed bool, r policy.Requester, lifetimes []decisionLifetime, withheld bool, report *Report) error {
 	for _, lifetime := range lifetimes {
-		before, err := legacyDecision(in.Set, legacy, r, lifetime)
+		before, err := legacyDecision(in.Set, legacy, r, lifetime, in.JudgeEnabled)
 		if err != nil {
 			return fmt.Errorf("legacy decision for %s on %s: %w", c.Principal, c.Profile, err)
 		}
 		after := decisionResult{Reason: policy.ReasonNoPolicyPermits}
 		if convertedServed {
-			after, err = convertedDecision(snapshot, in.Groups, converted, r, lifetime)
+			after, err = convertedDecision(snapshot, in.Groups, converted, r, lifetime, in.JudgeEnabled)
 			if err != nil {
 				return fmt.Errorf("converted decision for %s on %s: %w", c.Principal, c.Profile, err)
 			}

@@ -109,6 +109,9 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 			add("Person", owner)
 		}
 	}
+	for _, name := range in.RegisteredServices {
+		add("Service", name)
+	}
 	for _, name := range in.Legacy.FieldRequesters {
 		addLegacy(name)
 	}

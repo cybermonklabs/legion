@@ -22,6 +22,8 @@ import (
 
 const gateOwnersSetting = "BROKER_POLICY_GATE_OWNERS"
 
+var ErrGateOwnerTableUnavailable = errors.New(gateOwnersSetting + " table unavailable")
+
 type GateInputs struct {
 	PolicyInputs
 	Database           Config
@@ -31,6 +33,7 @@ type GateInputs struct {
 	DirectoryURL       string
 	Persons            string
 	Owners             map[string]string
+	JudgeEnabled       bool
 	PersonRosterGroups map[string]string
 	Legacy             LegacyGitHubInputs
 	APIAccounts        map[string][]string
@@ -52,6 +55,7 @@ func LoadGateInputs(getenv func(string) string) (GateInputs, error) {
 		DirectoryAccount: strings.TrimSpace(getenv("BROKER_DIRECTORY_ACCOUNT")),
 		DirectoryURL:     strings.TrimRight(strings.TrimSpace(getenv("BROKER_DIRECTORY_URL")), "/"),
 		Persons:          strings.TrimSpace(getenv("BROKER_POLICY_GATE_PERSONS")),
+		JudgeEnabled:     strings.TrimSpace(getenv(judgeModelURLSetting)) != "",
 	}
 	if err := validateGatePersons(in.Persons, in.DirectoryAccount); err != nil {
 		return GateInputs{}, err
@@ -117,39 +121,46 @@ func (in GateInputs) StoreOpenConfig(getenv func(string) string) (secretstore.Co
 func LoadOwnerTable(getenv func(string) string) (map[string]string, error) {
 	path := getenv(gateOwnersSetting)
 	if path == "" {
-		return nil, errors.New(gateOwnersSetting + " is required: set the path to the approved owner table")
+		return nil, fmt.Errorf("%w: set the path to the approved owner table", ErrGateOwnerTableUnavailable)
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s names a file that cannot be read: %s", gateOwnersSetting, fileerr.Class(err))
+		return nil, ownerTableError(err)
 	}
 	defer file.Close()
 
-	const invalid = gateOwnersSetting + " must name a file containing one JSON object of strings with unique names"
 	dec := jsontext.NewDecoder(file)
 	if open, err := dec.ReadToken(); err != nil || open.Kind() != '{' {
-		return nil, errors.New(invalid)
+		return nil, ownerTableError(err)
 	}
 	owners := make(map[string]string)
 	for dec.PeekKind() == '"' {
 		name, err := dec.ReadToken()
 		if err != nil {
-			return nil, errors.New(invalid)
+			return nil, ownerTableError(err)
 		}
 		key := name.String()
 		value, err := dec.ReadToken()
 		if err != nil || value.Kind() != '"' {
-			return nil, errors.New(invalid)
+			return nil, ownerTableError(err)
 		}
 		owners[key] = value.String()
 	}
 	if close, err := dec.ReadToken(); err != nil || close.Kind() != '}' {
-		return nil, errors.New(invalid)
+		return nil, ownerTableError(err)
 	}
 	if _, err := dec.ReadToken(); err != io.EOF {
-		return nil, errors.New(invalid)
+		return nil, ownerTableError(err)
 	}
 	return owners, nil
+}
+
+func ownerTableError(err error) error {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Errorf("%w: cannot read the file: %s", ErrGateOwnerTableUnavailable, fileerr.Class(pathErr))
+	}
+	return errors.New(gateOwnersSetting + " must name a file containing one JSON object of strings with unique names")
 }
 
 func gateAPIAccounts(value string) ([]apiAccountEntry, error) {

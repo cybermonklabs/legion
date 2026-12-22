@@ -35,6 +35,8 @@ func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
 	maps.Copy(values, map[string]string{
 		"BROKER_PROFILES_FILE":             "/not-mounted/profiles.json",
 		"BROKER_VM_SERVICES":               "vm-worker=fixture-reader@fixture-project.iam.gserviceaccount.com",
+		"BROKER_JUDGE_MODEL_URL":           " https://model.example ",
+		"BROKER_JUDGE_DISPATCH_TOKEN_FILE": "/not-mounted/judge-token",
 		"BROKER_SERVICES":                  "worker=system:serviceaccount:example:worker",
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE": "/not-mounted/signin-client",
 		"BROKER_NATS_URLS":                 "nats://not-present.example:4222",
@@ -44,6 +46,7 @@ func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
 		"BROKER_DATABASE_URL", "BROKER_PROFILES_FILE", "BROKER_KMS_APP_SECRETS", "BROKER_DIRECTORY_ACCOUNT",
 		"BROKER_DIRECTORY_URL", "BROKER_POLICY_GATE_PERSONS", "BROKER_POLICY_GATE_OWNERS", "BROKER_PERSON_ROSTER_GROUPS",
 		"BROKER_API_ACCOUNTS", "BROKER_GITHUB_APP_OPERATIONS", "BROKER_GITHUB_APP_REPOSITORIES",
+		"BROKER_JUDGE_MODEL_URL",
 	)
 	var seen []string
 	in, err := config.LoadGateInputs(func(key string) string {
@@ -64,8 +67,20 @@ func TestLoadGateInputsReadsOnlyGateSettings(t *testing.T) {
 	if got := in.Configuration.RegisteredServices; !slices.Equal(got, []string{"vm-worker", "worker"}) {
 		t.Errorf("registered services = %v, want vm-worker and worker", got)
 	}
+	if !in.JudgeEnabled {
+		t.Error("configured serving judge was treated as disabled")
+	}
 	if in.Database.DatabaseURL != "postgres://example" || in.ProfilesFile != "/not-mounted/profiles.json" || in.Persons != "records" {
 		t.Errorf("database URL, profiles, persons = (%q, %q, %q), want the configured paths and records mode", in.Database.DatabaseURL, in.ProfilesFile, in.Persons)
+	}
+}
+
+func TestLoadGateInputsLeavesUnconfiguredJudgeDisabled(t *testing.T) {
+	values := gateEnv(writeOwnerTable(t, `{}`))
+	values["BROKER_JUDGE_MODEL_URL"] = " \t "
+	in, err := config.LoadGateInputs(func(key string) string { return values[key] })
+	if err != nil || in.JudgeEnabled {
+		t.Fatalf("blank serving judge URL: enabled %v, error %v", in.JudgeEnabled, err)
 	}
 }
 

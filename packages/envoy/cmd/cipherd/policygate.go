@@ -86,8 +86,17 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	if *ownersOnly {
 		return runGateOwnersOnly(stdout, stderr, getenv, *listingFile)
 	}
+	started := time.Now()
+	requireReceipt := getenv("KUBERNETES_SERVICE_HOST") != ""
 	cfg, err := config.LoadGateInputs(getenv)
 	if err != nil {
+		if errors.Is(err, config.ErrGateOwnerTableUnavailable) {
+			report := policygate.Report{Unknown: []string{err.Error()}, Duration: time.Since(started)}
+			if err := writePolicyGateReport(stdout, *reportFile, deps.termination, requireReceipt, report); err != nil {
+				fmt.Fprintf(stderr, "policy gate: %v\n", err)
+			}
+			return report.ExitCode()
+		}
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
 		return 2
 	}
@@ -96,14 +105,13 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
 		return 2
 	}
-	started := time.Now()
 	report, err := collectPolicyGate(ctx, cfg, *controls, githubBase, getenv, deps)
 	if err != nil {
 		report.Unknown = append(report.Unknown, err.Error())
 		report.AllowUnknown = false
 	}
 	report.Duration = time.Since(started)
-	if err := writePolicyGateReport(stdout, *reportFile, deps.termination, report); err != nil {
+	if err := writePolicyGateReport(stdout, *reportFile, deps.termination, requireReceipt, report); err != nil {
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
 		return 3
 	}
@@ -114,6 +122,9 @@ func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, lis
 	owners, err := config.LoadOwnerTable(getenv)
 	if err != nil {
 		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		if listingFile != "" && errors.Is(err, config.ErrGateOwnerTableUnavailable) {
+			return 3
+		}
 		return 2
 	}
 	if listingFile == "" {
@@ -174,7 +185,7 @@ func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, lis
 	return 0
 }
 
-func writePolicyGateReport(stdout io.Writer, reportFile, termination string, report policygate.Report) error {
+func writePolicyGateReport(stdout io.Writer, reportFile, termination string, requireReceipt bool, report policygate.Report) error {
 	line, err := report.Summary()
 	if err != nil {
 		return fmt.Errorf("encode the summary: %w", err)
@@ -185,14 +196,13 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, rep
 	}
 	if termination == "" {
 		termination = policyGateTermination
-		// A local invocation may inherit a /dev controlled by a different user or container.
 		file, err := os.OpenFile(termination, os.O_WRONLY|os.O_TRUNC, 0)
 		if err == nil {
 			if err := writeGateTermination(file, line); err != nil {
 				return err
 			}
-		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("open the termination log: %w", err)
+		} else if err := gateTerminationOpenError(termination, err, requireReceipt); err != nil {
+			return err
 		}
 	} else if err := os.WriteFile(termination, line, 0o600); err != nil {
 		return fmt.Errorf("write the termination log: %w", err)
@@ -208,6 +218,19 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, rep
 		return fmt.Errorf("write the full report: %w", err)
 	}
 	return nil
+}
+
+func gateTerminationOpenError(path string, err error, required bool) error {
+	if !required && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if !required && errors.Is(err, os.ErrPermission) {
+		// A sandbox can deny the open even when it exposes no termination log.
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return fmt.Errorf("open the termination log: %w", err)
 }
 
 func writeGateTermination(file *os.File, line []byte) error {
@@ -314,9 +337,11 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		}
 	}
 	in := policygate.Inputs{
-		Inputs:            conversion,
-		GitHubAppFieldOff: cfg.Configuration.GitHubAppFieldOff,
-		Revision:          evidence.head.Revision, Groups: groupSource, Principals: evidence.principals,
+		Inputs:             conversion,
+		JudgeEnabled:       cfg.JudgeEnabled,
+		RegisteredServices: cfg.Configuration.RegisteredServices,
+		GitHubAppFieldOff:  cfg.Configuration.GitHubAppFieldOff,
+		Revision:           evidence.head.Revision, Groups: groupSource, Principals: evidence.principals,
 		RosterGroups: loader.Rosters,
 		SourcesCount: map[string]policygate.Count{"request decisions": evidence.decisions, "live grants": evidence.grants,
 			"stored credentials": policygate.Count(stored), "moved credentials": policygate.Count(len(sources))},
@@ -478,8 +503,15 @@ func readGateEvidence(ctx context.Context, st *store.Store, cfg config.GateInput
 			r.Holder = cmp.Or(holder, subject, launcherSubject, person)
 			r.Operator = record.CanonicalLogin(person)
 			r.Person = kind == "session" && r.Operator != "" && launcherSubject == ""
-			if kind == "pod" && subject != "" {
-				r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers, launcherService, subject)
+			if subject != "" && launcherService != "" {
+				switch kind {
+				case "pod":
+					r.Service, _ = enroll.PodService(cfg.ServicesByAccount, cfg.ServiceEnrollers, launcherService, subject)
+				case "session":
+					if cfg.ServiceBindings.MachineService(subject) == launcherService {
+						r.Service = launcherService
+					}
+				}
 			}
 			if r.Operator != "" {
 				found.persons = append(found.persons, r.Operator)
@@ -528,12 +560,17 @@ func preReadGateApps(ctx context.Context, sources map[string]policy.Secret, unse
 		}
 		kind, source, _, _ := policy.ParseTypeSource(entry.Source)
 		value, err := reader.Read(ctx, source, secretstore.ReadOptions{})
+		if errors.Is(err, secretstore.ErrValueNotText) {
+			unserved[name] = policy.ReasonValueMalformed
+			continue
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the value of %s: %w", name, err)
 		}
 		value, _ = policy.TrimLineEnding(value)
 		if _, err := secrets.ParseValue(kind, value); err != nil {
-			return nil, nil, fmt.Errorf("decode the value of %s: %w", name, err)
+			unserved[name] = policy.ReasonValueMalformed
+			continue
 		}
 		values[name] = value
 		err = github.CheckValue(ctx, name, kind, value)
