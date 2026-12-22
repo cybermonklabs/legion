@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -82,7 +83,7 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 				}))
 				t.Cleanup(server.Close)
 				// The default client trusts no certificate the test server minted for itself.
-				return New(server.URL, BearerTransport("test-token", nil))
+				return New(server.URL, dispatchtest.Contract, BearerTransport("test-token", nil))
 			},
 			wantTransient: false,
 		},
@@ -100,7 +101,7 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 				server.StartTLS()
 				t.Cleanup(server.Close)
 				// The client trusts the server's certificate, so the alert is all that fails.
-				return New(server.URL, BearerTransport("test-token", server.Client().Transport))
+				return New(server.URL, dispatchtest.Contract, BearerTransport("test-token", server.Client().Transport))
 			},
 			wantTransient: false,
 		},
@@ -111,7 +112,7 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 					w.WriteHeader(http.StatusOK)
 				}))
 				t.Cleanup(server.Close)
-				return New("https://"+strings.TrimPrefix(server.URL, "http://"), BearerTransport("test-token", nil))
+				return New("https://"+strings.TrimPrefix(server.URL, "http://"), dispatchtest.Contract, BearerTransport("test-token", nil))
 			},
 			wantTransient: false,
 		},
@@ -143,14 +144,14 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 						}()
 					}
 				}()
-				return New("https://"+listener.Addr().String(), BearerTransport("test-token", nil))
+				return New("https://"+listener.Addr().String(), dispatchtest.Contract, BearerTransport("test-token", nil))
 			},
 			wantTransient: false,
 		},
 		{
 			name: "a dial the network refuses",
 			client: func(t *testing.T) *HTTPClient {
-				return New("http://"+testport.Refused(t), BearerTransport("test-token", nil))
+				return New("http://"+testport.Refused(t), dispatchtest.Contract, BearerTransport("test-token", nil))
 			},
 			wantTransient: true,
 		},

@@ -566,7 +566,8 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 // (identity.PrincipalIdentity's Principal, which signs nobody in again); an identity that names no
 // principal (a header identity, a server nobody signs in to) answers its person, or its refusal,
 // and none. A GitHub link write answers what resolveWriteMountPrincipal resolved before its
-// attempts.
+// attempts. The sign-in is a span of the request's authentication time (api.TimeSignIn), which
+// the mount's Background.TimeAuth observes, as r.login's is.
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
 	if resolved, ok := req.Context().Value(browserPrincipalKey{}).(resolvedBrowserPrincipal); ok {
 		return resolved.email, resolved.principal, resolved.verified, resolved.err
@@ -575,7 +576,7 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 }
 
 func (r *router) readBrowserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
-	email, err := r.ctx.Identity.Login(req)
+	email, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}
@@ -617,9 +618,9 @@ func (r *router) resolveWriteMountPrincipal(next http.HandlerFunc) http.HandlerF
 	}
 }
 
-// sourceGeneration is the session generation of req's session cookie, which a cookie identity has
-// just held to the person's current one (identity.CookieIdentity.Login), and nil under any other
-// identity, whose person is no session: an IAP assertion is judged afresh on every request.
+// sourceGeneration is the session generation of req's session cookie under a cookie identity, and
+// nil under any other identity, whose person is no session: an IAP assertion is judged afresh on
+// every request.
 func (r *router) sourceGeneration(req *http.Request) *int64 {
 	if _, cookie := r.ctx.Identity.(identity.CookieIdentity); !cookie {
 		return nil
