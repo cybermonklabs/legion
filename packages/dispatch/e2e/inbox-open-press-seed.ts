@@ -45,6 +45,7 @@
 
 import { request } from "node:http";
 import { gunzipSync } from "node:zlib";
+import { inboxThreadRow } from "@legion/contracts";
 import type { BrowserContext } from "@playwright/test";
 
 import { type Body, routeUrl } from "../web/src/api/paths";
@@ -59,6 +60,7 @@ import {
   createMessage,
   createProject,
   createProjectDocument,
+  dismissInbox,
   getInbox,
   listAgentMessages,
   listMyReplies,
@@ -505,10 +507,10 @@ interface Shape {
   readonly messages: ListTarget;
   /** Alice's read of her conversations with the session. */
   readonly agents: ListTarget;
-  /** The session's earlier conversations with alice, each taken as a live turn, so none is a
-   *  row: more than the `AGENT_READ_WINDOW` that alice's read of them keeps whatever their read
-   *  state (`listAgentMessages`), so that one of her two threads is older than all of them and the
-   *  read holds it only while it is unread. */
+  /** The session's earlier conversations with alice, each taken as a live turn and dismissed by
+   *  alice, so none is a row: more than the `AGENT_READ_WINDOW` that alice's read of them keeps
+   *  whatever their read state (`listAgentMessages`), so that one of her two threads is older than
+   *  all of them and the read holds it only while it is unread. */
   readonly earlierConversations: number;
   /** The second answered ask's thread, as `GET /api/v1/asks/{id}` answers it. */
   readonly ask: ListTarget;
@@ -776,6 +778,60 @@ async function awaitRows(ids: readonly string[]): Promise<void> {
     if (missing.length === 0) return;
     if (Date.now() > deadline) throw new Error(`the Inbox does not list ${missing.join(", ")}`);
     await pause(500);
+  }
+}
+
+/** Dismisses, as alice, each Agent row her Inbox lists whose root is in `roots`, carrying what
+ *  each row answered, and returns how many it dismissed. */
+async function dismissAgentRows(roots: ReadonlySet<string>): Promise<number> {
+  const rows = ((await listMyReplies({ kind: ["agent"], limit: 200, state: "inbox" })).rows ?? [])
+    .map(inboxThreadRow)
+    .flatMap((row) => (row.kind === "agent" && roots.has(row.thread_id) ? [row] : []));
+  if (rows.length === 0) return 0;
+  const { dismissed } = await dismissInbox({
+    seen_replies: Object.fromEntries(
+      rows.map((row) => [
+        agentRowId(row.thread_id),
+        { newest_reply: row.reply.id, unread_replies: row.unread_reply_ids },
+      ])
+    ),
+    threads: rows.map((row) => agentRowId(row.thread_id)),
+  });
+  if (dismissed !== rows.length) {
+    throw new Error(`dismissing ${rows.length} earlier conversations' rows changed ${dismissed}`);
+  }
+  return dismissed;
+}
+
+/** Waits for alice's Inbox page, opened as the press opens it, to draw each row in `ids`, and fails
+ *  naming each it has not drawn after 60 s: the list draws a group's rows a page at a time, so a
+ *  listed row (`awaitRows`) past its group's first page is one the press cannot click. */
+async function awaitDrawn(
+  context: BrowserContext,
+  baseURL: string,
+  ids: readonly string[]
+): Promise<void> {
+  const page = await context.newPage();
+  try {
+    // At a phone's width the page draws no reading pane, so it opens no row and marks none read.
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(new URL("/?assignee=everyone", baseURL).href);
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const drawn = new Set(
+        await page.$$eval("[data-inbox-row]", (found) =>
+          found.map((row) => row.getAttribute("data-inbox-row") ?? "")
+        )
+      );
+      const missing = ids.filter((id) => !drawn.has(id));
+      if (missing.length === 0) return;
+      if (Date.now() > deadline) {
+        throw new Error(`alice's Inbox page does not draw the pressed rows ${missing.join(", ")}`);
+      }
+      await pause(500);
+    }
+  } finally {
+    await page.close();
   }
 }
 
@@ -1085,6 +1141,12 @@ export async function seedInboxOpenPress(
       }
     }
   );
+  // A reply to a send the session took as a turn is an Agent row of the sender's Inbox. These
+  // conversations stand for ones alice has handled and hold no pressed row, so she dismisses their
+  // rows: every pressed row stays in the first page of its group (`awaitDrawn` holds that), and her
+  // read of the conversations is as it was. It follows the last round, since a session reply
+  // brings a dismissed row back.
+  await dismissAgentRows(earlierRoots);
   // Her older conversation's place in that read, which orders its roots by their last activity:
   // past the newest `AGENT_READ_WINDOW`, the read holds it only while it is unread.
   const olderAt = (agents.body as { message: { id: string } }[]).findIndex(
@@ -1311,10 +1373,9 @@ export async function seedInboxOpenPress(
   // A decision-reply's thread is its ask's replies, which have no root.
   for (const [ask, replies] of decisionReplies) members[replyRowId(ask)] = replies;
   members[replyRowId(decoyRoot)] = decoy;
-  await awaitRows([
-    replyRowId(decoyRoot),
-    ...Object.values(rows).flatMap((entries) => entries.map((entry) => entry.row)),
-  ]);
+  const pressed = Object.values(rows).flatMap((entries) => entries.map((entry) => entry.row));
+  await awaitRows([replyRowId(decoyRoot), ...pressed]);
+  await awaitDrawn(context, baseURL, pressed);
   const anchors = (kind: "spec-comment" | "document-comment") =>
     Object.fromEntries(rows[kind].map(({ row }, index) => [row, nth(anchoredSections, index)]));
   return {
