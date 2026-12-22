@@ -387,16 +387,6 @@ func Declared() []Store {
 		intake[1],
 		{
 			Bucket: &nats.KeyValueConfig{
-				Bucket:   MergeStateBucket,
-				History:  1,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Owner:  "dispatch://INFRA-8494",
-			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
 				Bucket:   WebhookRedeliveryBucket,
 				History:  1,
 				TTL:      72 * time.Hour,
