@@ -203,3 +203,58 @@ func TestRateReserveKeepsItsCountThroughAnAnswerWithoutIt(t *testing.T) {
 		}
 	}
 }
+
+// TestGitHubClientReserveAppliesToARedirectedRequest: a same-origin redirect whose answer leaves
+// fewer calls than the reserve holds the redirected request back until the reset, as a next read
+// would be; the wait runs between the two requests. Control: over the reserve, the redirected
+// request goes at once.
+func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
+	for _, row := range []struct {
+		remaining string
+		want      []string
+	}{
+		{"4999", []string{"GET /start", "wait 10m1s", "GET /moved"}},
+		{"5000", []string{"GET /start", "GET /moved"}},
+	} {
+		t.Run(row.remaining, func(t *testing.T) {
+			var mu sync.Mutex
+			var events []string
+			clock := reserveT0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				events = append(events, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				if r.URL.Path == "/start" {
+					w.Header().Set("X-RateLimit-Remaining", row.remaining)
+					w.Header().Set("X-RateLimit-Reset", resetIn(10*time.Minute))
+					http.Redirect(w, r, "/moved", http.StatusMovedPermanently)
+					return
+				}
+				fmt.Fprint(w, "[]")
+			}))
+			t.Cleanup(server.Close)
+			client := newTokenGitHubClient(server.URL, githubToken{value: "ghs_reserve"}, 5000, server.Client().Transport)
+			client.reserve.now = func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return clock
+			}
+			client.reserve.sleep = func(_ context.Context, d time.Duration) error {
+				mu.Lock()
+				defer mu.Unlock()
+				events = append(events, "wait "+d.String())
+				clock = clock.Add(d)
+				return nil
+			}
+			var into []any
+			if _, err := client.get(t.Context(), server.URL+"/start", &into); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(events, row.want) {
+				t.Fatalf("the read went %q, want %q", events, row.want)
+			}
+		})
+	}
+}
