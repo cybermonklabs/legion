@@ -326,6 +326,25 @@ func twoMergingTasks(t *testing.T, role claim.Role, bPlace record.TaskPlace) (*w
 		intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: waitMergedAt.Add(time.Second)}
 }
 
+func TestALinkedMergeWithoutATaskGivesItsCheckToAFreshTester(t *testing.T) {
+	t.Parallel()
+	rig, _, _ := twoMergingTasks(t, claim.RoleTester, record.TaskPlace{Kind: record.PlaceMerge})
+	aTester := agentClaim(t, waitRoot, "tester")
+	bTester := agentClaim(t, waitRoot, "tester-2")
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+		bTester, record.RunEntry{Entry: 2, Task: "Test B."}, waitMergedAt.Add(-time.Hour), false)
+	issue := rig.issue(waitRoot)
+	merge := record.Merge{Repo: "acme/linked", Number: 61, SHA: waitChildMerge}
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.openCheck(ctx, tx, issue, merge, false)
+	})
+	check := checkOfEachMerge(t, rig.pool, waitRoot, "the separate linked merge", merge)[0]
+	if check.Task != "" || !check.LookOpen || check.Worker == "" || check.Worker == aTester || check.Worker == bTester {
+		t.Fatalf("the linked merge opened check %+v; want a fresh tester and no task guessed from the plan", check)
+	}
+	lookStartsOn(t, rig, waitRoot, check.Worker)
+}
+
 func TestEachMergeOfTheTasksThatMergeHasItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	rig, a, _ := twoMergingTasks(t, claim.RoleTester, stepPlace(1))
