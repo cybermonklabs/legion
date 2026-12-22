@@ -7,7 +7,7 @@ body: |-
   build its recorded length and SHA-256 is an error, which a route answers `500 INTERNAL` with
   none of its text.
   This release writes whole versions only and rewrites no stored version; its three migrations
-  (`20261221091347`, `20261221091348` and `20261221091349`) change only the catalog. Each process
+  (`20261222010748`, `20261222010749` and `20261222010750`) change only the catalog. Each process
   records that it reads delta rows in a registration table of its own,
   `server_process_version_forms` (2; a process of an earlier release writes no row there). The
   version form's metadata (the delta, the text's length and SHA-256, and the schema version) is
