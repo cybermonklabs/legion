@@ -19,7 +19,7 @@ const SqruffVersion = "0.44.0"
 
 // SqruffImage is the CI package's copy of sqruff 0.44.0's official image
 // (ghcr.io/quarylabs/sqruff:v0.44.0, for linux/amd64 and linux/arm64), by digest: the row of
-// .github/ci-images.yaml that copies it.
+// the pinned image declarations that copies it.
 const SqruffImage = "ghcr.io/cybermonklabs/legion/ci@sha256:15cd95b80257f7561f3382c8d08333de5992ec99ddfb0d079f51e630bfef3639"
 
 // sqruffConfig is sqruff's configuration file, which the report reads from the base.

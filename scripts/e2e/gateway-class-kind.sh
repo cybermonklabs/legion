@@ -43,7 +43,7 @@
 #   bash scripts/e2e/gateway-class-kind.sh
 # with docker, go, bun, openssl, kubectl, curl, jq, zstd, diff, sha256sum, sha512sum and a tar that
 # supports --zstd installed. It installs kind v0.33.0 by sha256 and makes the cluster on that
-# release's node image as .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's
+# release's node image at its pinned digest (lib/kind-sandbox.sh's
 # kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary, which then makes it on
 # that kind's own default. The pods run the worker image of the checkout's own commit:
 # LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
@@ -79,7 +79,7 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/kind-broker.sh"
 
 # The store's image: the pinned Postgres the repository's CI tests against, as
-# .github/ci-images.yaml copies it.
+# the pinned image declarations copies it.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 test_name=TestTheGatewayClassMarkLive
 

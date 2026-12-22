@@ -39,35 +39,9 @@
 # `-darwin-arm64` rows are the macOS builds of that same release. Bazel picks the repository
 # by target platform (bazel/tools/BUILD.bazel). The Bun rows name their builds as the release
 # assets do, and all answer to .bun-version.
-# .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
-# shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
-# `.github/workflows/image-publish.yaml#ci-images` job, the one copy path this repository has.
-#
-# Raising a tool is one commit: the row, its platform variants, and the pin they answer to
-# move together.
-# A row that disagrees with its pin installs one version and verifies another, and that is the
-# hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
-#
-# Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
-# second one, with .bun-version. That raise takes two because it moves a container image as
-# well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
-# consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
-# the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three rows follow in the second
-# commit, which keeps the `oven/bun` rows it leaves; a kept row may go once no pin or `FROM` names
-# it (.github/ci-images.yaml's header says why). What a tool row cannot do is go ahead of its pin
-# the way an image row can, because a
-# call site names a row rather than a version: a second row of the same tool for the same machine
-# has no name a call site could use, and this file's gate refuses two rows of one name for that
-# reason.
-#
-# One commit races nothing: `.github/workflows/image-publish.yaml#ci-images` job copies the new row
-# on the push to main that lands it, `.github/workflows/tool-fallback.yaml#tool-fallback` job, the
-# one job that reads every copy, runs on a schedule after that push or on a dispatch, and no other
-# job waits on that copy, because an install reaches the copy only where its primary did not serve
-# the bytes.
-# The one window it leaves, said out loud: a raise merged while that tool's release asset is
-# down and its copy is not yet filled. In that window the tool has exactly the single source it
-# has today, which is what every install of it had before this file existed.
+# Update a tool's row, platform variants and consumer pins together.
+# When raising Bun, update .bun-version, the Bun tool rows and the worker image together.
+# The CI workflow does not publish mirrors; a recorded mirror can still serve an existing pin.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
 # crane, changie, gotestsum, jj and watchman publish the exact bytes nowhere but GitHub release
@@ -166,8 +140,7 @@
 # whose bytes one publisher serves and no other: it is written when that install lands, and it is
 # deleted the day a second address for those bytes is found and can be reached, as the three were.
 
-# The package every ghcr-mirror copy lives in: the one .github/ci-images.yaml publishes, which is
-# public and which a job pulls with no login (sjawhar/legion#2512).
+# Existing mirrored artifacts remain available by digest from this public package.
 registry: ghcr.io/cybermonklabs/legion/ci
 
 tools:
@@ -918,9 +891,8 @@ tools:
     mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
     mirror_member: ""
 
-  # nats-server 2.10.29, the older server the nats:2.10 row of .github/ci-images.yaml gives the
-  # refusal tests and the consumer cap's pre-2.15 cases, as a release binary a test runs as a
-  # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
+  # nats-server 2.10.29 runs the old-server refusal and consumer-limit tests.
+  # ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories nats_server_2_10_29_linux_amd64 and nats_server_2_10_29_linux_arm64.
   # A row of its own name, because a second row named nats-server would be a second row of one
   # name: the version is in the name, and the row is its own pin. The digest is the one the
@@ -955,10 +927,8 @@ tools:
     mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.10.29/nats-server-v2.10.29-linux-arm64.tar.gz
     mirror_member: ""
 
-  # ShellCheck 0.11.0, the release the actionlint image of .github/ci-images.yaml carries, as a
-  # binary a test runs as a declared input in place of that image (bazel/tools/defs.bzl's
-  # shellcheck tool), and the one the error gate, //.github/scripts:shellcheck_tree, runs over each
-  # shell file (bazel/shellcheck.bzl). ci_tools_archive reads this row and the -aarch64 row below
+  # The Bazel shellcheck tool runs ShellCheck 0.11.0.
+  # ci_tools_archive reads this row and the -aarch64 row below
   # for the repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. Its own pin. The
   # release publishes no checksum file; the digest is the one GitHub records for this release
   # asset. The tarball holds the binary at shellcheck-v0.11.0/shellcheck.
@@ -1021,8 +991,7 @@ tools:
     mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
     mirror_member: ""
 
-  # actionlint 1.7.12, the release of the actionlint image of .github/ci-images.yaml, as a binary a
-  # test runs as a declared input in place of that image (bazel/tools/defs.bzl's actionlint tool).
+  # The Bazel actionlint tool runs actionlint 1.7.12.
   # ci_tools_archive reads this row and the -aarch64 row below for the repositories
   # actionlint_linux_amd64 and actionlint_linux_arm64. Its own pin. The digest is the one the
   # release's own actionlint_1.7.12_checksums.txt gives; the tarball holds the binary at its top.
@@ -1200,9 +1169,8 @@ tools:
     mirror_from: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ""
 
-  # Squawk 2.75.0, the release of the squawk image of .github/ci-images.yaml, as a binary a test
-  # runs as a declared input in place of that image (bazel/tools/defs.bzl's squawk tool): the
-  # musl build, which is statically linked, so no library of the runner's is read. ci_tools_archive
+  # Squawk 2.75.0 is a static musl binary with no host library dependencies.
+  # ci_tools_archive
   # reads this row and the -aarch64 row below for the repositories squawk_linux_amd64 and
   # squawk_linux_arm64. Its own pin. The release ships bare binaries and no checksum file; the
   # digest is the one GitHub records for this release asset.
@@ -1274,9 +1242,8 @@ tools:
     mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-arm64
     mirror_member: ""
 
-  # Docker Compose 2.12.2, the oldest release packages/envoy/deploy/scripts/autodeploy.sh supports
-  # (the compose 2.12.2 image row of .github/ci-images.yaml ships it), as a binary a test runs as a
-  # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
+  # Docker Compose 2.12.2 is the oldest release packages/envoy/deploy/scripts/autodeploy.sh supports.
+  # ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories docker_compose_2_12_2_linux_amd64 and _linux_arm64. A row of its own
   # name, the version in it, and its own pin. The release ships bare binaries; the digest is the one
   # the release's own docker-compose-linux-x86_64.sha256 gives.

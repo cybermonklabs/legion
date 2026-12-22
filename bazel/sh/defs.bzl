@@ -88,8 +88,8 @@ def docker_refusal(tags, images = [], services = [], env = {}):
     images, and only such a test reaches Docker; it takes none of block-network, local and
     no-sandbox; it is no service owner, which runs under block-network, in a network namespace of
     its own, where Docker and the ports it publishes do not answer; each of its images is a loader
-    of bazel/images/tags.bzl, which ties the loader to an oci.pull and the tag of its
-    .github/ci-images.yaml row; and no value of its env is the tag of a loader its images do not
+    of bazel/images/tags.bzl, which ties the loader to a digest-pinned oci.pull; and no value of
+    its env is the tag of a loader its images do not
     name, since the requires-docker tests of a job share one image store. images are absolute
     labels. The macros fail with this reason, and bazel/go/testdata/wrapped/contract.bzl holds each
     refusal to it."""
@@ -108,7 +108,7 @@ def docker_refusal(tags, images = [], services = [], env = {}):
     loaded = [str(Label(image)) for image in images]
     for image in loaded:
         if image not in loaders:
-            return "images names %s, which is no loader of bazel/images/tags.bzl: a requires-docker test starts only an image that table ties to an oci.pull and the tag of its .github/ci-images.yaml row" % image
+            return "images names %s, which is no loader of bazel/images/tags.bzl: a requires-docker test starts only an image that table ties to a digest-pinned oci.pull" % image
     for variable, value in sorted((env or {}).items()):
         for loader, tag in IMAGE_TAGS.items():
             if value == tag and str(Label(loader)) not in loaded:

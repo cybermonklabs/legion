@@ -46,7 +46,7 @@
 # later, as
 #   SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR=<dir> bash scripts/e2e/sandbox-patch-answers-kind.sh
 # It always installs kind v0.33.0 by sha256 and makes the cluster on kindest/node:v1.37.0 as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind), so
+# the pinned image declarations copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind), so
 # the answers come from the versions that README names, whatever kind the host carries. Every
 # kubectl call names the cluster's kubeconfig and context, so the caller's kubeconfig is never
 # read, and the cluster and every `kubectl proxy` of the run go on any exit.

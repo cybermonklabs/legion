@@ -688,7 +688,7 @@ judge_model=anthropic/$route_model_id
 judge_thinking=high
 # The Docker judge image, by digest: Ubuntu 24.04, whose glibc runs the
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
-# digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
+# digest, which image-publish.yaml's ci-images job copies from the pinned image declarations.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 # SKILL_SCENARIOS_JUDGE_IMAGE names the tag a Docker holds those bytes under, where a loaded tarball
 # recorded no registry digest (a requires-docker Bazel target's, bazel/images), so judge_image would
@@ -2218,7 +2218,7 @@ services_up() {
     # A unix socket's path holds at most 107 bytes, and a TMPDIR can be longer than that (a test's
     # or a session's own), so the directory is a new one of /tmp's.
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
-    # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+    # pgvector with pg_textsearch 1.5.1 preloaded.
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 \

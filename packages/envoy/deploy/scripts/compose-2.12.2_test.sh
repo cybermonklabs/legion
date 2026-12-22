@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sourced by autodeploy_test.sh and up-dispatch_test.sh: Docker Compose 2.12.2, the oldest release
 # the deploy scripts are held to. The binary comes out of this repository's own copy of
-# docker:20.10.20-cli (.github/ci-images.yaml), pulled by digest, so no run downloads it from
+# docker:20.10.20-cli, pulled by digest, so no run downloads it from
 # GitHub: that image's Compose plugin is the v2.12.2 release asset byte for byte, on amd64 and on
 # arm64. The test pins the image digest.
 # No step pulls the image beforehand: take_compose_2_12's `docker create` pulls it by its digest

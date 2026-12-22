@@ -52,7 +52,7 @@ Another checkout, such as a worktree of the base commit, is copied from its `HEA
 `--nginx-cpu` and `--nginx-workers` default to the candidate's `0.2` and `1`.
 `--unpaced` beside `--case all` selects the current-source causal fault; it cannot select another daemon checkout.
 To run either matched arm by hand, pass `--nginx-cpu 0.1 --nginx-workers 1` explicitly, adding `--unpaced` for the fault arm.
-`--nginx-image` names the sidecars' image by digest, by default the copy of `nginx:1.27-alpine` in this repository's CI package (`.github/ci-images.yaml`), at the digest production's sidecars run.
+`--nginx-image` names the sidecars' image by digest and defaults to the pinned `nginx:1.27-alpine` image.
 The script takes no production value: every identity, key and address is a fixture of the run's own.
 
 ## The two sides

@@ -8,7 +8,7 @@ import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
  * The NATS server image the tests run. A test-arm64 leg of ci.yaml pulls it before its tests (its
  * step "Pull the test container images" names it); where nothing pulled it, the start's
  * `docker create` pulls it, within the start's deadline.
- * ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml).
+ * ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10.
  */
 const NATS_IMAGE_DIGEST =
   "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";

@@ -126,7 +126,7 @@ filegroup(
     ],
 )
 
-# Each part starts one ClickHouse and one NATS from .github/ci-images.yaml.
+# Each part starts one ClickHouse and one NATS from the pinned image declarations.
 # Tests start their own Redpanda Connect reader when they need it.
 # The images are loaded under the tags bazel/images/tags.bzl gives them;
 # TELEMETRY_STORE_IMAGE_HELPER names the helper that starts the containers.

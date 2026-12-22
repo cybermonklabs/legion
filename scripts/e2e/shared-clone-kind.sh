@@ -26,7 +26,7 @@
 #   bash scripts/e2e/shared-clone-kind.sh
 # with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd installed. It installs
 # kind v0.33.0 by sha256 and makes the cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
+# the pinned image declarations copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
 # unless LEGION_E2E_KIND names a kind binary, which then makes it on that kind's own default. Its
 # busybox is the copy that file makes too. The pods run the worker image of the checkout's own
 # commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of

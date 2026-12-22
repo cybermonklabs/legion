@@ -47,12 +47,12 @@ import (
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
-// of clickhouse-server 26.8.34.13 (.github/ci-images.yaml), the release the transcript store runs.
+// of clickhouse-server 26.8.34.13, the release the transcript store runs.
 // keep it a single-line string constant: CI reads it.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779"
 
 // ReaderImage is the reader the store's tests run where no binary is given:
-// ghcr.io/cybermonklabs/legion/ci, the copy of redpandadata/connect 4.123.0 (.github/ci-images.yaml).
+// ghcr.io/cybermonklabs/legion/ci, the copy of redpandadata/connect 4.123.0.
 // keep it a single-line string constant: CI reads it.
 const ReaderImage = "ghcr.io/cybermonklabs/legion/ci@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e"
 

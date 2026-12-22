@@ -462,7 +462,7 @@ bun_test(
 )
 
 # The rest of `test:main`: _JUDGE_DOCKER_TESTS, whose judges run in containers of the judge image
-# (rig.sh's judge_image, the ubuntu row of .github/ci-images.yaml) from //bazel/images, which the
+# (rig.sh's judge_image, the ubuntu row of the pinned image declarations) from //bazel/images, which the
 # target loads and rig.sh starts by the tag in SKILL_SCENARIOS_JUDGE_IMAGE (requires-docker), so the
 # result is cached. Each judge's container binds the directories it reads from the file's work
 # directory, which useRigChildren puts on /dev/shm, the host's own in the sandbox, where the daemon

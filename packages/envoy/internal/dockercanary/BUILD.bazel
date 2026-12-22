@@ -3,7 +3,7 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # What a requires-docker test is given and what it is denied (canary_test.go). It is the one test
 # whose subject is that contract, so it carries the tag itself: the busybox copy of
-# .github/ci-images.yaml, loaded from the oci_load its images name under the tag
+# the pinned image declarations, loaded from the oci_load its images name under the tag
 # bazel/images/tags.bzl gives it, and the PostgreSQL 16.16 copy, which no loader of
 # //bazel/images loads and whose start must therefore fail. The requires-docker tests of one job
 # share the test Docker and its image store, so the undeclared image is one no loader loads (move

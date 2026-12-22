@@ -51,7 +51,7 @@
 # that ends in each.
 #
 # The log lines this reads, and the source lines it cites (at SeaweedFS's tag 3.97), are SeaweedFS
-# 3.97's: the images .github/ci-images.yaml pins by digest, and the release archives MODULE.bazel
+# 3.97's: the images the pinned image declarations pins by digest, and the release archives MODULE.bazel
 # pins for opted-in Go tests; whoever moves either reads them again.
 set -eu
 

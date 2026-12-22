@@ -27,7 +27,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// The image the target loads, and one no target loads: both are rows of .github/ci-images.yaml,
+// The image the target loads, and one no target loads: both are rows of the pinned image declarations,
 // so the second is a reference the registry would serve, and only the closed daemon stops it. The
 // BUILD file names both, so no test reads an image name of its own.
 const (

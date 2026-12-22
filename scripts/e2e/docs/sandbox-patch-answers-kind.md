@@ -10,8 +10,9 @@ SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR=<dir> bash scripts/e2e/sandbox-patch-answers-
 ```
 
 A capture rather than a proof: Kubernetes' answers to the writes of the daemon's gateway-class mark, which the daemon's mark-write tests read from `packages/daemon/internal/runtime/sandbox/testdata/patch-answers/`, whose `README.md` names each file, the answers' shape and the run that captured them.
-Runs on an amd64 (x86_64) Linux host only, with `docker`, `kubectl`, `jq` and `curl` 7.68 or later;
-it always installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`), with Agent Sandbox v1.0.3 and no gVisor, since its one Sandbox stays Suspended and no pod runs.
+Run on amd64 Linux with `docker`, `kubectl`, `jq` and `curl` 7.68 or later.
+The proof verifies kind v0.33.0 by SHA-256 and runs its digest-pinned node image with Agent Sandbox v1.0.3.
+It does not need gVisor because the Sandbox stays suspended.
 Its cluster is the lib's, `legion-patch-answers-<pid>`, deleted on any exit with every `kubectl proxy` the run starts.
 Run it when those captured answers need to be refreshed.
 

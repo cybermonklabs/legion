@@ -48,7 +48,7 @@ fi
 export TMPDIR="$work"
 trap '[ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
 # e2e/harness-postgres.ts starts one pgvector image with pg_textsearch 1.5.1 preloaded per stack
-# (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone jobs use PostgreSQL
+#. The shard and alone jobs use PostgreSQL
 # from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
 # command is in a container.
 export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6

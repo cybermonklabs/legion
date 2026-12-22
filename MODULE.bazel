@@ -32,8 +32,8 @@ single_version_override(
     ],
 )
 
-# The container images a requires-docker test starts (bazel/sh/defs.bzl, bazel/images), each the
-# copy .github/ci-images.yaml holds, fetched by its index digest for both CPU types. The repository
+# Container images for tests that declare `requires-docker` (bazel/sh/defs.bzl, bazel/images).
+# Each image is fetched by its index digest for both CPU types. The repository
 # of each pull's name is rules_oci's alias over its platforms, which picks the target CPU's image;
 # bazel/images/defs.bzl makes a loader of that name from it, which oci_load streams into the test's
 # Docker before the test runs, so the image is a declared input and no test pulls it. The loader's
@@ -46,8 +46,7 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 
-# The pgvector-textsearch row: testpg.Image, which //packages/envoy/internal/testpg:testpg_test
-# starts.
+# testpg.Image, which //packages/envoy/internal/testpg:testpg_test starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",

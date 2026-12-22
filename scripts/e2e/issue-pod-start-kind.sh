@@ -41,7 +41,7 @@
 #   bash scripts/e2e/issue-pod-start-kind.sh
 # with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd installed. It
 # installs kind v0.33.0 by sha256 and makes each cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
+# the pinned image declarations copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
 # unless LEGION_E2E_KIND names a kind binary, which then makes them on that kind's own default. Its
 # busybox is the copy that file makes too. The node's local-path volumes, three copies of the
 # repository's history and two of its tree, go to a host directory with at least 30 GB free:

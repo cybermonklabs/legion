@@ -7,7 +7,7 @@
 #
 # kind_sandbox_install_kind WORK installs kind v0.33.0, pinned by sha256, into WORK and makes it
 # kind_bin, with that release's default node image, kindest/node:v1.37.0, as the copy
-# .github/ci-images.yaml makes of it by digest (kind_node_image): a caller that runs on a
+# the pinned image declarations makes of it by digest (kind_node_image): a caller that runs on a
 # GitHub-hosted runner calls it, so the cluster's node and its kind are one pair whatever kind the
 # runner carries, and the node image comes from this repository's own package, not Docker Hub. A
 # caller that does not call it creates the cluster with the kind on PATH (or LEGION_E2E_KIND) and
@@ -27,7 +27,7 @@
 # internal/runtime/sandbox speaks, pinned by sha256, and waits for its controller.
 # kind_sandbox_install_gvisor WORK installs gVisor's dated release, pinned by sha512, into the
 # node's containerd as the runsc handler with a gvisor RuntimeClass, and holds a runtimeClassName:
-# gvisor pod of kind_busybox, busybox 1.37 as .github/ci-images.yaml copies it by digest, to
+# gvisor pod of kind_busybox, busybox 1.37 at its pinned digest, to
 # gVisor's kernel.
 # kind_sandbox_load_image IMAGE pulls IMAGE, a reference by digest, into the node's containerd under
 # that digest, so a pod's start never waits on a registry.

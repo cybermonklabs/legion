@@ -11,8 +11,9 @@
 bash scripts/e2e/shared-clone-kind.sh     # → "shared clone kind e2e: PASS in <n>s", exit 0
 ```
 
-Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`;
-it installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`), unless `LEGION_E2E_KIND` names a kind, whose own default node image it then takes.
+Run on amd64 Linux with `docker`, `go`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
+The proof verifies kind v0.33.0 by SHA-256 and runs its digest-pinned node image.
+If `LEGION_E2E_KIND` names another kind binary, the proof uses that binary's default node image.
 Its cluster is the lib's, `legion-shared-clone-<pid>`, deleted on any exit.
 Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows privileged containers.
 The pods run the worker image of the checkout's own commit, since the image's `legion` runs each
