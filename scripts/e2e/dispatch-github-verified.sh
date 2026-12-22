@@ -624,11 +624,11 @@ toolchain() {
   return "$status"
 }
 
-# dashboard builds the commit's web app, `bun run build:web`, the build CI makes as
-# //packages/dispatch:web_dist.
+# dashboard builds the commit's web app, `bun --bun run build:web`, the build CI makes as
+# //packages/dispatch:web_dist: on Bun, whatever the commit's script says.
 dashboard() {
   set -euo pipefail
-  bun run build:web
+  bun --bun run build:web
   ls -l web/dist/THIRD_PARTY_NOTICES.txt
 }
 
