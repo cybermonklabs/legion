@@ -1183,7 +1183,7 @@ type queued struct {
 
 // deferred is a move Save left to its carrier: the task of subject, on its line, from the core's
 // place from into the place at, in state, which runStarts writes where no carrier entered the place;
-// where take, the move of the core's take of the task's merge (Save's takenMerge, deferTake), done
+// where take, the movement of the core's take of the task's merge (Save's deferTake), done
 // or verifying at the merge place the task moved into, was released into or already stood at,
 // which only the take's carrier claims (claimTake) and runStarts never writes; or, where release,
 // the rest of the release of the task held before its retro at the place at, which Save wrote
@@ -1203,16 +1203,15 @@ func withStarts(ctx context.Context, owns bool) context.Context {
 }
 
 // deferMove leaves the move of l's task of subject from the core's place from into at, in state, to
-// the carrier that enters it, where take the core's take of the task's merge; false, leaving it to
-// the caller, where ctx holds no queue.
-func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState, take bool) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state, take: take})
+// the carrier that enters it; false, leaving it to the caller, where ctx holds no queue.
+func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState) bool {
+	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state})
 }
 
 // deferRelease leaves the rest of the release of l's task of subject, held before its retro at the
 // core's place at, to the start carrier of that place (Engine.ReleaseHeldStep); false, leaving it
 // to the caller, where ctx holds no queue. state is where the release puts the task: a release into
-// verifying is the take of a merge already made, which runStarts leaves for the take to claim.
+// verifying that is no take (deferTake) runStarts leaves unwritten, and the settle fails it.
 func deferRelease(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
 	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: state, release: true})
 }

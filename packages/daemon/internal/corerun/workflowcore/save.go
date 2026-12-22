@@ -242,11 +242,11 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // that waits for nothing after one of them has no wait left to write, and the record refuses that
 // write on a task the move left held or stopped. A move into a running step at another place whose
 // step waits for nothing is its carrier's (owe_task), which enters the place through the engine's
-// own move (deferMove), else written as any move where no carrier enters it. The movement the core's
-// take of a merge made (takenMerge: the task done or verifying at its merge, moved there or standing
-// there) is the take's carrier's alone (take_merge, deferMove with take), and so is the release
-// into its merge of a task held before its retro for its children where the step raised the task's
-// TakenMerge (deferTake); the taken merge is marked first (keepTakenMerge). Any other release of a
+// own move (deferMove), else written as any move where no carrier enters it. The movement of the
+// core's take of a merge, the one step that raises the task's TakenMerge (the task done or verifying
+// at its merge, moved there from another place, released there from a hold for its children before
+// its retro, or standing there running or held), is the take's carrier's alone (take_merge,
+// deferTake); the taken merge is marked first (keepTakenMerge). Any other release of a
 // task held before its retro for its children (the settle's releaseHeldRetro: held for them, then
 // running or verifying at the same place) writes the task free of its hold here, and leaves the rest
 // of the release, the issue's status and write among it, to the carrier of its start (deferRelease,
@@ -284,9 +284,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		// at its place, waiting for its join or not, writes it running there first.
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
 		waitEnded := false
-		take := takenMerge(before, task)
-		taken := task.TakenMerge != before.TakenMerge && task.TakenMerge != (workflow.PullRequestKey{})
-		if taken {
+		take := task.TakenMerge != before.TakenMerge && task.TakenMerge != (workflow.PullRequestKey{})
+		if take {
 			if err := c.keepTakenMerge(ctx, tx, issue, task.ID, before.TakenMerge, task.TakenMerge); err != nil {
 				return "", err
 			}
@@ -294,13 +293,21 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
-			case taken && before.State == workflow.TaskHeldForChildren && task.At == before.At:
-				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
-					deferTake(ctx, issue.Key, l, before.At, task.At, task.State, true)
+			case take:
+				// Where the take releases the task held before its retro for its children, the
+				// release frees the task of that hold here, as any such release does; every other take
+				// leaves its movement whole to its carrier, a hold at the merge among it (the engine's
+				// move to done or verifying ends that hold, record.Store.MoveTask).
+				release := before.State == workflow.TaskHeldForChildren && task.At == before.At
+				if release {
+					err = c.store.ReleaseTask(ctx, tx, l.task.ID)
 				}
-			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying || take) && (task.At != before.At || take) &&
+				if err == nil {
+					deferTake(ctx, issue.Key, l, before.At, task.At, task.State, release)
+				}
+			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
-				deferMove(ctx, issue.Key, l, before.At, task.At, task.State, take):
+				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case task.State == workflow.TaskHeldForChildren:
 				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
 					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
@@ -378,20 +385,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		return "", nil
 	}
 	return standing, nil
-}
-
-// takenMerge says whether the step took task's merge (the core's takeMerge, the one step that
-// stands a task done or in verifying): task stands done or in verifying at a merge place of its
-// line, and stood elsewhere, or running at that place, before. Save leaves that move to the take's
-// carrier, which enters the merge (Core.takeMerge), whether the take came at the task's move or at
-// the hand-off of its merger's start at its own merge. The release of a task held for its children
-// that the take enters is the release's (deferRelease).
-func takenMerge(before, task workflow.Task) bool {
-	if task.State != workflow.TaskDone && task.State != workflow.TaskVerifying || task.At < 1 || task.At > int64(len(task.Line)) ||
-		task.Line[task.At-1].Phase != workflow.Merging || before.State == workflow.TaskHeldForChildren {
-		return false
-	}
-	return task.At != before.At || before.State == workflow.TaskRunning
 }
 
 // keepTakenMerge marks taken, the merge task took in this step, on issue's generation
