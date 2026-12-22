@@ -217,3 +217,34 @@ func TypedCloser() io.Closer {
 	touch()
 	return closerOf[closeTyped]{closer: closeTyped{}}.held()
 }
+
+// LaterBoth is the step AddBoth gives a Later. The package's wiring calls AddBoth too, so the
+// census enters LaterBoth at every route's run of a Later, not only the route that calls AddBoth.
+func LaterBoth(ctx context.Context) error {
+	var held string
+	return narrowPool.QueryRow(ctx, "select a from later_both").Scan(&held)
+}
+
+// AddBoth gives later its step, for a route and for the package's wiring alike.
+func AddBoth(later *Later) { later.Add(LaterBoth) }
+
+var _ = bootBoth()
+
+// bootBoth runs a Later of its own, as a server's wiring does before any route runs.
+func bootBoth() bool {
+	var later Later
+	AddBoth(&later)
+	return later.Run(context.Background()) == nil
+}
+
+// HookB is the step one route adds to the hooks the server keeps, which another route runs.
+func HookB(ctx context.Context) error {
+	var held string
+	return narrowPool.QueryRow(ctx, "select a from hook_b").Scan(&held)
+}
+
+// LaterGet is the step a GET route, which the census covers no rule of, gives a Later of its own.
+func LaterGet(ctx context.Context) error {
+	var held string
+	return narrowPool.QueryRow(ctx, "select a from later_get").Scan(&held)
+}

@@ -210,7 +210,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 		findings = append(findings, finding{check: checkInput, subject: judgeStepName,
 			message: "the census finds no judgeStep, which judges a step as routeLayers' wrappers judge a request: point it at the function that does"})
 	}
-	r.readStartup(rows, layers)
+	r.readStartup(rows, layers, step, judges)
 	r.beneath = map[*node][]beneathRead{}
 	inventory := r.inventory(rows, layers)
 	reaches, faults := r.judgeReach(judges, step)
@@ -305,6 +305,7 @@ func (c *checker) stops(table Census) (stops, []finding) {
 	faults = append(faults, c.staleSameRead(table.SameRead)...)
 	faults = append(faults, c.staleSiteCode(table.Sites)...)
 	faults = append(faults, c.staleFacts(table)...)
+	faults = append(faults, c.staleRequestScoped(table.RequestScoped)...)
 	return stops{walk: walk, site: site, route: table.Routes, writers: writers, dropped: dropped}, faults
 }
 

@@ -192,14 +192,17 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 // of two statements built at run time (built.go); site stops that pin the code that builds an
 // upsert, one of them before its edit (built.go); writeHandlerError's mapping of
 // pgx.ErrNoRows; indexer.Endpoint.Token, a field main wires in and the program writes too, with
-// main's function that stores it pinned (dial); and strings, a package whose calls compute only
-// their result.
+// main's function that stores it pinned (dial); strings, a package whose calls compute only their
+// result; and indexer.Later, whose values each route's handler and the package's wiring make for
+// their own run.
 var forwarded = Census{
 	StatusAnswerers: answerers,
 	Mappings:        []Mapping{noRowsMapping},
 	DepsFields:      map[string]string{endpointToken: "main sets a literal that indexes"},
 	MainHashes:      map[string]string{endpointToken: dialHash},
 	ResultOnly:      map[string]string{"strings": "its functions compute their result from their arguments"},
+	RequestScoped: map[string]string{"indexer.Later": "each route's handler declares its own Later and runs it before it answers; " +
+		"the package-level Startup and bootBoth's Later only the package's wiring writes"},
 	Walk: map[string]WalkStop{
 		"api.stoppedStep": {Kind: Holds, Reason: "the literal it returns runs a step the forwards module stops"},
 		"api.peek":        {Kind: Holds, Reason: "it reads the title and the count of a key, and its caller drops what it returns"},
@@ -316,7 +319,14 @@ var noRowsMapping = Mapping{In: handlerErrorName, Err: notFoundName, Code: "NOT_
 // the refusal answeringContext's Value writes is a rule of the route whose handler defers that
 // cancel (POST /api/v2/forwards/cancel). A stop holds a read's not-found only where it reaches a
 // writer through the stop: walk stop api.peek holds readCount's, which it returns, and not
-// readTitle's, which it drops and which handleAnswered alone hands a writer.
+// readTitle's, which it drops and which handleAnswered alone hands a writer. A step a route hands
+// a setter is entered on every route that calls through what holds it where the setter stores it
+// into a value of a type Census.RequestScoped does not name (hookList, a field of the server:
+// hooks-run reaches the HookB that hooks-add stores), and where the server's wiring runs the call
+// that stores it too, whatever type holds it (AddBoth stores LaterBoth into a Later, a type the
+// table names, and bootBoth runs it at startup: every later-* route reaches LaterBoth). A route
+// the census covers no rule of is a request start all the same, so LaterGet, which the GET route
+// later-get stores into a Later of its own, runs on no later-* route.
 func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	t.Parallel()
 	rows, decides, onerow := "internal/dispatch/api/rows.go", "internal/dispatch/api/decides.go", "internal/dispatch/api/onerow.go"
@@ -324,6 +334,7 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	funcvalues, steps := "internal/dispatch/api/funcvalues.go", "internal/dispatch/indexer/steps.go"
 	narrowing, narrowed := "internal/dispatch/api/narrowing.go", "internal/dispatch/indexer/narrowing.go"
 	titleStep := "the function literal at " + steps + ":52 in indexer.TitleStep (" + steps + ":52) 404 NOT_FOUND"
+	laterRunBeneath := "404 NOT_FOUND; beneath it indexer.LaterBoth (" + narrowed + ":223) 404 NOT_FOUND; indexer.LaterStartup (" + narrowed + ":71) 404 NOT_FOUND"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(held(t, forwarded, "forwards")), linttest.Unmatched, apiTree),
 		reported(built, 112, checkStop, "api.upsertStale", "its site stop of NOT_FOUND pins the code that builds its statements as 0000000000000000, "+
 			"and that code now hashes to 908ca4aee3f99c6a"),
@@ -385,13 +396,16 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 		handler(narrowed, 126, "POST /api/v2/forwards/closers-own", "indexer.closeStartup.Close", "409 STEP_REFUSED; beneath it indexer.closeStartup.Close ("+narrowed+":126) 409 STEP_REFUSED"),
 		handler(narrowed, 199, "POST /api/v2/forwards/table-step", "indexer.TableStep", "409 STEP_REFUSED; beneath it indexer.TableStep ("+narrowed+":199) 409 STEP_REFUSED"),
 		handler(narrowed, 208, "POST /api/v2/forwards/closers-own", "indexer.closeTyped.Close", "409 STEP_REFUSED; beneath it indexer.closeTyped.Close ("+narrowed+":208) 409 STEP_REFUSED"),
+		handler(narrowed, 229, "POST /api/v2/forwards/later-both", "indexer.AddBoth", "404 NOT_FOUND; beneath it indexer.LaterBoth ("+narrowed+":223) 404 NOT_FOUND"),
+		handler(narrowed, 241, "POST /api/v2/forwards/hooks-run", "indexer.HookB", "404 NOT_FOUND; beneath it indexer.HookB ("+narrowed+":241) 404 NOT_FOUND"),
 		handler(narrowed, 24, "POST /api/v2/forwards/stepper", "indexer.poolStepper.Step", "404 NOT_FOUND; beneath it indexer.poolStepper.Step ("+narrowed+":24) 404 NOT_FOUND"),
 		handler(narrowed, 33, "POST /api/v2/forwards/captured-local", "indexer.OwnStep", "404 NOT_FOUND; beneath it indexer.OwnStep ("+narrowed+":33) 404 NOT_FOUND"),
 		handler(narrowed, 33, "POST /api/v2/forwards/captured-own", "indexer.OwnStep", "404 NOT_FOUND; beneath it indexer.OwnStep ("+narrowed+":33) 404 NOT_FOUND"),
 		handler(narrowed, 38, "POST /api/v2/forwards/captured-other", "indexer.OtherStep", "404 NOT_FOUND; beneath it indexer.OtherStep ("+narrowed+":38) 404 NOT_FOUND"),
-		handler(narrowed, 50, "POST /api/v2/forwards/later-other", "indexer.Later.Run", "404 NOT_FOUND; beneath it indexer.LaterStartup ("+narrowed+":71) 404 NOT_FOUND"),
-		handler(narrowed, 50, "POST /api/v2/forwards/later-own", "indexer.Later.Run", "404 NOT_FOUND; beneath it indexer.LaterStartup ("+narrowed+":71) 404 NOT_FOUND"),
-		handler(narrowed, 50, "POST /api/v2/forwards/later-startup", "indexer.Later.Run", "404 NOT_FOUND; beneath it indexer.LaterStartup ("+narrowed+":71) 404 NOT_FOUND"),
+		handler(narrowed, 50, "POST /api/v2/forwards/later-both", "indexer.Later.Run", laterRunBeneath),
+		handler(narrowed, 50, "POST /api/v2/forwards/later-other", "indexer.Later.Run", laterRunBeneath),
+		handler(narrowed, 50, "POST /api/v2/forwards/later-own", "indexer.Later.Run", laterRunBeneath),
+		handler(narrowed, 50, "POST /api/v2/forwards/later-startup", "indexer.Later.Run", laterRunBeneath),
 		handler(narrowed, 61, "POST /api/v2/forwards/later-own", "indexer.LaterOwn", "404 NOT_FOUND; beneath it indexer.LaterOwn ("+narrowed+":61) 404 NOT_FOUND"),
 		handler(narrowed, 66, "POST /api/v2/forwards/later-other", "indexer.LaterOther", "404 NOT_FOUND; beneath it indexer.LaterOther ("+narrowed+":66) 404 NOT_FOUND"),
 		handler(steps, 122, "POST /api/v2/forwards/queued-step", "indexer.QueuedStep", "404 NOT_FOUND; beneath it "+titleStep),
@@ -730,6 +744,7 @@ func TestAStaleStopIsReported(t *testing.T) {
 // that fits the type rule or carries an error out.
 var counted = Census{
 	StatusAnswerers: answerers,
+	RequestScoped:   map[string]string{"plantstore.Ledger": "each function that commits one declares its own Ledger and commits it before it returns"},
 	Walk: map[string]WalkStop{
 		"api.decodeBody":         {Kind: Holds, Reason: "the decoder judges the request's shape, and judgeStep decodes the step's body through it"},
 		"api.answerWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit, which decodeBody refuses too"},
@@ -946,7 +961,13 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // as its yield: the late route's range runs lateStates.States, whose refusal is a rule the route's
 // judge does not reach, and Toll's range over the method value Tones.Each runs Each, whose call of
 // an unstored tone reports. A named function stored in a map, at any depth (tieredChecks, a map in
-// a slice), is found by a key the census does not read, so a judge's walk does not follow it.
+// a slice), is found by a key the census does not read, so a judge's walk does not follow it. A
+// call through a func value no function, variable or field names is kept and read: an element of
+// an element (tieredSteps), a type assertion's value (anyStep) and what a pointer a call answers
+// holds (hookPointer), each reported. A step a route stores into a value only that request holds
+// runs only on that route (plantinert.Queue, which Census.RequestScoped names: the forms route's
+// queue runs no step the late route queues), and an entry of Census.RequestScoped that names no
+// type a parameter is stored into a field of is reported (plantinert.Gone).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -966,10 +987,11 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 		inertReports[0], inertReports[1], inertReports[2], inertReports[3], inertReports[4], inertReports[5],
 		reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
 			"plantinert.ghost, which package api's program does not hold"),
-		inertReports[6], inertReports[7],
+		inertReports[6], inertReports[7], inertReports[8],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
-		inertReports[8], inertReports[9], inertReports[10], inertReports[11], inertReports[12], inertReports[13],
-		inertReports[14], inertReports[15], inertReports[16], inertReports[17], inertReports[18],
+		inertReports[9], inertReports[10], inertReports[11], inertReports[12], inertReports[13], inertReports[14],
+		inertReports[15], inertReports[16], inertReports[17], inertReports[18], inertReports[19], inertReports[20],
+		inertReports[21], inertReports[22],
 	)
 }
 
@@ -992,7 +1014,12 @@ func inertCensus(t *testing.T) Census {
 				"cannot follow, which the census reports at Probe.Run",
 		},
 	}
-	return frame.census(held(t, Census{}, "inert").Held)
+	census := frame.census(held(t, Census{}, "inert").Held)
+	census.RequestScoped = map[string]string{
+		"plantinert.Queue": "each route's handler declares its own Queue and runs it before it answers",
+		"plantinert.Gone":  "it names no type, which the census reports",
+	}
+	return census
 }
 
 // inertReports are the reports of the inert tree under its table (inertCensus).
@@ -1010,6 +1037,8 @@ var inertReports = []string{
 	reported("internal/dispatch/plantinert/inert.go", 288, checkUnread, "plantinert.CheckEach", "it calls its parameter 1, which api.checkInertForms passes a "+
 		"value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 390, checkUnread, "plantinert.RunIndexed", "it calls step, a func value the census cannot follow"),
+	reported("internal/dispatch/plantinert/inert.go", 3, checkStop, "plantinert.Gone", "Census.RequestScoped names it, and no parameter of the program "+
+		"is stored into a field of it"),
 	reported("internal/dispatch/plantinert/inert.go", 3, checkUnread, "plantinert.Gate.open", "Census.Seams names it a test seam, and "+
 		"plantinert.Gate.SetOpenForTest, which a function of the program calls, sets it"),
 	reported("internal/dispatch/plantinert/inert.go", 444, checkUnread, "plantinert.stepOf", "it calls initSteps[state], a func value that names no function"),
@@ -1028,8 +1057,14 @@ var inertReports = []string{
 		"variable or field that no non-test file of its package stores"),
 	reported("internal/dispatch/plantinert/outside.go", 9, checkUnread, "plantinert.Kept", "it calls release, a func value the census cannot follow "+
 		"(argument 0 of the call of hold.Keep that gives it is a any, an interface with no method, which can hold a type of the module with methods)"),
+	reported("internal/dispatch/plantinert/spent.go", 110, checkUnread, "plantinert.initOpen", "it calls its parameter 0, which a call of "+
+		"plantinert.initOpen passes a value the census cannot follow"),
 	reported("internal/dispatch/plantinert/spent.go", 39, checkUnread, "plantinert.Valve.Open", "it calls its parameter 0, which a call of "+
 		"plantinert.Valve.Open passes a value the census cannot follow"),
-	reported("internal/dispatch/plantinert/spent.go", 96, checkUnread, "plantinert.initOpen", "it calls its parameter 0, which a call of "+
-		"plantinert.initOpen passes a value the census cannot follow"),
+	reported("internal/dispatch/plantinert/spent.go", 75, checkUnread, "plantinert.RunNamed", "it calls tieredSteps[0][\"closed\"], a func value that is "+
+		"no function literal"),
+	reported("internal/dispatch/plantinert/spent.go", 76, checkUnread, "plantinert.RunNamed", "it calls anyStep.(func()), a func value the census "+
+		"cannot follow"),
+	reported("internal/dispatch/plantinert/spent.go", 77, checkUnread, "plantinert.RunNamed", "it calls (*hookPointer()), a func value the census "+
+		"cannot follow"),
 }

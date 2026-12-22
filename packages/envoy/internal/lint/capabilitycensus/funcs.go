@@ -1231,12 +1231,12 @@ func interfaceNames(t types.Type) (key, name string) {
 // func value, what the value can be on the route's own path: a parameter of the calling function,
 // of the function that declares a capture, or written into a variable or a field (held) is left
 // to the calls that pass it, where the walk enters what they pass, wherever each call of that
-// function passes a value the census follows (attributable); a call no route walks the function
-// of (run.startup) is entered here too, and so is everything at every call where some call is not
-// attributable. Each function a call passes as an argument is entered at the call. Where the value
-// or an argument is one the census cannot read, the walk enters all the call's callees, its site's
-// targets among them. A call routeLayerTable's rows settle (readLayers) runs what they name there,
-// for the walk and the follow alike.
+// function passes a value the census follows (attributable); a call that is no store a request
+// makes for itself (run.requestStore) is entered here too, and so is everything at every call
+// where some call is not attributable. Each function a call passes as an argument is entered at
+// the call. Where the value or an argument is one the census cannot read, the walk enters all the
+// call's callees, its site's targets among them. A call routeLayerTable's rows settle
+// (readLayers) runs what they name there, for the walk and the follow alike.
 func (r *reader) readFuncCallees() {
 	for _, n := range r.all {
 		for _, c := range n.calls {
@@ -1274,9 +1274,10 @@ func (r *reader) readFuncCallees() {
 
 // walkFuncs adds what got can be to what a walk enters at c (call.walk, call.startup), and reports
 // whether got, or a parameter it holds that no call attributes, is one the census cannot read. A
-// parameter written into a variable or a field is entered as each call of its writer passes it
-// where no route walks that call (call.startup); a captured one only as the walk's own call of the
-// function that declares it passes it, which the walk enters at that call.
+// parameter written into a variable or a field is entered as each call of its writer passes it,
+// at this call where that call is no store a request makes for itself (call.startup,
+// run.requestStore); a captured one only as the walk's own call of the function that declares it
+// passes it, which the walk enters at that call.
 func (r *reader) walkFuncs(c *call, got funcs) bool {
 	add := func(fns []*node) []*node {
 		var added []*node
@@ -1309,6 +1310,7 @@ func (r *reader) walkFuncs(c *call, got funcs) bool {
 		if !r.attributable(key, map[paramKey]bool{}) {
 			continue
 		}
+		scoped := r.requestScoped(key)
 		for _, each := range r.callersOf(key.fn) {
 			passed := r.funcsOf(each.fn, r.paramArgument(each.fn, each.call, key.fn, key.param, key.param), false, true, map[any]bool{})
 			fns := passed.fns
@@ -1318,10 +1320,76 @@ func (r *reader) walkFuncs(c *call, got funcs) bool {
 			for _, held := range append(slices.Clone(passed.held), passed.captured...) {
 				fns = append(fns, r.paramFuncs(held.fn, held.param, map[any]bool{}).fns...)
 			}
-			c.startup = append(c.startup, passedAt{caller: each.fn, fns: add(fns)})
+			c.startup = append(c.startup, passedAt{caller: each.fn, fns: add(fns), scoped: scoped})
 		}
 	}
 	return unread
+}
+
+// requestScoped reports whether every variable or field key's parameter is stored into is a field
+// of a type Census.RequestScoped names, whose values only the request that makes one holds.
+func (r *reader) requestScoped(key paramKey) bool {
+	stores := r.readParamStores()[key]
+	return len(stores) > 0 && !slices.ContainsFunc(stores, func(store string) bool {
+		_, ok := r.requestScopedTypes[fieldOwner(r.storedName(store))]
+		return !ok
+	})
+}
+
+// readParamStores is each variable or field key a parameter of the program is stored into
+// (program.Program.StoredIn), by the parameter, read once.
+func (r *reader) readParamStores() map[paramKey][]string {
+	if r.paramStores != nil {
+		return r.paramStores
+	}
+	r.paramStores = map[paramKey][]string{}
+	for _, pkg := range r.prog.Packages {
+		for _, store := range pkg.Stores {
+			key := pkg.Strings[store.Var]
+			_, params, _, _ := r.prog.StoredIn(key)
+			for _, each := range params {
+				holder := r.nodes[each.Func]
+				if holder == nil {
+					continue
+				}
+				param := paramKey{holder, each.Param}
+				if !slices.Contains(r.paramStores[param], key) {
+					r.paramStores[param] = append(r.paramStores[param], key)
+				}
+			}
+		}
+	}
+	return r.paramStores
+}
+
+// fieldOwner is the type whose field name is, as the census names a field ("<package
+// name>.<type>.<field>" to "<package name>.<type>"), and "" for a variable's name.
+func fieldOwner(name string) string {
+	pkg, rest, _ := strings.Cut(name, ".")
+	owner, _, ok := strings.Cut(rest, ".")
+	if !ok {
+		return ""
+	}
+	return pkg + "." + owner
+}
+
+// staleRequestScoped is the fault of each entry of Census.RequestScoped that names no type a
+// parameter of the program is stored into a field of.
+func (c *checker) staleRequestScoped(scoped map[string]string) []finding {
+	owners := map[string]bool{}
+	for _, stores := range c.readParamStores() {
+		for _, store := range stores {
+			owners[fieldOwner(c.storedName(store))] = true
+		}
+	}
+	var faults []finding
+	for _, name := range slices.Sorted(maps.Keys(scoped)) {
+		if !owners[name] {
+			faults = append(faults, c.staleAt(name, checkStop, "Census.RequestScoped names it, and no parameter of the program is stored into a field of it: "+
+				"take the entry off, or point it at the type whose values a request makes and drops"))
+		}
+	}
+	return faults
 }
 
 // attributable reports whether every call of key's function passes key's parameter a value the

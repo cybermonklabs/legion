@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,10 +59,13 @@ type run struct {
 	layers  *walk
 	atCalls []string
 	// startup is each function no route walks (readStartup), whose calls and conversions count
-	// for every route; nil while it is read, where every one counts. startupTypes is each module
-	// type such a function, or a package-level declaration, converts to an interface; routeTypes
-	// is each a route's walk or routeLayers' admits, which a stop's holdings admit (heldBy).
+	// for every route; nil while it is read, where every one counts. startupRuns is each function
+	// a path from one of them runs that enters no route's handler, routeLayers, judgeStep or judge
+	// (readStartupRuns). startupTypes is each module type such a function, or a package-level
+	// declaration, converts to an interface; routeTypes is each a route's walk or routeLayers'
+	// admits, which a stop's holdings admit (heldBy).
 	startup        map[*node]bool
+	startupRuns    map[*node]bool
 	startupTypes   map[string]bool
 	routeTypes     map[string]bool
 	convertedStops map[*node][]string
@@ -157,9 +161,24 @@ func (r *run) walkFrom(route string, origins ...*node) *walk {
 // readStartup reads which functions no route walks (run.startup): those the walks of the routes'
 // handlers and of routeLayers do not run, read again while what such a function calls or converts
 // narrows the walks. A function once read as one stays one, so the set only grows and the reading
-// ends; a function it holds that some route does walk counts for every route all the same.
-func (r *run) readStartup(rows []row, layers *node) {
-	r.startup, r.startupTypes = nil, nil
+// ends; a function it holds that some route does walk counts for every route all the same. What
+// such functions run besides (run.startupRuns) is read with it: requests are the functions a
+// request runs from (every declared route's handler, covered or not, routeLayers, judgeStep and
+// the judges), whose paths are no wiring's.
+func (r *run) readStartup(rows []row, layers, step *node, judges map[string]judge) {
+	requests := map[*node]bool{layers: true, step: true}
+	for _, each := range rows {
+		requests[each.handler] = true
+	}
+	for _, declared := range r.c.read.Declared {
+		if declared.Handler != nil {
+			requests[r.c.nodeOf(declared.Handler)] = true
+		}
+	}
+	for _, each := range judges {
+		requests[each.node] = true
+	}
+	r.startup, r.startupRuns, r.startupTypes = nil, nil, nil
 	for {
 		r.convertedStops = map[*node][]string{}
 		walked := map[*node]bool{}
@@ -196,6 +215,7 @@ func (r *run) readStartup(rows []row, layers *node) {
 			return
 		}
 		r.startup = next
+		r.readStartupRuns(requests)
 		r.startupTypes = map[string]bool{}
 		for path, types := range r.c.declared {
 			if r.c.productionPath(path) {
@@ -214,12 +234,100 @@ func (r *run) readStartup(rows []row, layers *node) {
 	}
 }
 
+// readStartupRuns reads each function a path from the server's wiring runs (run.startupRuns): from
+// each function no route walks and no call of the program runs (main's calls of package api's
+// program, the packages' initialization), through what a walk enters at each call (run.callees)
+// and the literals each function holds, entering none of requests. A function no run of the
+// program reaches (neverRuns: a test's setter) is no wiring, so what it stores adds nothing. A
+// call whose setter's caller turns out to run there passes on more, so the calls that hand a
+// setter a value are read again until nothing more is run.
+func (r *run) readStartupRuns(requests map[*node]bool) {
+	r.startupRuns = map[*node]bool{}
+	var next []*node
+	parent := map[*node]*node{}
+	add := func(fn, from *node) {
+		if fn != nil && !requests[fn] && !r.startupRuns[fn] {
+			r.startupRuns[fn] = true
+			parent[fn] = from
+			next = append(next, fn)
+		}
+	}
+	for n := range r.startup {
+		if len(r.c.callersOf(n)) == 0 && !r.c.neverRuns(n) {
+			add(n, nil)
+		}
+	}
+	queue := next
+	next = nil
+	for len(queue) > 0 {
+		for _, n := range queue {
+			for _, c := range n.calls {
+				for _, fn := range r.callees(c) {
+					add(fn, n)
+				}
+			}
+			for _, literal := range n.literals {
+				add(literal, n)
+			}
+		}
+		if len(next) == 0 {
+			for _, n := range slices.Collect(maps.Keys(r.startupRuns)) {
+				for _, c := range n.calls {
+					if len(c.startup) > 0 {
+						for _, fn := range r.callees(c) {
+							add(fn, n)
+						}
+					}
+				}
+			}
+		}
+		queue, next = next, nil
+	}
+	seen := map[string]bool{}
+	for _, n := range r.c.all {
+		for _, c := range n.calls {
+			for _, each := range c.startup {
+				if !each.scoped || seen[each.caller.name] {
+					continue
+				}
+				seen[each.caller.name] = true
+				switch {
+				case r.startupRuns[each.caller]:
+					chain := each.caller.name
+					for p := parent[each.caller]; p != nil; p = parent[p] {
+						chain += " <- " + p.name
+					}
+					fmt.Fprintln(os.Stderr, "ZZSTARTUP", chain)
+				case r.startup[each.caller]:
+					fmt.Fprintln(os.Stderr, "ZZMOVED", each.caller.name)
+				}
+			}
+		}
+	}
+}
+
+// storedAtStartup reports whether caller runs in the server's wiring (run.startupRuns), whatever
+// routes also run it; every function counts while run.startup is read. One only a request start
+// reaches, or none of the program's runs, is not.
+func (r *run) storedAtStartup(caller *node) bool {
+	return r.startup == nil || r.startupRuns[caller]
+}
+
+// requestStore reports whether each, a call of a setter whose parameter a variable or a field
+// holds, is a store made on a request path into a value that request alone holds: the value is
+// one Census.RequestScoped names a type of (passedAt.scoped), and the call's function is no
+// wiring's (storedAtStartup). Only the walk that runs the call enters what it passes; any other
+// store is entered at every call through what holds it, on every walk.
+func (r *run) requestStore(each passedAt) bool {
+	return each.scoped && !r.storedAtStartup(each.caller)
+}
+
 // callees is what a walk enters at c: its walk callees (call.walk), and what each call c.startup
-// names passes where no route walks that call's function, or while that is read.
+// names passes where it is no store a request makes for itself (requestStore).
 func (r *run) callees(c *call) []*node {
 	callees := c.walk
 	for _, each := range c.startup {
-		if r.startup == nil || r.startup[each.caller] {
+		if !r.requestStore(each) {
 			for _, fn := range each.fns {
 				if !slices.Contains(callees, fn) {
 					callees = append(slices.Clip(callees), fn)

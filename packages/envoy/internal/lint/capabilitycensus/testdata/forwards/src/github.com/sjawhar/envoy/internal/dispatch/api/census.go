@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/indexer"
 )
 
-type server struct{}
+type server struct{ hooks hookList }
 
 type apiRoute struct{ Handler http.HandlerFunc }
 
@@ -171,6 +171,9 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/forwards/deploy-read", (*server).judgeDeployRead)
 	declareCapabilityJudge("POST /api/v2/forwards/child-parent", (*server).judgeChildParent)
 	declareCapabilityJudge("POST /api/v2/forwards/cancel", (*server).judgeCancel)
+	declareCapabilityJudge("POST /api/v2/forwards/hooks-add", (*server).judgeHooksAdd)
+	declareCapabilityJudge("POST /api/v2/forwards/hooks-run", (*server).judgeHooksRun)
+	declareCapabilityJudge("POST /api/v2/forwards/later-both", (*server).judgeLaterBoth)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
