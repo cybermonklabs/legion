@@ -500,6 +500,6 @@ def lean_cores(go_tests, sizes):
         name = "models_test",
         src = ":entry-test.sh",
         args = ["models"] + models,
-        data = [":" + module for module in models],
+        data = [":" + module for module in models] + ["//:bazel_pins"],
         size = sizes["models"],
     )
