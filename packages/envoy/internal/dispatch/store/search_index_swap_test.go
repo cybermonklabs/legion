@@ -84,12 +84,13 @@ func withTheEarlierWordIndex(t *testing.T, store *Store) {
 }
 
 // withProductionSearchIndexes makes store's database hold productionSearchIndexes, each built from
-// its text as it stands, in place of the head template's search indexes, and the rows the capped
-// count counts.
+// its text as it stands, in place of the head template's search indexes, then runs the statements
+// of migration 20261221071117 on them, as the boot's migrations do before its build, which set
+// compaction = 'manual' on each bm25 index; and it writes the rows the capped count counts.
 func withProductionSearchIndexes(t *testing.T, store *Store) {
 	t.Helper()
 	dropSearchIndexes(t, store)
-	for _, statement := range productionSearchIndexes {
+	for _, statement := range slices.Concat(productionSearchIndexes, pgmigrate.Statements(manualCompactionFile(t, "up"))) {
 		if _, err := store.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -229,7 +230,8 @@ func requireBuiltTheWordIndexAlone(t *testing.T, built []string, when string) {
 //   - from gin (search): the build makes the new index under search_items_search_next, moves the
 //     old one off the name and the new one onto it in one transaction, and drops the old one;
 //   - from production's search indexes as its pg_get_indexdef writes them, each built from that text
-//     (productionSearchIndexes), its bm25 ones with text_config=english: the build swaps the word
+//     (productionSearchIndexes), its bm25 ones with text_config=english and then set on manual
+//     compaction by migration 20261221071117 (withProductionSearchIndexes): the build swaps the word
 //     index alone, pausing after no other build, and every other index keeps its oid;
 //   - from a new index the build made under search_items_search_next and never swapped, the hook
 //     having ended that build: one more build moves it onto the name, under its oid, building

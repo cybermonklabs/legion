@@ -123,7 +123,11 @@ func (index SearchIndex) bm25() bool {
 // search_items_name_bm25 only by a Boolean scan (`@@`) of that concatenated name, which finds the
 // names that hold every word of a query where they are few (api's searchBM25EveryWordNames).
 // The configuration of every bm25 index is 'english', the one every search column is built with;
-// k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
+// k1 and b are pg_textsearch's defaults, 1.2 and 0.75. Each is built with compaction = 'manual', so
+// a write that spills its memtable compacts nothing inside the search items lock, and the compactor
+// compacts it in a transaction of its own (search_index_compaction.go); a rebuild from these
+// definitions keeps that, and migration 20261221071117 sets it on the indexes a database built
+// before it.
 //
 // search_items_search, the GIN index of search_items' vector under each row's project and kind
 // (btree_gin, migration 20261125125703), which search's count of its matches reads
@@ -182,9 +186,12 @@ func SearchIndexes() []SearchIndex {
 // token with the schema-qualified literal read from search_items_bm25_config().
 const searchBM25ConfigMarker = "__dispatch_bm25_config__"
 
-// searchBM25ConfigOption is a bm25 index's storage parameter as pg_get_indexdef writes it, with
-// searchBM25ConfigMarker in place of the literal.
-const searchBM25ConfigOption = "WITH (text_config=" + searchBM25ConfigMarker + ")"
+// searchBM25ConfigOption is a bm25 index's storage parameters as pg_get_indexdef writes them, with
+// searchBM25ConfigMarker in place of the text_config literal. Postgres appends an option that ALTER
+// INDEX ... SET adds after the ones the index holds, so an index built with text_config alone that
+// migration 20261221071117 then set on manual compaction reads as this definition too, and the
+// builder leaves it; one built without the option, as an earlier release builds it, it replaces.
+const searchBM25ConfigOption = "WITH (text_config=" + searchBM25ConfigMarker + ", compaction=manual)"
 
 const searchBM25ConfigLiteralSQL = `select quote_literal(format('%I.%I', n.nspname, c.cfgname))
 	from pg_ts_config c join pg_namespace n on n.oid = c.cfgnamespace
