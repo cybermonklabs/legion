@@ -147,13 +147,28 @@ func calleeName(call string) string {
 	return call[strings.LastIndexByte(call, '.')+1:]
 }
 
+// frameCall is the function of a frame, as frameFunction gives it, written as the register writes a
+// call of it: "(*<pkg>.Type).Name", "(<pkg>.Type).Name" or "<pkg>.Name".
+func frameCall(pkg, fn string) string {
+	typ, name, method := strings.Cut(fn, ".")
+	if !method {
+		return pkg + "." + fn
+	}
+	if pointer, ok := strings.CutPrefix(typ, "(*"); ok {
+		return "(*" + pkg + "." + strings.TrimSuffix(pointer, ")") + ")." + name
+	}
+	return "(" + pkg + "." + typ + ")." + name
+}
+
 // attribute finds each record's sites in the register: each frame, outward from the callee, whose
 // package and function hold a site of the record's store whose callee the frame's line calls,
 // with the ordinal of that call among the function's calls of that callee, read from the
-// function's syntax alone. A request reaches each such site on its stack: the register lists a
-// call that leads to a request in the function that makes it, at each level. It answers each site
-// found, and the call path of each record none of whose frames holds a listed site, once each: a
-// request from a path the register does not list.
+// function's syntax alone; else whose callee the line passes as a method value, which a helper
+// then calls; else, where the line calls it through a function value, whose callee is the next
+// frame inward. A request reaches each such site on its stack: the register lists a call that
+// leads to a request in the function that makes it, at each level. It answers each site found, and
+// the call path of each record none of whose frames holds a listed site, once each: a request from
+// a path the register does not list.
 func attribute(t *testing.T, list storesites.List, p storesites.Process, records []siteRecord) (map[storesites.SiteKey]bool, []string) {
 	t.Helper()
 	mainPackage := modulePath + "/cmd/listener"
@@ -165,7 +180,7 @@ func attribute(t *testing.T, list storesites.List, p storesites.Process, records
 	var unlisted []string
 	for _, r := range records {
 		listed := false
-		for _, frame := range r.Frames {
+		for k, frame := range r.Frames {
 			pkg, fn := frameFunction(frame.Function, mainPackage)
 			var candidates []storesites.Site
 			for _, site := range list.Sites {
@@ -176,7 +191,7 @@ func attribute(t *testing.T, list storesites.List, p storesites.Process, records
 			if len(candidates) == 0 {
 				continue
 			}
-			ordinals := sources.callsAt(pkg, frame.File, frame.Line)
+			ordinals, values := sources.callsAt(pkg, frame.File, frame.Line)
 			var found *storesites.Site
 			for i, site := range candidates {
 				if ordinal, calls := ordinals[calleeName(site.Call)]; calls && site.Ordinal == ordinal {
@@ -187,6 +202,23 @@ func attribute(t *testing.T, list storesites.List, p storesites.Process, records
 			if found == nil {
 				for i, site := range candidates {
 					if _, calls := ordinals[calleeName(site.Call)]; calls {
+						found = &candidates[i]
+						break
+					}
+				}
+			}
+			if found == nil {
+				for i, site := range candidates {
+					if values[calleeName(site.Call)] {
+						found = &candidates[i]
+						break
+					}
+				}
+			}
+			if found == nil && k > 0 {
+				callee := frameCall(frameFunction(r.Frames[k-1].Function, mainPackage))
+				for i, site := range candidates {
+					if site.Call == callee {
 						found = &candidates[i]
 						break
 					}
@@ -212,11 +244,12 @@ type syntax struct {
 
 // callsAt answers, for each name of a call on line of the file of package pkg named by path, the
 // ordinal of the first call of that name on the line among the calls of that name in the declared
-// function that holds the line, in source order.
-func (s *syntax) callsAt(pkg, path string, line int) map[string]int {
+// function that holds the line, in source order; and each name a selector on the line takes, such
+// as a method passed as a value, which a helper then calls.
+func (s *syntax) callsAt(pkg, path string, line int) (map[string]int, map[string]bool) {
 	rel, ok := strings.CutPrefix(pkg, modulePath+"/")
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	file := filepath.Join(moduleRoot, filepath.FromSlash(rel), filepath.Base(path))
 	parsed, ok := s.files[file]
@@ -225,7 +258,7 @@ func (s *syntax) callsAt(pkg, path string, line int) map[string]int {
 		s.files[file] = parsed
 	}
 	if parsed == nil {
-		return nil
+		return nil, nil
 	}
 	var holder *ast.FuncDecl
 	for _, decl := range parsed.Decls {
@@ -235,11 +268,15 @@ func (s *syntax) callsAt(pkg, path string, line int) map[string]int {
 		}
 	}
 	if holder == nil {
-		return nil
+		return nil, nil
 	}
 	seen := map[string]int{}
 	ordinals := map[string]int{}
+	values := map[string]bool{}
 	ast.Inspect(holder.Body, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && s.fset.Position(sel.Sel.Pos()).Line == line {
+			values[sel.Sel.Name] = true
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -268,5 +305,5 @@ func (s *syntax) callsAt(pkg, path string, line int) map[string]int {
 		seen[name]++
 		return true
 	})
-	return ordinals
+	return ordinals, values
 }

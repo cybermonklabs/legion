@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -281,8 +282,9 @@ func firstHubSettings(p storesites.Process) storesites.Settings {
 	return settings
 }
 
-// fillFirst fills acc as the first hub: the copied buckets by their maker, then each store the
-// owning code makes, by the session listener and each switched process under its production
+// fillFirst fills acc as the first hub: every copied bucket (bus.CopiedBuckets) by its maker, as
+// production's hub held each, a bucket no process needs but one probes among them, then each store
+// the owning code makes, by the session listener and each switched process under its production
 // settings with the switch unset at one copy, then the table's Apply, which must refuse nothing
 // and change no bucket the owning code made but its replica count. The hub must then hold every
 // store a switched process needs under its production settings, and each store a switched process
@@ -293,7 +295,7 @@ func firstHubSettings(p storesites.Process) storesites.Settings {
 // admin did, a refusal of the Apply among them, and each probed store's state.
 func (c *cluster) fillFirst(t *testing.T, list storesites.List, acc *runAccount) []string {
 	t.Helper()
-	did := []string{c.bucketsCreate(t, acc, copiedBuckets(list), 1)}
+	did := []string{c.bucketsCreate(t, acc, bus.CopiedBuckets(), 1)}
 	var makers []run
 	for _, name := range append([]string{storesites.SessionListener}, switched...) {
 		p := processNamed(t, list, name)

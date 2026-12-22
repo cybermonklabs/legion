@@ -2156,6 +2156,33 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "KeyValue.ReadStreamState",
       "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
       "store": "KV_envoy_roles",
       "ordinal": 0,
       "verbs": [
@@ -2192,6 +2219,26 @@
         {
           "process": "webhook-listener",
           "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.ReadStreamState",
+      "call": "(github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
           "use": "read"
         }
       ]
@@ -2436,6 +2483,33 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "KeyValue.subjectsPageAt",
       "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
       "store": "KV_envoy_roles",
       "ordinal": 0,
       "verbs": [
@@ -2472,6 +2546,26 @@
         {
           "process": "webhook-listener",
           "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
           "use": "read"
         }
       ]
@@ -2551,6 +2645,33 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "KeyValue.subjectsPageAt",
       "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_merge_state",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
       "store": "KV_envoy_roles",
       "ordinal": 0,
       "verbs": [
@@ -2587,6 +2708,26 @@
         {
           "process": "webhook-listener",
           "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "KeyValue.subjectsPageAt",
+      "call": "github.com/sjawhar/envoy/internal/bus.RequestConfirmedOnConn",
+      "store": "KV_envoy_webhook_redelivery",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
           "use": "read"
         }
       ]
