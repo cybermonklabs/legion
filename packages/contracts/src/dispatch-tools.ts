@@ -3283,12 +3283,14 @@ export const dispatchToolSpecs = [
       "a gap of the record touches reads no result with the case read_failed, whatever its runs " +
       "say, and the reading names the gap: two completed states of a run that no read of GitHub " +
       "settled, a delivery the CI lane carried without its body, a run GitHub answered 404 or 410 " +
-      "to, a read the CI repair gave up a day after it fell due, a commit status older than a gap " +
-      "of the CI lane, a check suite whose completion, workflow run, attempts or runs the record lacks, a " +
+      "to, a read the CI repair gave up a day after it fell due, a check suite whose completion, workflow run, attempts or runs the record lacks, a " +
       "fact made before the CI lane's latest activation that no backfill read since covered, or no activation " +
       "of the lane, or its suspension, which touches every name. " +
       "A gap of a suite the record knows touches only a name whose CI App is that suite's App. " +
-      "Every name at a head that the record holds no row of reads read_failed too. No read " +
+      "Every name at a head that the record holds no row of, or only commit statuses of, reads " +
+      "read_failed too, and so does a name the record holds a commit status of and no check run of, " +
+      "since a commit status proves no check: a status never decides a check, and no gap a status " +
+      "alone holds keeps a check run from deciding one. No read " +
       "answers the case github_unreadable, which only events stored by older releases hold. " +
       "A run of a name counts only by the CI App of that name: " +
       "the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else " +
