@@ -4764,12 +4764,13 @@ func stepCases() []stepCase {
 			name: "rejoin_clears_round",
 			start: func() workflow.State {
 				s := rejoinRoundBefore(true)
+				s.Rows[0].Verdict = workflow.VerdictFail
 				s.Tasks[1].Line = append(s.Tasks[1].Line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger})
 				return s
 			}(),
 			events: []workflow.Event{workflow.NewSettle(200)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				want := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Completed: 50}
+				want := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Completed: 50, Verdict: workflow.VerdictFail}
 				if got := states[0].Rows[0]; !reflect.DeepEqual(got, want) {
 					t.Errorf("c's reviewer's row after the rejoin = %+v, want %+v", got, want)
 				}
@@ -4780,7 +4781,11 @@ func stepCases() []stepCase {
 		},
 		{
 			name:   "rejoin_without_merge_keeps_linked_decisions",
-			start:  rejoinRoundBefore(true),
+			start: func() workflow.State {
+				s := rejoinRoundBefore(true)
+				s.Rows[0].Verdict = workflow.VerdictFail
+				return s
+			}(),
 			events: []workflow.Event{workflow.NewSettle(200)},
 			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
 				if got := states[0].Tasks[1]; got.Wait != workflow.WaitJoin || got.JoinAttempt != 2 {
