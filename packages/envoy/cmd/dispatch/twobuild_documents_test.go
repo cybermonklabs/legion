@@ -547,9 +547,10 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
 	var directions, projects [2]string
-	// The corpora write separate projects on the same running pair. Run them together without
-	// t.Parallel: the parent already holds two process slots and must keep both servers running.
-	var corpora sync.WaitGroup
+	// The independent writes share the live pair, not the documents. The parent keeps
+	// both process slots; only the checks that restart a process need to wait.
+	var running sync.WaitGroup
+	var afterCorpus [2]func(*testing.T)
 	for index, writer := range sides {
 		reader := sides[1-index]
 		directions[index] = writer.name + " writes, " + reader.name + " reads"
@@ -558,28 +559,24 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	}
 	for index, writer := range sides {
 		reader := sides[1-index]
-		corpora.Go(func() {
+		running.Go(func() {
 			t.Run(directions[index]+" corpus", func(t *testing.T) {
 				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
 			})
 		})
-	}
-	// Each direction's approval and reference writes use their own documents. Keep the checks
-	// that restart the servers until after the other checks and both corpora finish.
-	var afterCorpus [2]func(*testing.T)
-	for index, writer := range sides {
-		reader := sides[1-index]
-		t.Run(directions[index], func(t *testing.T) {
-			project := projects[index]
-			t.Run("approval carry", func(t *testing.T) {
-				requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
-			})
-			t.Run("references", func(t *testing.T) {
-				afterCorpus[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+		running.Go(func() {
+			t.Run(directions[index], func(t *testing.T) {
+				project := projects[index]
+				t.Run("approval carry", func(t *testing.T) {
+					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
+				})
+				t.Run("references", func(t *testing.T) {
+					afterCorpus[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+				})
 			})
 		})
 	}
-	corpora.Wait()
+	running.Wait()
 	for index, requireRebuiltEdges := range afterCorpus {
 		if requireRebuiltEdges != nil {
 			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
