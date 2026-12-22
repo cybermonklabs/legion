@@ -1205,7 +1205,8 @@ def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping
   st := settleTesterEvidence st ti row entry (move.failing.length > 0)
   let (word, _) := handoffOf Testing
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := "", summary := row.summary, body := row.report }
+                             head := row.commit, verdict := "", summary := row.summary, body := row.report,
+                             record := row.record }
   let (ended, worked) := endingOf st.s (st.s.tasks.getD ti default) Testing row entry
   st := { st with s.movedAt := st.«at» }
   if move.failing.length == 0 then
