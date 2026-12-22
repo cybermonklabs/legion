@@ -59,7 +59,7 @@ func PlanGroupOf(rows []Assignment) Assignment {
 	return Assignment{}
 }
 
-const assignmentColumns = `issue_key, experiment, unit, variant, mode, drawn_at, carried, plan`
+const assignmentColumns = `experiment_assignments.issue_key, experiment, unit, variant, mode, drawn_at, carried, plan`
 
 // scanAssignment reads an assignment row with the issue it is keyed by, since the readers of many
 // issues' rows group by that key and the reader of one issue's rows already knows it.

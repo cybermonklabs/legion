@@ -1035,7 +1035,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		topic: architectTopic(t, keptRoot),
 		issue: record.Issue{Key: keptRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: "LEGION", Tree: keptRoot, Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
-			Rank: "A", LastDispatchSeq: 1},
+			Rank: "A", LastDispatchSeq: 1, HandedOver: true},
 	}
 	// The child stands in the root's tree, in a phase of its own, until a person parks it and
 	// carries it into a tree of its own (orphanMember).
@@ -1446,6 +1446,12 @@ func (r *keptRun) decideQueued() { r.decideOn(keptQueued) }
 // relayParkedDecision reads the same root). The debt starts in that tree and moves with the issue
 // (noteMoves).
 func (r *keptRun) decideOn(issue string) {
+	if err := r.decideOnErr(issue); err != nil {
+		r.fatalf("%v", err)
+	}
+}
+
+func (r *keptRun) decideOnErr(issue string) error {
 	r.decided++
 	ref := fmt.Sprintf("dispatch://%s/ask/ask-%04d", issue, r.decided)
 	actor := []string{"user:alice", "user:bob"}[r.rng.IntN(2)]
@@ -1469,7 +1475,7 @@ func (r *keptRun) decideOn(issue string) {
 			record.Notice{}, nil)
 		return err
 	}); err != nil {
-		r.fatalf("keep the decision %s: %v", ref, err)
+		return fmt.Errorf("keep the decision %s: %w", ref, err)
 	}
 	if outcome == record.RelayKept || outcome == record.RelaySent {
 		r.tracked = append(r.tracked, keptRef{ref: ref, issue: issue})
@@ -1478,6 +1484,7 @@ func (r *keptRun) decideOn(issue string) {
 	}
 	r.tracef("decide ref=%s issue=%s tree=%s by=%s kind=%s outcome=%s kept=%t", ref, issue, tree, actor, kind,
 		keptOutcome(outcome), outcome == record.RelayKept || outcome == record.RelaySent)
+	return nil
 }
 
 func keptOutcome(outcome record.RelayOutcome) string {
@@ -2068,6 +2075,11 @@ func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
 	for _, move := range r.moves() {
 		ops = append(ops, keptRaceOp{kind: "move", move: move, what: move.what})
 	}
+	// While a catch-up's receipt is pending, a person can decide on the other root's
+	// ask without replacing this catch-up. That root still waits on its blocker.
+	if r.seekingSpentRehold() && !r.queued.handed && r.waitsForItsSlot(r.queued) {
+		ops = append(ops, keptRaceOp{kind: "decision", tree: r.queued, what: "a person's decision on the queued root"})
+	}
 	return ops
 }
 
@@ -2083,6 +2095,14 @@ func (r *keptRun) prepareRace(op keptRaceOp) *keptRace {
 				return err
 			}
 			race.outcome = "the ready fact was applied"
+			return nil
+		}
+	case "decision":
+		race.run = func() error {
+			if err := r.decideOnErr(op.tree.key); err != nil {
+				return err
+			}
+			race.outcome = "the other root kept its decision"
 			return nil
 		}
 	case "move":

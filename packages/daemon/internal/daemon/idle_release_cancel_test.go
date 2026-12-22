@@ -463,7 +463,7 @@ func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T
 //
 // The sequence is the one the lane runs. The release's workspace check and role stop have run, so
 // the implementer is suspended as `released`; the root is parked under the teardown's pod lock, so
-// the linger's own rows — the role suspends and the issue_suspend that deletes the Sandbox —
+// the close's own rows — the role suspends, the issue_suspend and the tree cleanup —
 // are queued above the release's; the teardown then reads the issue as no longer the workflow's
 // and cancels. A resume queued for the claim the release suspended would land above the close's
 // rows and supersede them: store.IssueSuspension would read a start newer than its own row,
@@ -482,17 +482,23 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
 
 	// Under the teardown's pod lock, before the store is asked: a person parks the root, which
-	// lingers its tree and queues the close's own rows. The close's SuspendIssue runs through
-	// the same hook, and parks nothing a second time.
+	// stops its tree and queues the close's own rows. The close's SuspendIssue runs through
+	// the same hook, where it must see the claim suspended by the daemon, not the release.
 	var parked sync.Once
+	var atSuspension supervise.Claim
 	rig.rt.beforeAuthorize = func() {
+		parkedNow := false
 		parked.Do(func() {
+			parkedNow = true
 			if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
 				Key: rig.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 				Status: "backlog", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine); err != nil {
 				t.Errorf("park the root: %v", err)
 			}
 		})
+		if !parkedNow {
+			atSuspension = rig.machine.View().Claim
+		}
 	}
 
 	rig.drain(t)
@@ -518,8 +524,11 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	if left != 0 {
 		t.Fatalf("%d stop rows of the pod remain, want the release's and the close's every one finished", left)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the implementer = %s by %s, want it suspended by the close that took its pod",
-			got.State, got.SuspendedBy)
+	if atSuspension.State != supervise.StateSuspended || atSuspension.SuspendedBy != supervise.SuspendedByDaemon {
+		t.Fatalf("the implementer at Sandbox suspension = %s by %s, want it suspended by the close that took its pod",
+			atSuspension.State, atSuspension.SuspendedBy)
+	}
+	if got := rig.machine.Claim(); got.State != supervise.StateRetired || got.Session != atSuspension.Session || got.SessionFile != atSuspension.SessionFile {
+		t.Fatalf("the implementer after tree cleanup = %+v, want retired with its session kept", got)
 	}
 }

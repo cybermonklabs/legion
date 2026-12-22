@@ -2640,12 +2640,17 @@ func TestAStartOnAClosedTreeResumesNothing(t *testing.T) {
 func TestAChildsFirstArchitectLaunchesInAReopenedTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, status string
-		label, stale bool
+		name, status, middleStatus string
+		label, stale, stopped      bool
 	}{
 		{name: "closed root without a label", status: record.DoneStatus},
 		{name: "parked root", status: "backlog", label: true},
 		{name: "stale reopen mark", status: "backlog", label: true, stale: true},
+		{name: "closed intermediate parent", status: record.DoneStatus, middleStatus: record.DoneStatus},
+		{name: "repaired intermediate parent", status: record.DoneStatus, middleStatus: "in_progress"},
+		{name: "backlogged intermediate parent", status: record.DoneStatus, middleStatus: "backlog", stopped: true},
+		{name: "iceboxed intermediate parent", status: record.DoneStatus, middleStatus: "icebox", stopped: true},
+		{name: "triaged intermediate parent", status: record.DoneStatus, middleStatus: "triage", stopped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2657,6 +2662,13 @@ func TestAChildsFirstArchitectLaunchesInAReopenedTree(t *testing.T) {
 			putOutboxIssue(t, pool, records, root)
 			child := runningRoot("LEGION-209", phase.Planning)
 			child.Tree, child.Parent = root.Key, &root.Key
+			if tc.middleStatus != "" {
+				// AncestorsOf orders by key, so this parent is read before the root.
+				middle := runningRoot("LEGION-207", phase.Done)
+				middle.Tree, middle.Parent, middle.Status = root.Key, &root.Key, tc.middleStatus
+				putOutboxIssue(t, pool, records, middle)
+				child.Parent = &middle.Key
+			}
 			putOutboxIssue(t, pool, records, child)
 			trees := outboxTreeStore(t, pool, root.Key)
 			var epoch uint64
@@ -2678,9 +2690,10 @@ func TestAChildsFirstArchitectLaunchesInAReopenedTree(t *testing.T) {
 			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.store, sup.deps.Store = trees, trees
+			var logged syncBuffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees,
-				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+				log: slog.New(slog.NewTextHandler(&logged, nil)), now: time.Now,
 				acts: outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(req.Issue)}, nil
 				}},
@@ -2694,6 +2707,13 @@ func TestAChildsFirstArchitectLaunchesInAReopenedTree(t *testing.T) {
 			if tc.stale {
 				if !errors.Is(err, wait.ErrWaiting) || len(launches) != 0 {
 					t.Fatalf("first start with a stale epoch = %v, launches %v; want it waiting with no launch", err, launches)
+				}
+				return
+			}
+			if tc.stopped {
+				want := "ancestor LEGION-207 is out of the workflow at status " + tc.middleStatus + " in done"
+				if err != nil || len(launches) != 0 || !strings.Contains(logged.String(), want) {
+					t.Fatalf("first start under the parked parent = %v, launches %v, log %q; want no launch and %q", err, launches, logged.String(), want)
 				}
 				return
 			}

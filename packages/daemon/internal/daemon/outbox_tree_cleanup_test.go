@@ -59,7 +59,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			}
 			t.Cleanup(st.Close)
 			records := record.NewStore()
-			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 			putOutboxIssue(t, pool, records, root)
 			parent := root.Key
 			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}
@@ -711,8 +711,8 @@ func adoptionStopsLateRole(t *testing.T, afterMove bool) {
 		var err error
 		carried, err = records.Issue(ctx, tx, childKey)
 		return err
-	}); err != nil || carried == nil || carried.Tree != targetKey || carried.Generation != 2 || carried.Phase != phase.Admitted {
-		t.Fatalf("adopted child = %+v, %v; want admitted in %s at generation 2", carried, err, targetKey)
+	}); err != nil || carried == nil || carried.Tree != targetKey || carried.Generation != child.Generation || carried.Phase != phase.Admitted {
+		t.Fatalf("adopted child = %+v, %v; want admitted in %s at its original generation %d", carried, err, targetKey, child.Generation)
 	}
 	if afterMove {
 		// The look's start, past its fences before the move, brings its claim up in the old tree now.

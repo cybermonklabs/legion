@@ -397,7 +397,49 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if got := state.Issues[ready].Phase; got != phase.Planning {
 		t.Fatalf("the free child %s moved to %s once its todo event landed; want it still planning\nstate %s", ready, got, body)
 	}
+	// The fake workers do not finish their own registration or write retros. Leave both
+	// records in place before each close that the later tree cleanup must wait for.
+	registerWorker := func(key string, role claim.Role) {
+		t.Helper()
+		token, err := claim.NewToken(project, key, role)
+		if err != nil {
+			t.Fatalf("the %s claim token of %s: %v", role, key, err)
+		}
+		testwait.Eventually(t, "the daemon to launch the "+string(role)+" of "+key, func() bool {
+			for _, call := range rt.Calls() {
+				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
+					return true
+				}
+			}
+			return false
+		})
+		registerLaunch(t, d, lastLaunch(t, rt, token))
+	}
+	recordRetros := func(keys ...string) {
+		t.Helper()
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			for _, key := range keys {
+				run, err := records.NewestRunRetro(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				if run == nil {
+					return fmt.Errorf("%s has no started run", key)
+				}
+				if err := records.MarkRetroStarted(ctx, tx, key, run.Generation, run.StartedAt); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed the retros before closing %v: %v", keys, err)
+		}
+	}
+	recordRetros(stalled, ready)
 	for _, key := range []string{stalled, ready} {
+		registerWorker(key, claim.RolePlanner)
+		registerWorker(key, claim.RoleArchitect)
 		setDispatchStatus(t, baseURL, key, "done")
 	}
 	settled(t, d, "record "+stalled+" and "+ready+" done once a person closed them", func(s api.State) bool {
@@ -604,19 +646,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 
 	// Unregistered agents in the fake runtime could hold suspension at the pod's shutdown.
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleArchitect} {
-		token, err := claim.NewToken(project, child, role)
-		if err != nil {
-			t.Fatalf("the %s claim token of %s: %v", role, child, err)
-		}
-		testwait.Eventually(t, "the daemon to launch the "+string(role)+" of "+child, func() bool {
-			for _, call := range rt.Calls() {
-				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-					return true
-				}
-			}
-			return false
-		})
-		registerLaunch(t, d, lastLaunch(t, rt, token))
+		registerWorker(child, role)
 	}
 
 	ran := state.Issues[child].Generation
@@ -648,26 +678,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			t.Fatalf("Dispatch answered the link of %s to %s with blocked_by %v", key, elsewhere, relinked.BlockedBy)
 		}
 	}
-	// Give both runs a retro before the close so its cleanup is not waiting for a report
-	// from an agent that this blocker fixture does not run.
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, key := range []string{unlinked, free} {
-			run, err := records.NewestRunRetro(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			if run == nil {
-				return fmt.Errorf("%s has no started run", key)
-			}
-			if err := records.MarkRetroStarted(ctx, tx, key, run.Generation, run.StartedAt); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the retros before closing the tree: %v", err)
-	}
+	registerWorker(free, claim.RolePlanner)
+	registerWorker(unlinked, claim.RolePlanner)
+	registerWorker(unlinked, claim.RoleArchitect)
+	recordRetros(unlinked, free)
 	setDispatchStatus(t, baseURL, unlinked, "done")
 	settled(t, d, "record "+unlinked+" done once a person closed it", func(s api.State) bool {
 		return s.Issues[unlinked].Phase == phase.Done

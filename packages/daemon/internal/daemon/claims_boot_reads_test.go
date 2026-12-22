@@ -134,12 +134,8 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	}
 	for _, read := range reads {
 		if read.is("internal/store Store.ShownClaimsTx 1") {
-			if len(read.Args) < 3 {
-				t.Fatalf("shown claims read has arguments %v, want snapshot time", read.Args)
-			}
-			at, ok := read.Args[2].(time.Time)
-			if !ok || !at.Equal(reportAt) {
-				t.Errorf("stranded report's shown-claims time = %v, want %s", read.Args[2], reportAt)
+			if want := []any{project, cfg.Project}; !reflect.DeepEqual(read.Args, want) {
+				t.Errorf("shown claims read has arguments %v, want %v", read.Args, want)
 			}
 		}
 	}

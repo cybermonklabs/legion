@@ -178,7 +178,7 @@ func (r *newsPathRig) member(m pathMember, i int) {
 	r.t.Helper()
 	issue := record.Issue{Key: m.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: r.root, Title: m.key, Phase: m.at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-		Rank: fmt.Sprintf("A%d", i), LastDispatchSeq: 1}
+		Rank: fmt.Sprintf("A%d", i), LastDispatchSeq: 1, HandedOver: m.key == r.root}
 	if m.parent != "" {
 		issue.Parent = &m.parent
 	}

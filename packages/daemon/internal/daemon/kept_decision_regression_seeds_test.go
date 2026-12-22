@@ -91,6 +91,9 @@ func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
 			t.Parallel()
 			run := newKeptRun(t, tc.seed, 300)
 			tc.seek(run)
+			if run.seekDropBesideADeliveringTelling || run.seekSpentRehold {
+				run.prepareKeptFaultCatchUp()
+			}
 			run.drive()
 			run.quiesce()
 			run.held()
@@ -98,7 +101,7 @@ func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
 			reached := tc.marker(run)
 			t.Logf("seed %d: %s reached %d times", tc.seed, tc.fault, reached)
 			if reached == 0 {
-				t.Fatalf("seed %d: %s reached 0 times; the seed does not reach the state of its fault", tc.seed, tc.fault)
+				run.fatalf("seed %d: %s reached 0 times; the seed does not reach the state of its fault", tc.seed, tc.fault)
 			}
 		})
 	}

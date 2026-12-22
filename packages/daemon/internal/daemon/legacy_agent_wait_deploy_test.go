@@ -113,7 +113,7 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 		{Issue: key, Generation: 1, Task: "y", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
 		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: planmodel.TypeReview},
 	})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeNoLinger(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}

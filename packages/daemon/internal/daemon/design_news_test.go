@@ -147,7 +147,7 @@ func (r *newsReconcileRig) inTx(write func(pgx.Tx) error) {
 func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Issue {
 	r.t.Helper()
 	issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: reconcileRoot, Title: key, Phase: at, Generation: 1, Status: "in_progress", Rank: key}
+		Tree: reconcileRoot, Title: key, Phase: at, Generation: 1, Status: "in_progress", Rank: key, HandedOver: key == reconcileRoot}
 	if key != reconcileRoot {
 		issue.Parent = &parent
 	}

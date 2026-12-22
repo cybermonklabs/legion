@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The other half of the backfill, and the one the release ships against: a root whose first spec
@@ -34,7 +33,7 @@ func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *te
 	pool := st.Pool()
 	records := record.NewStore()
 	waiting := bootProject + "-1"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeNoLinger(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The root as the pre-release daemon left it: version 1 of its spec with a person, the
 		// wait recorded, and the row it keeps while that wait lasts.
 		root := bootIssue(waiting, waiting, "in_progress", phase.AwaitingPerson)
@@ -74,7 +73,7 @@ func TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened(t *testing.T) {
 	pool := st.Pool()
 	records := record.NewStore()
 	root, child := bootProject+"-3", bootProject+"-4"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeNoLinger(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}

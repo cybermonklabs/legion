@@ -1273,8 +1273,9 @@ func TestSettleRunsARowAgainAtTheMomentItsWaitNames(t *testing.T) {
 			if err := pool.QueryRow(context.Background(), "select attempts, next_at, last_error from outbox where "+notStateRows).Scan(&attempts, &nextAt, &lastError); err != nil {
 				t.Fatalf("read the waiting row: %v", err)
 			}
-			if attempts != 1 || !nextAt.Equal(tc.want) || !strings.Contains(lastError, "production check is open") {
-				t.Fatalf("retry = attempts=%d next_at=%s error=%q, want one attempt due at %s", attempts, nextAt, lastError, tc.want)
+			wantError := "apply the tree close of LEGION-208: the close of tree LEGION-208 waits for member LEGION-209's open production check"
+			if attempts != 1 || !nextAt.Equal(tc.want) || lastError != wantError {
+				t.Fatalf("retry = attempts=%d next_at=%s error=%q, want one attempt due at %s, error %q", attempts, nextAt, lastError, tc.want, wantError)
 			}
 		})
 	}

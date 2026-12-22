@@ -2390,21 +2390,35 @@ func StoppedAncestor(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 	if err != nil {
 		return "", err
 	}
+	// Dispatch reopens the closed ancestors together, but their repair events can reach
+	// Legion after the member's start. Read the root first; ancestors are ordered by key.
+	var reopened bool
+	if issue.Key != issue.Tree {
+		for i := range ancestors {
+			root := &ancestors[i]
+			if root.Key == issue.Tree && root.Tree == issue.Tree {
+				reopened, err = ReopenedTreeRuns(ctx, store, tx, *root)
+				if err != nil {
+					return "", err
+				}
+				break
+			}
+		}
+	}
 	for _, ancestor := range ancestors {
 		if ancestor.Key == issue.Key || ancestor.Tree != issue.Tree {
 			continue
 		}
 		if ancestor.Key == issue.Tree {
-			reopened, err := ReopenedTreeRuns(ctx, store, tx, ancestor)
-			if err != nil {
-				return "", err
-			}
 			if reopened {
 				continue
 			}
 			if !ancestor.HandedOver {
 				return fmt.Sprintf("ancestor %s no longer carries the Legion label", ancestor.Key), nil
 			}
+		} else if reopened && ancestor.Phase == phase.Done &&
+			(ancestor.Status == record.DoneStatus || ancestor.Status == "in_progress") {
+			continue
 		}
 		if !record.InWorkflow(ancestor) {
 			return fmt.Sprintf("ancestor %s is out of the workflow at status %s in %s", ancestor.Key, ancestor.Status, ancestor.Phase), nil

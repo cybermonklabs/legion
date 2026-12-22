@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -246,6 +245,38 @@ type keptSeekPlan struct {
 	spends bool
 }
 
+// prepareKeptFaultCatchUp gives the drop and re-hold seeks a real notice carrying a
+// decision, without relying on the generator to first find a legacy hand-over.
+func (r *keptRun) prepareKeptFaultCatchUp() {
+	rows := r.rows(false)
+	if len(rows) != 1 {
+		r.fatalf("the fault fixture needs only the initial architect start, got %d rows", len(rows))
+	}
+	if _, ok := keptArchitectStart(r.root, rows[0]); !ok {
+		r.fatalf("row %d is not the root architect's initial start", rows[0].ID)
+	}
+	r.runLeftoverRow()
+	r.waitMachines()
+	r.decide()
+	r.ready(r.root)
+	if r.seekingSpentRehold() {
+		r.readyFact(r.root)
+	} else {
+		// Supervision has the ready; catch-up composition and application of the
+		// ready fact to the workflow have not yet both finished.
+		_, launch, enabled := r.readyFactEnabled(r.root)
+		if !enabled {
+			r.fatalf("the drop fixture needs an architect ready not yet applied to the workflow")
+		}
+		if err := queueKeptCatchUp(r.ctx, r.pool, r.records, r.root.key, launch, time.Now()); err != nil {
+			r.fatalf("queue the catch-up before the ready fact: %v", err)
+		}
+	}
+	if rows := r.soughtCatchUps(); len(rows) != 1 {
+		r.fatalf("the fault fixture made %d catch-ups with decisions, want one", len(rows))
+	}
+}
+
 // faultSeekPlan is the plan of the seek this run's seed is set to (keptFaultSeeds), while the
 // marker of its state has not fired; once it has, the seek takes nothing and the run goes on as
 // the generator picks, save that the seek of seed 713's state then holds that state open
@@ -475,7 +506,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 		return false, 0
 	}
 	held := r.runner.supervisedClaim(architect)
-	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Phase == phase.Done, held) {
+	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.closedToArchitect(architect), held) {
 		return false, 0
 	}
 	wake, err := r.runner.claimWakeOf(r.ctx, architect)

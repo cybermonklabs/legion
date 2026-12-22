@@ -230,9 +230,9 @@ func TestAnOwnWriteEventTakesItsRecordedAskerAgainstScratchDispatch(t *testing.T
 // settles the row (intake.SettleOwnWrites, as the daemon's catch-up runs it): its first issue fact
 // past the controller's reading is the outbox write's, past that write's own reading, so the
 // controller's write never landed and its row goes. The outbox write's own row is then the newest
-// row below its event, it names no asker, so the event takes none, and it takes that row. The
-// negative control is the release before, which recorded no row for the outbox's write: the same
-// event, decoded from the same log, then takes the stale controller's asker.
+// row below its event, it names no asker, so the event takes none, and it takes that row.
+// With only the stale controller's row, the same event still cannot reach a handler before
+// the log settles that row.
 func TestAnOutboxWriteAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -319,9 +319,11 @@ func TestAnOutboxWriteAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *te
 	recordOwnWriteIn(t, release, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "todo", Requester: claim.RoleController,
 		Operation: "legion:legacy:" + issue + ":did-not-land"})
 	control := &factCollector{}
-	applyOwnWriteFact(t, release, "status-write-with-no-row", written, control)
-	if took := control.facts[0].(intake.DispatchIssue); took.Requester != claim.RoleController {
-		t.Fatalf("with no row of the outbox write's own, its event reached the handlers as %+v; the negative control wants the stale controller's asker", took)
+	if _, err := intake.ApplyFact(ctx, release, "dispatch", "status-write-with-no-row", written, control); !waitsForAnEarlierWrite(err) {
+		t.Fatalf("with only the stale row, the status write's event = %v, want a Waiting RetryLater", err)
+	}
+	if len(control.facts) != 0 {
+		t.Fatalf("with only the stale row, the handler took %+v; want no fact before settlement", control.facts)
 	}
 }
 

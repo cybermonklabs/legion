@@ -81,8 +81,14 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sup := newSupervisor(runtimeCtx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
-		sup.deps.Runtime = rt
+		sup := newSupervisor(runtimeCtx, reopened, "legion", "LEGION", t.TempDir(), quietLogger())
+		sup.deps = supervise.Deps{
+			Runtime: rt, Conns: fake.NewConns(), Store: reopened, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
+			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+			Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+			PluginContract: 24,
+			RefreshGate:    supervise.NewRefreshGate(0),
+		}
 		t.Cleanup(sup.stop)
 		return sup, stopRuntime
 	}
@@ -125,14 +131,18 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	stopRuntime()
 	restarted, _ := newSupervisorRuntime()
 	runner = newRunner(restarted)
-	// The stored role's orderly stop completes independently of the runtime watch population.
-	stored.State = supervise.StateSuspended
-	if err := st.PutClaim(ctx, stored); err != nil {
-		t.Fatal(err)
+	claims, err := snapshotClaims(ctx, st, "legion")
+	if err != nil {
+		t.Fatalf("read the pending claim for the restarted supervisor: %v", err)
 	}
-	clock = clock.Add(time.Minute)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
+	if unfinished, err := restarted.restore(ctx, claims); err != nil || !slices.Equal(unfinished, []claim.Token{token}) {
+		t.Fatalf("restore unfinished launches = %v, %v; want only %s", unfinished, err, token)
+	}
+	for range 3 {
+		clock = clock.Add(time.Minute)
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := api.mode(name); got != "deleted" {
 		t.Fatalf("Sandbox after issue close = %s, want it suspended and then deleted", got)
@@ -140,26 +150,10 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
 		t.Fatalf("Sandbox delete = %+v (requested %t), want foreground propagation", options, deleted)
 	}
-	claims, err := snapshotClaims(ctx, st, "legion")
-	if err != nil || len(claims) != 1 || claims[0].Session != "saved-planner" || claims[0].SessionFile != "/legion/sessions/planner.jsonl" {
-		t.Fatalf("close lost retained session: %+v, %v", claims, err)
-	}
-	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || !live {
-		t.Fatalf("close started tree cleanup: live=%t, err=%v", live, err)
-	}
-	stored.State = supervise.StateRetired
-	if err := st.PutClaim(ctx, stored); err != nil {
-		t.Fatal(err)
-	}
-	clock = clock.Add(2 * time.Hour)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := api.mode(name); got != "deleted" {
-		t.Fatalf("Sandbox after tree cleanup = %s, want it still gone", got)
+	claims, err = snapshotClaims(ctx, st, "legion")
+	if err != nil || len(claims) != 1 || claims[0].State != supervise.StateRetired ||
+		claims[0].Session != stored.Session || claims[0].SessionFile != stored.SessionFile {
+		t.Fatalf("claim after the restarted close = %+v, %v; want retired with its session and file kept", claims, err)
 	}
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || live {
 		t.Fatalf("tree after cleanup is live = %t, %v; want its cleanup confirmed", live, err)
@@ -648,7 +642,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	t.Cleanup(st.Close)
 	records := record.NewStore()
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}
 	parent := root.Key
 	rootSandbox := "legion-legion-" + strings.ToLower(root.Key)
 	sandboxes := []map[string]any{issueSandbox(rootSandbox, "sandbox-uid-root", root.Key, root.Key)}

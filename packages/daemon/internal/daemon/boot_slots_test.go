@@ -238,6 +238,21 @@ func preReleaseStore(t *testing.T) *store.Store {
 	return st
 }
 
+// seedBeforeNoLinger lets current record writers read the seed in the same transaction.
+// The column is absent when that transaction commits, so the migration gets its old schema.
+func seedBeforeNoLinger(ctx context.Context, pool *store.Pool, seed func(context.Context, pgx.Tx) error) error {
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table issues add column tree_reopened_epoch bigint`); err != nil {
+			return err
+		}
+		if err := seed(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `alter table issues drop column tree_reopened_epoch`)
+		return err
+	})
+}
+
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
 // migration but versions, each applied as Store.Migrate applies it (applyMigrationsByHand), so a
 // later Store.Migrate, the test's own or a booting daemon's, applies the versions it withholds. It
@@ -320,7 +335,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	building, testing := bootProject+"-3", bootProject+"-4"
 	heldReady, merging, lingerChild := bootProject+"-5", bootProject+"-6", bootProject+"-8"
 	lingers := time.Now().UTC().Add(time.Hour)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeNoLinger(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A root whose architect is writing its spec, a running tree whose own root waits in
 		// accepting while its children work, and a tree whose root closed, which the release
 		// before marks with a linger deadline. Each root holds the one slot its tree held before

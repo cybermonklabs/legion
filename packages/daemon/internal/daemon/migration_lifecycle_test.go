@@ -29,7 +29,7 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 	pool := st.Pool()
 	records := record.NewStore()
 	fresh, known, parked := bootProject+"-1", bootProject+"-3", bootProject+"-2"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeNoLinger(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A root whose architect is writing the spec, with a child a person parked, and no
 		// lifecycle row of its own.
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(fresh, fresh, "in_progress", phase.Admitted)); err != nil {

@@ -20,10 +20,16 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 	for _, name := range []string{"eligible", "active-look", "closed-check", "other-role", "running-again", "operator", "controller", "failed", "retired", "no-open-check", "paused", "retro"} {
 		t.Run(name, func(t *testing.T) {
 			root := checkRoot()
+			issues := []record.Issue{root}
 			if name == "running-again" {
+				// A closed tree cannot ordinarily wake this member. Its old check cannot
+				// wake it either: the member still stands in a workflow phase.
+				parent := root.Key
+				root.Key, root.Parent = "LEGION-209", &parent
 				root.Phase, root.Status = phase.Implementing, "in_progress"
+				issues = append(issues, root)
 			}
-			r := newRetroOutboxRig(t, []record.Issue{root})
+			r := newRetroOutboxRig(t, issues)
 			state, by, role := supervise.StateSuspended, supervise.SuspendedByReleased, claim.RoleImplementer
 			switch name {
 			case "operator":

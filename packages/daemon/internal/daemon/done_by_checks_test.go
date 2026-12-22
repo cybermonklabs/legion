@@ -1008,15 +1008,35 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 	t.Run("a backlog ancestor still stops work", func(t *testing.T) {
 		parent := file("A parked parent", root)
 		r.person(http.MethodPatch, "/api/v1/issues/"+parent, map[string]string{"status": "backlog"}, http.StatusOK, nil)
-		child := file("Work under the parked parent", parent)
+		// Give the issue a waiting root record before its link changes. A new issue filed
+		// under this chain now joins its recorded ancestor's tree instead.
+		waitingOn := file("A prerequisite of the queued root", "")
+		child := file("Work under the parked parent", "", waitingOn)
 		todo(child)
+		r.awaitIssue(child, "queued independently before its parent changes", func(issue api.Issue) error {
+			if issue.Tree != child || issue.Phase != phase.Admitted || issue.Slot != nil {
+				return fmt.Errorf("%s in tree %s at %s, want its own admitted root with no slot", child, issue.Tree, issue.Phase)
+			}
+			return nil
+		})
+		moved := closeRaceSet(t, r, child, map[string]string{"parent": parent})
+		r.awaitApplied("the queued root's parent changed", child, func(event doneByChecksEvent) bool {
+			return event.Seq == moved.LastSeq
+		})
+		closed := closeRaceSet(t, r, waitingOn, map[string]string{"status": "done"})
+		r.awaitApplied("the queued root's blocker closed", waitingOn, func(event doneByChecksEvent) bool {
+			return event.Seq == closed.LastSeq
+		})
 		state, _ := settled(t, r.d, "report the backlog ancestor of "+child, func(state api.State) bool {
+			if _, waiting := blockedOn(state, child); waiting {
+				return false
+			}
 			return slices.ContainsFunc(state.Admission.Held, func(held api.HeldIssue) bool {
-				return held.Issue == child && held.Reason == record.HeldAncestry
+				return held.Issue == child && held.Reason == record.HeldAncestry && slices.Contains(held.HeldBy, root)
 			})
 		})
-		if got := state.Issues[child]; got.Phase != phase.Admitted || got.Slot != nil {
-			t.Fatalf("%s under the backlog ancestor: %s; want admitted with no slot", child, stateOf(got))
+		if got := state.Issues[child]; got.Tree != child || got.Phase != phase.Admitted || got.Slot != nil {
+			t.Fatalf("%s under the backlog ancestor: %s in %s; want its own admitted root with no slot", child, stateOf(got), got.Tree)
 		}
 	})
 
