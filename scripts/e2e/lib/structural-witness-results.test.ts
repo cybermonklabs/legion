@@ -440,6 +440,49 @@ test("a run of every row could not run where a row of the merge base has no row 
   expect(result.code).toBe(2);
 });
 
+test("a run of every row could not run where a merge-base row whose class asserts main's result fails there, and lists it", () => {
+  const classed =
+    (classes: readonly string[]) =>
+    (shard: Shard): Shard => {
+      const named = shard.ran.map((title, index) => `${title} [main: ${classes[index]}]`);
+      return { ...shard, listed: named, given: named, ran: named, failed: named.slice(0, 1) };
+    };
+  const result = judge(
+    scratch("all-rows-stale"),
+    bothSides().map((shard) => {
+      if (shard.side !== "base") return shard;
+      if (shard.processes === 1) return classed(["lost as at main", "preserved"])(shard);
+      return classed(["lost to a limit", "lost as at main"])(shard);
+    }),
+    { rows: "all" }
+  );
+  const stale = [
+    [
+      1,
+      `concurrent-witness.e2e.ts › ${rows(100, 1)[0]} [main: lost as at main]`,
+      "lost as at main",
+    ],
+    [
+      2,
+      `concurrent-witness.e2e.ts › ${rows(200, 1)[0]} [main: lost to a limit]`,
+      "lost to a limit",
+    ],
+  ] as const;
+  for (const [processes, title] of stale) {
+    expect(result.out).toContain(
+      `  stale result: ${processes} process(es): ${title} is unexpected at the merge base, whose class asserts the result main gives there`
+    );
+  }
+  expect(result.out).toContain("  stale results: 2");
+  expect(result.summary.stale).toEqual(
+    stale.map(([processes, title, kind]) => ({ processes, title, class: kind, base: "unexpected" }))
+  );
+  expect(result.summary.regressions).toEqual([]);
+  expect(result.summary.unmatched).toEqual([]);
+  expect(result.summary.verdict).toBe("could not run");
+  expect(result.code).toBe(2);
+});
+
 // A merge-base row of class `recorded only` holds the merge base to no result of its own, so a run
 // of every row judges it by its witness record through compare-rows.ts. These rows hold the
 // driver's part with a stand-in reader: the pairs it hands the reader, how the reader's verdicts

@@ -68,12 +68,18 @@
 # lists each row that the merge base's Jobs passed (Playwright's status expected) and the head's did
 # not, prints a line `  regression: <processes> process(es): <title> passes at the merge base and
 # is <status> at the head` for each and then `  regressions: <count>`, records them in summary.json
-# as regressions, and fails the run on any. A row that fails on both sides is no finding. The two
+# as regressions, and fails the run on any. A row that fails on both sides is no regression. The two
 # sides' rows match on the title without the ` [main: <class>]` that the merge base's run adds to
 # each; a row of the merge base that matches no row of the head is printed as `  unmatched row:
 # <processes> process(es): <title> is <status> at the merge base, and the head has no row of that
 # title`, then `  unmatched rows: <count>`, recorded in summary.json as unmatched, and makes the
-# run one that could not run. A row the merge base classes `recorded only` holds the merge base to
+# run one that could not run. A row the merge base classes `lost as at main` or `lost to a limit`
+# asserts there the result main gave, measured or recorded (row-expectation.ts), so where it fails
+# at the merge base, main there no longer gives the result the table holds, and the head's row of
+# it is judged against a stale result: it is printed as `  stale result: <processes> process(es):
+# <title> is <status> at the merge base, whose class asserts the result main gives there`, then
+# `  stale results: <count>`, recorded in summary.json as stale with its class, and makes the run
+# one that could not run. A row the merge base classes `recorded only` holds the merge base to
 # no result of its own, so its pass there says only that its run met no error, and such a row and
 # the head's row of its title are judged by their witness records instead: compare-rows.ts, run
 # from the worktree of the commit (below), with each side's record, the one the row's last result
@@ -310,8 +316,9 @@
 # comparison's output and exit status, why a row count or a comparison falls short or a comparison
 # did not run, the row selection (row_selection, all where --rows all) and, where --rows all, each
 # row that regresses at the head from the merge base (regressions), each row of the merge base that
-# matches no row of the head (unmatched) and each row of class recorded only that could not be
-# judged, with why (unjudged), the grep, the cache, and the start and end times.
+# matches no row of the head (unmatched), each row of the merge base that asserts main's result
+# and fails there (stale) and each row of class recorded only that could not be judged, with why
+# (unjudged), the grep, the cache, and the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -379,7 +386,8 @@
 #      own records can be read without its seal, so a Job stopped at its deadline before it sealed
 #      its results is a 2, not a 3; or shards that together did not run every row or a comparison
 #      without every shard's records, for a cause other than a Job that reached no verdict; or,
-#      where --rows all, a row of the merge base that matches no row of the head, a row of class
+#      where --rows all, a row of the merge base that matches no row of the head, a row of the
+#      merge base of class lost as at main or lost to a limit that fails there, a row of class
 #      recorded only that cannot be judged (no record or no judgement at the merge base, or none at
 #      the head where that row passed), or a count whose compare-rows.ts exited other than 0 or
 #      printed other than one verdict of a known kind for each pair.
@@ -2453,10 +2461,13 @@ structural_witness_part_rows_of() {
   jq -c --arg collected "$1/results/collect" "$part_rows_filter" "$1/collect-report.json"
 }
 # structural_witness_rows_found_of <processes> <head rows> <base rows>: {regressions, unmatched,
-# recorded} of a process count, from each side's rows, one array a Job as
-# structural_witness_part_rows_of writes it: the regressions of every other class and the unmatched
-# rows, each with the line it prints, and each pair of a merge-base row of class `recorded only` and
-# the head's row of its title, as compare-rows.ts reads them (RowPair).
+# stale, recorded} of a process count, from each side's rows, one array a Job as
+# structural_witness_part_rows_of writes it: the regressions of every other class, the unmatched
+# rows and the merge base's stale results, each with the line it prints, and each pair of a
+# merge-base row of class `recorded only` and the head's row of its title, as compare-rows.ts reads
+# them (RowPair). A merge-base row of class `lost as at main` or `lost to a limit` asserts main's
+# result, measured or recorded (row-expectation.ts), so where it fails, main at this merge base no
+# longer gives what the table holds, and the head's row of it is judged against nothing.
 # shellcheck disable=SC2016 # $processes, $head, $base, $at_head and $pairs are jq's own variables
 pairs_filter='
   def keyed($parts): [$parts[][] | {key, value: .}] | from_entries;
@@ -2469,6 +2480,10 @@ pairs_filter='
      unmatched: [$pairs[] | select(.head == null) | .base
        | {processes: $processes, title, base: .status,
           line: "unmatched row: \($processes) process(es): \(.title) is \(.status) at the merge base, and the head has no row of that title"}],
+     stale: [$pairs[] | .base
+       | select((.class | IN("lost as at main", "lost to a limit")) and .status != "expected" and .status != "skipped")
+       | {processes: $processes, title, class, base: .status,
+          line: "stale result: \($processes) process(es): \(.title) is \(.status) at the merge base, whose class asserts the result main gives there"}],
      recorded: [$pairs[] | select(.head != null and .base.class == "recorded only")
        | {processes: $processes, title: .base.key,
           head: (.head | {title, status, records}), base: (.base | {title, status, records})}]}'
@@ -2491,9 +2506,11 @@ verdicts_check_filter='[inputs] as $verdicts
 verdicts_filter='$found[0] as $found
   | {regressions: ($found.regressions + [$verdicts[] | select(.kind == "regression") | del(.kind)]),
      unmatched: $found.unmatched,
+     stale: $found.stale,
      unjudged: [$verdicts[] | select(.kind == "unjudged") | del(.kind)]}'
 regressions='[]'
 unmatched='[]'
+stale='[]'
 unjudged='[]'
 if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
@@ -2554,15 +2571,19 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
   # them as input.
   regressions=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.regressions[])')
   unmatched=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unmatched[])')
+  stale=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.stale[])')
   unjudged=$(printf '%s\n' "${found[@]}" | jq -sc 'map(.unjudged[])')
   jq -r '.[] | "  \(.line)"' <<< "$regressions"
   echo "  regressions: $(jq length <<< "$regressions")"
   jq -r '.[] | "  \(.line)"' <<< "$unmatched"
   echo "  unmatched rows: $(jq length <<< "$unmatched")"
+  jq -r '.[] | "  \(.line)"' <<< "$stale"
+  echo "  stale results: $(jq length <<< "$stale")"
   jq -r '.[] | "  \(.line)"' <<< "$unjudged"
   echo "  unjudged rows: $(jq length <<< "$unjudged")"
   [ "$regressions" = '[]' ] || any_fail=1
   [ "$unmatched" = '[]' ] || any_cannot=1
+  [ "$stale" = '[]' ] || any_cannot=1
   [ "$unjudged" = '[]' ] || any_cannot=1
 fi
 
@@ -2665,6 +2686,7 @@ jq -n \
   --arg check_rows "$check_rows" --arg job_grep "$job_grep" \
   --arg row_selection "$row_selection" --slurpfile regressions <(jq -c 'map(del(.line))' <<< "$regressions") \
   --slurpfile unmatched <(jq -c 'map(del(.line))' <<< "$unmatched") \
+  --slurpfile stale <(jq -c 'map(del(.line))' <<< "$stale") \
   --slurpfile unjudged <(jq -c 'map(del(.line))' <<< "$unjudged") \
   --argjson not_check_run "$(printf '%s\n' "${not_check_run[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
   --arg started_at "$started_at" --arg ended_at "$ended_at" \
@@ -2704,6 +2726,7 @@ jq -n \
     row_selection: $row_selection,
     regressions: (if $row_selection == "all" then $regressions[0] else null end),
     unmatched: (if $row_selection == "all" then $unmatched[0] else null end),
+    stale: (if $row_selection == "all" then $stale[0] else null end),
     unjudged: (if $row_selection == "all" then $unjudged[0] else null end),
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,

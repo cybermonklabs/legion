@@ -270,6 +270,7 @@ interface Verdict {
       | (Listed<"regression"> | { processes: number; title: string; head: string })[]
       | null;
     unmatched?: { processes: number; title: string; base: string }[] | null;
+    stale?: { processes: number; title: string; class: string; base: string }[] | null;
     unjudged?: Listed<"unjudged">[] | null;
   };
 }
