@@ -400,9 +400,8 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     TAKE_ROUTES[route]?.method === method
   ) {
     const take = TAKE_ROUTES[route];
-    const match = /^\/api\/(v[12])\/(messages|comments)\/([^/]+)\/deliveries\/1\/(accept|state)$/.exec(
-      path
-    );
+    const match =
+      /^\/api\/(v[12])\/(messages|comments)\/([^/]+)\/deliveries\/1\/(accept|state)$/.exec(path);
     message = text(match?.[3], uuidPattern);
     session = text(fields.caller, sessionPattern);
     if (
