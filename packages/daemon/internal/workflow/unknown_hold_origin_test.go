@@ -107,8 +107,9 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // keeps a slot and admitted none it keeps its slot, and under the rule the other way round it keeps
 // none. The issue held from admitted, whose task stands at the same no act, keeps its known origin
 // and stands at admitted under both rules, so no act is no unknown origin. The state route serves
-// no heldFrom for the hold of no known origin and admitted for the other. The owner's escalation
-// and its stop of the task keep the unknown
+// no heldFrom for the hold of no known origin and admitted for the other. Admission's
+// TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep covers the promotion and its
+// held notice on this task datum. The owner's escalation and its stop of the task keep the unknown
 // origin, each with its reason on the issue's copy, read back. The way back keeps the copies, each
 // null held_from with it, and the plan of the hold from admitted, and gives each hold of no phase
 // back the record the release before held of it, a hold with no plan rows, which that release's

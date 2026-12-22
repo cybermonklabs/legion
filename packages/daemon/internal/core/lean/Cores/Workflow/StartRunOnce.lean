@@ -9,8 +9,8 @@ Admission's promotion of a mid-phase member hands its phase worker's start to th
 (`AwaitAgent`), whose `owe_task` the carrier makes (`StartHandedStep` → `startOne` → `enter` → `startStep`, which
 settles the place again and then inserts the run). The core's entry opens the run of that start. Today's admission
 also opens a run of that place in the same fact, before the settle (`StartStepRecord`, `admit.go:4766`); the copy then
-ends it as over at the settle, stopped, and owes its own start: two runs of one start, the double run of a
-hand-over of an issue whose old run nothing had ended.
+ends it as over at the settle, stopped, and owes its own start: two runs of one start, the double run of
+`TestAHandedOverIssueEndsItsOldRun`.
 
 The decision (option (a)): the caller opens no run of a start it hands the core; the core's entry opens it. Here:
 
@@ -398,8 +398,8 @@ Today's engine: admission's `StartStepRecord` opened a run of task `a`'s impleme
 entry) in the fact that hands the core its start. Every hypothesis of `handoff_opens_one_run` holds there but
 `HandOffUnopened`, and the hand-off leaves two runs at that task, place and role: the caller's, still open, and the one
 the core's owe opens (`caller_run_breaks`). In the Go's order the settle first ends the caller's run, stopped, at
-generation 3, and the core owes its own start: two runs of one start, the "4 rows, want 2" of a hand-over of an
-issue whose old run nothing had ended. -/
+generation 3, and the core owes its own start: two runs of one start, the "4 rows, want 2" of
+`TestAHandedOverIssueEndsItsOldRun`. -/
 
 namespace CallerRunFault
 
