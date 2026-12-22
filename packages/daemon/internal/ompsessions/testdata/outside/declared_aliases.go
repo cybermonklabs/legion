@@ -3,7 +3,7 @@
 // written out, to which a value of any type of its shape is assignable. A pinned built under either
 // of its names, and a Conn built as any type of its shape, or one given a connection through such a
 // type's field, are named as they are where each is declared as a type of its own. Conn being that
-// struct type itself, each value of it outside ConnectURL is a value of Conn's struct type, which
+// struct type itself, each value of it outside connectSessionURL is a value of Conn's struct type, which
 // no reader can tell from one built there, so each is named too. The check must name each line
 // that carries a want comment, and no other.
 package fixture
@@ -18,7 +18,7 @@ import (
 
 type Conn = struct{ c *pgx.Conn }
 
-func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+func connectSessionURL(ctx context.Context, dsn string) (*Conn, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -75,23 +75,23 @@ func converted(ctx context.Context, loose looseTransaction) error {
 }
 
 func built(raw *pgx.Conn) *Conn {
-	return &Conn{c: raw} // want "Conn{…} (a Conn built outside ConnectURL)"
+	return &Conn{c: raw} // want "Conn{…} (a Conn built outside connectSessionURL)"
 }
 
 func writtenOut(raw *pgx.Conn) *Conn {
-	return &struct{ c *pgx.Conn }{c: raw} // want "struct{c *pgx.Conn}{…} (a Conn built outside ConnectURL)"
+	return &struct{ c *pgx.Conn }{c: raw} // want "struct{c *pgx.Conn}{…} (a Conn built outside connectSessionURL)"
 }
 
 type looseConnection struct{ c *pgx.Conn }
 
 func assigned(raw *pgx.Conn) *Conn {
-	var conn Conn = looseConnection{c: raw} // want "looseConnection{…} (a Conn built outside ConnectURL)"
-	return &conn                            // want "conn (a value of Conn's struct type, which becomes a Conn with no conversion, outside ConnectURL)"
+	var conn Conn = looseConnection{c: raw} // want "looseConnection{…} (a Conn built outside connectSessionURL)"
+	return &conn                            // want "conn (a value of Conn's struct type, which becomes a Conn with no conversion, outside connectSessionURL)"
 }
 
 func fielded(raw *pgx.Conn) *Conn {
 	var loose looseConnection
-	loose.c = raw // want "loose.c (the connection a Conn holds, reached outside inTransaction, ConnectURL and Conn's Close and IsClosed)"
+	loose.c = raw // want "loose.c (the connection a Conn holds, reached outside inTransaction, connectSessionURL and Conn's Close and IsClosed)"
 	var conn Conn = loose
-	return &conn // want "conn (a value of Conn's struct type, which becomes a Conn with no conversion, outside ConnectURL)"
+	return &conn // want "conn (a value of Conn's struct type, which becomes a Conn with no conversion, outside connectSessionURL)"
 }
