@@ -801,6 +801,15 @@ main (`standsOnMain`). -/
 def inputDone (need : Task) : Bool :=
   isDone need || standsOnMain need
 
+theorem stepsPassed_of_inputDone {t : Task} (h : inputDone t = true) : stepsPassed t = true := by
+  unfold inputDone isDone standsOnMain at h
+  unfold stepsPassed
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h ⊢
+  rcases h with (h | h) | ⟨h, -⟩
+  · exact Or.inl (Or.inr h)
+  · exact Or.inr h
+  · simpa [stepsPassed] using h
+
 def localInputsDone (tasks : List Task) (t : Task) : Bool :=
   t.needs.all fun id => (taskOf tasks id).2 && inputDone (taskOf tasks id).1
 
@@ -821,14 +830,7 @@ theorem qualifiedInput_ready_of_done {s : State} {ref : TaskRef} {q : QualifiedT
     (hq : qualifiedOf s ref = some q) (hd : inputDone q.task = true)
     (head : q.sameRepository = true → merges q.task = false → q.task.passedHead ≠ "") :
     (qualifiedInput s ref).isSome = true := by
-  have passed : stepsPassed q.task = true := by
-    unfold inputDone standsOnMain isDone at hd
-    rcases Bool.or_eq_true.mp hd with done | onMain
-    · unfold stepsPassed
-      rcases Bool.or_eq_true.mp done with hv | hd
-      · simp [hv]
-      · simp [hd]
-    · exact (Bool.and_eq_true.mp onMain).1
+  have passed := stepsPassed_of_inputDone hd
   cases hr : q.sameRepository <;> cases hm : merges q.task
   all_goals simp [qualifiedInput, hq, hr, hm, passed, head]
 

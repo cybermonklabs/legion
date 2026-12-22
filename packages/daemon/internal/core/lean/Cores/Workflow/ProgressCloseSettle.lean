@@ -183,14 +183,8 @@ theorem CloseMoved.trans_leaves {x y z : Task} (h1 : CloseMoved x y) (h2 : Close
 
 /-! ## Small readings -/
 
-theorem stepsPassed_of_finished {u : Task} (h : Finished u = true) : stepsPassed u = true := by
-  unfold Finished inputDone isDone standsOnMain at h
-  unfold stepsPassed
-  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h ⊢
-  rcases h with (h | h) | ⟨h, -⟩
-  · exact Or.inl (Or.inr h)
-  · exact Or.inr h
-  · simpa [stepsPassed] using h
+theorem stepsPassed_of_finished {u : Task} (h : Finished u = true) : stepsPassed u = true :=
+  stepsPassed_of_inputDone h
 
 theorem onMain_false_of_open {t : Task} (hF : Finished t = false) (hp : stepsPassed t = true) :
     onMain t = false := by
