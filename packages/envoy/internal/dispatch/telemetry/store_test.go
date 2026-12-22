@@ -38,6 +38,17 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
+// migratedStoreWith is migratedStore on servers of its own, which telemetrytest.Start makes with
+// options: for a test whose store needs another size than the shared servers'
+// (telemetrytest.Options.ClickHouseMemory).
+func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
+	t.Helper()
+	store := telemetrytest.Start(t, options)
+	store.Migrate(t)
+	store.GrantReaders(t)
+	return store
+}
+
 // The dirty lease is the control: the probe must see both tables, a retained
 // notification and the CI stream before the next lease removes that state.
 func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
@@ -162,7 +173,9 @@ func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, t
 }
 
 // caseDirs are the cases under testdata/one-record and the one TELEMETRY_RIG_EVENTS names
-// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths.
+// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths: the named case
+// is one of those where it holds the same files (telemetrytest.SameCase), as a case under Bazel's
+// runfiles does the checkout's.
 func caseDirs(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("testdata", "one-record"))
@@ -182,7 +195,7 @@ func caseDirs(t *testing.T) []string {
 		if !filepath.IsAbs(named) {
 			t.Fatalf("TELEMETRY_RIG_EVENTS=%s is not an absolute path, and go test runs in the package's directory", named)
 		}
-		if named = filepath.Clean(named); !slices.Contains(dirs, named) {
+		if named = filepath.Clean(named); !slices.ContainsFunc(dirs, func(dir string) bool { return telemetrytest.SameCase(dir, named) }) {
 			dirs = append(dirs, named)
 		}
 	}

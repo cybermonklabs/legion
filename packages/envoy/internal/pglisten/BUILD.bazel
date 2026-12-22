@@ -23,7 +23,6 @@ go_test(
     srcs = [
         "hub_test.go",
         "listener_test.go",
-        "parallel_rule_test.go",
     ],
     args = [
         "-test.skip",
@@ -36,7 +35,6 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
