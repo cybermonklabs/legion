@@ -172,7 +172,7 @@ func (s *server) subWorkflowProgress(ctx context.Context, b workflowstore.Bindin
 	}
 	verificationPending := false
 	if state.WorkReady && open {
-		checks, _, _, err := s.readIssueChecks(ctx, b.Child, "", nil, nil)
+		checks, _, _, err := s.readIssueChecks(ctx, b.Child, "", nil, nil, nil)
 		if err != nil {
 			return nil, nil, err
 		}

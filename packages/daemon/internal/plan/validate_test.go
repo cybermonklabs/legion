@@ -1031,7 +1031,7 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			check := tc.check
 			if check == nil {
-				check = Refusals
+				check = func(p Plan, d Deployment) []Refusal { return Refusals(p, d) }
 			}
 			got := check(tc.plan, d)
 			if len(got) != len(tc.want) {

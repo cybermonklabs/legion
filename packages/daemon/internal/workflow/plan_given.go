@@ -103,7 +103,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 // whether the version is the change's: false for every other version, which afterVersion takes.
 func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, verifies bool) (bool, error) {
 	issue := *given.issue
-	added := addedTasks(given.stored, fact.Plan)
+	added := addedTasks(given, fact.Plan)
 	if !verifies || !record.InWorkflow(issue) || record.OnNextChange(issue) || given.stored == nil || len(added) == 0 {
 		return false, nil
 	}
@@ -674,9 +674,15 @@ func (e *Engine) subWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child str
 	if err != nil || check != nil {
 		return "its open production check", err
 	}
-	retro, err := e.store.OpenRetroOfIssue(ctx, tx, child)
-	if err != nil || retro != nil {
-		return "its open retro", err
+	if issue.Tree == "" {
+		return "", nil
+	}
+	retros, err := e.store.OpenRetrosOfTree(ctx, tx, issue.Tree)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(retros, func(r record.RunRetro) bool { return r.Issue == child }) {
+		return "its open retro", nil
 	}
 	return "", nil
 }
