@@ -142,11 +142,11 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 7,
-        "AttestationTargets": null,
         "Forward": { "From": "", "To": "", "Carries": false }
       }
     ],
