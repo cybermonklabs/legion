@@ -55,7 +55,8 @@ var checkResultRequestID = regexp.MustCompile(`^(step|delivery)/[A-Za-z0-9._:-]{
 
 // verdictCouldNotRun is the verdict of an attempt that did not finish, the word spec results use
 // for it (spec_results.go): it proves the check neither way, so every read counts it for nothing
-// (couldNotRunNotCounted), and its observed says why the check could not run.
+// (couldNotRunNotCounted), and its observed says why the check could not run. The row keeps it as
+// a fail with an outcome (verdictColumns), so a release that reads no outcome never reads a pass.
 const verdictCouldNotRun = "could_not_run"
 
 // couldNotRunNotCounted is the not_counted every read answers on a could_not_run result.

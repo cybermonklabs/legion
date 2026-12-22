@@ -65,11 +65,32 @@ func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	valid := checkResultInput{Check: "done", Commit: headCommit, Verdict: "fail", Observed: "The staging cluster did not answer."}
+	// The verdict column holds what verdictColumns keeps of a verdict the route takes: a
+	// could_not_run is taken and kept as a fail, so the column refuses could_not_run itself.
 	holdStringCheckRows(t, db, "check_results_verdict_check", "verdict", func(value string) bool {
 		input := valid
 		input.Verdict = value
-		return input.refusal() == nil
+		column, _ := verdictColumns(value)
+		return input.refusal() == nil && column == value
 	}, "pass", "fail", "", "Pass", "could_not_run", "not_run", "Could_not_run")
+	// The outcome column and the verdict column together hold the pairs verdictColumns writes of a
+	// verdict the route takes, and no other pair.
+	var outcomes []storetest.CheckRow
+	for _, verdict := range []string{"pass", "fail"} {
+		for _, outcome := range []string{"", "could_not_run", "Could_not_run", "not_run", "pass", "fail"} {
+			stored := false
+			for _, taken := range []string{"pass", "fail", "could_not_run", "not_run"} {
+				input := valid
+				input.Verdict = taken
+				column, kept := verdictColumns(taken)
+				stored = stored || input.refusal() == nil && column == verdict && kept == outcome
+			}
+			outcomes = append(outcomes, storetest.CheckRow{
+				Name: verdict + " outcome=" + outcome, Values: map[string]any{"verdict": verdict, "outcome": outcome}, Go: stored,
+			})
+		}
+	}
+	storetest.HoldCheckRows(t, db, "check_results_outcome_check", outcomes)
 	holdStringCheckRows(t, db, "check_results_request_id_check", "request_id", func(value string) bool {
 		input := valid
 		input.RequestID = value

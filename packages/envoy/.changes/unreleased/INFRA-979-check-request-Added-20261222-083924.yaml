@@ -18,7 +18,10 @@ body: |-
     source_head, read_head, verdict, report). A write that sets nothing appends none.
 
   Migration `20261222082634_check_results_request_could_not_run` adds `check_results.request_id`
-  (`not null default ''`) and widens the verdict check, both checks `not valid`.
+  and `check_results.outcome` (each `not null default ''`) and their checks, `not valid`. A
+  `could_not_run` result is stored with verdict `fail` and outcome `could_not_run`, so a release
+  that reads no outcome, during a rolling deploy or after a rollback, reads it as a fail and never
+  as a pass; this release answers `could_not_run` from the outcome.
 time: 2026-12-22T08:39:24Z
 custom:
     Issue: INFRA-979
