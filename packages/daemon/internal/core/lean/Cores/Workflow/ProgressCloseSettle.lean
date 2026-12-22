@@ -1035,8 +1035,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have hCAH : containsAttestationHeads A t = containsAttestationHeads S t :=
     (containsAttestationHeads_agree hV hR.evidence t).symm
   have hDoneA : inputsDone A t = true := by
-    have hl := inputsDone_congr (t := t) fun id hid => hTk id (List.mem_append_left _ hid)
-    simpa only [inputsDone, hl, qualifiedOf, ← hR.qualified] using hDone
+    rw [inputsDone_congr_of_parts (inputsDone_congr fun id hid => hTk id (List.mem_append_left _ hid))
+      hR.qualified.symm]
+    exact hDone
   have hReadyA : (joinInputs A t).2 = true := by rw [hJoin]; exact hReady
   -- and on the settle's fixpoint
   have hJCZ : joinedCurrent Z.s t = joinedCurrent S t := joinedCurrent_congr (joinZ hReady)
@@ -1047,6 +1048,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       obtain ⟨u, hu, rfl⟩ := hNK t ht id hid
       exact taskOf_back_alike hVZ.1 hF.moved hN hu (stepsPassed_of_finished (hNeeds u hu hid))
         (input_not_merges hI ht hu (List.mem_append_left _ hid))
+    rw [inputsDone_congr_of_parts he hF.qualified.symm]
+    exact hDone
   have hCAHZ : containsAttestationHeads Z.s t = containsAttestationHeads S t :=
     (containsAttestationHeads_agree hVZ hF.evidence t).symm
   -- the inputs a read of its own head compares read alike on the last pass's input and on the settle's stepping

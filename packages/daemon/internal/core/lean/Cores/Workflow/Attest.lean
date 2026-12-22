@@ -812,6 +812,26 @@ def inputsDone (s : State) (t : Task) : Bool :=
     | none => false
     | some need => inputDone need.task
 
+theorem inputsDone_congr_of_parts {a b : State} {t : Task}
+    (hl : localInputsDone a.tasks t = localInputsDone b.tasks t)
+    (hq : a.qualified = b.qualified) : inputsDone a t = inputsDone b t := by
+  simp only [inputsDone, qualifiedOf, hl, hq]
+
+theorem qualifiedInput_ready_of_done {s : State} {ref : TaskRef} {q : QualifiedTask}
+    (hq : qualifiedOf s ref = some q) (hd : inputDone q.task = true)
+    (head : q.sameRepository = true → merges q.task = false → q.task.passedHead ≠ "") :
+    (qualifiedInput s ref).isSome = true := by
+  have passed : stepsPassed q.task = true := by
+    unfold inputDone standsOnMain isDone at hd
+    rcases Bool.or_eq_true.mp hd with done | onMain
+    · unfold stepsPassed
+      rcases Bool.or_eq_true.mp done with hv | hd
+      · simp [hv]
+      · simp [hd]
+    · exact (Bool.and_eq_true.mp onMain).1
+  cases hr : q.sameRepository <;> cases hm : merges q.task
+  all_goals simp [qualifiedInput, hq, hr, hm, passed, head]
+
 /-- `workflow.joinedCurrent` (`attest.go:1442`). -/
 def joinedCurrent (s : State) (t : Task) : Bool := Id.run do
   let (inputs, ready) := joinInputs s t
