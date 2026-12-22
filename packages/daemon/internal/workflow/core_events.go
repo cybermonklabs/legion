@@ -23,8 +23,9 @@ type CoreEvents interface {
 	// own pull request. tells says that a head other than the commit of the implementer's held
 	// completion is told to the architect. before is the head the record held for pr before the fact
 	// moved it ("" where the fact moved no head): the core's state reads pr at it, as the state stood
-	// before the event, so the core sees the move. cause names the observation; use
-	// the core's Cause constants where it reads the cause by name. at is the source time.
+	// before the event, so the core sees the move. newWork says the head move brought new work.
+	// cause names the observation; use the core's Cause constants where it reads the cause by name.
+	// at is the source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error
 	// StuckReason is the core's reason the review round of task of issue stands stuck, as the
 	// record holds it now, "" for none (workflow.StuckReason). It applies no event.
@@ -33,6 +34,7 @@ type CoreEvents interface {
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
+	// StaleCheck tells the core an approved check of task has a new version at the same head.
 	StaleCheck(ctx context.Context, tx pgx.Tx, issue, key, task, check string) error
 	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
 	// starts the settle of the fact's turn made are given): the earliest start held for an agent
@@ -75,6 +77,17 @@ type CoreEvents interface {
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
 	ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error
+	// TaskVerifies says whether a task of issue verifies as the workflow core reads the record
+	// (workflow.ATaskVerifies over the tasks its loader reads): the task the issue's verifying stands
+	// over, while its close waits. While one does, a version of the issue's plan starts nothing
+	// (afterVersion), and one that adds a task starts the issue's next change (versionChange).
+	TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// NameVerifyingTask names the task the issue's verifying stands over
+	// (record.PlanTask.VerifyingOver) where the record names none, before a version's write can move
+	// the plan's sink (planGiven): the task the workflow core's loader reads as verifying, else the
+	// one done task no other done task needs. It writes nothing where a task is named, outside
+	// verifying, for a run with no plan rows, and where more than one task fits.
+	NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

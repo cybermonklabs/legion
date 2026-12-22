@@ -34,9 +34,12 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	migrateThrough(t, st, savedStartPullVersion-1)
 	// Seed before the snapshot migration, but give the current record readers the columns they need.
 	applyVersion(t, st, coreAgentWaitVersion)
+	applyVersion(t, st, endedUnmergedVersion)
+	applyVersion(t, st, verifyingOverVersion)
 	applyVersion(t, st, pullRequestApprovalVersion)
 	applyVersion(t, st, AttestationPullsVersion)
 	applyVersion(t, st, AttestationBlockIdentityVersion)
+	applyVersion(t, st, carriedTaskAttestationsVersion)
 	applyVersion(t, st, startFreshVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,

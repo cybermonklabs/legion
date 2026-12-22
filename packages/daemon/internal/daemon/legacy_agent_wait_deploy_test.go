@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,15 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-const (
-	pullRequestApprovalStamp      = 20261221053235
-	attestationPullsStamp         = 20261221103934
-	attestationBlockIdentityStamp = 20261221105704
-)
-
-// Current record helpers need approval, rerun, attestation and fresh-start columns to seed the fixture.
-//
-// Apply those migrations first without converting the legacy wait under test.
+// storeBeforeTheLegacyWaitConversion builds the old wait schema but also supplies the columns
+// that the current record code needs to seed the fixture. It leaves the legacy wait conversion
+// for Store.Migrate to run after the fixture has written the wait.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -46,9 +39,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != pullRequestApprovalStamp &&
-			migration.Version != attestationPullsStamp && migration.Version != attestationBlockIdentityStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		if migration.Version >= legacyAgentWaitsMigration && !planColumnMigrations[migration.Version] {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -71,6 +62,18 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 		t.Fatalf("build the claims' indexes: %v", err)
 	}
 	return st
+}
+
+// planColumnMigrations lets the fixture use the current plan and pull-request records without
+// converting the wait under test.
+var planColumnMigrations = map[int]bool{
+	20261221042130: true, // ended_unmerged
+	20261221042131: true, // verifying_over
+	20261221053235: true, // pull_request_approval
+	20261221103934: true, // attestation_pulls
+	20261221105704: true, // attestation_block_identity
+	20261221181800: true, // carried_task_attestations
+	20261222023602: true, // start_fresh
 }
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over

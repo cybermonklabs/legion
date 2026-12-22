@@ -619,12 +619,12 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
 
 namespace StartAgentMove
 
-/-- The input `id` as `returnInput` writes it: at `place`, running, its wait left, its count of returns raised, its owed
-reruns left behind (S3, Q2). -/
+/-- The input `id` as `returnInput` writes it: at `place`, running, its wait left, its count of returns raised,
+its owed reruns left behind (S3, Q2), and its carried mark ended. -/
 def returnedTask (st : Stepping) (id : String) (place : Int64) : Task :=
   { st.s.tasks.getD (taskIndex st.s.tasks id).1 default with
     «at» := place, state := TaskRunning, wait := "",
-    pass := (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).pass + 1, reruns := [] }
+    pass := (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).pass + 1, reruns := [], endedUnmerged := false }
 
 /-- `returnInput`'s entry of the returned input, moved back. -/
 def returnEntered (st : Stepping) (id : String) (place : Int64) (carried : Handoff) : Stepping :=

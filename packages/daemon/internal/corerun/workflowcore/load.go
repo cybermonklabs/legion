@@ -390,26 +390,32 @@ func reportTask(s workflow.State, r workflow.Report) string {
 }
 
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+// owner's retro and the holds of its retro already told, its needs, heads and joins, whether a need
+// carried from an ended change did not merge there (EndedUnmerged), what its step waits for, whether
+// a running task's join wait has no task_branch row of the issue's generation and the task's attempt
+// to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull
+// request, and whether it merged into another issue's branch (record.PullRequest.MergedIntoIssueBase,
+// which the engine decides when it records the merge). Its own pull request merged as the issue's
+// work is one of the facts its standing in verifying reads (line.verifiesOver).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	t := l.inputTask(issue)
+	var pr *record.PullRequest
+	if l.planned {
+		if pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID); err != nil {
+			return workflow.Task{}, err
+		}
+	}
+	merged := pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase
+	t := l.inputTask(issue, merged)
 	t.Line = steps
 	if !l.planned {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
-	if len(l.task.Reruns) > 0 {
-		t.Reruns = slices.Clone(l.task.Reruns)
-	}
 	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
 	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
 	// the task stays at its merge, running, wait "").
@@ -423,10 +429,6 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 			return workflow.Task{}, err
 		}
 		t.JoinUnqueued = !queued
-	}
-	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
-	if err != nil {
-		return workflow.Task{}, err
 	}
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)

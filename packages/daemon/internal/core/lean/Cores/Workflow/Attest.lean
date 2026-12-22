@@ -132,6 +132,10 @@ def lastImplementation (t : Task) : Int64 := Id.run do
     p := p - 1
   return 0
 
+/-- Go's `attestedInputs` (`attest.go`): what an attesting step at `place` attests. An implementing task attests its own
+work from its last implementation on; any other task attests its implementation inputs, but a task carried from an ended
+change whose work did not merge (`endedUnmerged`): it attests what it joined, and its join reads no such task once its
+steps passed (`joinIds`), so a tester a version adds is covered without a pass on a head no evidence can give. -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
@@ -139,7 +143,7 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
     if !ok || !step.attests then []
     else if implements t then
       if place < lastImplementation t then [] else [t.id]
-    else implementationInputs s.tasks t
+    else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -155,9 +159,27 @@ def reworksHead (t : Task) (head : String) : Bool :=
 def reworkReady (attester input : Task) (fails : Bool) : Bool :=
   fails && reworksHead input (headOf attester.joinedInputs input.id)
 
+/-- Go's `carriedUnmerged` (`attest.go`): `u`, a need, was carried from an ended change whose work did not merge, and
+stands as that change left it, its steps passed: it joins as nothing, so a task that needs it joins only what merged,
+the base where nothing did. A carried need the running change sends back to work loses the mark with that return
+(`returnInput`, `rejoinAttester`), so a join waits for it to pass as for any need and reads what it passes. -/
+def carriedUnmerged (u : Task) : Bool :=
+  u.endedUnmerged && stepsPassed u
+
+/-- A carried need that did not merge passed: the case reads a need whose steps passed. -/
+theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : stepsPassed u = true := by
+  unfold carriedUnmerged at h
+  simp only [Bool.and_eq_true] at h
+  exact h.2
+
+/-- Go's `joinIds` (`attest.go`): the ids `t`'s join reads, each need and each implementation input, but a carried need
+that did not merge (`carriedUnmerged`). -/
+def joinIds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
+
 def joinInputsForReport (tasks : List Task) (t : Task) (fails : Bool) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  for id in t.needs ++ implementationInputs tasks t do
+  for id in joinIds tasks t do
     let (need, ok) := taskOf tasks id
     let passed := stepsPassed need
     if !ok || !passed && !reworkReady t need fails || need.passedHead == "" then

@@ -881,8 +881,11 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// endRetroBesideMerge stops the named task's retro without a rating. A merger's
-// move back through the core keeps its retro open for its report.
+// endRetroBesideMerge stops only the open retro named by key, without a rating. It handles
+// restarting a stopped merge task, a plan version that removes that task or moves the merge away,
+// and the engine's own transition out of merging. A merger's explicit move back through the core
+// keeps its retro open. When a retro stops, its queued starts and bindings are dropped and its step
+// ends at the fact's settle.
 func (e *Engine) endRetroBesideMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, key record.TaskRetroKey, cause record.RetroEndCause) error {
 	open, err := e.store.RetroOfTask(ctx, tx, key)
 	if err != nil || open == nil || !open.Open() {

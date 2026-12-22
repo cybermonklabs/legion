@@ -24,9 +24,11 @@ namespace SettleAttest
 
 /-! ## What the join readers read of a task -/
 
-/-- The fields of a task the join readers read: its id, needs, line and heads, and whether its steps passed. -/
-def view (u : Task) : String × List String × List LineStep × String × String × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u)
+/-- The fields of a task the join readers read: its id, needs, line and heads, whether its steps passed, and whether it
+was carried from an ended change whose work did not merge (`endedUnmerged`, which the join's `joinIds` and the
+attesters' `attestedInputs` read). -/
+def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool :=
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged)
 
 /-! ## A task whose attestation is complete -/
 
@@ -328,10 +330,10 @@ theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoin
 theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr h)
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
-asked. -/
+asked, and its carried mark ended (`endedUnmerged`): the rejoin is its own work again. -/
 def Rejoined (t : Task) : Task :=
   { t with «at» := firstAttesting t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-           joinAttempt := t.joinAttempt + 1 }
+           joinAttempt := t.joinAttempt + 1, endedUnmerged := false }
 
 /-- The join asked for `t` at its first attesting place, its attempt raised. -/
 def AsksJoin (t : Task) (l : List Effect) : Prop :=

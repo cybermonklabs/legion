@@ -251,7 +251,7 @@ instance : Wire Task where
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.forward <| Wire.put x.reruns <| Wire.put x.round rest
+    Wire.put x.forward <| Wire.put x.reruns <| Wire.put x.round <| Wire.put x.endedUnmerged rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -282,9 +282,10 @@ instance : Wire Task where
     let (forward, bs) ← Wire.get (α := Forward) bs
     let (reruns, bs) ← Wire.get (α := List Int64) bs
     let (round, bs) ← Wire.get (α := Int64) bs
+    let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
-      pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, readCompared,
+      pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
       readComparedKnown, pullRepo, pullNumber, forward, reruns, round⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
@@ -1131,9 +1132,9 @@ instance : Mark Task where
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
-    Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 23) x.readCompared, Mark.mark (p + 24) x.readComparedKnown,
-    Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber, Mark.mark (p + 27) x.forward,
-    Mark.mark (p + 28) x.reruns, Mark.mark (p + 29) x.round⟩
+    Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 30) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
+    Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber,
+    Mark.mark (p + 27) x.forward, Mark.mark (p + 28) x.reruns, Mark.mark (p + 29) x.round⟩
 
 instance : Mark PullRead where
   mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number, Mark.mark (p + 3) x.head⟩

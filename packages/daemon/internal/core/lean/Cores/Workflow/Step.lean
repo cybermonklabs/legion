@@ -453,15 +453,18 @@ def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
   else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
-Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
-it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
+Pass raised, and that place entered moved back, its owed start carrying `why`. The return is the task's own work again,
+so it no longer stands as an ended change left it: its carried mark ends (`endedUnmerged`), and a join or an attester
+reads its next pass. An input that leaves its place for it leaves no start owed there: each is mooted, no longer wanted
+(`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
-  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1,
+                        endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
@@ -647,7 +650,8 @@ def releasedTask (t : Task) : Task :=
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
-attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
+attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, its carried
+mark ends (`endedUnmerged`: the rejoin is the task's own work again), and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
@@ -670,7 +674,8 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
     return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1,
+                endedUnmerged := false }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with

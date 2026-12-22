@@ -265,10 +265,11 @@ def RejoinedBy (X Y : Task) : Prop :=
     ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
 /-- `Y` is `X` returned by the settle's last pass: at its last implementation step, running, waiting for nothing or for
-its agent, its count of returns raised; every other field kept. -/
+its agent, its count of returns raised, its carried mark ended; every other field kept. -/
 def ReturnedBy (X Y : Task) : Prop :=
   ∃ w, (w = "" ∨ w = WaitAgent) ∧
-    Y = { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }
+    Y = { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1,
+                 endedUnmerged := false }
 
 /-- What a rejoin writes of the tasks where no task verifies (`aTaskVerifies`): the task at `n` rejoined where it
 implements nothing and its first attesting place is a step; else nothing. While a task verifies, the rejoin is the wait
@@ -350,7 +351,7 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
   have hLr : (leftFrom st X place).s.rows = st.s.rows := by
     rw [leftFrom_leavesFor]; unfold LeavesFor; split <;> rfl
   have hT := rowsOf_inputTail (leftFrom st X place) id
-    { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 } why carried
+    { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, endedUnmerged := false } why carried
     (by rw [hLt, hX]) (by rw [hLt]; exact hf) (x := x) (by
       show X.id ≠ x
       rw [← hX, SettleFrame.taskIndex_found hf]

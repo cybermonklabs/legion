@@ -1633,7 +1633,7 @@ GROUPS = [
         "TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow",
         "TestACloseWebhookAppliedDuringTheStartReadQueuesOneBranchRead",
         "TestAClosedIssueIsNotReopenedByItsLinks",
-        "TestAClosedPullRequestFromBeforeTheRunIsNotAnInRunClose",
+        "TestAClosedPullRequestFromBeforeTheRunIsTheTasksCloseOnlyAtItsMerge",
         "TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart",
         "TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect",
         "TestACommitsRefusalForGoodStillSendsTheVariant",

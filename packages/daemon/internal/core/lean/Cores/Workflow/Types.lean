@@ -267,6 +267,14 @@ structure Task where
   return: it merged by itself, or a person merged it outside Legion's
   merge. The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- The task was carried into the issue's next change from the run before it, which ended, and its work did not merge
+  there: its steps had passed and its passed head was empty or not on main (`onMain`, read on the ended change before the
+  change's clear deletes its merged pull request rows). The loader reads it from the plan row
+  (`record.PlanTask.EndedUnmerged`, `corerun/workflowcore/load.go` `task`). Such a need joins as nothing (`joinIds`) and
+  no step attests it (`attestedInputs`), so a task that needs it joins only what merged. The mark ends where the task
+  goes back to its own work (`returnInput`, `rejoinAttester`; the record's move of it to running), so its next pass is
+  joined and attested as any task's. -/
+  endedUnmerged : Bool := false
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
   read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the heads at which its inputs were attested,

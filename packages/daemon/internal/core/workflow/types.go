@@ -221,6 +221,10 @@ type Task struct {
 	// effect's id); 0 where none is open. INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open
 	// only while the round runs unanswered (the copy's Task.round; the Go behaviour is LEGION's port).
 	Round int64
+	// EndedUnmerged says that the task was carried into the issue's next change from the run before
+	// it, which ended, and that its work did not merge there (record.PlanTask.EndedUnmerged): once
+	// its steps passed no join reads it (carriedUnmerged) and no step attests it (attestedInputs).
+	EndedUnmerged bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
 	// read:<task>, the digest of the inputs that read compared

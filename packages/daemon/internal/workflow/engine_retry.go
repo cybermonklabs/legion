@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -71,6 +72,19 @@ import (
 // task stopped there waits (retryPhase, waitAtNoAct): nothing ran to start again, the todo's
 // re-admission waits on the task for its first step, and admitted has no status to queue.
 //
+// While a task of the root verifies (CoreEvents.TaskVerifies: the root's own state is verifying,
+// and the task its verifying stands over reads verifying), the todo releases no stopped task. The
+// owner's stop of a task then is refused (stopWhileVerifyingRefusal), so such a hold stands only on
+// rows a release before took that stop on. A restart (startAtFirstStep) would start the task at the
+// generation whose work merged, and a task put back into its wait at no act (waitForFirstStep) moves
+// the root's own state out of verifying, after which a later start does the same. The stop stands,
+// the observation is kept (putScope), and the status the record keeps goes back over the todo with
+// why (stoppedWhileVerifying), as the todo on a root held for its children is answered. The hold
+// does not end when the verifying would: the close's read and the judge of a next change move no
+// root held so (closeChecksRead and startChangeIfDue read the phase verifying). The other caller of
+// startAtFirstStep, the end of a stop a version makes (afterVersion), returns before it while a task
+// verifies, so every start of a task passes the one guard that startReady holds too.
+//
 // A root whose plan holds several tasks is held where no task runs and one is held or stopped
 // (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names
 // no task, so each is released in task id order on its scope, by the rule above, as the one task
@@ -122,7 +136,14 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		holds = []TaskScope{s}
 	}
+	verifies := false
+	if released.OwnState == record.IssueVerifying {
+		if verifies, err = e.coreEvents.TaskVerifies(ctx, tx, released.Key); err != nil {
+			return err
+		}
+	}
 	var ended phase.Phase
+	var kept []string
 	retried := 0
 	for i, s := range holds {
 		if i > 0 {
@@ -171,6 +192,9 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		default:
 			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
 			switch {
+			case verifies:
+				err = e.keepStopWhileVerifying(ctx, tx, s)
+				kept = append(kept, w.Task)
 			case isLost:
 				err = e.keepLostStop(ctx, tx, s, lost, fact)
 			case !w.Place.Started():
@@ -183,6 +207,11 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			}
 		}
 	}
+	if len(kept) > 0 {
+		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, stoppedWhileVerifying(issue.Key, kept))); err != nil {
+			return err
+		}
+	}
 	switch {
 	case retried == 0:
 		return nil
@@ -192,6 +221,26 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(PhaseStatus(ended), fact.Status, ""))
+}
+
+// keepStopWhileVerifying answers a todo on a root held for s's stopped task while a task of the
+// root verifies (releaseHeldRoot): the stop stands, the observation is kept (putScope), and one log
+// line says why.
+func (e *Engine) keepStopWhileVerifying(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+	e.logOnCommit(ctx, "workflow: a todo leaves a task stopped while a task of its issue verifies", "issue", s.issue.Key, "tree", s.issue.Tree,
+		"task", s.walk.Task)
+	_, err := e.putScope(ctx, tx, &s)
+	return err
+}
+
+// stoppedWhileVerifying is the reason the todo on the root keyed key, held for the stop of tasks
+// while a task of it verifies, writes back with the status the record keeps (releaseHeldRoot).
+func stoppedWhileVerifying(key string, tasks []string) string {
+	subject := "task " + tasks[0] + " of " + key + " stays"
+	if len(tasks) > 1 {
+		subject = "tasks " + strings.Join(tasks, ", ") + " of " + key + " stay"
+	}
+	return fmt.Sprintf("%s stopped: the merged work of %s verifies, and no task of it starts at the generation whose work merged", subject, key)
 }
 
 // releaseReason is the daemon's own reason for that release, which the restarted role's task and

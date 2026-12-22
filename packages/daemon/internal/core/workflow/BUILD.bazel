@@ -49,6 +49,7 @@ go_test(
         "await_agent_return_opens_test.go",
         "busy_entry_told_record_test.go",
         "busy_reentry_hold_test.go",
+        "carried_unmerged_table_test.go",
         "comment_reviews_test.go",
         "done_state_test.go",
         "draft_linked_table_test.go",

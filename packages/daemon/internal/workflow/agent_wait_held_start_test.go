@@ -24,13 +24,17 @@ import (
 
 const legacyWaitConversionStamp = 20261218200127
 
-// The fixture uses current record writers on both sides of the legacy wait conversion.
-// Apply their schema prerequisites without running the conversion before the wait is seeded.
-const (
-	seedApprovalColumns     = 20261221053235
-	seedAttestationPulls    = 20261221103934
-	seedAttestationBlockIDs = 20261221105704
-)
+// seedReadColumns lets the fixture use the current record code without converting the wait
+// under test.
+var seedReadColumns = map[int]bool{
+	20261221042130: true, // ended_unmerged
+	20261221042131: true, // verifying_over
+	20261221053235: true, // pull_request_approval
+	20261221103934: true, // attestation_pulls
+	20261221105704: true, // attestation_block_identity
+	20261221181800: true, // carried_task_attestations
+	20261222023602: true, // start_fresh
+}
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -76,6 +80,9 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
+// poolBeforeTheLegacyWaitConversion builds the old wait schema in a database whose runs use
+// legacy mode. It supplies the columns that the current record code needs to seed the fixture,
+// but leaves the wait conversion for Store.Migrate to run after the fixture has written the wait.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -91,12 +98,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
-			switch migration.Version {
-			case seedApprovalColumns, seedAttestationPulls, seedAttestationBlockIDs:
-			default:
-				continue
-			}
+		if migration.Version >= legacyWaitConversionStamp && !seedReadColumns[migration.Version] {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

@@ -37,7 +37,7 @@ import (
 // for the boot that creates that table.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
-	"_attestation_pulls.up.sql", "_attestation_block_identity.up.sql"}
+	"_attestation_pulls.up.sql", "_attestation_block_identity.up.sql", "_attestation_return_to.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second

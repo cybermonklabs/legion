@@ -8672,7 +8672,8 @@ request, `revocable`) or has no implementing place stays in place. If it is alre
 the carried report has a version, the only changes are the allocation and append of its shared `late_review`.
 Otherwise the skipped input changes nothing. A revocable input with an implementing place leaves its place for
 that place (`LeavesFor`: to another place, each start still owed to it at its own is mooted no longer wanted, LEGION
-2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass count raised, and that place is entered
+2026-12-19 04:37:14Z), moves there, running, its wait cleared, its pass count raised, its owed reruns cleared, and its
+carried mark (`endedUnmerged`) ended. That place is entered
 moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold
 and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
 it failed (`FailureMark`). The allocator and the agent waits are left to the effects.
@@ -8682,7 +8683,7 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : 
   let k := (taskIndex B.s.tasks id).1
   let input := B.s.tasks.getD k default
   let moved := { input with «at» := lastImplementation input, state := TaskRunning, wait := "",
-                            pass := input.pass + 1 }
+                            pass := input.pass + 1, reruns := [], endedUnmerged := false }
   let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                              reviewHead := row.decision.head, reviewBody := row.decision.body }
   let L := LeavesFor B input (lastImplementation input)
