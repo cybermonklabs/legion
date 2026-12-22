@@ -106,9 +106,7 @@ func (p *deliveryRankProof) sourcePrivateBoundary() {
 	board.order(d, n)
 	// As in acrossScope, only initial visibility and ownership use the isolated database.
 	// The browser person smoke owns H; neither of the two other callers belongs to it.
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	board.privateProject(h)
 	board.boot(b, h)
 	_, scoped := credentials.scoped(b.cfg.Project)
 	_, person := credentials.person("stranger@example.test")
@@ -382,9 +380,7 @@ func (p *deliveryRankProof) sourceHiddenStackLending() {
 	r7 := a.file("R7: readable lender", 2, nil)
 	hiddenMixed := h.file("Private lender beside R7", 2, nil)
 	board.order(hiddenRank, hiddenMixed, publicUpper, r7, u2, u1, privateUpper, privateLower, onlyPrivate, l6, l7)
-	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private', owner='smoke' where key=$1`, h.cfg.Project); err != nil {
-		p.t.Fatal(err)
-	}
+	board.privateProject(h)
 	_, scoped := credentials.scoped(a.cfg.Project)
 	_, person := credentials.person("stranger@example.test")
 	pulls := []rankWindowPull{}
