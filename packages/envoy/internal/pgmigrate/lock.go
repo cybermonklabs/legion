@@ -596,25 +596,27 @@ const (
 // So the budget bounds the time a start spends in attempts that time out and in the pauses
 // between them, not the start: a start also takes its migrations' successful attempts, however
 // long they run, and the attempt running when the budget runs out overruns it. Where that
-// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and the
-// package's own steps after that take at most deadlineCleanup (8 s), once a cutting reading sends
-// its query: each cutting reading before the one that cancels adds its own bound and the next
-// tick's interval. Where its waits hold none, it keeps each wait up to its own bound (its
-// lock_timeout, or IndexBuildLockTimeout for a concurrent build or drop), and the diagnosis after
-// it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback of the
-// attempt's transaction comes on top, and in Dispatch the advisory key's release. The deploy's
-// Pulumi apply waits for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's
-// default progressDeadlineSeconds, which Dispatch's Deployment in
-// packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run long must fit
-// that deadline itself, since the runner does not enforce it.
+// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, or, under
+// Locking.GiveWayTo, of the end of a reading before the cut that the cut finds in flight, at most
+// deadlineCancelTimeout past the cut, and the package's own steps after that take at most
+// deadlineCleanup (8 s), once a cutting reading sends its query: each cutting reading before the
+// one that cancels adds its own bound and the next tick's interval. Where its waits hold none, it
+// keeps each wait up to its own bound (its lock_timeout, or IndexBuildLockTimeout for a concurrent
+// build or drop), and the diagnosis after it follows (LockTimeout and diagnosisCleanupTimeout,
+// 6 s). In both cases the rollback of the attempt's transaction comes on top, and in Dispatch the
+// advisory key's release. The deploy's Pulumi apply waits for the Deployment's roll up to its
+// progress deadline of 600 s (Kubernetes's default progressDeadlineSeconds, which Dispatch's
+// Deployment in packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run
+// long must fit that deadline itself, since the runner does not enforce it.
 const LockTimeoutRetryBudget = 3 * time.Minute
 
 // deadlineCancelTimeout bounds each of the lock watch's readings from an attempt's cut on
 // (budgetCut, cancelWaitQuery), the dial of the watch's connection included where it has none
 // yet, and the query of each reading under Locking.GiveWayTo before the cut, on the wall clock, as
 // the watch's close is (watchCloseTimeout). A reading that cannot be had then must not hold the
-// start past the cut, or the watch's stop; a second is far longer than one round trip on a
-// connection open to the database.
+// start, the first cutting reading, which under Locking.GiveWayTo waits for a reading before the
+// cut, or the watch's stop any longer; a second is far longer than one round trip on a connection
+// open to the database.
 const deadlineCancelTimeout = 1 * time.Second
 
 // deadlineInterval is how often, at most, the lock watch reads from an attempt's cut on: every
@@ -1652,11 +1654,12 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 // cutting reading that sends its query: each reader-holding lock wait the watch sees from the cut
 // on is cancelled, failing the start by the cut + deadlineInterval + deadlineCleanup, plus
 // diagnosisCleanupTimeout and the close of its connection for a build or a drop, plus the rollback
-// (and, in Dispatch, the advisory key's release). Each cutting reading before the one that
-// cancels (its dial fails or uses up the reading's bound, or its connection breaks before Postgres
-// runs its query) adds its own bound and the next tick's interval, and where every reading past
-// the cut fails before it sends its query, nothing cancels the wait. It is not a promise that no
-// work of the migration is ever interrupted.
+// (and, in Dispatch, the advisory key's release). Under Locking.GiveWayTo a reading before the cut
+// that the cut finds in flight adds its own bound (deadlineCancelTimeout) before the first cutting
+// reading. Each cutting reading before the one that cancels (its dial fails or uses up the
+// reading's bound, or its connection breaks before Postgres runs its query) adds its own bound and
+// the next tick's interval, and where every reading past the cut fails before it sends its query,
+// nothing cancels the wait. It is not a promise that no work of the migration is ever interrupted.
 const cancelWaitQuery = lockWaitColumns + cancelWaitColumn + lockWaitRows
 
 // cancelWaitColumn is the column cancelWaitQuery adds to lockWaitQuery's: whether it signalled
@@ -1691,12 +1694,14 @@ const watchCloseTimeout = 1 * time.Second
 //
 // Under a run's budget (Locking.ForRun), a timer on the same Clock fires at the attempt's cut
 // itself (budgetCut), not at the next tick. Each earlier reading, including its dial, is bounded
-// by the cut. From the cut on, readings run cancelWaitQuery, first at once and then every
-// min(watchInterval, deadlineInterval), each bounded by deadlineCancelTimeout; once one's row has
-// said it signalled the backend, the stop ends those after it too. Under Locking.GiveWayTo every
-// reading also takes giveWayColumn, which cancels the sessions of that application that block a
-// relation lock the backend waits for (giveWay), and the stop ends no query of a reading before the
-// cut: it runs to its row, within deadlineCancelTimeout, so the watch logs each session it cancels.
+// by the cut, but for the query of a reading under Locking.GiveWayTo. From the cut on, readings run
+// cancelWaitQuery, first at once and then every min(watchInterval, deadlineInterval), each bounded
+// by deadlineCancelTimeout; once one's row has said it signalled the backend, the stop ends those
+// after it too. Under Locking.GiveWayTo every reading also takes giveWayColumn, which cancels the
+// sessions of that application that block a relation lock the backend waits for (giveWay), and
+// neither the stop nor the cut ends the query of a reading before the cut: it runs to its row,
+// within deadlineCancelTimeout, so the watch logs each session it cancels, and the first cutting
+// reading follows it.
 type watch struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -1800,9 +1805,10 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 	// cancel a session of that application, which lets the runner's statement through, and the
 	// stop that follows at once must not abort the Scan of the row that names that session, the
 	// only source giveWay.log writes its line from. The stop then waits for that reading, within
-	// its bound. Such a reading still ends at the cut, which every reading before it does, so that
-	// the cutting readings begin there and deadlineCleanup counts nothing before them: one that the
-	// cut ends in flight may have cancelled a session it does not log.
+	// its bound, and so does the cut, which ends the reading's dial and every reading without
+	// GiveWayTo: a reading that the cut ends in flight may have cancelled a session it could no
+	// longer log. The first cutting reading then begins once that row is read, at most
+	// deadlineCancelTimeout past the cut.
 	read := func(dialCtx, queryCtx context.Context, cancels bool) {
 		if conn == nil {
 			dialed, given, err := dial(dialCtx)
@@ -1830,11 +1836,6 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			var endBound context.CancelFunc
 			queryCtx, endBound = context.WithTimeout(context.WithoutCancel(ctx), deadlineCancelTimeout)
 			defer endBound()
-			if cuts {
-				var endAtCut context.CancelFunc
-				queryCtx, endAtCut = c.WithDeadline(queryCtx, cut)
-				defer endAtCut()
-			}
 		}
 		var wait LockWait
 		var signals bool

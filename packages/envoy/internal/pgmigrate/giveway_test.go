@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -205,6 +206,48 @@ func TestTheWatchLogsACancelWhoseRowComesAfterItsStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCancelled(t, ended)
+	requireOneGiveWayLine(t, records, "s_c", "t", pid)
+}
+
+// Nor may the attempt's cut end the reading that cancels S before its row comes back. On a fake
+// clock the run's budget puts the cut 1 s past the start, and the first lock's first reading, an
+// interval in, cancels S and holds its row half a second on the server (holdRowAfterCancels). Once
+// S's statement has ended, the test moves the fake to the cut, while that row is still held: the
+// watch must still read the row and write S's WARN line, and Exec applies the migration.
+func TestTheWatchLogsACancelWhoseRowComesAfterTheCut(t *testing.T) {
+	// Not parallel: it swaps the default logger to read the watch's WARN line.
+	ctx := context.Background()
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	url := testpg.URL(t)
+	pid, ended := buildHoldingT(t, ctx, url, giveWayApplication)
+	runner := connect(t, ctx, url)
+	tx, err := runner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	const budget = time.Second
+	held := Locking{GiveWayTo: giveWayApplication, RetryBudget: budget, Clock: fake, watchOptions: []watchOption{withRewrittenReadings(holdRowAfterCancels)}}.ForRun()
+	applied := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return held.Exec(ctx, tx, alterT(), nil)
+	})
+	interval := watchInterval(held.firstLockTimeout())
+	fake.AwaitArmedAt(t, "the first lock's first watch tick", start.Add(interval))
+	// The watch arms its cut after its first tick, as a wait from the fake's present, so a move
+	// before then would arm the cut late.
+	fake.AwaitArmedAt(t, "the attempt's cut", start.Add(budget))
+	fake.Advance(interval)
+	requireCancelled(t, ended)
+	fake.Advance(budget - interval)
+	if err := testwait.Receive(t, "Exec to return", applied); err != nil {
+		t.Fatalf("Exec = %v, want nil: the lock watch cancels the build that holds t", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
