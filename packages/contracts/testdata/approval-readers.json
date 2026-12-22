@@ -787,9 +787,7 @@
     {
       "id": "T9",
       "reads": "pi-envoy, which renders through T8 and runs the envoy-client CLI",
-      "anchors": [
-        ["pi-envoy/extensions/envoy.ts", "renderInbound(raw, session, subject, wholeBody"]
-      ],
+      "anchors": [],
       "mode": "zod passthrough",
       "held": [],
       "later": ["pi-envoy baseline plugin bundle replay of the captured review frames"]
@@ -852,5 +850,5 @@
     "WrittenArtifactReviewEventPayloadSchema",
     "WrittenArtifactVersionEventPayloadSchema"
   ],
-  "deployed_sources": ["pi-envoy/extensions", "pi-envoy/src"]
+  "deployed_sources": []
 }
