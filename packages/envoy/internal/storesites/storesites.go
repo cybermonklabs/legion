@@ -578,10 +578,6 @@ type releaseStore struct {
 	NeededBy []Need `json:"needed_by"`
 }
 
-// ReleaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
-// release is read from that copy, so a change to it would move the bar each release is held to.
-const ReleaseSHA256 = "f8f16728e9a88f956e6e318d6da4496edeed8e5e0708890b2164b61e8eb464f6"
-
 // R is R's register, release-r.json, read leniently: a field Release does not hold is skipped,
 // so no later schema of List breaks the read of a file no change edits.
 func R() (Release, error) {

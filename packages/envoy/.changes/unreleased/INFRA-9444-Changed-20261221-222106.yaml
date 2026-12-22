@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `envoy-infra topology apply` waits for a grant that lacks a row's calls: it connects again every
+  10 seconds and applies again until `--admit-wait`, now one bound from the command's start for the
+  admission wait and the grant wait together, then exits 1 naming the last refused subject.
+time: 2026-12-21T22:21:06Z
+custom:
+    Issue: INFRA-9444

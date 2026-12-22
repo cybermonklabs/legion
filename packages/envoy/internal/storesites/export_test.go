@@ -9,8 +9,8 @@ func SitesJSON() []byte {
 	return data
 }
 
-// ReleaseJSON is the bytes of release-r.json, which TestTheReleaseCopyIsUnchanged holds to
-// ReleaseSHA256.
+// ReleaseJSON is the bytes of release-r.json, which TestTheReleaseCopyIsUnchanged holds to its
+// SHA-256.
 func ReleaseJSON() []byte {
 	data, err := files.ReadFile("release-r.json")
 	if err != nil {

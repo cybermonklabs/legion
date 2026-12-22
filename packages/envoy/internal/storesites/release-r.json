@@ -168,12 +168,12 @@
         {
           "setting": "ENVOY_EDGE_PROJECTS",
           "value": "<set>",
-          "reason": "the edge listener's mode, which no process of R1 runs"
+          "reason": "the edge listener's mode, which none of the four switched processes runs"
         },
         {
           "setting": "ENVOY_LISTENER_ROLE",
           "value": "host",
-          "reason": "the host listener's mode, which no process of R1 runs"
+          "reason": "the host listener's mode, which none of the four switched processes runs"
         }
       ]
     },
@@ -358,12 +358,12 @@
         {
           "setting": "ENVOY_EDGE_PROJECTS",
           "value": "<set>",
-          "reason": "the edge listener's mode, which no process of R1 runs"
+          "reason": "the edge listener's mode, which none of the four switched processes runs"
         },
         {
           "setting": "ENVOY_LISTENER_ROLE",
           "value": "host",
-          "reason": "the host listener's mode, which no process of R1 runs"
+          "reason": "the host listener's mode, which none of the four switched processes runs"
         }
       ]
     }

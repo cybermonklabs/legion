@@ -10,9 +10,6 @@ body: |-
   The topology table declares three more stores: `envoy_merge_state` and
   `envoy_webhook_redelivery`, with the settings their owning code gives them, and
   `envoy_presence`, a stream-form row whose bucket refuses rollup headers.
-  `envoy-infra topology apply` waits for a grant that lacks a row's calls: it connects again every
-  10 seconds and applies again until `--admit-wait`, now one bound from the command's start for the
-  admission wait and the grant wait together, then exits 1 naming the last refused subject.
   `internal/storesites/sites.json` lists each stream request of these processes, the stores each
   one needs and the maker of each store; the code rule `storesites` in `code_rules_vet` holds it to
   the code, and the test target `//packages/envoy/internal/storeaudit:storeaudit_test` runs the
