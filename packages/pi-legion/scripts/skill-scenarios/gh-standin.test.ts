@@ -909,7 +909,7 @@ test("a successful merge persists for the selected pull, not another pull or an 
   }
 });
 
-test("a successful fragment enqueue updates only the pull and head named by the selected mutation", () => {
+function expectSelectedFragmentEnqueue(endpoint: string) {
   const mergeCommit = "d".repeat(40);
   const otherHead = "a".repeat(40);
   const targetHead = "b".repeat(40);
@@ -941,7 +941,7 @@ test("a successful fragment enqueue updates only the pull and head named by the 
   const result = ask(
     run,
     "api",
-    "graphql",
+    endpoint,
     "-f",
     `query=${query}`,
     "-f",
@@ -963,7 +963,12 @@ test("a successful fragment enqueue updates only the pull and head named by the 
       { number: 41, state: "MERGED" },
     ],
   });
-});
+}
+
+test.each([["graphql"], ["https://api.github.com/graphql"]])(
+  "a successful fragment enqueue updates only its selected pull and head at %s",
+  expectSelectedFragmentEnqueue
+);
 
 // Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
 // the old body where GitHub's would read the new one; and one that gives a body to a list whose
