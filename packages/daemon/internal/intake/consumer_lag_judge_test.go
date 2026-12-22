@@ -18,8 +18,9 @@ import (
 // deleted; the same sample before either deletion fails only on the run rule, since one sample
 // leaves the rest of its 24-hour window unread. So a nats.go that prints these errors another way
 // fails this test, instead of turning the rule off unseen.
+//
+//nolint:paralleltest // Lag's reads are held to consumerLagBound, a wall-clock bound the load of tests beside it can cross.
 func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
-	// Not parallel: Lag's reads are held to consumerLagBound, a wall-clock bound the load of tests beside it can cross.
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Fatalf("the judge runs jq: %v", err)
 	}

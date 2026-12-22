@@ -1112,11 +1112,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
             cannot keep for a reload above the connection pill. It is a float of the foot's status
             layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
-            stands 1rem above the banner layer's property, which the hook chooses so the corner
-            lies over nothing else fixed or stuck at the foot of the screen, and never lower than
-            its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
+            uses the `--foot-layer-inset` the hook writes on the corner to clear elements fixed or
+            stuck at the foot, without dropping below its breakpoint floor (`--foot-floor`).
+            Only what it shows takes the pointer. A socket Dispatch refuses carries no status the
+            page can read, so nothing in the pill is terminal: after two minutes of reconnecting it
             offers a reload, and the page keeps trying underneath. The corner keeps 1rem from the
             edges of the page's region (`--page-start`, `--page-end`: `hooks/useColumnEdges.ts`),
             which are the window's where nothing stands beside the page, and stands beside the
@@ -1126,7 +1125,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             - the Agents page's broadcast composer on a phone - is lifted above that element,
             over content no end room can bring out from under it. */}
         <div
-          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
