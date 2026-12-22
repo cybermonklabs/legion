@@ -289,8 +289,8 @@ type Store interface {
 	// requests on the branch the task holds in the issue's repository (PullRequest.Task), linked or
 	// not, the one ownPullRequest chooses, nil for none and for a task of a generation the issue no
 	// longer stands at. At the merge of a task bound to a pull request (PlanTask.MergeBound) that is
-	// the bound one while it stands open or merged (mergeStandsOn), whatever ranks first. A linked
-	// pull request that is no task's own is no task's pull request.
+	// the bound one while it stands open or merged as the issue's own (mergeStandsOn, IssueMerged),
+	// whatever ranks first. A linked pull request that is no task's own is no task's pull request.
 	// PullRequestOfRun is the pull request the run names by its stored repository and number
 	// (Run.PullRequest), nil where it names none: the own pull request of its branch at its start and,
 	// while the run is open, the one each write of a pull request of that branch leaves there,

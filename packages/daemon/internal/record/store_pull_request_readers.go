@@ -104,15 +104,15 @@ func (row pullRequestRow) ofSet() bool {
 // ownPullRequest is the place among rows of task's own pull request, -1 for none: of the rows on
 // the branch task holds in the issue's repository (held, Task), linked or not, the one pickOwnRow
 // chooses. The pull request the task's merge stands on (mergeStandsOn) keeps its place there against
-// every other row while it stands open or merged. A pull request that merged as its task's own
-// (PullRequest.MergedAsOwn) keeps its place against every other row, onto any base; a merge that
-// carries no flag keeps the place the ranking gives it against each pull request that opens or
-// reopens from its branch onto its base after that merge (followsMerge); against any other row the
-// ranking decides, as it does where none merged. An issue with no plan rows holds its own branch
-// there (StoredPlan.HoldsBranch), so the pull request of its run is the one on that branch, linked or
-// not, beside any other row of its repository (dispatch://INFRA-5910 D2, which holds in every run);
-// only where no row stands on that branch is it chosen among its unlinked rows of its repository on
-// any branch (noPlan).
+// every other row while it stands open or merged as the issue's own. A pull request that merged as
+// its task's own (PullRequest.MergedAsOwn) keeps its place against every other row, onto any base; a
+// merge that carries no flag keeps the place the ranking gives it against each pull request that
+// opens or reopens from its branch onto its base after that merge (followsMerge); against any other
+// row the ranking decides, as it does where none merged. An issue with no plan rows holds its own
+// branch there (StoredPlan.HoldsBranch), so the pull request of its run is the one on that branch,
+// linked or not, beside any other row of its repository (dispatch://INFRA-5910 D2, which holds in
+// every run); only where no row stands on that branch is it chosen among its unlinked rows of its
+// repository on any branch (noPlan).
 func ownPullRequest(rows []pullRequestRow, task string) int {
 	if at := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held }); at >= 0 {
 		return at
@@ -141,15 +141,18 @@ func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 // the one rule every read of a task's pull request follows (INFRA-3570 S3; finding 1 of the reviews
 // of PR #11469): the row the merge is bound to (boundMerge: plan_tasks.merge_pull, which the
 // workflow core binds where the task enters its merge and moves to a replacement, core/workflow's
-// bindMergePull and resetForReplacement), while that row stands open or merged. It is -1 where no
-// row that matches is bound so, and the ranking decides (rankOwnRows): a task bound to none, as one
-// that stood at its merge before the upgrade, and a merge whose bound row closed unmerged or is gone,
-// where a replacement opened on the branch ranks first and the core binds the merge to it. A run of
-// a bound merge decides nothing (boundMergeRun), so every reader that reads a task's run first reads
-// this row at the merge, the latest run of the merge naming a pull request the binding left included.
+// bindMergePull and resetForReplacement), while that row stands open or merged as the issue's own
+// (IssueMerged). It is -1 where no row that matches is bound so, and the ranking decides
+// (rankOwnRows): a task bound to none, as one that stood at its merge before the upgrade, and a merge
+// whose bound row closed unmerged, merged into another issue's branch (MergedIntoIssueBase, no merge
+// of this issue, whose work a later pull request of the branch carries, as followsMerge reads it) or
+// is gone, where a replacement opened on the branch ranks first and the core binds the merge to it.
+// A run of a bound merge decides nothing (boundMergeRun), so every reader that reads a task's run
+// first reads this row at the merge, the latest run of the merge naming a pull request the binding
+// left included.
 func mergeStandsOn(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 	for at, row := range rows {
-		if row.boundMerge && row.State != PullRequestClosed && match(row) {
+		if row.boundMerge && (row.State == PullRequestOpen || IssueMerged(&row.PullRequest)) && match(row) {
 			return at
 		}
 	}

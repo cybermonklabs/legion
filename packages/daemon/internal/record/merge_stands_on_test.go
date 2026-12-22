@@ -9,26 +9,30 @@ import (
 
 // Every read of a task's pull request at its merge reads the pull request the merge stands on
 // (INFRA-3570 S3; finding 1 of the reviews of PR #11469 at be92baa2): the one the workflow core bound
-// the merge to (plan_tasks.merge_pull) while that one stands open or merged (mergeStandsOn), whatever
-// ranks first and whatever a run of the merge names, since no run of a bound merge decides
-// (boundMergeRun). Task a stands at its merge; its merger's run named #41, onto a base of its own,
-// and ended; #42 then opened onto the issue's base, which the ranking names first. The reads are
-// those the loader, the engine and the daemon take a task's pull request from: PullRequestRowOfTask
-// (the task's own, the workflow core's Task.PullNumber), PullRequestRowOfLatestRun and
-// LatestRunPullRequest (the run first), MergeRunPullRequestRow (the merge's, run first) and
-// TaskPullRequestRows (each task's own first).
+// the merge to (plan_tasks.merge_pull) while that one stands open or merged as the issue's own
+// (mergeStandsOn, IssueMerged), whatever ranks first and whatever a run of the merge names, since no
+// run of a bound merge decides (boundMergeRun). Task a stands at its merge; its merger's run named
+// #41, onto a base of its own, and ended; #42 then opened onto the issue's base, which the ranking
+// names first. The reads are those the loader, the engine and the daemon take a task's pull request
+// from: PullRequestRowOfTask (the task's own, the workflow core's Task.PullNumber),
+// PullRequestRowOfLatestRun and LatestRunPullRequest (the run first), MergeRunPullRequestRow (the
+// merge's, run first) and TaskPullRequestRows (each task's own first).
 //
 // The control is a merge bound to none, as before the upgrade: the ended run names #41 and the
-// ranking #42, as on main. Bound to #41 while it stands open, or to #42, every read names the bound
-// one. Bound to #41 once it closed unmerged, the replacement #42, which ranks first, is the task's
-// own (the core then binds the merge to it, resetForReplacement), never the closed #41 the ended run
-// names. Bound to #42 once it merged, the merge read is #42's.
+// ranking #42, as on main. Bound to #41 while it stands open, or once it merged as the issue's own,
+// or bound to #42, every read names the bound one. Bound to #41 once it closed unmerged, or once it
+// merged into another issue's branch (MergedIntoIssueBase: no merge of this issue, whose work a later
+// pull request carries, as followsMerge reads it), the replacement #42, which ranks first, is the
+// task's own (the core then binds the merge to it, resetForReplacement), never #41, which the ended
+// run names. Bound to #42 once it merged, the merge read is #42's (the quality review at 0bb019a7).
 func TestEveryReadOfATaskAtItsMergeReadsThePullRequestItsMergeIsBoundTo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name             string
 		bound            int
 		state41, state42 PullRequestState
+		// stacked41 records #41's merge as one into another issue's branch (MergedIntoIssueBase).
+		stacked41 bool
 		// own is the task's own pull request and the merge's (PullRequestRowOfTask,
 		// TaskPullRequestRows, MergePullRequestRow); runOwned is the merge read run first
 		// (MergeRunPullRequestRow); ran says the merge's ended run decides.
@@ -37,8 +41,11 @@ func TestEveryReadOfATaskAtItsMergeReadsThePullRequestItsMergeIsBoundTo(t *testi
 	}{
 		{name: "control: bound to none", state41: PullRequestOpen, state42: PullRequestOpen, own: 42, runOwned: 41, ran: true},
 		{name: "bound to #41, open on its own base", bound: 41, state41: PullRequestOpen, state42: PullRequestOpen, own: 41, runOwned: 41},
+		{name: "bound to #41, merged as the issue's own", bound: 41, state41: PullRequestMerged, state42: PullRequestOpen, own: 41, runOwned: 41},
 		{name: "bound to #42", bound: 42, state41: PullRequestOpen, state42: PullRequestOpen, own: 42, runOwned: 42},
 		{name: "bound to #41, closed unmerged", bound: 41, state41: PullRequestClosed, state42: PullRequestOpen, own: 42, runOwned: 42},
+		{name: "bound to #41, merged into another issue's branch", bound: 41, state41: PullRequestMerged, stacked41: true,
+			state42: PullRequestOpen, own: 42, runOwned: 42},
 		{name: "bound to #42, merged", bound: 42, state41: PullRequestOpen, state42: PullRequestMerged, own: 42, runOwned: 42},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,7 +79,10 @@ func TestEveryReadOfATaskAtItsMergeReadsThePullRequestItsMergeIsBoundTo(t *testi
 			}
 			must(t, records.PutPullRequest(ctx, tx, second))
 			if tc.state41 != PullRequestOpen {
-				first.State = tc.state41
+				first.State, first.MergedIntoIssueBase = tc.state41, tc.stacked41
+				if tc.state41 == PullRequestMerged {
+					first.MergeSHA, first.MergedAt = "merge-41", planGivenAt
+				}
 				must(t, records.PutPullRequest(ctx, tx, first))
 			}
 			if tc.bound != 0 {

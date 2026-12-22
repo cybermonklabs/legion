@@ -795,10 +795,10 @@ func raisedAt(run record.Run) core.Time {
 // latest run of the task's place names, where that place has a run (none where the run names
 // none), else the task's own; the issue's merge pull request for a run with no plan rows. At the
 // merge of a task bound to a pull request no run decides (record.PlanTask.MergeBound): the task's
-// own is the one its merge stands on, the bound one while it stands open or merged, else a
-// replacement the record ranks first, whose reset the core then makes (resetForReplacement), so
-// every read of the task at its merge reads the pull request the core bound it to, whatever an
-// ended run of the merge names (record's mergeStandsOn, boundMergeRun).
+// own is the one its merge stands on, the bound one while it stands open or merged as the issue's
+// own, else a replacement the record ranks first, whose reset the core then makes
+// (resetForReplacement), so every read of the task at its merge reads the pull request the core
+// bound it to, whatever an ended run of the merge names (record's mergeStandsOn, boundMergeRun).
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
 	row, ok := stored.TaskOf(task)
 	switch {
