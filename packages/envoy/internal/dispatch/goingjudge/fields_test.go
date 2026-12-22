@@ -254,8 +254,8 @@ func (r *fieldRig) readIssue(_ context.Context, tool string, args json.RawMessag
 		r.t.Fatalf("invalid issue selector %s: %v", args, err)
 	}
 	key := selector["issue"]
-	if tool != "dispatch_read" || len(selector) != 1 || !slices.Contains(r.issues, key) || !r.selectedFields {
-		r.t.Fatalf("unexpected candidate read %s %s after field selection=%v", tool, args, r.selectedFields)
+	if tool != "dispatch_read" || len(selector) != 1 || !slices.Contains(r.issues, key) || !r.fieldBatch {
+		r.t.Fatalf("unexpected candidate read %s %s after field questions=%v", tool, args, r.fieldBatch)
 	}
 	r.issueReads[key] = true
 	return jsonAnswer(fieldIssueReads[key]), nil
@@ -263,8 +263,8 @@ func (r *fieldRig) readIssue(_ context.Context, tool string, args json.RawMessag
 
 func (r *fieldRig) readPeople(_ context.Context, mention string, limit int) (agentwire.CallAnswer, error) {
 	r.t.Helper()
-	if !strings.EqualFold(strings.TrimSpace(mention), r.mention) || limit < 1 || limit > 50 || !r.selectedFields || r.peopleRead {
-		r.t.Fatalf("unexpected assignee lookup %q, limit %d after field selection=%v (repeated=%v)", mention, limit, r.selectedFields, r.peopleRead)
+	if !strings.EqualFold(strings.TrimSpace(mention), r.mention) || limit < 1 || limit > 50 || !r.fieldBatch || r.peopleRead {
+		r.t.Fatalf("unexpected assignee lookup %q, limit %d after field questions=%v (repeated=%v)", mention, limit, r.fieldBatch, r.peopleRead)
 	}
 	r.peopleRead = true
 	return r.people, nil
