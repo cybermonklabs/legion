@@ -586,11 +586,15 @@ write_omp_wrapper
 # Controls first. Issue X on B0, whose silence sweep runs at worker_silence_minutes (6):
 #   x-wrong   the faults file drops x-ghost's first task, a task no plan has: x-wrong's first task
 #             reaches its agent (the wrong-target control of the seam).
-#   x-silent  first task withheld, on the older (pre-PR 1) plugin pair, which neither asks for its
-#             task nor reminds a worker whose turn ended: B0's sweep sends it its task unsolicited,
-#             so case B's no-unsolicited-delivery assertion fails on B0. (An agent on the noask
-#             profile is no use here: PR 1's reminder still runs its turns, so it is never silent.)
+#   x-silent  first task withheld, on the older (pre-PR 1) plugin pair, which never asks for its
+#             task; B0 launches issue X with the plugin's timers a day out (LEGION_STALL_RESUME_MS
+#             and LEGION_STALL_REMINDER_MS, which each daemon passes to the panes it launches), so
+#             no reminder runs its turns either and it falls silent: B0's sweep sends it its task
+#             unsolicited, so case B's no-unsolicited-delivery assertion fails on B0. (With the
+#             default timers every plugin, the older one too, reminds it each 5 minutes, and the
+#             sweep never sees it silent.)
 begin control-b0
+export LEGION_STALL_RESUME_MS=86400000 LEGION_STALL_REMINDER_MS=86400000
 daemon_start daemon_b0 "$legion_b0" b0
 plan_x=$(plan_of "$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')" \
   "$(task_block x-silent 'Reply with one line that says TASK-RECEIVED x-silent, and call no tool.')" "$(task_block x-join 'Join.' x-wrong x-silent)")
@@ -614,6 +618,7 @@ snapshot x-after-silence
 begin open-y
 daemon_stop
 silence_minutes=30
+unset LEGION_STALL_REMINDER_MS
 export LEGION_STALL_RESUME_MS=1200000
 daemon_start daemon_b0_y "$legion_b0" b0
 plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")" \
