@@ -108,14 +108,9 @@ func seedComposedTreesParentPlan(r *stepRecordsRig) {
 	issue := r.issues[0].key
 	planText := fmt.Sprintf("# Plan\n\n:::plan_task{#build}\nBuild the calibration report.\n:::\n\n"+
 		":::plan_task{#ship needs=\"dispatch://%s/artifact/plan-md#b-build\"}\nShip the report.\n:::\n", issue)
-	var plan struct {
-		ID string `json:"id"`
-	}
-	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "plan.md", "content": planText}, http.StatusCreated, &plan)
-	if plan.ID == "" {
-		t.Fatal("Dispatch returned no plan artifact ID")
-	}
-	version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: plan.ID, Source: record.PlanSourceOwner,
+	owner := &ownerStepsRig{stepRecordsRig: r}
+	artifact := owner.documentOf(issue, "plan.md", planText)
+	version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: artifact, Source: record.PlanSourceOwner,
 		GivenBy: r.tokenOf(issue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{
 		{Issue: issue, Generation: 1, Task: "build", PlanVersion: 1, BlockText: "Build the calibration report.", StepsByDefault: true, State: record.TaskWaiting},
