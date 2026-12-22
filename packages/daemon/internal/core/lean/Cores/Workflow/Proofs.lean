@@ -7609,9 +7609,48 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Al.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact al_ite iha ihb
 
+private theorem numbered_completeAuxiliary {s : State} {st : Stepping} {run : Run}
+    {read : AuxiliaryRead} {r : Report} (h : Al s.lastEffect st) :
+    Numbered s (completeAuxiliary st run read r) := by
+  have ended {p : Stepping} {w : StepRecord} (hp : Al s.lastEffect p) :
+      Al s.lastEffect (endAuxiliary p w) := al_emit hp
+  unfold completeAuxiliary
+  simp only [Id.run_pure, Id.run_bind]
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  split
+  · exact ended (Al.mootOwed (Al.spend h))
+  split
+  · exact numbered_refuse h
+  split
+  · exact numbered_refuse h
+  apply al_forIn (ended (Al.closeOwed (Al.spend h)))
+  intro input _ p hp
+  have evidence (xs : List Attestation) : Al s.lastEffect { p with s.evidence := xs } := hp
+  dsimp only
+  split
+  · split
+    · have told := Al.tellInputHead (evidence _)
+      split
+      · split
+        · exact Al.waitVerifying told
+        · exact Al.returnInput told
+      · exact told
+    · exact evidence _
+  · exact evidence _
+
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with hAux | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rcases report_auxiliary_shape (t := t) hAux with ⟨run, read, -, -, he⟩ | ⟨code, words, he⟩
+    · rw [he]; exact numbered_completeAuxiliary h0
+    · rw [he]; exact numbered_refuse h0
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun

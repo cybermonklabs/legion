@@ -470,7 +470,8 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                   rfl
                 change ((moveOn B ti (carried w phase) ending.1 ending.2).s,
                     (moveOn B ti (carried w phase) ending.1 ending.2).effects) = moved s t p ti T w
-                simp only [moved, hw, ← hn, moveOn_passed _ _ _ _ _ hr]
+                simp only [moved, hw, moveOn_passed _ _ _ _ _ hr]
+                rw [hn]
               · have hm' : (!s.lingers && appliesImplementation p.pullRequest) = false := by
                   rw [applies_iff] at hm
                   cases hl : s.lingers <;> cases hlm : appliesImplementation p.pullRequest <;> simp_all
@@ -486,7 +487,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                 simp only [ht', ↓reduceIte]
                 unfold tellImplementationAtAnotherHead
                 cases he : (CaseRules.phaseOf T == Implementing) <;>
-                  simp [he, missing, recorded, tellPullRequestAtAnotherHead, emit, Id.run, Id.run_pure]
+                  simp [he, missing, recorded, tellPullRequestAtAnotherHead, emit] <;> rfl
               · have ht' : (p.tells && p.pullRequest.state == PullRequestOpen) = false := by
                   cases h1 : p.tells <;> simp_all
                 rw [ite_eq_right_of_eq_false _ _ (eq_false ht)]
