@@ -31,14 +31,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // the real hosts need fixtureenv.Live's process environment.
 func TestStepRunRollbackAndReapplyWithTheNewPaneLive(t *testing.T) {
-	// Not parallel: the real hosts need fixtureenv.Live's process environment.
 	fixtureenv.Live(t)
 	proveCompletionRollback(t, runtime.BackendOmp)
 }
 
+//nolint:paralleltest // the real hosts need fixtureenv.Live's process environment.
 func TestStepRunRollbackAndReapplyWithTheNewClaudePaneLive(t *testing.T) {
-	// Not parallel: the real hosts need fixtureenv.Live's process environment.
 	fixtureenv.Live(t)
 	proveCompletionRollback(t, runtime.BackendClaude)
 }

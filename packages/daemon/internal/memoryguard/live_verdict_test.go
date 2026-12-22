@@ -76,9 +76,8 @@ func liveV2Fixture(secondBand time.Duration) liveV2Run {
 		return ps
 	}
 	processes := func(trigger string, at int, grower bool) string {
-		f := processesFieldsOf(scanned(grower))
-		return fmt.Sprintf(processesLine, trigger, stamp(start), stamp(readings[at].at), readings[at].reading, uint64(limit),
-			f.named, f.restCount, f.restBytes, 0, 0, f.noRole, f.roles, f.list)
+		head := fmt.Sprintf(processesLine, trigger, stamp(start), stamp(readings[at].at), readings[at].reading, uint64(limit))
+		return processesLineOf(head, scanned(grower), 0, 0)
 	}
 	v.lines = []liveGuardLine{
 		{text: fmt.Sprintf(startedLine, 75, 10, 5*time.Second, 100*time.Millisecond, uint64(limit), readings[0].reading), reading: 0, at: start},
