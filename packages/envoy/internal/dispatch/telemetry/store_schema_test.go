@@ -262,20 +262,22 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // dispatch_records_public, bus_freshness, and the GitHub use views github_use_hourly,
 // github_refused_hourly, github_quota and github_holds); each project's visibility; the sets of
 // public projects and private repositories those views read; githubUseEngine, which it reads
-// through github_use_hourly and github_refused_hourly; and the timeline's tables and views, each view
-// of which it reads through its public view. events.github_rate's malformed count,
-// events.github_rate_malformed, names no project, and legion_reader reads it.
+// through github_use_hourly and github_refused_hourly; the timeline's tables and views and the
+// review rounds' table and view, each view of which it reads through its public view.
+// events.github_rate's malformed count, events.github_rate_malformed, names no project, and
+// legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine,
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows"}, timelineViews)
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "pull_request_reviews"}, timelineViews)
 
-// timelineViews are the views of the timeline migration, 20261222010854_issue_timeline; each has
-// a public view, <name>_public, that legion_reader reads.
+// timelineViews are the views of the timeline migration, 20261222010854_issue_timeline, and of the
+// review rounds' migration, 20261222055528_review_rounds; each has a public view, <name>_public,
+// that legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
-	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries"}
+	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries", "review_rounds"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE.
