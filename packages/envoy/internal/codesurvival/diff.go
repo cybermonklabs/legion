@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 )
 
@@ -168,9 +169,13 @@ func (r *diffReader) flush() error {
 	if err != nil {
 		return err
 	}
-	r.file.Hunks = hunks
+	// The file keeps its hunks at their exact size, and the reader reuses its own buffer for the
+	// next file's: a commit of a few hundred thousand files holds no spare capacity in each.
+	if len(hunks) > 0 {
+		r.file.Hunks = slices.Clone(hunks)
+	}
 	r.files = append(r.files, r.file)
-	r.open, r.hunks = false, hunkReader{}
+	r.open, r.hunks = false, hunkReader{hunks: hunks[:0]}
 	return nil
 }
 
