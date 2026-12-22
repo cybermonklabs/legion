@@ -2200,11 +2200,11 @@ walk api.server.keyedWrites	api.server.writeKeyFreed 409 KEY_IN_FLIGHT	1
 walk api.server.keyedWrites	api.server.writeKeyInFlight 409 KEY_IN_FLIGHT	1
 walk api.server.keyedWrites	api.writeGoingRequestNotFound 404 GOING_REQUEST_NOT_FOUND	1
 walk api.server.keyedWrites	caller api.server.routeLayers	1
-walk api.server.missingDocumentAnswer	a function literal in api.server.missingDocumentAnswer 404 ARTIFACT_NOT_FOUND	2
-walk api.server.missingDocumentAnswer	a function literal in api.server.missingDocumentAnswer 404 ISSUE_NOT_FOUND	1
-walk api.server.missingDocumentAnswer	a function literal in api.server.missingDocumentAnswer 404 PROJECT_NOT_FOUND	1
-walk api.server.missingDocumentAnswer	a function literal in api.server.missingDocumentAnswer a code it cannot read	1
-walk api.server.missingDocumentAnswer	caller api.server.hiddenDocumentAnswer	1
+walk api.server.missingDocumentAnswer	api.server.missingDocumentAnswer 404 ARTIFACT_NOT_FOUND	2
+walk api.server.missingDocumentAnswer	api.server.missingDocumentAnswer 404 ISSUE_NOT_FOUND	1
+walk api.server.missingDocumentAnswer	api.server.missingDocumentAnswer 404 PROJECT_NOT_FOUND	1
+walk api.server.missingDocumentAnswer	api.server.missingDocumentAnswer a code it cannot read	1
+walk api.server.missingDocumentAnswer	caller a function literal in api.server.hiddenDocumentAnswer	2
 walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_KEY_MISMATCH	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_ACTIVE	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_A_SESSION	1
