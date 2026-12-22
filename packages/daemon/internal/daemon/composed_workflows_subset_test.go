@@ -232,7 +232,7 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 	a := r.takeStep(worker, "a", 1)
 	gen := r.record(source).Generation
 	original := r.awaitAgentWait(source, "b", gen)
-	if original.Branch == "" || original.Branch == a.branch || r.attempt(source, "a", 1).Agent != worker.launch.Claim {
+	if original.Branch == "" || original.Branch == a.branch || r.attempt(source, "a", 1).Claim != worker.launch.Claim {
 		t.Fatalf("the race requires one worker on a and b waiting on a different original branch: %+v", original)
 	}
 	r.reparentSource(source, destination)
@@ -258,7 +258,7 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 		if r.runs(source, "b", 1) == 0 {
 			return
 		}
-		if run := r.attempt(source, "b", 1); run.Agent != worker.launch.Claim {
+		if run := r.attempt(source, "b", 1); run.Claim != worker.launch.Claim {
 			t.Fatalf("the pending claim's competing start does not name the shared source agent: %+v", run)
 		}
 		r.takeStep(worker, "b", 1)
@@ -364,7 +364,7 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 		place := i + 1
 		actual := r.awaitStep(source, "b", place, w.session, "passed")
 		persisted := r.attempt(source, "b", place)
-		if r.runs(source, "b", place) != 1 || persisted.Starts != 1 || persisted.Agent != w.launch.Claim {
+		if r.runs(source, "b", place) != 1 || persisted.Starts != 1 || persisted.Claim != w.launch.Claim {
 			t.Fatalf("subset single execution: b ran on more than one agent or twice: step %d, %+v", place, persisted)
 		}
 		if actual.ID != persisted.ID || persisted.Generation != gen || actual.EndCommit != head || persisted.EndCommit != head {
@@ -390,7 +390,7 @@ func (r *composedSubsetRig) checkSourceManager(source, destination string, gen u
 	if known.Tree != source || known.Generation != gen || shown.Parent == nil || *shown.Parent != destination ||
 		!hasTakeoverArchitect(r.holders(source), r.architects[source].session) ||
 		live.State != string(supervise.StateWorking) || live.Session != worker.session || attempt.Run != "open" ||
-		attempt.Agent != worker.launch.Claim || r.count(`select count(*) from issue_managers where issue = $1`, source) != 0 {
+		attempt.Claim != worker.launch.Claim || r.count(`select count(*) from issue_managers where issue = $1`, source) != 0 {
 		r.t.Fatalf("subset scope: the source manager or its other worker lost control: tree %s, generation %d, worker %+v, run %+v", known.Tree, known.Generation, live, attempt)
 	}
 }
