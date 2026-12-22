@@ -618,7 +618,7 @@ func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number
 		return
 	}
 	link := func(rel string, target int) string {
-		return fmt.Sprintf(`<http://%s%s?per_page=%d&page=%d>; rel="%s"`, r.Host, r.URL.Path, perPage, target, rel)
+		return fmt.Sprintf(`<%s?per_page=%d&page=%d>; rel="%s"`, githubtest.URL(r, r.URL.Path), perPage, target, rel)
 	}
 	if page > last {
 		// GitHub answers a page past the last 200 with no events, its Link naming the last page

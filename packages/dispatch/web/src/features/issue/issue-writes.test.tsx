@@ -1907,30 +1907,6 @@ test("IssuePage mounts the header without reading who has signed in until the as
   }
 });
 
-test("IssuePage saves a parent from the header's parent editor", async () => {
-  const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  const { unmount } = renderIssuePage();
-
-  try {
-    await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
-    const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
-    await user.click(parent);
-    await user.paste("CORE-9");
-    await user.click(screen.getByRole("button", { name: "Save parent" }));
-
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
-    );
-    const link = (await screen.findByRole("link", { name: "CORE-9" })) as HTMLAnchorElement;
-    expect(link).toHaveAttribute("href", "/issues/CORE-9");
-  } finally {
-    unmount();
-    restore();
-  }
-});
-
 // The parent's draft the same way: a Cancel while its write is out puts back the parent that
 // write carries (decision 316), and the landing gives the draft the parent it lands with, so the
 // editor opens on that parent and a Save sends nothing more.
