@@ -469,17 +469,9 @@ func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
 	}
 }
 
-// A failed installation lookup of a parent (a 500), or a failed read of the fork's parent (a 500),
-// leaves only that answer unstored: the commit's other pull requests, the fork's own among them,
-// are stored, and the read answers no error, so the results read that made it goes on. The next
-// read of the commit asks again. A suspended installation, which GitHub lists and mints no token
-// for, counts as not installed: the row is stored under the parent, read through the fork, as one
-// on a repository the App was never installed on is.
-//
-// Mutants: a failed lookup fails the whole read (the fork's own row is not stored); a suspended
-// installation counts as installed (the row is keyed under the fork); a failed read of the fork's
-// parent keys the parent's pull request under the fork (the original defect, for that one pull
-// request).
+// A transient lookup failure leaves that pull request unstored and the discovery incomplete.
+// The fork's own pull request is still stored. A suspended installation is a known absence:
+// its pull request is stored under the parent and read through the fork.
 func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -524,8 +516,11 @@ func TestAFailedInstallationLookupOfAParentSkipsOnlyItsAnswer(t *testing.T) {
 			})
 
 			written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, forkRepo, sha, time.Now())
-			if err != nil {
-				t.Fatalf("the read-through answered %v; want no error: one answer's installation lookup is not the read's", err)
+			if tc.wantKey == "" && err == nil {
+				t.Fatal("the read-through reported a complete discovery after a transient lookup failure")
+			}
+			if tc.wantKey != "" && err != nil {
+				t.Fatalf("the read-through answered %v for a suspended installation, want no error", err)
 			}
 			if row, held := readParentRow(t, ctx, pool, forkRepo, 61); !held || creditedTo(row.issueKey) != issue {
 				t.Fatalf("the fork's own (%s, 61) = %+v (held %v), want it stored as %s", forkRepo, row, held, issue)

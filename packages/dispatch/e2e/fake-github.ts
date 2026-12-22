@@ -296,10 +296,10 @@ function commitFor(repo: FakeRepo): string {
 }
 
 /** Every commit a repository holds, which the commits read answers 200 for: each commit the
- *  fixture attaches something to — a commit-pulls entry of this repository (a number), a pull
- *  request's head, a branch commit, a check run or a workflow run — plus the commit `files`
- *  derives and the bare `commits`, less `gone_commits`. An entry of another repository
- *  (`"owner/repo#n"`) does not by itself make the commit held in the repository asked. */
+ *  fixture attaches something to — an explicit empty commit-pulls list or an entry naming one
+ *  of this repository's pulls, a pull request's head, a branch commit, a check run or a workflow
+ *  run — plus the commit `files` derives and the bare `commits`, less `gone_commits`. An entry
+ *  of another repository (`"owner/repo#n"`) does not by itself make the commit held here. */
 function heldCommits(repo: FakeRepo): Set<string> {
   const held = new Set([
     commitFor(repo),

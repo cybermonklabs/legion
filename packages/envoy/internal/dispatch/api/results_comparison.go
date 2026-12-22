@@ -161,6 +161,7 @@ type comparisonReader struct {
 	defaults       map[string]defaultBranchAnswer
 	bases          map[comparisonKey]comparison
 	issueHeads     map[string][]delivery.AttributedHead
+	gateHeads      *gateOpenHeads
 	partBranches   map[string]model.CheckBranchSet
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
@@ -1300,10 +1301,10 @@ func (c *comparisonReader) onNamedBranch(
 //     (delivery.UpsertPullRequestHead). So where Dispatch hears those events
 //     (holdsUntilHeadMoves), the answer holds every process until a head is written at the commit
 //     or a backstop of at most delivery.CommitPullHeldMost passes (delivery.CommitPullHeldUntil),
-//     which bounds what a lost delivery costs. Where it may hear of none, the answer naming a pull
-//     request headed elsewhere is held for delivery.CommitPullSettledFor
-//     (delivery.CommitPullReads.Settle, a completed hold Claim refuses from), and one naming none
-//     for the claim's span alone, since a pull request may open at the commit a moment later. A
+//     which bounds what a lost delivery costs. Where it may hear of none, an answer that stores at
+//     least one pull request headed elsewhere is held for delivery.CommitPullSettledFor
+//     (delivery.CommitPullReads.Settle, a completed hold Claim refuses from). An answer that stores
+//     none holds for the claim's span alone, since a pull request may open at the commit a moment later. A
 //     writer's read records each such hold for every process on the database
 //     (delivery.RecordCommitPullAnswered), and a read of any process takes a pair recorded before
 //     it read any bases as this process's own completion (answeredElsewhere, discover).

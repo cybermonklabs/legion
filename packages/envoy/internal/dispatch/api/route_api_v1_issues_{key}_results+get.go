@@ -238,13 +238,9 @@ var _ = declareRoute(routeDecl{
 		"Lookup eligibility is per repository and commit, not per result. Dispatch skips the lookup if it " +
 		"already holds an open or merged pull request at that head, regardless of issue, unless that row's " +
 		"attribution was stored from a read missing a source (pull_request_heads.attribution_complete false) " +
-		"and names another issue or none, since the source it missed may name this issue. If GitHub identifies " +
-		"no pull request with that head, Dispatch holds that answer as above before trying that pair again: until a " +
-		"head is stored at the commit, at most " + countInWords(wholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") +
-		", where it hears GitHub's pull request events, and else " +
-		countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where GitHub named pull " +
-		"requests and " + countInWords(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") +
-		" where it named none. A later pull request can still open at the commit.\n\n" +
+		"and names another issue or none, since the source it missed may name this issue. If GitHub does not identify " +
+		"a pull request with that head, Dispatch applies the completed and settled claim rules above. " +
+		"A later pull request can still open at the commit.\n\n" +
 		"A discovery that does not answer leaves every check it could change not known, never a commit no " +
 		"pull request heads: GitHub's error after its retries, a rate limit or the App's refusal of that read, " +
 		"a read of the repository that fails for any reason but the App not seeing it (a 5xx, a rate limit), " +

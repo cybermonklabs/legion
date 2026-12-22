@@ -126,6 +126,11 @@ type PullRequestHead struct {
 	// attributionCheck is an event's attribution inputs, for the database-only recheck under
 	// the head row's publication lock. Other callers supply no check.
 	attributionCheck *headAttributionCheck
+	windowClaimKey   string
+	windowClaimRead  bool
+	// windowClaimInRepo is whether the read of the claim found the head branch in the pull
+	// request's own repository (headInOwnRepository), stored beside the claim.
+	windowClaimInRepo bool
 	// windowAttributionPending fences incomplete refreshes without changing checked_at's
 	// delivery reconcile semantics.
 	windowAttributionPending bool
@@ -136,6 +141,21 @@ type headAttributionCheck struct {
 	facts      attributionFacts
 	headRepo   string
 }
+
+const storeWindowClaim = `
+	with written as (
+		insert into merge_bot_pull_request_claims as claim (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select h.repo, h.number, h.head_sha, h.event_at, $3, $4
+		from pull_request_heads h where h.repo = $1 and h.number = $2 and h.state = 'open'
+			and h.head_sha = $5 and h.event_at is not distinct from $6::timestamptz
+		on conflict (repo, number) do update set
+			(head_sha, updated_at, body_issue_key, head_in_repo) =
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo)
+		where (claim.head_sha, claim.updated_at, claim.body_issue_key, claim.head_in_repo) is distinct from
+			(excluded.head_sha, excluded.updated_at, excluded.body_issue_key, excluded.head_in_repo)
+		returning 1
+	)
+	select pg_notify($7, '') from written`
 
 // PullRequestHeadState is the state a row stores for a pull request from GitHub's own word for
 // it: state is GitHub's `state` of the pull request, open or closed, and merged whether it
@@ -540,6 +560,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	written := headWritten{repo: head.Repo}
 	if applied {
+		if head.windowClaimRead {
+			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
+				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
+		}
 		recordMove := records && !sameText(left, head.IssueKey)
 		if recordMove {
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
@@ -2798,8 +2824,8 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 }
 
 // readThroughRowKey is the key ReadCommitPulls stores payload's pull request under and the read_via
-// it gives the row, or skip for a pull request it stores nowhere, or the rate limit that stops the
-// read. A pull request whose head branch lives in repoFull and whose repository is another
+// it gives the row, or skip for a pull request it stores nowhere. A pull request whose head
+// branch lives in repoFull and whose repository is another
 // (crossRepositoryBase) is a parent's only where that repository is the one GitHub names as
 // repoFull's parent, which forkParent reads once a read (parentRepositoryOf): a parent's pull
 // request of a repository whose events do not reach Dispatch (installedForEvents) is keyed under
@@ -2809,12 +2835,9 @@ func parentRepositoryOf(payload pullRequestPayload, repoFull, forkParent string)
 // parent's pull request whose name does not split and one of an installed parent included, is
 // keyed under repoFull with none.
 //
-// A rate limit on the read of repoFull's parent or on the installation lookup is returned, as
-// githubapp.AsRateLimit names it, and stops the read: its caller answers the rows attributed
-// before it with it, so a results read fails its claim rather than completing it, and asks
-// nothing more of GitHub while the limit holds. Any other failure of either skips this one pull
-// request, logged at WARN, and the read goes on with the rest; the next read of the commit asks
-// again. Every answer it skips it logs.
+// A rate limit stops the read. Other lookup errors skip the row but make the discovery
+// incomplete so it cannot complete its claim. An unreadable repository is skipped without
+// failing discovery, as it is when the App cannot see that repository.
 func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pullRequestPayload, repoFull string, forkParent func(context.Context) (string, error)) (key, readVia string, skip bool, err error) {
 	base := crossRepositoryBase(payload, repoFull)
 	if base == "" {
@@ -2822,12 +2845,11 @@ func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pu
 	}
 	parentOfFork, err := forkParent(ctx)
 	if err != nil {
-		if _, limited := githubapp.AsRateLimit(err); limited {
-			return "", "", false, fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			return "", "", true, nil
 		}
-		slog.Warn("dispatch delivery: read the parent of a repository a commit's pull request may be of",
-			"repo", repoFull, "number", payload.Number, "base_repo", base, "error", err)
-		return "", "", true, nil
+		_, limited := githubapp.AsRateLimit(err)
+		return "", "", !limited, fmt.Errorf("read the parent of %s, which %s#%d may be a pull request of: %w", repoFull, base, payload.Number, err)
 	}
 	parent := parentRepositoryOf(payload, repoFull, parentOfFork)
 	if parent == "" {
@@ -2841,12 +2863,11 @@ func readThroughRowKey(ctx context.Context, client *githubapp.Client, payload pu
 	}
 	installed, err := installedForEvents(ctx, client, parentOwner, parentName)
 	if err != nil {
-		if _, limited := githubapp.AsRateLimit(err); limited {
-			return "", "", false, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			return "", "", true, nil
 		}
-		slog.Warn("dispatch delivery: check whether the App is installed on a parent's repository",
-			"repo", parent, "number", payload.Number, "error", err)
-		return "", "", true, nil
+		_, limited := githubapp.AsRateLimit(err)
+		return "", "", !limited, fmt.Errorf("read whether the App is installed on %s, the repository of %s#%d: %w", parent, parent, payload.Number, err)
 	}
 	if installed {
 		return repoFull, "", false, nil
@@ -3166,8 +3187,13 @@ func (a *Attributor) readPullRequestHead(
 	}
 	facts := heldFacts(heldTo, repoFull, payload)
 	facts.CommitMessages = attributed.messages
+	head := headRow(repoFull, "", payload, attributed, checkedAt)
+	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
+		head.windowClaimKey, head.windowClaimRead = dispatchClaimKey(payload.Body), true
+		head.windowClaimInRepo = headInOwnRepository(repoFull, headRepositoryOf(payload, repoFull))
+	}
 	return headRead{
-		head:                 headRow(repoFull, "", payload, attributed, checkedAt),
+		head:                 head,
 		facts:                facts,
 		headRepo:             heldHeadRepository(payload, heldTo, repoFull),
 		readVia:              readVia,
@@ -3231,15 +3257,11 @@ func RepositoryUnreadable(err error) bool {
 // for a writer (api/results_comparison.go's readThroughHead), or ReadCommitPulls alone for a
 // read-only caller, passing the answer to the rest of its own request (HeadAnswers.Add).
 //
-// atHead is the difference between the two answers GitHub gives about a commit no pull request
-// of Dispatch's heads. GitHub naming nothing leaves the question wide open — the pull request
-// may open at that commit a moment later, which is the whole of what this read repairs — while
-// GitHub naming a pull request whose head is another commit has answered it for now: the commit
-// is behind that pull request, and only a pull request opened later can put a head back on it.
-// So the read-time caller holds the pair off on either answer rather than asking again every
-// CommitPullReadStaleAfter: until a head is written at the commit or a backstop of at most
-// CommitPullHeldMost ends (CommitPullHeldUntil), where Dispatch hears the events that write such
-// a head, and else for CommitPullSettledFor on the second answer (delivery.CommitPullReads.Settle).
+// atHead reports whether a retained pull request heads the commit. If no retained
+// row heads the commit, the results reader may hold the read until a head is stored
+// where it hears the events that write that head, bounded by CommitPullHeldMost.
+// Otherwise it settles for CommitPullSettledFor only if it stored a row; an empty
+// answer holds only for the claim's span.
 // The rows written say nothing of it on their own: the row of a pull request whose head has
 // moved on is written at the head it has now, not at the commit that was asked about.
 //
@@ -3309,9 +3331,9 @@ type CommitPulls struct {
 // and the read-through keys the answer under repoFull as before. Each such answer costs one
 // installation lookup (installedForEvents), which nothing caches. A rate limit on that lookup, or
 // on the read of repoFull's parent, answers the rows attributed before it with the limit, as a
-// failed attribution does; any other failure of either leaves that one pull request unstored and
-// the read goes on. A pull request of that shape whose base is any other repository is another
-// fork's, which anyone can open on any branch of repoFull: it is stored nowhere
+// failed attribution does. Other lookup errors leave that pull request unstored and make the
+// discovery incomplete, while the read goes on. A pull request of that shape whose base is any
+// other repository is another fork's: it is stored nowhere
 // (readThroughRowKey). Its reads wait between their tries on the Attributor's page clock
 // (readGitHubPage, Attributor.WithPageWaits): the results routes, its callers, pass none.
 //
@@ -3330,6 +3352,7 @@ func (a *Attributor) ReadCommitPulls(
 		return CommitPulls{}, err
 	}
 	var pulls CommitPulls
+	var parentLookupErr error
 	// parentOfRepo is the repository GitHub names as repoFull's parent, read once the first answer
 	// that may be a parent's pull request asks for it (readThroughRowKey). A failed read keeps no
 	// answer: a rate limit stops the read, and any other failure lets the next such answer ask again.
@@ -3351,7 +3374,12 @@ func (a *Attributor) ReadCommitPulls(
 		}
 		key, readVia, skip, err := readThroughRowKey(ctx, client, payload, repoFull, forkParent)
 		if err != nil {
-			return pulls, err
+			if !skip {
+				return pulls, err
+			}
+			if parentLookupErr == nil {
+				parentLookupErr = err
+			}
 		}
 		if skip {
 			continue
@@ -3372,7 +3400,7 @@ func (a *Attributor) ReadCommitPulls(
 		}
 		pulls.Heads = append(pulls.Heads, head)
 	}
-	return pulls, nil
+	return pulls, parentLookupErr
 }
 
 // StoreCommitPulls is the store half of ReadThroughCommitPulls: it writes each head row pulls
@@ -3523,6 +3551,13 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
+	// An envelope that names no head repository cannot say whether the claim is a fork's, so it
+	// leaves the claim unread for the window's read of the pull request.
+	var claim string
+	claimRead := state == "open" && payload["body_truncated"] != "true" && headRepo != "" && in.attributor.readsMergeBotClaims(repoFull)
+	if claimRead {
+		claim = dispatchClaimKey(facts.Body)
+	}
 	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
@@ -3531,6 +3566,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
+		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 	})
 }
 
