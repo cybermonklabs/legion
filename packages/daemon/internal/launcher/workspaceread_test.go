@@ -116,45 +116,6 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
 }
 
-// The read stages each revision set it takes from a file in its own home, never in the temporary
-// directory a role's namespace covers with a small filesystem. One side head the clone made has
-// every such command of each scope run: the ordinary read's side heads' evolution log, its query
-// of origin at their making, its work list and that list's heads(), and the all-head read's work
-// list and heads().
-func TestTheWorkspaceReadStagesRevsetsInItsOwnHome(t *testing.T) {
-	t.Parallel()
-	requireAllHeadsGit(t)
-	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	if err := os.Mkdir(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f := newReadFixture(t, root, home)
-	f.run.Run(f.clone, "jj", "new", "--no-edit", "--ignore-working-copy", "-R", f.clone, "main", "-m", "a side head")
-	var files int
-	start := func(cmd *exec.Cmd) (func(), error) {
-		if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
-			files++
-			if path := cmd.Args[i+1]; filepath.Dir(path) != home {
-				return nil, fmt.Errorf("revset file %q is outside the read home %q", path, home)
-			}
-		}
-		return procgroup.NoReaper(cmd)
-	}
-	for _, scope := range []struct {
-		allHeads bool
-		files    int
-	}{{allHeads: false, files: 4}, {allHeads: true, files: 2}} {
-		files = 0
-		if _, _, _, err := readWith(t.Context(), start, f.ws, "LEGION-208", home, time.Minute, scope.allHeads, nil); err != nil {
-			t.Fatal(err)
-		}
-		if files != scope.files {
-			t.Fatalf("the read with allHeads %t named a --config-file in %d commands, want %d", scope.allHeads, files, scope.files)
-		}
-	}
-}
-
 // The contained pause read finds an unpublished archive head that the ordinary read omits.
 // An ordinary child reply cannot satisfy a read that requires every head.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
@@ -492,41 +453,80 @@ func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing
 	}
 }
 
-// A fallback pod's read guards the checkout its virtual workspace links to, but runs every jj
-// command on the virtual workspace itself, in that directory and naming it with -R: the shim makes
-// each task's working copy beside the workspace its role was told (workspace.TaskDir of
-// LEGION_WORKSPACE), so the record of the tasks' working copies must list them beside that path.
-// The read is made in this process with a start that records each command (readWith, as a
-// single-role launcher makes it). The control is the same read of the checkout itself, whose
-// commands run there: the recording tells the two apart.
-func TestAFallbackPodsReadRunsJJOnTheWorkspaceItWasTold(t *testing.T) {
-	// Not parallel: it writes the package variables virtualRoot and virtualStateDir.
-	root := namespaceScratch(t, "")
-	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f := newReadFixture(t, root, home)
-	useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
-	link := linkFallback(t, f.ws, f.ws)
-	for _, dir := range []string{link, f.ws} {
-		var ran []string
-		start := func(cmd *exec.Cmd) (func(), error) {
-			ran = append(ran, cmd.Dir+" "+strings.Join(cmd.Args[1:], " "))
-			return procgroup.NoReaper(cmd)
-		}
-		readHome := t.TempDir()
-		if _, _, _, err := readWith(t.Context(), start, dir, "LEGION-208", readHome, 2*time.Minute, false, nil); err != nil {
-			t.Fatalf("the read of %s: %v", dir, err)
-		}
-		if len(ran) == 0 {
-			t.Fatalf("the read of %s ran no command", dir)
-		}
-		for _, command := range ran {
-			if !strings.HasPrefix(command, dir+" ") || !strings.Contains(command, " -R "+dir+" ") && !strings.HasSuffix(command, " -R "+dir) {
-				t.Errorf("the read of %s ran %q, want it in %s and naming it with -R", dir, command, dir)
+// A fallback's tasks live beside the path the role was told, not beside its checkout.
+// The checkout-path control misses an unsnapshotted task edit; both release scopes through the
+// virtual path must count it, stage private revsets in the read home and refuse a foreign clone.
+func TestAFallbackReadPreservesTaskEditsAndPrivateRevsets(t *testing.T) {
+	// Not parallel: the virtual paths are package variables.
+	requireAllHeadsGit(t)
+	for _, allHeads := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allHeads=%t", allHeads), func(t *testing.T) {
+			root := namespaceScratch(t, "")
+			home := filepath.Join(root, "home")
+			if err := os.MkdirAll(home, 0o755); err != nil {
+				t.Fatal(err)
 			}
-		}
+			f := newReadFixture(t, root, home)
+			useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
+			link := linkFallback(t, f.ws, f.ws)
+			rel, err := filepath.Rel(virtualStateDir, f.clone)
+			if err != nil || !filepath.IsLocal(rel) {
+				t.Fatalf("clone layout: %s, %v", rel, err)
+			}
+			derived := filepath.Join(filepath.Dir(virtualRoot), rel)
+			if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(f.clone, derived); err != nil {
+				t.Fatal(err)
+			}
+			task := filepath.Join(filepath.Dir(link), "legion-208.d")
+			f.run.Run(f.clone, "jj", "workspace", "add", task, "--name", "legion-208.d", "--revision", "main", "-R", f.clone)
+			if err := os.WriteFile(filepath.Join(task, "task-edit.txt"), []byte("unrecorded task work\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, changed, work, err := readWith(t.Context(), procgroup.NoReaper, f.ws, "LEGION-208", t.TempDir(), time.Minute, allHeads, nil); err != nil || changed || len(work) != 0 {
+				t.Fatalf("checkout-path control: changed=%t work=%v err=%v, want the unrecorded edit missed", changed, work, err)
+			}
+			readHome := t.TempDir()
+			var files []string
+			start := func(cmd *exec.Cmd) (func(), error) {
+				if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
+					path := cmd.Args[i+1]
+					info, err := os.Stat(path)
+					if err != nil {
+						return nil, err
+					}
+					if filepath.Dir(path) != readHome || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+						return nil, fmt.Errorf("unsafe revset file %s: %v", path, info.Mode())
+					}
+					files = append(files, path)
+				}
+				return procgroup.NoReaper(cmd)
+			}
+			_, changed, work, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := f.run.Run(task, "jj", "log", "-R", task, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+			if changed || len(work) != 1 || work[0] != head {
+				t.Fatalf("fallback release: changed=%t work=%v, want only task edit %s", changed, work, head)
+			}
+			if len(files) == 0 {
+				t.Fatal("no private revsets exercised")
+			}
+			for _, path := range files {
+				if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("revset file remains: %s (%v)", path, err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(task, ".jj", "repo"), []byte(filepath.Join(root, "foreign")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil); err == nil || !strings.Contains(err.Error(), "refusing to run jj") {
+				t.Fatalf("foreign task clone: %v, want workspace guard refusal", err)
+			}
+		})
 	}
 }
 
