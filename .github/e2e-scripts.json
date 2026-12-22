@@ -1063,7 +1063,7 @@
     },
     {
       "script": "workflow-production.sh",
-      "needs": "a devbox, from the operator's own session, or a Legion issue pod, with what multi-task-release.sh needs (a clean git checkout of the release under test, here WORKFLOW_PRODUCTION_RELEASE_TREE; bun, tmux, docker or legion-testpg, the release's Oh My Pi on a model route, agent-secrets, and the smoke repository, written by its role Apps and as the proof human), and this checkout's git holding the commits of the existing cases it seeds; real agents run each operation to done; --controls needs only docker, go, bun and the release tree, and runs the release's composed-workflows controls"
+      "needs": "a devbox, from the operator's own session, or a Legion issue pod, with what multi-task-release.sh needs (a clean git checkout of the release under test, here WORKFLOW_PRODUCTION_RELEASE_TREE; bun, tmux, docker or legion-testpg, the release's Oh My Pi on a model route, agent-secrets, and the smoke repository, written by its role Apps and as the proof human), and this checkout's git holding the commits of the existing cases it seeds. Real agents run each operation to Dispatch's repository_unreadable merge-verification wait and no issue closes. Run --controls in a build Job with an isolated loopback LEGION_TEST_PG_DSN, a clean installed release checkout, Go, Bun, Git, Jujutsu, jq, tar, awk, Python, psql and libpq. It checks structured receipts from the release's composed-workflows controls."
     },
     {
       "script": "claude-bridge-stop.sh",

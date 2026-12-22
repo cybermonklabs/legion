@@ -13,7 +13,8 @@ WORKFLOW_PRODUCTION_RELEASE_TREE=<dir> \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> \
 LEGION_E2E_MODEL_BASE_URL=<gateway base URL> LEGION_E2E_MODEL=anthropic/<id the gateway serves> \
   bash scripts/e2e/workflow-production.sh --operation take-in     # → "workflow production take-in rehearsal e2e: PASS", exit 0
-WORKFLOW_PRODUCTION_RELEASE_TREE=<dir> bash scripts/e2e/workflow-production.sh --controls     # → "workflow production controls e2e: PASS"
+WORKFLOW_PRODUCTION_RELEASE_TREE=<dir> WORKFLOW_PRODUCTION_IDENTITY_CAPTURE=<pending-check-capture> \
+  bash scripts/e2e/workflow-production.sh --controls     # → "workflow production controls e2e: PASS"
 ```
 
 **CI does not run this script.**
@@ -41,7 +42,9 @@ The deployment's instructions give each agent the fixture, and each spec gives i
 
 - `take-in`: the person files the adopted issue (`readers`) in triage with no label and no parent, unplanned and unclaimed, and the enclosing issue (`rule-13`), whose spec tells its architect to take the adopted issue into its tree as a child, give it its plan and start it.
   The run captures `before`, then the person starts the enclosing issue.
-  After Dispatch refuses the architect's child release on a shared tmux credential, the driver captures the refusal and the registered plan, then uses the same person's credential to move the child to `todo` once.
+  After Dispatch refuses the architect's child release on a shared tmux credential, the driver captures the refusal and the registered plan.
+  The judge checks that capture before the person moves the child to `todo`.
+  The final judge checks that the same person filed and released the child, and that the release followed the refusal.
 
 - `takeover`: the person files and starts the adopted issue (`rule-13`, `readers` and a `checks` task that needs both), whose spec says the person decided another tree takes it over and tells its architect to acknowledge that takeover.
   Once its plan is in force and a worker's step runs, the run captures `before`, and the person files and starts the enclosing issue (`maintenance-off`), whose spec tells its architect to take the adopted issue over as its child.
@@ -62,9 +65,11 @@ Staging checks that role's release with a proven credential and uses Dispatch's 
 ## The captures and the judge
 
 Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders; `end` adds the run's pull requests with their commits.
-For a subset, `subset-receipts.json` holds the reservations from Dispatch's store, and `end/subset-agent-bindings.json` holds the claimed plan steps from the daemon's store.
-Both stores are read without writing them.
-The judge matches the reservation's operation, canonical block and assigned name to the actual claim token and session in each Dispatch step record.
+For a subset, `subset-receipts.json` holds the reservations from Dispatch's store.
+`end/subset-agent-bindings.json` holds the daemon's claimed plan step assignments.
+The judge derives each assignment's claim token using the daemon's published token format and compares it to Dispatch's independent step record.
+`end/takeover-records.json` holds the daemon's settled takeover and its acknowledged sessions.
+The judge compares those sessions to the recorded tool acknowledgment.
 The full staging capture uses these same reservation and binding records.
 A source that does not answer leaves no file, and the judge names it.
 
@@ -74,14 +79,43 @@ Each applicable control must fail at its named check before the unmodified captu
 | control | it must fail at | what it changes |
 | :--- | :--- | :--- |
 | `missing-claim` | `operation-receipt` | drops the receipt of the claim or handover: the record before the operation proves no new claim, handover or execution |
-| `new-attempt` | `executes-once` (take-in), `attempts-retained` (takeover), `who-ran-it` (subset) | adds a duplicate passing step, replaces the retained attempt, or gives a claimed step to the source's own agent |
-| `unrelated-pass` (full staging capture) | `verified` | moves the adopted issue's standing pass onto an unrelated issue |
+| `new-attempt` | `executes-once` (take-in), `attempts-retained` (takeover), `who-ran-it` (subset) | adds a duplicate passing step, cancels the retained step and appends a new passing attempt, or gives a claimed step to the source's own agent |
+| `unrelated-pass` | `repository-unreadable` (rehearsal), `verified` (full staging capture) | moves the adopted issue's tester passes, or its standing passes in staging, onto an unrelated issue |
 
 The full judge, without `--rehearsal`, checks each operation's standing passes at its own merge and the enclosing issue's close after them.
 
-## The composed-workflows controls
+## The identity and composed-workflows controls
 
-`--controls` runs, on a Postgres of the run's own, each control the release's [`composed-workflows.sh`](./composed-workflows.md#composed-workflowssh) holds for its identity, unplanned-takeover, handover and subset cases, read from that script's own table, and holds that each observed its required behavioral failure.
+`--controls` runs the identity control in this driver and 13 controls from the release's [`composed-workflows.sh`](./composed-workflows.md#composed-workflowssh):
+
+- Unplanned takeover: `exclusive-ownership`, `plan-before-start`, `silent-holder`, `live-manager`.
+- Handover: `fresh-adoption`, `management-fence`,
+  `skip-acknowledgement`, `forget-skipped`.
+- Subset: `issue-wide`, `both-schedulers`, `stale-completion`,
+  `parent-approval`, `access-bypass`.
+
+Run the controls in a build Job with a clean release checkout, Go, Bun, Git, Jujutsu, jq, tar, awk, Python, and the PostgreSQL client and libpq.
+The wrapper installs the release's locked Bun dependencies before running its controls.
+Set `LEGION_TEST_PG_DSN` to the Job's isolated loopback PostgreSQL server with pgvector and a role that can create and drop databases.
+When that setting is absent, the wrapper starts PostgreSQL with Docker or `legion-testpg`.
+
+Set `WORKFLOW_PRODUCTION_IDENTITY_CAPTURE` to the capture of a real containing merge while the production check is still pending.
+The identity control first checks that the original work merged and that both issues are open.
+It then puts a passing step under a new canonical issue key instead of the original, as the pinned release cannot restore the parent-proxy start path.
+The original-work check must refuse the copy.
+Separately it marks the child done without adding a production pass, and the open-issue check must refuse that close.
+These mutations change only the judge's in-memory capture.
+Staging's `t-tree-close` runs the control.
+The single-node operations do not run it.
+
+A release need not match the pinned commit, but it must accept every listed release control and honor the same receipt contract.
+The separate readers controls are not part of this run.
+
+Each release row requires exit zero and `checks/control-<name>/control.json` with the matching control name and behavioral assertion, `complete: true`, and a positive integer `failing_status` from the changed run.
+The identity row requires a receipt that names both observed refusals.
+An unknown control, a nonzero exit, or a missing or invalid receipt fails that row.
+The wrapper still runs the remaining controls and records every row in `outcomes.txt`.
+Text in `logs/control-<name>.log` cannot pass a row.
 
 ## Evidence and teardown
 

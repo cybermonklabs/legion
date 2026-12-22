@@ -386,14 +386,13 @@ echo "after the sweep: member $(state "$member")"`
 });
 
 const python = hostGate({ programs: ["python3"] });
-python.test(
-  "the EXIT sweep rejects an unreadable marked child, not an unrelated login",
-  () => {
-    const pythonPath = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"])
-      .stdout.toString()
-      .trim();
-    expect(pythonPath).toStartWith("/");
-    const r = run(`
+
+function runWithUnreadableFixture(body: string) {
+  const pythonPath = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"])
+    .stdout.toString()
+    .trim();
+  expect(pythonPath).toStartWith("/");
+  return run(`
 py=${JSON.stringify(pythonPath)}
 e2e=${JSON.stringify(e2e)}
 cat >"$work/nondump.py" <<'PY'
@@ -408,6 +407,13 @@ stamp.with_suffix(".tmp").write_text("ready")
 stamp.with_suffix(".tmp").rename(stamp)
 time.sleep(300)
 PY
+${body}`);
+}
+
+python.test(
+  "the EXIT sweep rejects an unreadable marked child, not an unrelated login",
+  () => {
+    const r = runWithUnreadableFixture(`
 cat >"$work/proof.sh" <<'BASH'
 set -eu
 work=$1 e2e=$2 py=$3
@@ -477,6 +483,63 @@ exit "$status"
     if (r.out.includes("other UID present")) {
       expect(r.err).toContain("not this run's (other user): 1");
     }
+  },
+  libRowBoundMs
+);
+
+python.test(
+  "after a failing command, the EXIT sweep still rejects an unreadable marked process, not an unrelated login",
+  () => {
+    const r = runWithUnreadableFixture(`
+set -eu
+cat >"$work/failed-proof.sh" <<'BASH'
+set -eu
+work=$1 root=$2 evidence=$1 timeout_hook=
+until_true_deadline=$((SECONDS + $3))
+note() { :; }
+fail() { echo "fail: $*" >&2; exit 3; }
+. "$root/scripts/e2e/lib/rig.sh"
+until_true 30 "the isolated proc fixture" test -f "$work/proc.ready"
+export LEGION_E2E_RUN=$work
+cleanup() {
+  local entered=$? status=0
+  printf 'cleanup entered with: %s\\n' "$entered"
+  proc_root=$work/proc stop_marked_processes "$work" || status=$?
+  printf 'sweep: %s\\n' "$status"
+}
+trap cleanup EXIT
+false
+BASH
+"$py" -I "$work/nondump.py" "$work/ambient.ready" sshd </dev/null >/dev/null 2>&1 &
+ambient=$!
+trap 'kill "$ambient" \${own:+"$own"} 2>/dev/null || :; wait "$ambient" \${own:+"$own"} 2>/dev/null || :' EXIT
+until_true 30 "the unreadable login fixture" test -s "$work/ambient.ready"
+ambient_start=$(proc_start "$ambient")
+later_tick() { [ "$(proc_start "$BASHPID")" -gt "$ambient_start" ]; }
+until_true 30 "a start tick after the login fixture" later_tick
+# The marked sibling models a child the proof's older parent adopted. Its lineage must reach
+# that older ancestor, not the proof itself (which returns 0 without running the older-parent check).
+bash "$work/failed-proof.sh" "$work" "$root" "$((until_true_deadline - SECONDS))" &
+proof=$!
+LEGION_E2E_RUN=$work "$py" -I "$work/nondump.py" "$work/own.ready" own-leak </dev/null >/dev/null 2>&1 &
+own=$!
+until_true 30 "the unreadable marked fixture" test -s "$work/own.ready"
+[ ! -r "/proc/$own/environ" ] && [ ! -r "/proc/$ambient/environ" ] || exit 3
+mkdir "$work/proc"
+for pid in "$proof" "$own" "$ambient"; do
+  ln -s "/proc/$pid" "$work/proc/$pid"
+done
+printf 'fixture pids: %s %s\\n' "$own" "$ambient"
+: >"$work/proc.ready"
+wait "$proof"
+`);
+    const pids = pidsIn(/^fixture pids: (.*)$/m.exec(r.out)?.[1] ?? "");
+    expect(r.code).toBe(1);
+    expect(pids).toHaveLength(2);
+    expect(r.out).toContain("cleanup entered with: 1");
+    expect(r.out).toContain("sweep: 2");
+    expect(r.err).toContain(`process ${pids[0]} (own-leak)`);
+    expect(r.err).not.toContain(`process ${pids[1]} (sshd)`);
   },
   libRowBoundMs
 );

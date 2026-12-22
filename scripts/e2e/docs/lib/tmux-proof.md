@@ -37,10 +37,6 @@ Each item below names a function, then what it does.
 
   ends the daemon and its tmux server five minutes before the daemon's airlock grant ends, or at the first airlock refusal in the daemon's log
 
-- `person_issue TITLE SPEC [PARENT]`, `hand_to_legion KEY`
-
-  file an issue as the person, with SPEC as its primary document, and move a root to `todo` and then label it `legion`
-
 - `record`, `dispatch_steps`, `dispatch_events`, `status_changes`, `daemon_actor`, `runs_of`, `merges_of`, `task_pull`, `plan_refusal`, `plan_refusals`, `compare_holds`, `pull`, `architect_sessions`, `architect_ready`, `issue_done`
 
   the reads a check judges: the daemon's record of an issue, Dispatch's step runs and event log of an issue, its status changes, a task's runs and merges, a task's pull request, the architect's refusal of a plan, GitHub's compare and pull request, and the sessions of an issue's architect

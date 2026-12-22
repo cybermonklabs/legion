@@ -200,6 +200,24 @@ bun_test(
     script = None,
 )
 
+# The workflow production judge's fixture checks require no live rig.
+bun_test(
+    name = "bun_test_workflow_production_judge",
+    srcs = ["e2e/workflow-production-judge.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e/workflow-production-judge.test.ts",
+    ],
+    data = [
+        "e2e/workflow-production-capture.ts",
+        "e2e/workflow-production-judge.ts",
+        "e2e/workflow-production-subset.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
 # Job test-arm64: the typecheck for the guide layout and link tests.
 bun_script_test(
     name = "typecheck_guide_layout",

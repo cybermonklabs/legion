@@ -16,6 +16,37 @@ function put(directory: string, name: string, value: unknown): void {
   writeFileSync(file, JSON.stringify(value));
 }
 
+const subsetReceipt = {
+  operation: "op-example",
+  session: "parent-architect",
+  tree: enclosing,
+  block_ids: ["WP123-1/plan-md#readers@1"],
+  generation: 7,
+};
+const subsetBinding = {
+  operation: "op-example",
+  issue: adopted,
+  tree: enclosing,
+  generation: 7,
+  block: "WP123-1/plan-md#readers@1",
+  task: "readers",
+  step: 1,
+  role: "implementer",
+  agent: "implementer-2",
+  agent_key: "claim/op-example/implementer/key/k",
+};
+const subsetTesterBinding = {
+  ...subsetBinding,
+  step: 2,
+  role: "tester",
+  agent: "tester-4",
+  agent_key: "claim/op-example/tester/block/WP123-1/plan-md#readers@1/2",
+};
+const subsetPlan = [
+  { step: 1, name: "implementer:k", state: "not started" },
+  { step: 2, name: "tester", state: "not started" },
+];
+
 function capture(operation: Operation, omit?: string): string {
   const directory = makeDirectory(operation);
   const subset = operation === "subset";
@@ -41,7 +72,6 @@ function capture(operation: Operation, omit?: string): string {
         session: "parent-architect",
         tree: enclosing,
         ...(takeover ? { issues: [adopted] } : {}),
-        ...(subset ? { block_ids: ["readers-block"], generation: 7 } : {}),
       },
     },
   };
@@ -66,6 +96,16 @@ function capture(operation: Operation, omit?: string): string {
     ended_at: at(5),
     end_commit: "reader-commit",
     result: "passed",
+  };
+  const readerTest = {
+    ...reader,
+    id: "step-reader-test",
+    step: 2,
+    role: "tester",
+    session: "contributing-tester",
+    agent: "legion-wp123-wp123-1-tester-4",
+    started_at: at(5),
+    ended_at: at(6),
   };
   const writer = {
     ...reader,
@@ -94,7 +134,15 @@ function capture(operation: Operation, omit?: string): string {
     planned: [{ name: "implementer" }],
     steps,
   });
-  const tasks = [task("readers", [reader]), task("writers", [writer, merge])];
+  const tasks = [
+    subset
+      ? {
+          ...task("readers", [reader, readerTest]),
+          planned: subsetPlan.map((step) => ({ ...step, state: "passed" })),
+        }
+      : task("readers", [reader]),
+    task("writers", [writer, merge]),
+  ];
   const summaries = [
     { key: adopted, title: "Original work" },
     { key: enclosing, title: "Enclosing work" },
@@ -128,7 +176,11 @@ function capture(operation: Operation, omit?: string): string {
     [`before/${adopted}/events.json`]: [active],
     [`before/${adopted}/steps.json`]: {
       issue: adopted,
-      tasks: takeover ? [task("readers", [{ ...reader, ended_at: null, result: "" }])] : [],
+      tasks: takeover
+        ? [task("readers", [{ ...reader, ended_at: null, result: "" }])]
+        : subset
+          ? [{ task: "readers", planned: subsetPlan, steps: [] }]
+          : [],
     },
     "before/architect-sessions.json": sessions,
     "transition/architect-sessions.json": sessions,
@@ -152,6 +204,20 @@ function capture(operation: Operation, omit?: string): string {
           },
         ]
       : [],
+    ...(takeover
+      ? {
+          "end/takeover-records.json": [
+            {
+              operation: "op-example",
+              issue: adopted,
+              tree: enclosing,
+              session: "parent-architect",
+              state: "taken",
+              acknowledged: ["source-architect"],
+            },
+          ],
+        }
+      : {}),
     ...(subset
       ? {
           "before/subset-receipts.json": [],
@@ -159,23 +225,10 @@ function capture(operation: Operation, omit?: string): string {
             {
               issue_key: adopted,
               created_at: at(receiptAt),
-              receipt: receipt.payload.taken_in,
+              receipt: subsetReceipt,
             },
           ],
-          "end/subset-agent-bindings.json": [
-            {
-              operation: "op-example",
-              issue: adopted,
-              tree: enclosing,
-              block: "readers-block",
-              generation: 7,
-              task: "readers",
-              step: 1,
-              role: "implementer",
-              agent: "implementer-2",
-              agent_key: "claim/op-example/implementer/key/k",
-            },
-          ],
+          "end/subset-agent-bindings.json": [subsetBinding, subsetTesterBinding],
         }
       : {}),
     "end/pulls.json": [
@@ -269,6 +322,17 @@ for (const [operation, attemptCheck] of [
   });
 }
 
+test("subset: a different assigned agent does not match Dispatch's started step", () => {
+  const directory = capture("subset");
+  put(directory, "end/subset-agent-bindings.json", [
+    { ...subsetBinding, agent: "implementer-3" },
+    subsetTesterBinding,
+  ]);
+  const run = runJudge(directory);
+  expect(run.stdout).toContain("FAIL who-ran-it:");
+  expect(run.status).toBe(1);
+});
+
 test("the rehearsal stops only on the repository_unreadable wait for its actual merge", () => {
   const directory = capture("takeover");
   const close = {
@@ -340,6 +404,33 @@ test("the rehearsal stops only on the repository_unreadable wait for its actual 
   expect(passed.status).toBe(0);
   expect(passed.stdout).toContain("ok repository-unreadable");
   expect(passed.stdout).not.toContain("ok verified");
+  const unrelated = runJudge(directory, "--rehearsal", "--control", "unrelated-pass");
+  expect(unrelated.status).toBe(1);
+  expect(unrelated.stdout).toContain("FAIL repository-unreadable:");
+  expect(unrelated.stdout).toContain("has no tester pass for rule-13-numbered");
+  const identity = runJudge(directory, "--identity-control");
+  expect(identity.status).toBe(0);
+  expect(JSON.parse(identity.stdout)).toMatchObject({
+    control: "identity",
+    complete: true,
+    mutations: {
+      "copied-work": expect.stringContaining(`${adopted}0, not ${adopted}`),
+      "unverified-close": "an issue closed before its verification stood",
+    },
+  });
+  put(directory, `end/${adopted}/issue.json`, {
+    key: adopted,
+    parent: enclosing,
+    status: "done",
+  });
+  const alreadyClosed = runJudge(directory, "--identity-control");
+  expect(alreadyClosed.status).toBe(2);
+  expect(alreadyClosed.stderr).toContain("closed before its verification stood");
+  put(directory, `end/${adopted}/issue.json`, {
+    key: adopted,
+    parent: enclosing,
+    status: "testing",
+  });
   put(directory, "end/state.json", {
     issues: { [adopted]: { ...close, tree: adopted }, [enclosing]: parentState },
   });
@@ -386,6 +477,22 @@ test("take-in rehearsal proves the architect was refused and the person released
       },
     },
   };
+  put(directory, `transition/${adopted}/events.json`, [receipt]);
+  put(directory, "transition/architect-sessions.json", { [enclosing]: ["parent-architect"] });
+  const beforeRelease = runJudge(directory, "--take-in-transition");
+  expect(beforeRelease.status).toBe(0);
+  expect(beforeRelease.stdout).toContain("ok child-release-transition");
+  put(directory, "transition/child-release-refusal.json", {
+    session: "other-session",
+    response,
+  });
+  const unrelatedRefusal = runJudge(directory, "--take-in-transition");
+  expect(unrelatedRefusal.status).toBe(1);
+  expect(unrelatedRefusal.stdout).toContain("FAIL child-release-transition:");
+  put(directory, "transition/child-release-refusal.json", {
+    session: "parent-architect",
+    response,
+  });
   const release = {
     type: "issue.updated",
     issue_key: adopted,
@@ -440,6 +547,68 @@ test("takeover reads an open step's session from the claim before comparing it t
   });
   expect(runJudge(directory).stdout).toContain("FAIL attempts-retained:");
 });
+
+for (const [operation, taskId] of [
+  ["takeover", "readers"],
+  ["subset", "writers"],
+] as const) {
+  test(`${operation}: cancelling and restarting an open step fails attempts-retained`, async () => {
+    type Step = { id: string; role: string; attempt: number } & Record<string, unknown>;
+    type Steps = { tasks: { task: string; steps: Step[] }[] };
+    const directory = capture(operation);
+    const endPath = `end/${adopted}/steps.json`;
+    const end: Steps = await Bun.file(join(directory, endPath)).json();
+    const task = end.tasks.find((entry) => entry.task === taskId);
+    const original = task?.steps.find((step) => step.role === "implementer");
+    if (!task || !original) throw new Error(`fixture has no implementer for ${taskId}`);
+
+    if (operation === "subset") {
+      // The subset leaves this task with the source. Its worker was already running.
+      original.started_at = at(2);
+      const beforePath = `before/${adopted}/steps.json`;
+      const before: Steps = await Bun.file(join(directory, beforePath)).json();
+      const open = { ...original, ended_at: null, end_commit: null, result: "" };
+      const previous = before.tasks.find((entry) => entry.task === taskId);
+      if (previous) previous.steps.push(open);
+      else before.tasks.push({ ...task, steps: [open] });
+      put(directory, beforePath, before);
+      put(directory, endPath, end);
+    }
+
+    expect(runJudge(directory).stdout).toEndWith("judge: PASS\n");
+
+    const expectRetentionFailure = () => {
+      put(directory, endPath, end);
+      const run = runJudge(directory);
+      expect(run.stdout).toEndWith("judge: FAIL (attempts-retained)\n");
+      expect(run.status).toBe(1);
+    };
+    const index = task.steps.indexOf(original);
+    const restarted = {
+      ...original,
+      id: `${original.id}-restart`,
+      attempt: original.attempt + 1,
+      session: "restarted-worker",
+      started_at: at(4.25),
+    };
+    task.steps[index] = { ...original, ended_at: at(4), end_commit: null, result: "cancelled" };
+    task.steps.push(restarted);
+    expectRetentionFailure();
+
+    task.steps.pop();
+    expectRetentionFailure();
+
+    task.steps[index] = original;
+    task.steps.push({
+      ...restarted,
+      started_at: at(6.25),
+      ended_at: at(6.5),
+      end_commit: null,
+      result: "cancelled",
+    });
+    expectRetentionFailure();
+  });
+}
 
 test("a missing end/pulls.json fails merged and names the missing file", () => {
   const run = runJudge(capture("take-in", "end/pulls.json"));
@@ -508,6 +677,24 @@ test("a takeover acknowledgment that refuses the operation fails ownership", () 
   ]);
   const run = runJudge(directory);
   expect(run.stdout).toContain("FAIL ownership:");
+  expect(run.status).toBe(1);
+});
+
+test("takeover rejects a transcript acknowledgment absent from the daemon's settled record", () => {
+  const directory = capture("takeover");
+  put(directory, "end/takeover-records.json", [
+    {
+      operation: "op-example",
+      issue: adopted,
+      tree: enclosing,
+      session: "parent-architect",
+      state: "taken",
+      acknowledged: ["unrelated-architect"],
+    },
+  ]);
+  const run = runJudge(directory);
+  expect(run.stdout).toContain("FAIL ownership:");
+  expect(run.stdout).toContain("does not record source-architect's acknowledgment");
   expect(run.status).toBe(1);
 });
 

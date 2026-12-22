@@ -1,221 +1,30 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { parseArgs } from "node:util";
+import {
+  architectSessions,
+  type Capture,
+  type CheckBlock,
+  type DaemonIssue,
+  daemonIssues,
+  issue,
+  issueEvents,
+  issueTasks,
+  isText,
+  type Operation,
+  openCapture,
+  operationReceipts,
+  type Pull,
+  receiptKinds,
+  records,
+  requireEvidence,
+  type Snapshot,
+  type StepRecord,
+  type Task,
+  textList,
+  timestamp,
+} from "./workflow-production-capture";
+import { changeSubsetAttempt, subsetBindings } from "./workflow-production-subset";
 
-const receiptKinds = { "take-in": "take_in", takeover: "takeover", subset: "subset" } as const;
-type Operation = keyof typeof receiptKinds;
 type Control = "missing-claim" | "new-attempt" | "unrelated-pass";
-type Snapshot = "before" | "transition" | "end";
-type Run = {
-  project?: string;
-  operation: Operation;
-  enclosing: string;
-  adopted: string;
-  filed: string[];
-  claimed: string[];
-};
-type Issue = {
-  key: string;
-  parent: string | null;
-  status: string;
-  children: Issue[] | null;
-  created_by?: { id: string };
-  plan_artifact_id?: string;
-};
-type StepRecord = {
-  id: string;
-  issue: string;
-  task: string;
-  step: number;
-  kind: string;
-  role: string;
-  agent: string;
-  session: string;
-  generation: number;
-  attempt: number;
-  started_at: string | null;
-  ended_at: string | null;
-  result: string;
-  end_commit: string | null;
-};
-type Task = { task: string; planned?: { name: string }[]; steps: StepRecord[] };
-type Receipt = {
-  kind: string;
-  operation: string;
-  session: string;
-  tree: string;
-  issues?: string[];
-  block_ids?: string[];
-  generation?: number;
-};
-type IssueEvent = {
-  issue_key: string;
-  type: string;
-  created_at: string;
-  actor?: { id: string };
-  payload?: { taken_in?: Receipt; status?: string; changed?: string[] };
-};
-type DaemonIssue = {
-  tree: string;
-  phase?: string;
-  closeWait?: {
-    beneath?: { key: string }[];
-    openChildren?: { key: string }[];
-    production?: { merge?: string };
-    unread?: { cause?: string };
-  } | null;
-  tasks: { id: string; state?: string }[];
-};
-type CheckResult = {
-  id: string;
-  issue_key: string;
-  verdict: string;
-  created_at: string;
-  role?: string;
-  commit_sha?: string;
-  commit_stands?: { answer: string };
-};
-type CheckBlock = {
-  block_id: string;
-  issue_key: string;
-  results: CheckResult[];
-  pass_stands?: { answer: string; results?: string[]; subjects?: { results?: string[] }[] };
-};
-type Pull = {
-  number: number;
-  head_sha?: string;
-  merged: boolean;
-  head: string;
-  base: string;
-  commits?: string[];
-  merge_commit_sha?: string;
-};
-
-type CaptureReader = {
-  read: <T>(name: string, shape?: "object" | "array") => T;
-  files: Map<string, unknown>;
-};
-type Capture = CaptureReader & { run: Run };
-
-function requireEvidence(condition: unknown, problem: string): asserts condition {
-  if (!condition) throw new Error(problem);
-}
-
-function isText(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function textList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every(isText);
-}
-
-function openCapture(dir: string): CaptureReader {
-  const files = new Map<string, unknown>();
-  function read<T>(name: string, shape: "object" | "array" = "object"): T {
-    if (!files.has(name)) {
-      let text: string;
-      try {
-        text = readFileSync(join(dir, name), "utf8");
-      } catch (error) {
-        const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-        throw new Error(`${missing ? "missing" : "cannot read"} ${name}`);
-      }
-      try {
-        files.set(name, JSON.parse(text));
-      } catch {
-        throw new Error(`invalid JSON in ${name}`);
-      }
-    }
-    const data = files.get(name);
-    requireEvidence(
-      shape === "array"
-        ? Array.isArray(data)
-        : data && typeof data === "object" && !Array.isArray(data),
-      `expected a JSON ${shape} in ${name}`
-    );
-    return data as T;
-  }
-  return { read, files };
-}
-
-function readRun(capture: CaptureReader): Run {
-  const { project, operation, adopted, enclosing, filed, claimed } =
-    capture.read<Partial<Run>>("run.json");
-  requireEvidence(
-    operation === "take-in" || operation === "takeover" || operation === "subset",
-    `unknown operation in run.json: ${JSON.stringify(operation)}`
-  );
-  requireEvidence(
-    isText(adopted) && isText(enclosing) && adopted !== enclosing,
-    "run.json needs distinct adopted and enclosing keys"
-  );
-  requireEvidence(
-    textList(filed) &&
-      filed.includes(adopted) &&
-      filed.includes(enclosing) &&
-      new Set(filed).size === filed.length &&
-      filed.every((key) => /^[a-z0-9][a-z0-9_-]*$/i.test(key)),
-    "run.json needs distinct filed keys including the adopted and enclosing keys"
-  );
-  if (operation === "subset") {
-    requireEvidence(
-      isText(project) && /^[a-z0-9]+$/i.test(project),
-      "run.json needs a project for a subset"
-    );
-    requireEvidence(
-      textList(claimed) && claimed.length > 0 && new Set(claimed).size === claimed.length,
-      "run.json needs distinct claimed task IDs for a subset"
-    );
-    return { project, operation, adopted, enclosing, filed, claimed };
-  }
-  return { operation, adopted, enclosing, filed, claimed: [] };
-}
-
-function issue(capture: Capture, snapshot: Snapshot, key: string): Issue {
-  const name = `${snapshot}/${key}/issue.json`;
-  const row = capture.read<Issue>(name);
-  requireEvidence(row.key === key, `${name} does not identify ${key}`);
-  return row;
-}
-
-function issueEvents(capture: Capture, snapshot: Snapshot, key: string): IssueEvent[] {
-  return capture.read<IssueEvent[]>(`${snapshot}/${key}/events.json`, "array");
-}
-
-function issueTasks(capture: Capture, snapshot: Snapshot, key: string): Task[] {
-  const name = `${snapshot}/${key}/steps.json`;
-  const { issue: owner, tasks } = capture.read<{ issue: string; tasks: Task[] }>(name);
-  requireEvidence(owner === key && Array.isArray(tasks), `${name} has no task list for ${key}`);
-  requireEvidence(
-    tasks.every((task) => isText(task?.task) && Array.isArray(task.steps)),
-    `${name} has a task without an ID or step list`
-  );
-  return tasks;
-}
-
-function records(capture: Capture, snapshot: Snapshot): StepRecord[] {
-  return issueTasks(capture, snapshot, capture.run.adopted).flatMap((task) => task.steps);
-}
-
-function architectSessions(capture: Capture, snapshot: Snapshot, key: string): string[] {
-  const name = `${snapshot}/architect-sessions.json`;
-  const sessions = capture.read<Record<string, string[]>>(name)[key];
-  requireEvidence(textList(sessions), `${name} has no architect session list for ${key}`);
-  return sessions;
-}
-
-function daemonIssues(
-  capture: Capture,
-  snapshot: "transition" | "end"
-): Record<string, DaemonIssue> {
-  const name = `${snapshot}/state.json`;
-  const { issues } = capture.read<{ issues: Record<string, DaemonIssue> }>(name);
-  requireEvidence(
-    issues && typeof issues === "object" && !Array.isArray(issues),
-    `${name} has no issue map`
-  );
-  return issues;
-}
 
 function sameTasks(tasks: Task[], state: DaemonIssue | undefined, name: string): void {
   requireEvidence(Array.isArray(state?.tasks), `${name} has no daemon task list`);
@@ -225,32 +34,6 @@ function sameTasks(tasks: Task[], state: DaemonIssue | undefined, name: string):
     expected.size === actual.size && [...expected].every((id) => actual.has(id)),
     `${name} has tasks [${[...actual]}], but Dispatch has [${[...expected]}]`
   );
-}
-
-function timestamp(value: string | null | undefined, where: string): bigint {
-  const fraction = value?.match(
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?(?:Z|[+-]\d\d:\d\d)$/
-  );
-  const millis = Date.parse(value ?? "");
-  requireEvidence(fraction && Number.isFinite(millis), `${where} has no valid timestamp`);
-  // Dispatch can record two events inside the same millisecond.
-  return BigInt(millis) * 1_000_000n + BigInt((fraction[1] ?? "").padEnd(9, "0").slice(3));
-}
-
-function operationReceipts(capture: Capture, snapshot: "before" | "end") {
-  const { adopted, operation } = capture.run;
-  if (operation === "subset") {
-    return capture.read<{ issue_key: string; created_at: string; receipt: Receipt }[]>(
-      `${snapshot}/subset-receipts.json`,
-      "array"
-    );
-  }
-  return issueEvents(capture, snapshot, adopted).flatMap((event) => {
-    const receipt = event.payload?.taken_in;
-    return event.type === "issue.updated" && receipt?.kind === receiptKinds[operation]
-      ? [{ issue_key: event.issue_key, created_at: event.created_at, receipt }]
-      : [];
-  });
 }
 
 function operationReceipt(capture: Capture): string {
@@ -265,10 +48,12 @@ function operationReceipt(capture: Capture): string {
   );
   const architects = architectSessions(capture, "end", enclosing);
   for (const { issue_key, receipt } of receipts) {
-    requireEvidence(
-      issue_key === adopted && receipt?.kind === receiptKinds[operation],
-      `a receipt in end/${source} names the wrong issue or operation kind`
-    );
+    if (operation !== "subset") {
+      requireEvidence(
+        issue_key === adopted && receipt?.kind === receiptKinds[operation],
+        `a receipt in end/${source} names the wrong issue or operation kind`
+      );
+    }
     requireEvidence(
       isText(first.receipt.operation) && receipt.operation === first.receipt.operation,
       "the receipts do not name one operation ID"
@@ -377,6 +162,26 @@ function ownership(capture: Capture): string {
     accepted,
     `end/operations.json has no accepted acknowledgment from an old architect of ${adopted}`
   );
+  const takeovers = capture.read<
+    {
+      operation: string;
+      issue: string;
+      tree: string;
+      session: string;
+      state: string;
+      acknowledged: string[];
+    }[]
+  >("end/takeover-records.json", "array");
+  const stored = takeovers.find((row) => row.operation === operationId);
+  requireEvidence(
+    stored?.state === "taken" &&
+      stored.issue === adopted &&
+      stored.tree === enclosing &&
+      stored.session === operationReceipts(capture, "end")[0]?.receipt.session &&
+      textList(stored.acknowledged) &&
+      stored.acknowledged.includes(accepted.session),
+    `the daemon's settled takeover ${operationId} does not record ${accepted.session}'s acknowledgment`
+  );
   return `${accepted.session} acknowledged the takeover and no old architect keeps a live claim`;
 }
 
@@ -466,7 +271,20 @@ function attemptsRetained(capture: Capture): string {
         earlier.generation === kept.generation,
       `step ${earlier.id} was not retained with the same task, step, kind, session, attempt and generation`
     );
-    if (earlier.ended_at === null) timestamp(kept.ended_at, `end of retained step ${earlier.id}`);
+    if (earlier.ended_at !== null) continue;
+    timestamp(kept.ended_at, `end of retained step ${earlier.id}`);
+    const later = end.find(
+      (step) =>
+        step.task === earlier.task &&
+        step.step === earlier.step &&
+        step.kind === earlier.kind &&
+        step.attempt > earlier.attempt
+    );
+    requireEvidence(!later, `retained step ${earlier.id} restarted as ${later?.id}`);
+    requireEvidence(
+      kept.result === "passed",
+      `retained step ${earlier.id} ended with result ${JSON.stringify(kept.result)}, not "passed"`
+    );
   }
   return `${before.length} prior step record(s) retain their original attempts and sessions`;
 }
@@ -497,7 +315,7 @@ function executesOnce(capture: Capture): string {
 }
 
 function whoRanIt(capture: Capture): string {
-  const { adopted, operation, claimed } = capture.run;
+  const { adopted, operation } = capture.run;
   const tasks = issueTasks(capture, "end", adopted);
   const end = tasks.flatMap((task) => task.steps);
   const first = operationReceipts(capture, "end")[0];
@@ -552,94 +370,7 @@ function whoRanIt(capture: Capture): string {
     return `${before.length} prior task(s) and the agents of their pre-receipt steps were retained`;
   }
 
-  const { project, enclosing } = capture.run;
-  const { operation: id, block_ids: blocks, generation } = first.receipt;
-  requireEvidence(
-    isText(id) && textList(blocks) && Number.isSafeInteger(generation),
-    "invalid subset receipt"
-  );
-  requireEvidence(isText(project), "the subset has no project");
-  requireEvidence(
-    records(capture, "before").every((step) => !claimed.includes(step.task)),
-    "a claimed task already had a step record before its claim"
-  );
-  type Binding = {
-    operation: string;
-    issue: string;
-    tree: string;
-    block: string;
-    generation: number;
-    task: string;
-    step: number;
-    role: string;
-    agent: string;
-    agent_key: string;
-  };
-  const bindings = capture.read<Binding[]>("end/subset-agent-bindings.json", "array");
-  const positions = new Map<string, { token: string; role: string }>();
-  const tokens = new Set<string>();
-  for (const binding of bindings) {
-    requireEvidence(
-      binding.operation === id &&
-        binding.issue === adopted &&
-        binding.tree === enclosing &&
-        blocks.includes(binding.block) &&
-        binding.generation === generation &&
-        claimed.includes(binding.task) &&
-        Number.isSafeInteger(binding.step) &&
-        binding.step > 0 &&
-        isText(binding.agent) &&
-        isText(binding.role) &&
-        isText(binding.agent_key) &&
-        binding.agent_key.startsWith(`claim/${id}/${binding.role}/`),
-      "a stored step binding does not belong to the exact subset receipt"
-    );
-    const position = `${binding.task}/${binding.step}`;
-    requireEvidence(
-      !positions.has(position),
-      `subset ${id} has duplicate bindings for ${position}`
-    );
-    const token = `legion-${project.toLowerCase()}-${adopted.toLowerCase()}-${binding.agent}`;
-    positions.set(position, { token, role: binding.role });
-    tokens.add(token);
-  }
-  requireEvidence(positions.size > 0, `subset ${id} has no stored agent bindings`);
-  const contributing = new Set<string>();
-  const remaining = new Set<string>();
-  const seen = new Set<string>();
-  for (const step of end) {
-    requireEvidence(
-      isText(step.agent) && isText(step.session),
-      `step ${step.id} has no agent or session`
-    );
-    if (!claimed.includes(step.task)) {
-      requireEvidence(
-        !tokens.has(step.agent),
-        `subset agent ${step.agent} ran unclaimed task ${step.task}`
-      );
-      remaining.add(step.session);
-      continue;
-    }
-    const position = `${step.task}/${step.step}`;
-    const binding = positions.get(position);
-    requireEvidence(
-      step.kind === "step" &&
-        binding?.token === step.agent &&
-        binding.role === step.role &&
-        timestamp(step.started_at, `start of step ${step.id}`) > receiptTime,
-      `step ${step.id} did not run on ${position}'s bound subset agent after receipt ${id}`
-    );
-    contributing.add(step.session);
-    seen.add(position);
-  }
-  requireEvidence(seen.size === positions.size, `subset ${id} did not run all of its bound steps`);
-  for (const session of contributing) {
-    requireEvidence(
-      !remaining.has(session),
-      `session ${session} ran both claimed and unclaimed steps`
-    );
-  }
-  return `${seen.size} bound subset step(s) ran on ${contributing.size} claim session(s) that ran no unclaimed task`;
+  return subsetBindings(capture, first.receipt, receiptTime, end);
 }
 
 function merged(capture: Capture): string {
@@ -871,7 +602,7 @@ function sourceOpen(capture: Capture, closed = true): string {
   return `${adopted} was ${prior.status} when the claimed work ended, before task ${later.task} ended its step`;
 }
 
-function childRelease(capture: Capture): string {
+function childReleaseTransition(capture: Capture) {
   const { adopted, enclosing } = capture.run;
   const before = issue(capture, "before", adopted);
   const planned = issue(capture, "transition", adopted);
@@ -895,10 +626,15 @@ function childRelease(capture: Capture): string {
   const { session, response } = capture.read<{ session: string; response: string }>(
     "transition/child-release-refusal.json"
   );
-  const receipt = operationReceipts(capture, "end")[0];
+  const [entry, ...others] = operationReceipts(capture, "transition");
   requireEvidence(
-    receipt &&
-      session === receipt.receipt.session &&
+    entry &&
+      others.length === 0 &&
+      entry.issue_key === adopted &&
+      entry.receipt.tree === enclosing &&
+      isText(entry.receipt.operation) &&
+      architectSessions(capture, "transition", enclosing).includes(session) &&
+      session === entry.receipt.session &&
       isText(response) &&
       response.includes(
         `method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/${adopted} `
@@ -909,20 +645,36 @@ function childRelease(capture: Capture): string {
     "no shared-token 403 records the taking architect's direct child status write"
   );
   const refusedAt = timestamp(/^time=(\S+)/.exec(response)?.[1], "architect refusal");
+  return { person: before.created_by?.id, entry, session, refusedAt };
+}
+
+function childRelease(capture: Capture): string {
+  const { adopted } = capture.run;
+  const { person, entry, session, refusedAt } = childReleaseTransition(capture);
+  requireEvidence(
+    operationReceipts(capture, "end").some(
+      ({ issue_key, created_at, receipt }) =>
+        issue_key === adopted &&
+        created_at === entry.created_at &&
+        receipt.operation === entry.receipt.operation &&
+        receipt.session === session &&
+        receipt.tree === entry.receipt.tree
+    ),
+    "the take-in receipt observed at the transition is missing at the end"
+  );
   const released = statusChanges(capture, adopted).filter((change) => change.status === "todo");
-  const person = before.created_by?.id;
   requireEvidence(
     isText(person) &&
       released.length === 1 &&
       released[0].actor === person &&
-      timestamp(receipt.created_at, "take-in receipt") < refusedAt &&
+      timestamp(entry.created_at, "take-in receipt") < refusedAt &&
       refusedAt < released[0].time,
     "the person who filed the issue did not release it once, after the architect's refused write"
   );
   return `${adopted} stayed in triage with its own plan until ${person} released it after ${session}'s refusal`;
 }
 
-function repositoryUnreadable(capture: Capture): string {
+function openBeforeVerification(capture: Capture): void {
   const { adopted, enclosing } = capture.run;
   requireEvidence(
     [adopted, enclosing].every(
@@ -933,6 +685,11 @@ function repositoryUnreadable(capture: Capture): string {
     ),
     "an issue closed before its verification stood"
   );
+}
+
+function repositoryUnreadable(capture: Capture): string {
+  const { adopted } = capture.run;
+  openBeforeVerification(capture);
   const state = daemonIssues(capture, "end")[adopted];
   const merge = state?.closeWait?.production?.merge;
   const unread = state?.closeWait?.unread?.cause;
@@ -985,6 +742,60 @@ function repositoryUnreadable(capture: Capture): string {
   return `${adopted} merged at ${merge} with ${checkIds.length} tester pass(es); Dispatch reports repository_unreadable, so neither issue can close here`;
 }
 
+function observedRefusal(check: () => unknown, expected: string): string {
+  try {
+    check();
+  } catch (error) {
+    if (error instanceof Error && error.message === expected) return error.message;
+    throw error;
+  }
+  throw new Error(`identity mutation passed instead of refusing: ${expected}`);
+}
+
+function identityReceipt(capture: Capture) {
+  const { adopted } = capture.run;
+  issue(capture, "before", adopted);
+  noCopy(capture);
+  merged(capture);
+  openBeforeVerification(capture);
+  requireEvidence(
+    adoptedChecks(capture).every((block) => block.pass_stands?.answer !== "yes"),
+    "the identity control needs a capture before the production checks stand"
+  );
+
+  // The pinned release cannot restore the parent-proxy path. Model its duplicate execution
+  // by putting a passed task result under a new canonical issue while keeping the original plan.
+  const step = records(capture, "end").find(
+    (row) => row.kind === "step" && row.result === "passed"
+  );
+  requireEvidence(step, "the identity control needs a passed task step");
+  const keys = new Set(
+    capture.read<{ key: string }[]>("end/issues.json", "array").map((row) => row.key)
+  );
+  let copy = `${adopted}0`;
+  while (keys.has(copy)) copy += "0";
+  step.issue = copy;
+  const copiedWork = observedRefusal(
+    () => noCopy(capture),
+    `step ${step.id} names ${copy}, not ${adopted}`
+  );
+  step.issue = adopted;
+
+  // Keep the actual merge and unverified check results. Change only the canonical child's
+  // reported state to the premature close that a readiness-only implementation would write.
+  issue(capture, "end", adopted).status = "done";
+  const unverifiedClose = observedRefusal(
+    () => openBeforeVerification(capture),
+    "an issue closed before its verification stood"
+  );
+  return {
+    control: "identity",
+    assertion: "copied work and unverified close were refused",
+    complete: true,
+    mutations: { "copied-work": copiedWork, "unverified-close": unverifiedClose },
+  };
+}
+
 function dropClaims(capture: Capture): void {
   for (const snapshot of ["before", "transition", "end"]) {
     const path = `${snapshot}/operations.json`;
@@ -1016,19 +827,10 @@ function dropClaims(capture: Capture): void {
 }
 
 function changeAttempt(capture: Capture): void {
-  const { adopted, operation, claimed } = capture.run;
+  const { adopted, operation } = capture.run;
   const end = issueTasks(capture, "end", adopted);
   if (operation === "subset") {
-    const first = end.find((task) => claimed.includes(task.task) && task.steps.length > 0)
-      ?.steps[0];
-    const other = end.find((task) => !claimed.includes(task.task) && task.steps.length > 0)
-      ?.steps[0];
-    requireEvidence(
-      first && other,
-      "cannot replace a claimed step without claimed and unclaimed records"
-    );
-    first.agent = other.agent;
-    first.session = other.session;
+    changeSubsetAttempt(capture, end);
     return;
   }
   const open =
@@ -1036,27 +838,32 @@ function changeAttempt(capture: Capture): void {
       ? records(capture, "before").find((step) => step.ended_at === null)
       : undefined;
   if (operation === "takeover")
-    requireEvidence(open, "cannot replace a takeover attempt without a prior open record");
+    requireEvidence(open, "cannot restart a takeover attempt without a prior open record");
   for (const task of end) {
-    const index = task.steps.findIndex((step) =>
-      open ? step.id === open.id : step.result === "passed"
-    );
-    if (index === -1) continue;
-    const step = task.steps[index];
+    const step = task.steps.find((step) => (open ? step.id === open.id : step.result === "passed"));
+    if (!step) continue;
     const changed = {
       ...step,
       id: `${step.id}-control`,
       attempt: step.attempt + 1,
       session: `${step.session}-control`,
+      result: "passed",
     };
-    if (operation === "take-in") task.steps.push(changed);
-    else task.steps[index] = changed;
+    if (open) {
+      const ended = step.ended_at;
+      requireEvidence(ended, `cannot restart step ${step.id} without its end time`);
+      changed.started_at = ended;
+      changed.ended_at = new Date(Date.parse(ended) + 1).toISOString();
+      step.result = "cancelled";
+      step.end_commit = null;
+    }
+    task.steps.push(changed);
     return;
   }
-  throw new Error("no end record matches the attempt selected for replacement");
+  throw new Error("no end record matches the attempt selected by the new-attempt control");
 }
 
-function applyControl(capture: Capture, control: Control): void {
+function applyControl(capture: Capture, control: Control, rehearsal: boolean): void {
   switch (control) {
     case "missing-claim":
       dropClaims(capture);
@@ -1066,11 +873,20 @@ function applyControl(capture: Capture, control: Control): void {
       break;
     case "unrelated-pass": {
       const { adopted, enclosing } = capture.run;
-      const { checks } = capture.read<{ checks: CheckBlock[] }>(`end/${adopted}/results.json`);
-      for (const block of checks) {
-        const ids = standingResultIds(block);
-        for (const result of block.results) if (ids.has(result.id)) result.issue_key = enclosing;
+      let moved = 0;
+      for (const block of adoptedChecks(capture)) {
+        const ids = rehearsal ? undefined : standingResultIds(block);
+        for (const result of block.results) {
+          if (
+            result.issue_key === adopted &&
+            (ids ? ids.has(result.id) : result.role === "tester" && result.verdict === "pass")
+          ) {
+            result.issue_key = enclosing;
+            moved++;
+          }
+        }
       }
+      requireEvidence(moved > 0, "no adopted issue pass to move to an unrelated issue");
       break;
     }
   }
@@ -1114,15 +930,14 @@ function checksFor(
 }
 
 function judge(capture: Capture, rehearsal: boolean, control?: Control): number {
-  let controlApplied = true;
   if (control) {
     try {
-      applyControl(capture, control);
+      applyControl(capture, control, rehearsal);
     } catch (error) {
       console.error(
         `cannot apply ${control}: ${error instanceof Error ? error.message : String(error)}`
       );
-      controlApplied = false;
+      return 2;
     }
   }
   const checks = checksFor(capture.run.operation, rehearsal);
@@ -1137,7 +952,6 @@ function judge(capture: Capture, rehearsal: boolean, control?: Control): number 
       failed.push(name);
     }
   }
-  if (!controlApplied && !failed.length) return 2;
   console.log(failed.length ? `judge: FAIL (${failed.join(" ")})` : "judge: PASS");
   return failed.length ? 1 : 0;
 }
@@ -1150,11 +964,13 @@ if (import.meta.main) {
         capture: { type: "string" },
         control: { type: "string" },
         rehearsal: { type: "boolean" },
+        "take-in-transition": { type: "boolean" },
+        "identity-control": { type: "boolean" },
       },
     });
     requireEvidence(
       isText(values.capture),
-      "usage: workflow-production-judge.ts --capture DIR [--rehearsal] [--control missing-claim|new-attempt|unrelated-pass]"
+      "usage: workflow-production-judge.ts --capture DIR [--identity-control | --take-in-transition | [--rehearsal] [--control missing-claim|new-attempt|unrelated-pass]]"
     );
     const { control } = values;
     requireEvidence(
@@ -1164,13 +980,30 @@ if (import.meta.main) {
         control === "unrelated-pass",
       `unknown control: ${JSON.stringify(control)}`
     );
-    const reader = openCapture(values.capture);
-    const run = readRun(reader);
-    requireEvidence(
-      !values.rehearsal || control !== "unrelated-pass",
-      "this control needs the full staging capture"
-    );
-    process.exitCode = judge({ ...reader, run }, values.rehearsal ?? false, control);
+    const capture = openCapture(values.capture);
+    if (values["identity-control"]) {
+      requireEvidence(
+        !values["take-in-transition"] && !values.rehearsal && control === undefined,
+        "--identity-control cannot be combined with another judge mode"
+      );
+      console.log(JSON.stringify(identityReceipt(capture)));
+    } else if (values["take-in-transition"]) {
+      requireEvidence(
+        capture.run.operation === "take-in" && !values.rehearsal && control === undefined,
+        "--take-in-transition needs a take-in capture and no other mode or control"
+      );
+      try {
+        childReleaseTransition(capture);
+        console.log("ok child-release-transition");
+      } catch (error) {
+        console.log(
+          `FAIL child-release-transition: ${error instanceof Error ? error.message : String(error)}`
+        );
+        process.exitCode = 1;
+      }
+    } else {
+      process.exitCode = judge(capture, values.rehearsal ?? false, control);
+    }
   } catch (error) {
     console.error(`judge: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;

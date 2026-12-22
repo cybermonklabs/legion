@@ -486,6 +486,22 @@ p_tree_closes_at_once() {
   note "P's tree closed at once with no linger, and C1 and C2 stand in it"
 }
 
+# person_issue TITLE SPEC [PARENT] makes an issue of the run's project as the person, with SPEC as
+# its primary document, and prints its key. It carries no label: a root is handed to Legion by
+# hand_to_legion once everything under it exists, and a child runs in its root's tree.
+person_issue() {
+  local payload
+  payload=$(jq -cn --arg project "$project" --arg title "$1" --arg spec "$2" --arg parent "${3:-}" \
+    '{project:$project,title:$title,spec:$spec,force:true} + (if $parent == "" then {} else {parent:$parent} end)')
+  dispatch_human POST issues "$payload" | jq -er .key
+}
+# hand_to_legion KEY moves a root to todo and then labels it `legion`, the status before the label,
+# so the root never stands labelled in triage.
+hand_to_legion() {
+  set_status "$1" todo
+  dispatch_human PATCH "issues/$1" '{"labels":["legion"]}' >/dev/null
+}
+
 proof_prerequisites
 proof_rig
 

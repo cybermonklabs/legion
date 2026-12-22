@@ -5,23 +5,22 @@
 # release's own `dispatch` CLI for every write of the person's, and the real smoke repository. Each
 # run is one of three operations, on a deployment of its own:
 #   - take-in: the architect of a running issue takes in an unplanned, unclaimed issue the person
-#     filed in triage, plans it and starts it; the issue runs, merges and passes its checks on its
-#     own key, and the enclosing issue closes only after that.
+#     filed in triage, plans it and starts it. The issue runs and merges on its original key.
 #   - takeover: the architect of a running issue takes over another tree's planned, running issue,
 #     with that issue's architect's acknowledged handover; the work keeps its generation, plan,
-#     attempts and worker sessions, and completes under its new manager.
+#     attempts and worker sessions through the merge under the new manager.
 #   - subset: the architect of a running issue claims one ready task of its child, whose own
 #     architect and plan run its other tasks; the claimed task runs on the claim's agents, on the
-#     child's key, and the child stays open until its own remaining work is done.
+#     child's key, while the source keeps running its own unclaimed work.
 # The work of each run is real required work taken from existing cases, copied with the files it
 # changes at the commit before its fix: INFRA-8905's defects 395 and 328 (cybermonklabs/legion#11590)
 # and INFRA-3149's cache-superseded defect (#10972). The person seeds that copy under
 # cases/<project>/ of the smoke repository before it files the run's issues.
 # The run captures Dispatch's, the daemon's and GitHub's records before the operation, at its
-# receipt, and at the known rehearsal stop. The judge's controls and verdict cover that prefix;
-# the final staging run checks issue close.
-# --controls runs, instead, the release's own composed-workflows controls of the identity,
-# unplanned-takeover, handover and subset cases, each of which must fail at its own assertion.
+# receipt, and at the repository_unreadable wait for verification of the recorded merge. The judge
+# covers that prefix. Staging's t-tree-close checks issue close and runs the identity control.
+# --controls runs the driver's two identity mutations and the required unplanned-takeover,
+# handover and subset controls in the release's composed-workflows command.
 #
 # Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/workflow-production.sh
 # --operation <take-in|takeover|subset>` from the operator's own Oh My Pi session on a devbox, as
@@ -107,6 +106,53 @@ case_files=(
   "$case_3149:.github/scripts/gh-read.sh"
 )
 cases_dir=
+seed_ref=
+seed_commit=
+seed_pull=
+
+# Check the current ref and the open pull request even if a create request lost its reply. An open
+# pull request on the same ref that we cannot attribute to this seed also keeps the branch intact.
+cleanup_scenario() {
+  [ -n "$seed_ref" ] && [ -n "$proof_human" ] || return 0
+  local branch=${seed_ref#refs/heads/} head pull
+  head=$(timeout 60 gh api --paginate "repos/$repo/git/matching-refs/${seed_ref#refs/}" |
+    jq -ers --arg ref "$seed_ref" 'add | map(select(.ref == $ref)) | first
+      | if . == null then "" else .object.sha // error("missing ref SHA") end') || {
+    note "could not read $repo $seed_ref; left the seed resources alone"
+    return 1
+  }
+  if [ -n "$head" ] && [ "$head" != "$seed_commit" ]; then
+    note "$repo $seed_ref points to $head, not this run's $seed_commit; left the seed resources alone"
+    return 1
+  fi
+  pull=$(timeout 60 gh api --paginate -X GET "repos/$repo/pulls" -f state=open -f head="${repo%%/*}:$branch" |
+    jq -ers --arg repo "$repo" --arg branch "$branch" --arg sha "$seed_commit" --arg author "$proof_human" --arg pull "$seed_pull" '
+      add | map(select(.head.repo.full_name == $repo and .head.ref == $branch))
+      | if length == 0 then ""
+        elif length == 1 and (.[0] | .state == "open" and .merged_at == null
+          and .head.sha == $sha and .base.ref == "main" and .user.login == $author
+          and (.number | type) == "number" and ($pull == "" or (.number | tostring) == $pull))
+        then .[0].number else error("open pull request does not match this seed") end') || {
+    note "could not verify the open pull request for $repo $seed_ref; left the seed resources alone"
+    return 1
+  }
+  if [ -n "$pull" ]; then
+    seed_pull=$pull
+    timeout 60 gh api -X PATCH "repos/$repo/pulls/$seed_pull" -f state=closed >/dev/null || {
+      note "could not close $repo pull request #$seed_pull; kept $seed_ref"
+      return 1
+    }
+    note "closed $repo seed pull request #$seed_pull at $seed_commit"
+  fi
+  if [ -n "$head" ]; then
+    timeout 60 gh api -X DELETE "repos/$repo/git/refs/${seed_ref#refs/}" >/dev/null || {
+      note "could not delete $repo $seed_ref at $seed_commit"
+      return 1
+    }
+    note "deleted $repo $seed_ref at $seed_commit"
+  fi
+  seed_ref=
+}
 
 # seed_case commits every case file under cases/<project>/ of the smoke repository's main, as the
 # proof human, through a pull request of a branch of the run's own (wp-seed/<project>) that it
@@ -114,7 +160,7 @@ cases_dir=
 # branch, so the run's relay never posts it to the daemon. The files stay on main, under a
 # directory no later run reads.
 seed_case() {
-  local entry commit path mode blob base base_tree tree commit_sha pull branch=wp-seed/$project tree_entries='[]' deadline state
+  local entry commit path mode blob base base_tree tree branch=wp-seed/$project tree_entries='[]' deadline state
   for entry in "${case_files[@]}"; do
     commit=${entry%%:*} path=${entry#*:}
     git -C "$root" cat-file -e "$commit:$path" 2>/dev/null ||
@@ -128,35 +174,34 @@ seed_case() {
   base_tree=$(timeout 60 gh api "repos/$repo/git/commits/$base" --jq .tree.sha) || fail "GitHub answered no tree of $base"
   tree=$(jq -cn --arg base "$base_tree" --argjson entries "$tree_entries" '{base_tree: $base, tree: $entries}' |
     timeout 120 gh api -X POST "repos/$repo/git/trees" --input - --jq .sha) || fail "GitHub took no tree of the case files"
-  commit_sha=$(jq -cn --arg tree "$tree" --arg base "$base" --arg message "Seed the existing cases of workflow production run $project" \
+  # The private work directory's suffix makes the commit distinct even if two runs chose the same
+  # project in the same second. Arm cleanup before the first write that can leave a branch.
+  seed_commit=$(jq -cn --arg tree "$tree" --arg base "$base" \
+    --arg message "Seed the existing cases of workflow production run $project (${work##*.})" \
     '{message: $message, tree: $tree, parents: [$base]}' | timeout 60 gh api -X POST "repos/$repo/git/commits" --input - --jq .sha) ||
     fail "GitHub took no commit of the case files"
-  timeout 60 gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$commit_sha" >/dev/null ||
+  [[ $seed_commit =~ ^[0-9a-f]{40}$ ]] || fail "GitHub did not name the case files' commit"
+  seed_ref="refs/heads/$branch"
+  note "the case files are at $seed_commit, under $cases_dir/, for $repo $seed_ref"
+  timeout 60 gh api -X POST "repos/$repo/git/refs" -f ref="$seed_ref" -f sha="$seed_commit" >/dev/null ||
     fail "GitHub made no branch $branch"
-  pull=$(timeout 60 gh api -X POST "repos/$repo/pulls" -f head="$branch" -f base=main \
-    -f title="Seed workflow production run $project" -f body="The files of the existing cases the run's issues change." --jq .number) || {
-    timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1
+  seed_pull=$(timeout 60 gh api -X POST "repos/$repo/pulls" -f head="$branch" -f base=main \
+    -f title="Seed workflow production run $project" -f body="The files of the existing cases the run's issues change." --jq '.number | numbers') ||
     fail "GitHub opened no pull request of $branch"
-  }
-  note "the case files are pull request #$pull of $repo at $commit_sha, under $cases_dir/"
+  [[ $seed_pull =~ ^[1-9][0-9]*$ ]] || fail "GitHub did not name the pull request of $branch"
+  note "the case files are pull request #$seed_pull of $repo at $seed_commit, under $cases_dir/"
   deadline=$((SECONDS + 900))
   while :; do
-    state=$(timeout 60 gh api "repos/$repo/commits/$commit_sha/check-runs" --jq '[.check_runs[] | select(.name == "gate")] | first | (.conclusion // .status // "none")' 2>/dev/null) || state=unread
+    state=$(timeout 60 gh api "repos/$repo/commits/$seed_commit/check-runs" --jq '[.check_runs[] | select(.name == "gate")] | first | (.conclusion // .status // "none")' 2>/dev/null) || state=unread
     [ "$state" != success ] || break
     if [ "$state" = failure ] || ((SECONDS > deadline)); then
-      timeout 60 gh api -X PATCH "repos/$repo/pulls/$pull" -f state=closed >/dev/null 2>&1
-      timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1
-      fail "main's required check gate is $state on the case files' pull request #$pull"
+      fail "main's required check gate is $state on the case files' pull request #$seed_pull"
     fi
     sleep 10
   done
-  timeout 120 gh api -X PUT "repos/$repo/pulls/$pull/merge" -f merge_method=squash >/dev/null || {
-    timeout 60 gh api -X PATCH "repos/$repo/pulls/$pull" -f state=closed >/dev/null 2>&1
-    timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1
-    fail "GitHub did not merge the case files' pull request #$pull"
-  }
-  timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1 ||
-    note "could not delete $repo branch $branch"
+  timeout 120 gh api -X PUT "repos/$repo/pulls/$seed_pull/merge" -f merge_method=squash -f sha="$seed_commit" >/dev/null ||
+    fail "GitHub did not merge the case files' pull request #$seed_pull"
+  cleanup_scenario || true
   note "the case files merged into $repo's main"
 }
 
@@ -323,9 +368,19 @@ spec() {
 # read_to FILE CMD… writes what CMD prints to FILE, and leaves no FILE where CMD fails: an absent file
 # is evidence the judge names as unread, never as empty.
 read_to() {
-  local file=$1
+  local file=$1 errors=$1.stderr.part status
   shift
-  if "$@" >"$file.part" 2>>"$evidence/capture/read-errors.log"; then mv "$file.part" "$file"; else rm -f "$file.part"; fi
+  if "$@" >"$file.part" 2>"$errors"; then
+    mv "$file.part" "$file"
+  else
+    status=$?
+    {
+      printf '%s: read exited %s\n' "$file" "$status"
+      cat "$errors"
+    } >>"$evidence/capture/read-errors.log"
+    rm -f "$file.part"
+  fi
+  rm -f "$errors"
 }
 # operations prints every legion tool call of take_in, acknowledge_takeover or claim_tasks in the
 # run's Oh My Pi sessions, each with the session that made it and the text of its result.
@@ -375,7 +430,7 @@ select coalesce(json_agg(reservation order by created_at, receipt->>'operation')
 from (
   select c.issue_key,
          (select min(r.created_at) from task_reservations r where r.operation = c.operation) as created_at,
-         json_build_object('kind', 'subset', 'operation', c.operation, 'tree', c.tree,
+         json_build_object('operation', c.operation, 'tree', c.tree,
            'session', c.session, 'block_ids', c.block_ids, 'generation', c.generation) as receipt
   from task_reservation_operations c
   where c.issue_key = :'issue'
@@ -403,9 +458,23 @@ commit;
 SQL
 }
 
+# The daemon keeps which sessions acknowledged a takeover after it settles the operation.
+takeover_records() {
+  scratch_psql legion <<'SQL'
+begin read only;
+select coalesce(json_agg(takeover order by operation), '[]'::json)
+from (
+  select operation, issue, tree, session, state, acknowledged
+  from take_ins
+  where issue = :'issue' and kind = 'takeover'
+) takeover;
+commit;
+SQL
+}
+
 # capture LABEL keeps, under capture/LABEL, every record the judge reads, as each source answers now.
 capture() {
-  local dir=$evidence/capture/$1 key sessions='{}'
+  local dir=$evidence/capture/$1 key sessions='{}' session_file
   mkdir -p "$dir"
   date -u +%FT%T.%6NZ >"$dir/at.txt"
   read_to "$dir/issues.json" project_issues
@@ -426,7 +495,13 @@ capture() {
     read_to "$dir/$key/results.json" dispatch_get "issues/$key/results"
     read_to "$dir/$key/attestations.json" dispatch_get "issues/$key/attestations"
     read_to "$dir/$key/role-holders.json" dispatch_get "issues/$key/role-holders"
-    sessions=$(jq -c --arg key "$key" --argjson list "$(architect_sessions "$key" 2>/dev/null | jq -R . | jq -s -c .)" '. + {($key): $list}' <<<"$sessions")
+    session_file="$dir/$key/architect-sessions.txt"
+    read_to "$session_file" architect_sessions "$key"
+    if [ -f "$session_file" ]; then
+      sessions=$(jq -c --arg key "$key" --argjson list "$(jq -R . <"$session_file" | jq -s -c .)" \
+        '. + {($key): $list}' <<<"$sessions")
+      rm -f "$session_file"
+    fi
   done
   printf '%s\n' "$sessions" >"$dir/architect-sessions.json"
   read_to "$dir/operations.json" operations
@@ -434,6 +509,7 @@ capture() {
   if [ "$1" = end ]; then
     read_to "$dir/pulls.json" run_pulls
     [ "$operation" != subset ] || read_to "$dir/subset-agent-bindings.json" subset_agent_bindings
+    [ "$operation" != takeover ] || read_to "$dir/takeover-records.json" takeover_records
   fi
   note "captured $1: $(find "$dir" -type f | wc -l) files; unread: $(grep -c . "$evidence/capture/read-errors.log" 2>/dev/null || echo 0) error lines so far"
 }
@@ -509,14 +585,9 @@ release_taken_in() {
   capture transition
   take_in_release_refusal >"$evidence/capture/transition/child-release-refusal.json" ||
     fail "the architect's shared-token refusal could not be captured"
-  jq -e --arg parent "$issue_enclosing" '
-    .parent == $parent and .status == "triage" and (.plan_artifact_id | strings | length > 0)
-  ' "$evidence/capture/transition/$issue_adopted/issue.json" >/dev/null ||
-    fail "$issue_adopted is not a planned child in triage"
-  jq -e --arg child "$issue_adopted" --arg parent "$issue_enclosing" '
-    .issues[$child] | .tree == $parent and (.tasks | map({id, state})) == [{id: "readers", state: "waiting"}]
-  ' "$evidence/capture/transition/state.json" >/dev/null ||
-    fail "the daemon did not accept the unstarted readers task on $issue_adopted"
+  bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --take-in-transition |
+    keep child-release transition-judge.txt ||
+    fail "the captured take-in transition did not permit the person's release"
   person issue-update --issue "$issue_adopted" --status todo >/dev/null ||
     fail "the person could not release $issue_adopted"
   note "released by the person: the architect's own release under tmux waits for the per-pane identity PR"
@@ -529,21 +600,22 @@ await_close_stop() {
   until_true 7200 "$issue_adopted to reach merge verification without a Dispatch App" close_read_unavailable
   note "stop: repository_unreadable; staging verifies the recorded merge and the issue close"
 }
-# Check the prefix controls before the rehearsal verdict. The unrelated standing pass control
-# needs a repository basis and runs with the full judge in staging.
+# Each control must fail at its named check before the unmodified rehearsal capture can pass.
 judged() {
-  local control want out
-  for control in missing-claim new-attempt; do
+  local control want out status
+  for control in missing-claim new-attempt unrelated-pass; do
     case "$control:$operation" in
     missing-claim:*) want='operation-receipt' ;;
     new-attempt:take-in) want='executes-once' ;;
     new-attempt:takeover) want='attempts-retained' ;;
     new-attempt:subset) want='who-ran-it' ;;
+    unrelated-pass:*) want='repository-unreadable' ;;
     esac
-    out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --rehearsal --control "$control" 2>&1 | keep judge "control-$control.txt") && {
-      fail "the judge passed the $control control, which must fail at $want"
-    }
-    grep -q "^FAIL $want:" <<<"$out" || fail "the $control control did not fail at $want: $(tail -n 1 <<<"$out")"
+    status=0
+    out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --rehearsal --control "$control" 2>&1 | keep judge "control-$control.txt") || status=$?
+    if [ "$status" != 1 ] || ! grep -q "^FAIL $want:" <<<"$out"; then
+      fail "the $control control did not fail at $want (exit $status): $(tail -n 1 <<<"$out")"
+    fi
     note "control $control failed at $want, as it must"
   done
   out=$(bun "$root/scripts/e2e/workflow-production-judge.ts" --capture "$evidence/capture" --rehearsal 2>&1 | keep judge judge.txt) ||
@@ -582,11 +654,11 @@ defects_plan() {
   plan=$(
     cat <<'EOF'
 :::plan_task{#rule-13 steps="@IMPLEMENTER@ tester"}
-Make the change of the first requirement in its three files, commit it on this task's branch, push the branch, and open its pull request to `main`.
+Make the change of the first requirement in its three files, commit it on this task's branch, and push the branch.
 :::
 
 :::plan_task{#readers steps="@IMPLEMENTER@ tester"}
-Make the change of the second requirement in its one file, commit it on this task's branch, push the branch, and open its pull request to `main`.
+Make the change of the second requirement in its one file, commit it on this task's branch, and push the branch.
 :::
 
 :::plan_task{#checks needs="dispatch://<this issue's key>/artifact/plan-md#b-rule-13 dispatch://<this issue's key>/artifact/plan-md#b-readers" steps="tester acceptance:owner"}
@@ -682,43 +754,87 @@ subset_operation() {
 }
 
 # ---- the composed-workflows controls -------------------------------------------------------------------
-# composed_controls prints each control the release's composed-workflows.sh holds for the identity,
-# unplanned-takeover, handover and subset cases, read from its own table of controls.
+# Each required control and its exact receipt assertion, grouped by the release cases:
+# unplanned-takeover (4), handover (4), subset (5). The readers controls are separate.
 composed_controls() {
-  awk '
-    /^    [a-z][a-z|-]*\)$/ { label = $1; sub(/\)$/, "", label); next }
-    /control_case=(identity|unplanned-takeover|handover|subset);/ { n = split(label, names, "|"); for (i = 1; i <= n; i++) print names[i] }
-  ' "$release/scripts/e2e/composed-workflows.sh"
+  printf '%s\t%s\n' \
+    identity 'copied work and unverified close were refused' \
+    exclusive-ownership 'queued admission gave an independent reservation while take-in held it' \
+    plan-before-start 'started an independent default pipeline before its owner selected a plan' \
+    silent-holder 'silent-holder ownership: take_in gave' \
+    live-manager 'live-manager ownership: take_in gave' \
+    fresh-adoption 'handover preservation: saved position, branch, attempt or verdict changed' \
+    management-fence "handover management fence: the old manager's late register_plan was not refused" \
+    skip-acknowledgement 'handover acknowledgement: a live manager without acknowledgement did not prevent reservation' \
+    forget-skipped "handover fresh architect: the taken issue's next architect start resumed the old session" \
+    issue-wide 'subset scope: the source manager or its other worker lost control' \
+    both-schedulers 'subset single execution: b ran on more than one agent or twice' \
+    stale-completion 'subset completion: a completion without the current task claim was accepted' \
+    parent-approval "subset approval: a pending-approval source task started on the parent's approval" \
+    access-bypass 'subset access: an unauthorized contributor started the task'
 }
 controls_mode() {
-  local control controls dsn status
+  local control assertion controls dsn status control_evidence receipt log tool row checked_host
+  local -a rows
   begin prerequisites
   [ -d "$release" ] || fail "$release_variable names $release, which is no directory"
   release=$(cd "$release" && pwd -P)
+  [[ "$evidence" = /* ]] || evidence="$PWD/$evidence"
   git -C "$release" rev-parse --verify HEAD >/dev/null 2>&1 || fail "$release_variable names $release, which is no git checkout"
   [ -z "$(git -C "$release" status --porcelain --untracked-files=no)" ] || fail "the release tree $release has changes to its tracked files"
-  for tool in go bun git jq docker; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-  controls=$(composed_controls)
-  [ -n "$controls" ] || fail "the release's composed-workflows.sh holds no control of the identity, unplanned-takeover, handover or subset case"
-  note "the release under test: $release at $(git -C "$release" rev-parse HEAD); its controls: $(tr '\n' ' ' <<<"$controls")"
+  for tool in go bun git jj jq tar awk python3 psql; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+  (cd "$release" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/control-install.log" 2>&1 ||
+    fail "bun install in the release tree failed; see $evidence/logs/control-install.log"
+  controls=$(composed_controls) && [[ -n "$controls" ]] || fail "the required composed-workflows control list is empty"
+  mapfile -t rows <<<"$controls"
+  note "the release under test: $release at $(git -C "$release" rev-parse HEAD); required controls: $(cut -f1 <<<"$controls" | tr '\n' ' ')"
+  note "the identity control reads the capture that WORKFLOW_PRODUCTION_IDENTITY_CAPTURE names"
   pass
   begin postgres
-  (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-  start_postgres
-  dsn="postgres://legion:$(<"$work/postgres-password")@127.0.0.1:$port_pg/postgres?sslmode=disable"
+  if [ -n "${LEGION_TEST_PG_DSN:-}" ]; then
+    require_loopback_env checked_host LEGION_TEST_PG_DSN 'the controls create and drop their own databases' ||
+      fail "$checked_host"
+    dsn=$LEGION_TEST_PG_DSN
+  else
+    command -v docker >/dev/null || command -v legion-testpg >/dev/null ||
+      fail "the controls need an isolated LEGION_TEST_PG_DSN, Docker or legion-testpg"
+    (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
+    start_postgres
+    dsn="$pg_url/postgres?sslmode=disable"
+  fi
   pass
-  for control in $controls; do
+  for row in "${rows[@]}"; do
+    IFS=$'\t' read -r control assertion <<<"$row"
     begin "control-$control"
+    control_evidence="$evidence/checks/control-$control"
+    receipt="$control_evidence/control.json"
+    log="$evidence/logs/control-$control.log"
     status=0
-    (cd "$release" && LEGION_TEST_PG_DSN=$dsn bash scripts/e2e/composed-workflows.sh --control "$control" \
-      --evidence-dir "$evidence/checks/control-$control") >"$evidence/logs/control-$control.log" 2>&1 || status=$?
+    if [ "$control" = identity ]; then
+      mkdir -p "$control_evidence"
+      bun "$root/scripts/e2e/workflow-production-judge.ts" --identity-control \
+        --capture "${WORKFLOW_PRODUCTION_IDENTITY_CAPTURE:-}" >"$receipt" 2>"$log" || status=$?
+    else
+      (cd "$release" && unset GOWORK && LEGION_TEST_PG_DSN=$dsn bash scripts/e2e/composed-workflows.sh --control "$control" \
+        --evidence-dir "$control_evidence") >"$log" 2>&1 || status=$?
+    fi
     outcome[control-$control]=fail
-    grep -q "^CONTROL $control: observed required behavioral failure" "$evidence/logs/control-$control.log" && [ "$status" = 0 ] && {
+    if ((status != 0)); then
+      printf 'FAIL %s: exit %s; see %s\n' "$check" "$status" "$log" >&2
+    elif [[ ! -f "$receipt" ]] || ! jq -es --arg control "$control" --arg assertion "$assertion" '
+      length == 1 and (.[0] | type == "object" and
+        .control == $control and .assertion == $assertion and .complete == true and
+        (if $control == "identity" then
+          (.mutations | type == "object" and keys == ["copied-work", "unverified-close"]
+            and all(.[]; type == "string" and length > 0))
+         else
+          (.failing_status | type == "number" and isfinite and . > 0 and . == floor)
+         end))' "$receipt" >/dev/null; then
+      printf 'FAIL %s: missing or invalid receipt %s; see %s\n' "$check" "$receipt" "$log" >&2
+    else
       outcome[control-$control]=ok
       pass
-      continue
-    }
-    printf 'FAIL %s: exit %s; see %s\n' "$check" "$status" "$evidence/logs/control-$control.log" >&2
+    fi
   done
   proof_verdict
 }
@@ -735,6 +851,7 @@ seed_case
 pass
 proof_rig
 mint_person_token
+note "identity control: runs on staging (t-tree-close)"
 case "$operation" in
 take-in) take_in_operation ;;
 takeover) takeover_operation ;;

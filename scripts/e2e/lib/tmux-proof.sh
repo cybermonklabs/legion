@@ -15,6 +15,7 @@
 # (`<proof_name> e2e: PASS`). It defines write_instructions, which proof_rig calls, and writes
 # $evidence/issues.txt once it files an issue, which tells cleanup that the run may have branches
 # to remove.
+# A scenario with resources of its own may define cleanup_scenario before creating them.
 pg_url=
 testpg_dir=
 nats_pid=
@@ -116,13 +117,14 @@ cleanup() {
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
-  procs_naming_report_other_users=1 stop_marked_processes "$work" || {
+  stop_marked_processes "$work" || {
     swept=$?
     echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
   }
   release_nats_host
   collect_transcripts
   remove_run_branches
+  if declare -F cleanup_scenario >/dev/null; then cleanup_scenario >&2 || true; fi
   rm -rf "$work/model-gateway-cache" || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work" || true
@@ -359,22 +361,6 @@ airlock_guard() {
   printf '%s\n' "$why" >"$evidence/pane-endpoint-violation.txt"
   stop_pid "$daemon_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1
-}
-
-# person_issue TITLE SPEC [PARENT] makes an issue of the run's project as the person, with SPEC as
-# its primary document, and prints its key. It carries no label: a root is handed to Legion by
-# hand_to_legion once everything under it exists, and a child runs in its root's tree.
-person_issue() {
-  local payload
-  payload=$(jq -cn --arg project "$project" --arg title "$1" --arg spec "$2" --arg parent "${3:-}" \
-    '{project:$project,title:$title,spec:$spec,force:true} + (if $parent == "" then {} else {parent:$parent} end)')
-  dispatch_human POST issues "$payload" | jq -er .key
-}
-# hand_to_legion KEY moves a root to todo and then labels it `legion`, the status before the label,
-# so the root never stands labelled in triage.
-hand_to_legion() {
-  set_status "$1" todo
-  dispatch_human PATCH "issues/$1" '{"labels":["legion"]}' >/dev/null
 }
 
 # ---- the scenario's reads ------------------------------------------------------------------------
