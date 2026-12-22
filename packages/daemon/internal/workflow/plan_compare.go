@@ -22,16 +22,23 @@ import (
 // nothing. A later version is compared with the plan in force only where the route read that
 // version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
 //
+// Each implementation task has at least one step that attests its work, and compareVersion holds
+// each version to it in the same three cases: a first plan is refused for each task no step attests
+// (plan.Unattested); the version in force given again is taken, and each such task of it is kept
+// as warned (plan.UnattestedKept); a later version is refused for each such task that is new or
+// newly so, and each it leaves as the plan in force held it is kept as warned (plan.UnattestedSince,
+// against heldPlan). Each version is judged at the steps the workflow runs: a step the workflow
+// keeps (givenRows) at the type stored with it, which the engine judges it at
+// (record.AttestingStep), and a step it writes at the type its role has now. The refused tasks are
+// given.unattested, which versionRefusal logs where its answer is that refusal (refusedUnattested),
+// and the warned ones given.warned, which planGiven logs once the version is taken
+// (warnUnattested). A later version's reasons of attestation come after the comparison's other
+// reasons, in one refusal.
+//
 // When both block IDs are known, plan.CompareTasks keeps the held ID for a run Dispatch dates
 // from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
 // occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
 // removal never took effect. givenRows writes the resulting IDs.
-//
-// A first plan cannot leave any task's work unattested (plan.Unattested). The version in force
-// given again only warns about such tasks (plan.UnattestedKept). A later version can keep an
-// unchanged unattested task, but cannot add one or leave a task newly unattested
-// (plan.UnattestedSince). Kept steps are judged at their stored types; new steps use the types
-// of their roles now. Attestation refusals follow the other comparison refusals.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -102,8 +109,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	// Use this same comparison to decide which task steps the version keeps and whether the
-	// unattested task is unchanged. A replacement under the same slug is not unchanged.
+	// The version keeps the stored steps of each task it leaves as it was and of each running task
+	// it changes in its text alone (givenRows), so each of those steps is judged at its stored type.
 	stored := given.stored.StepTypes()
 	kept := plan.StepTypes{}
 	for task, types := range stored {
@@ -111,7 +118,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			kept[task] = types
 		}
 	}
-	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept, given.taskDiff)
+	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
 	given.warned = warned
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)

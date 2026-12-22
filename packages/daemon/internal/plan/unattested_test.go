@@ -179,7 +179,7 @@ func TestAnImplementerAndAReviewerAsDefaultStepsAttestTheImplementersWork(t *tes
 
 // The workflow judges a later version against the plan in force (UnattestedSince): it refuses a task
 // no step attests where it is new or newly so, and warns of one the plan in force holds unchanged:
-// a task the version does not change (ChangedTasks: the same steps word for word, the same text,
+// a task the version does not change (CompareTasks: the same steps word for word, the same text,
 // needs and merges, and the same block of each role its steps name), with no step attesting it in
 // the plan in force either. So a give again of the version in force, and a later version that
 // leaves such a task as it was, warn of it; a later version that adds one, changes its steps, only
@@ -264,28 +264,11 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 		{name: "a later version that attests the task", given: plans("a", "implementer reviewer"), inForce: plans("a", "implementer")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, changes := CompareTasks(tc.inForce, tc.given, nil)
-			refused, warned := UnattestedSince(tc.given, tc.inForce, builtin, nil, nil, changes)
+			refused, warned := UnattestedSince(tc.given, tc.inForce, builtin, nil, nil)
 			if !reflect.DeepEqual(refused, tc.refused) || !reflect.DeepEqual(warned, tc.warned) {
 				t.Fatalf("UnattestedSince refused %+v and warned %+v, want refused %+v and warned %+v", refused, warned, tc.refused, tc.warned)
 			}
 		})
-	}
-}
-
-func TestUnattestedSinceRefusesAReplacementOfAnUnattestedTask(t *testing.T) {
-	t.Parallel()
-	held := oneTask("a", "implementer")
-	held.Version, held.Tasks[0].BlockID = 1, "a@1"
-	given := oneTask("a", "implementer")
-	given.Version, given.Tasks[0].BlockID = 2, "a@2"
-	for _, keep := range []bool{false, true} {
-		next, changes := CompareTasks(held, given, func(string) bool { return keep })
-		refused, warned := UnattestedSince(next, held, builtin, nil, nil, changes)
-		if keep && (len(refused) != 0 || len(warned) != 1) ||
-			!keep && (len(refused) != 1 || len(warned) != 0) {
-			t.Fatalf("keep held task = %t: refused %+v, warned %+v", keep, refused, warned)
-		}
 	}
 }
 
@@ -311,14 +294,11 @@ func TestUnattestedSinceJudgesEachStepAtTheTypeTheWorkflowRunsItAt(t *testing.T)
 				d := withRole("checker", now)
 				held := StepTypes{"a": {TypeImplementation, stored}}
 				inForce := oneTask("a", "implementer checker")
-				_, unchanged := CompareTasks(inForce, inForce, nil)
-				refused, warned := UnattestedSince(inForce, inForce, d, held, held, unchanged)
+				refused, warned := UnattestedSince(oneTask("a", "implementer checker"), inForce, d, held, held)
 				if len(refused) != 0 || (len(warned) == 0) != attests(stored) {
 					t.Fatalf("UnattestedSince of a task left as it was refused %+v and warned %+v, want none refused and a warning only where its stored checker attests nothing", refused, warned)
 				}
-				given := oneTask("a", "implementer checker planner")
-				_, changed := CompareTasks(inForce, given, nil)
-				if refused, _ := UnattestedSince(given, inForce, d, held, nil, changed); attests(now) == (len(refused) != 0) {
+				if refused, _ := UnattestedSince(oneTask("a", "implementer checker planner"), inForce, d, held, nil); attests(now) == (len(refused) != 0) {
 					t.Fatalf("UnattestedSince of a task whose steps changed refused %+v, want a refusal only where checker attests nothing now", refused)
 				}
 			})
@@ -331,10 +311,9 @@ func TestUnattestedSinceJudgesEachStepAtTheTypeTheWorkflowRunsItAt(t *testing.T)
 		return p
 	}
 	inForce, given := both("implementer reviewer"), both("implementer")
-	_, changes := CompareTasks(inForce, given, nil)
 	for _, bType := range []Type{TypePlanning, TypeReview} {
 		held := StepTypes{"a": {TypeImplementation, TypeReview}, "b": {bType}}
-		refused, warned := UnattestedSince(given, inForce, d, held, StepTypes{"b": held["b"]}, changes)
+		refused, warned := UnattestedSince(given, inForce, d, held, StepTypes{"b": held["b"]})
 		var want []Refusal
 		if !attests(bType) {
 			want = []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}
