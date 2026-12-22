@@ -2,8 +2,12 @@ package workflow
 
 import (
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -116,14 +120,8 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 			if late {
 				r.apply("late-submission", dismissed)
 			}
-			// A dismissal waits with the step: a dismissed submission still decides during the wait,
-			// and the end of the step's next join clears it (dropDismissedDecisions).
-			want, state := rejection.ID, "changes_requested"
-			if late {
-				want, state = dismissed.ID, "approved"
-			}
-			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.State != state || d.ReviewID != want {
-				t.Fatalf("decision while the inputs are away = %+v; want %s %d", d, state, want)
+			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.State != "changes_requested" || d.ReviewID != rejection.ID {
+				t.Fatalf("decision while the inputs are away = %+v; want request %d", d, rejection.ID)
 			}
 		})
 	}
@@ -192,5 +190,106 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	}
 	if a, b := ends["held then dismissed"], ends["dismissed then held"]; a != b {
 		t.Errorf("the end depends on the delivery order: held then dismissed = %+v; dismissed then held = %+v", a, b)
+	}
+}
+
+// gateWait is M (implementer, then reviewer; merges; needs A, done) with a maintainer's approval of
+// M's head (review 3) applied: the fixture, its apply, M's pull request and the approval.
+func gateWait(t *testing.T) (*attestationFixture, func(string, intake.Fact) intake.Result, record.PullRequest, intake.PullRequestReview) {
+	t.Helper()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "m", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-m", "rev-m"}, needs: []string{"a"},
+			state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "m", "head-m")
+	})
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	pr := f.pulls["m"]
+	approval := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 3, SubmittedAt: stepClock.Add(3 * time.Minute),
+		State: "approved", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: "maintainer", AuthorCanWrite: true, Body: "Looks good."}
+	mustTake(t, "the approval", apply("review-3", approval))
+	return f, apply, pr, approval
+}
+
+// reportAtTheGate delivers M's reviewer's report at M's head, after which M waits for attestation
+// at its merge's gate until the read of its head answers.
+func reportAtTheGate(t *testing.T, f *attestationFixture, apply func(string, intake.Fact) intake.Result, pr record.PullRequest) {
+	t.Helper()
+	report := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-m", "m", "")
+	report.Commit, report.HandoffRecord = pr.HeadSHA, "m-review"
+	report.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "m", claim.RoleReviewer).Entry.Entry
+	apply("m-review", report)
+}
+
+// answerTheGate answers the queued read of M's head, where M still waits for attestation.
+func answerTheGate(t *testing.T, f *attestationFixture, pr record.PullRequest) record.PlanTask {
+	t.Helper()
+	if read, queued := f.queuedRead("m"); queued && tasksOf(t, f.pool, f.engine, f.issue.Key)["m"].StepWait == record.StepWaitAttestation {
+		f.answerRead(read, pr.HeadSHA, map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:m": pr.HeadSHA})
+	}
+	return tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
+}
+
+// GitHub dismisses the approval M waits at its merge's gate on, before or after M's reviewer
+// reports. An approval leaves the row at once, also during the wait, so M does not go on to its
+// merge on it: it stays at its reviewer's step with no decision. With no dismissal M goes on.
+func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []string{"held", "dismissed before the report", "dismissed at the gate"} {
+		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+			f, apply, pr, approval := gateWait(t)
+			dismissal := approval
+			dismissal.State = "dismissed"
+			if variant == "dismissed before the report" {
+				apply("dismiss-3", dismissal)
+			}
+			reportAtTheGate(t, f, apply, pr)
+			if variant == "dismissed at the gate" {
+				if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.StepWait != record.StepWaitAttestation || m.Place != stepPlace(2) {
+					t.Fatalf("setup: M after the report = %+v; want it waiting for attestation at its reviewer's step", m)
+				}
+				apply("dismiss-3", dismissal)
+			}
+			m := answerTheGate(t, f, pr)
+			decision := joinWaitDecision(reviewerRowOf(t, f.pool, f.issue.Key, "m"))
+			t.Logf("end: M state %s, place %+v, wait %q; row decision %s", m.State, m.Place, m.StepWait, decision)
+			if variant == "held" {
+				if m.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
+					t.Errorf("M with no dismissal stands at %+v; want it at its merge", m.Place)
+				}
+				return
+			}
+			if decision != "none" || m.Place != stepPlace(2) {
+				t.Errorf("M stands at %+v with row decision %s; want it at its reviewer's step with no decision", m.Place, decision)
+			}
+		})
+	}
+}
+
+// While M waits at its merge's gate on review 3, a second maintainer's request for changes
+// (review 5) is dismissed, and its submission is delivered after the dismissal. A submission GitHub
+// already dismissed decides nothing, so M goes on to its merge on review 3 with no pass counted.
+func TestADismissedSubmissionDeliveredLateDecidesNothingAtTheGate(t *testing.T) {
+	t.Parallel()
+	f, apply, pr, approval := gateWait(t)
+	reportAtTheGate(t, f, apply, pr)
+	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.StepWait != record.StepWaitAttestation || m.Place != stepPlace(2) {
+		t.Fatalf("setup: M after the report = %+v; want it waiting for attestation at its reviewer's step", m)
+	}
+	rejection := approval
+	rejection.ID, rejection.SubmittedAt, rejection.State, rejection.Body = 5, stepClock.Add(5*time.Minute), "changes_requested", "No."
+	dismissal := rejection
+	dismissal.State = "dismissed"
+	apply("dismiss-5", dismissal)
+	apply("review-5", rejection)
+	m := answerTheGate(t, f, pr)
+	d := reviewerRowOf(t, f.pool, f.issue.Key, "m").Decision
+	if d != nil && d.ReviewID == rejection.ID {
+		t.Errorf("the dismissed review 5 decides the round: row %+v", d)
+	}
+	if m.Place != (record.TaskPlace{Kind: record.PlaceMerge}) || m.Counts.Pass != 0 {
+		t.Errorf("M = place %+v, pass %d; want it at its merge on review 3, no pass counted", m.Place, m.Counts.Pass)
 	}
 }

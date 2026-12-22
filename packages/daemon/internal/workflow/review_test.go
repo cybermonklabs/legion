@@ -1432,7 +1432,7 @@ func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
 	for _, order := range []string{"Y P X", "P X Y", "P Y X", "X P Y"} {
 		t.Run(order, func(t *testing.T) {
 			t.Parallel()
-			apply, base, pool := dismissalFixture(t, false, false)
+			apply, push, base, pool := dismissalStream(t, false, false)
 			seedDismissalLink(t, pool, base.Repo)
 			x, y := base, base
 			x.ID, x.CommitID, x.HeadSHA, x.SubmittedAt = 200, headTwo, headTwo, base.SubmittedAt.Add(time.Minute)
@@ -1440,9 +1440,7 @@ func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
 			facts := map[string]intake.PullRequestReview{"X": x, "Y": y}
 			for _, step := range strings.Fields(order) {
 				if step == "P" {
-					pushed := *storedPullRequest(t, pool, base.Repo, 42)
-					pushed.HeadSHA = headTwo
-					seedPR(t, pool, pushed)
+					push(42, headTwo)
 					continue
 				}
 				apply(facts[step])
@@ -1451,6 +1449,39 @@ func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
 				t.Errorf("reviewer row has decision %+v; want approval %d at %s, the review of #42's head", d, x.ID, headTwo)
 			}
 		})
+	}
+}
+
+// Own #42 and linked #43 share headOne. N (id 300, t+2m) approves at headOne; O (id 200, t+1m)
+// approves the other pull request with an outdated commit_id (headEarlier). N is the newer
+// submission, so it decides the pull request O is on in either delivery order.
+func TestAnOlderReviewOfAnOutdatedCommitCannotReplaceANewerOne(t *testing.T) {
+	t.Parallel()
+	for _, place := range []struct {
+		name string
+		o, n int
+	}{{"O#42 N#43", 42, 43}, {"O#43 N#42", 43, 42}} {
+		for _, order := range []string{"O N", "N O"} {
+			t.Run(place.name+" "+order, func(t *testing.T) {
+				t.Parallel()
+				apply, base, pool := dismissalFixture(t, false, false)
+				linked := seedDismissalLink(t, pool, base.Repo)
+				o, n := base, base
+				o.Number, o.ID, o.CommitID, o.SubmittedAt = place.o, 200, headEarlier, base.SubmittedAt.Add(time.Minute)
+				n.Number, n.ID, n.SubmittedAt = place.n, 300, base.SubmittedAt.Add(2*time.Minute)
+				facts := map[string]intake.PullRequestReview{"O": o, "N": n}
+				for _, step := range strings.Fields(order) {
+					apply(facts[step])
+				}
+				d := reviewerDecision(t, pool)
+				if place.o == linked.Number {
+					d = storedPullRequest(t, pool, linked.Repo, linked.Number).ReviewDecision
+				}
+				if d == nil || d.State != "approved" || d.ReviewID != n.ID {
+					t.Errorf("#%d holds %+v after %s; want N's approval %d", place.o, d, order, n.ID)
+				}
+			})
+		}
 	}
 }
 
@@ -1491,6 +1522,15 @@ func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestR
 }
 
 func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(intake.PullRequestReview), intake.PullRequestReview, *pgxpool.Pool) {
+	t.Helper()
+	apply, _, approval, pool := dismissalStream(t, legacyApproval, commentMode)
+	return apply, approval, pool
+}
+
+// dismissalStream is dismissalFixture with a push as well: push(number, head) delivers GitHub's
+// synchronize of that pull request to head through the same stream, and fails t unless the record
+// takes it.
+func dismissalStream(t *testing.T, legacyApproval, commentMode bool) (func(intake.PullRequestReview), func(int, string), intake.PullRequestReview, *pgxpool.Pool) {
 	t.Helper()
 	pool := migratedPool(t)
 	issue := reviewRoot()
@@ -1538,7 +1578,22 @@ func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(inta
 		}
 		publish(fmt.Sprintf("notifications.github.acme.widgets.pr.%d.review", review.Number), "github", payload)
 	}
-	return apply, approval, pool
+	push := func(number int, head string) {
+		t.Helper()
+		before := storedPullRequest(t, pool, issue.Repo, number)
+		if before == nil {
+			t.Fatalf("push of #%d: no pull request recorded", number)
+		}
+		publish(fmt.Sprintf("notifications.github.acme.widgets.pr.%d", number), "github", map[string]any{
+			"kind": "pr", "action": "synchronize", "repo": issue.Repo, "number": strconv.Itoa(number),
+			"head_repo": issue.Repo, "head_ref": before.Branch, "head_sha": head, "before": before.HeadSHA,
+			"base_ref": "main", "updated_at": approval.SubmittedAt.Add(30 * time.Second).Format(time.RFC3339), "merged": "false",
+		})
+		if after := storedPullRequest(t, pool, issue.Repo, number); after == nil || after.HeadSHA != head {
+			t.Fatalf("the push of #%d to %s was not taken: %+v", number, head, after)
+		}
+	}
+	return apply, push, approval, pool
 }
 
 // The reviewer can complete before its review arrives and before the issue is held from reviewing:
