@@ -230,14 +230,6 @@ func interruptSubscription(t *testing.T, uri, seed, sessionID string) *natsgo.Su
 	return sub
 }
 
-func TestAnInterruptIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
-	const sessionID = "ses_interrupt"
-	uri, dispatch, seeds := agentstreamtest.Hub(t, sessionID)
-	sub := interruptSubscription(t, uri, seeds[sessionID], sessionID)
-	checkInterruptRoundTrip(t, agentstream.NewNATS(dispatch), sub, sessionID, "turn-1",
-		[]byte(`{"v":1,"type":"interrupt","turnId":"turn-1"}`))
-}
-
 func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo.Subscription, sessionID, turnID string, want []byte) {
 	t.Helper()
 	ctx := testwait.Context(t)

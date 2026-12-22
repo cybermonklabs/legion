@@ -2232,6 +2232,21 @@ test("a project.controller_changed refreshes no reads and needs no artifact", ()
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
 });
 
+// A deploy's write names its project and no issue: no read of the page lists deploys, and the
+// issues that check the program live refresh on their own deploy.recorded.
+test("a deploy.written refreshes no reads and needs no artifact", () => {
+  expect(eventRefreshTargets(eventsByType["deploy.written"], "alice")).toEqual([]);
+});
+
+// A repository's merge bot group and stack lending name a project and no issue, and no read of the
+// page lists either.
+test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as const)(
+  "a %s refreshes no reads and needs no artifact",
+  (type) => {
+    expect(eventRefreshTargets(eventsByType[type], "alice")).toEqual([]);
+  }
+);
+
 // A group's write is a change of who may see a project, as a project's own access change is: no
 // read of this page carries a group, and the question maps it reads again are not among this
 // page's reads. It names no owner, so the page reads it with no issue and no artifact.
@@ -2566,6 +2581,45 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     deployed_at: "2026-10-25T00:00:00Z",
     source: "route",
   }),
+  "deploy.written": event(
+    "deploy.written",
+    {
+      commit: "c".repeat(40),
+      deployed_at: "2026-10-25T00:00:00Z",
+      id: 7,
+      program: "worker",
+      recorded_at: "2026-10-25T00:00:01Z",
+      recorded_by: { id: "alice", kind: "user" },
+      repo: "acme/widgets",
+      run_attempt: null,
+      source: "route",
+      url: "",
+    },
+    { issue_key: null, notify: false, project: "CORE", seq: 0 }
+  ),
+  "merge_bot.group_recorded": event(
+    "merge_bot.group_recorded",
+    {
+      group: "0193d6a0-0000-7000-8000-000000000001",
+      judgement: 12,
+      members: [{ lower: 0, number: 30 }],
+      mode: "print",
+      pass_at: "2026-10-25T00:00:00Z",
+      repo: "acme/widgets",
+      waits: [{ behind: 30, number: 31 }],
+    },
+    { issue_key: null, notify: false, project: "CORE", seq: 0 }
+  ),
+  "merge_window.stack_lending_changed": event(
+    "merge_window.stack_lending_changed",
+    {
+      lending: [{ lender: 31, lower: 30, stack: 4, trunk: "main" }],
+      pass: 13,
+      pass_at: "2026-10-25T00:00:00Z",
+      repo: "acme/widgets",
+    },
+    { issue_key: null, notify: false, project: "CORE", seq: 0 }
+  ),
   "issue.released": event("issue.released", { key: "CORE-1" }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],

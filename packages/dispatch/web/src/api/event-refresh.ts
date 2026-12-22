@@ -1373,6 +1373,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.resolved": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
+  "deploy.written": "none",
   "document.retired": "none",
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
@@ -1385,6 +1386,8 @@ export const QUESTION_MAP_RULES: Record<
   "issue.released": "none",
   "issue.role_holders_changed": "none",
   "issue.updated": "none",
+  "merge_bot.group_recorded": "none",
+  "merge_window.stack_lending_changed": "none",
   "message.accepted": "none",
   "message.answered": "none",
   "message.created": "none",
@@ -1819,6 +1822,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.controller_changed") {
     // No dashboard read includes the controller binding.
+    return [];
+  }
+  if (event.type === "deploy.written") {
+    // A deploy's write on a project that names its repository: no dashboard read lists deploys,
+    // and the open issues that check the program live refresh on their deploy.recorded.
+    return [];
+  }
+  if (
+    event.type === "merge_bot.group_recorded" ||
+    event.type === "merge_window.stack_lending_changed"
+  ) {
+    // A repository's merge bot group or stack lending, on a project that names it: no dashboard
+    // read lists either.
     return [];
   }
   if (event.type === "subscription.remove_requested") {

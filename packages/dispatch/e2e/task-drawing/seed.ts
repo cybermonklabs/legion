@@ -109,10 +109,27 @@ export async function storeVersion(
   markdown: string,
   yjsUpdate?: string
 ): Promise<{ readonly version: { readonly number: number } }> {
+  return postStoredVersion(artifactId, { markdown, yjs_update_v1_b64: yjsUpdate });
+}
+
+/** Stores markdown alone as a document's latest version and records no task count for it
+ *  (`task_progress: "uncounted"`). The hook counts the tree a version is seeded from, and markdown
+ *  sent with no tree that renders none (block HTML, a link reference definition) has no tree, so
+ *  a counted store of it is refused: a row whose text is such markdown, and which reads no task
+ *  count, stores it here. */
+export async function storeUncountedVersion(
+  artifactId: string,
+  markdown: string
+): Promise<{ readonly version: { readonly number: number } }> {
+  return postStoredVersion(artifactId, { markdown, task_progress: "uncounted" });
+}
+
+async function postStoredVersion(
+  artifactId: string,
+  body: Readonly<Record<string, unknown>>
+): Promise<{ readonly version: { readonly number: number } }> {
   const path = `/api/v1/artifacts/${artifactId}/_test/stored-version`;
-  const answer = await processHook("a", "POST", path, {
-    body: { markdown, yjs_update_v1_b64: yjsUpdate },
-  });
+  const answer = await processHook("a", "POST", path, { body });
   const stored = answer.body as { version?: { number?: unknown } } | null;
   if (answer.status !== 200 || typeof stored?.version?.number !== "number") {
     throw new Error(`POST ${path} answered ${answer.status}: ${JSON.stringify(answer.body)}`);
