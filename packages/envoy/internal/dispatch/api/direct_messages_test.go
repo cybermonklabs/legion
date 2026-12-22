@@ -533,7 +533,8 @@ func backdate(t *testing.T, database *store.Store, rootID string, by time.Durati
 
 // seedAnsweredConversations writes count conversations targeted at s1 and answered by it, as the
 // traffic of a session that has been busy: issue-anchored when issueKey is not nil, direct
-// otherwise.
+// otherwise. Each root is a base build's message with its first attempt sent to s1, as the base
+// writes one: the mirror takes the carried mention's mode from that attempt (seedPageMessage).
 func seedAnsweredConversations(t *testing.T, database *store.Store, count int, issueKey *string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -542,6 +543,12 @@ func seedAnsweredConversations(t *testing.T, database *store.Store, count int, i
 		from generate_series(1, $1) as n
 	`, count, issueKey); err != nil {
 		t.Fatalf("seed roots: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		select id, 1, 'btw', 's1', 'sent' from messages where in_reply_to is null and body like 'Busier question %'
+	`); err != nil {
+		t.Fatalf("seed the roots' attempts: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into messages (issue_key, author, body, target, in_reply_to)
@@ -616,7 +623,8 @@ func TestIssueTrafficDoesNotPushAnUnreadDirectReplyOutOfTheWindow(t *testing.T) 
 
 // seedConversations writes count conversations targeted at s1, each answered by it, authored by
 // login: issue-anchored when issueKey is not nil, direct otherwise. The bodies are tagged so a
-// test can tell one batch from another.
+// test can tell one batch from another. Each root has its first attempt sent to s1, as
+// seedAnsweredConversations' roots have.
 func seedConversations(t *testing.T, database *store.Store, count int, issueKey *string, login, tag string) {
 	t.Helper()
 	author := fmt.Sprintf(`{"kind":"user","id":%q}`, login)
@@ -626,6 +634,12 @@ func seedConversations(t *testing.T, database *store.Store, count int, issueKey 
 		from generate_series(1, $1) as n
 	`, count, issueKey, author, tag); err != nil {
 		t.Fatalf("seed %s roots: %v", tag, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		select id, 1, 'btw', 's1', 'sent' from messages where in_reply_to is null and body like $1 || ' question %'
+	`, tag); err != nil {
+		t.Fatalf("seed %s roots' attempts: %v", tag, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into messages (issue_key, author, body, target, in_reply_to)

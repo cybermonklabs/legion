@@ -192,7 +192,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 			id := created(t, bearerRequest(t, handler, http.MethodPost, routes.prefix+"/messages/"+message.ID+"/"+routes.replies, map[string]any{
 				"actor": session, "attempt": 1, "body": body,
 			}), "the session's reply")
-			requireLineFeeds(t, "the reply's body", storedBody(t, `select body from messages where id = $1`, id), body)
+			requireLineFeeds(t, "the reply's body", storedBody(t, `select body from comments where id = $1`, id), body)
 		})
 		t.Run("a reply to a comment's mention through "+routes.prefix, func(t *testing.T) {
 			comment := decodeMentionedComment(t, postMentionedComment(t, handler, key, map[string]any{
