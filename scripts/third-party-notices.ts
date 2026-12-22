@@ -177,7 +177,7 @@ export async function thirdPartyNotices(inputs: Iterable<string>, base: string):
   const roots = new Set<string>();
   for (const input of inputs) {
     const modulePath = await realpath(resolve(base, input));
-    const root = installedRootOf(modulePath) ?? (await licensedWorkspaceRootOf(modulePath));
+    const root = installedRootOf(modulePath);
     if (root !== null) roots.add(root);
   }
   const packages = new Map<string, BundledPackage>();
