@@ -344,10 +344,8 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	// path writes nothing about a slot: a root keeps the row it was started with through its
 	// whole wait (record.KeepsSlot), so its resume takes no new one (admit's slotFor), and where
 	// it stands in the line is the `waitingLine` on its own state, which the projection writes
-	// (api.WaitingLineView). An architect reads the rule in its role prompt,
-	// packages/daemon/internal/prompts/roles/architect-root.md. The members
-	// the opening releases are started by admission's own pass over this same fact, which gives
-	// each the slot its first phase needs (record.Waiting's LineFirstPhase).
+	// (api.WaitingLineView). Admission gives each released member the slot its first phase needs
+	// (record.Waiting's LineFirstPhase).
 	switch {
 	case issue.AwaitingPerson():
 		e.logOnCommit(ctx, "workflow: a root waiting on a person is told its open gate by its resume", "issue", issue.Key, "version", gate.LatestVersion)
@@ -1467,8 +1465,7 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		// would say it twice. This opening writes nothing about a slot: a root keeps the row it
 		// was started with through its whole wait (record.KeepsSlot), so its resume takes no new
 		// one (admit's slotFor), and where it stands in the line is the `waitingLine` on its own
-		// state, which the projection writes (api.WaitingLineView). An architect reads the rule in
-		// its role prompt, packages/daemon/internal/prompts/roles/architect-root.md.
+		// state, which the projection writes (api.WaitingLineView).
 		if issue.AwaitingPerson() {
 			e.logOnCommit(ctx, "workflow: a root waiting on a person is told its gate's opening by its resume", "issue", key, "version", fact.Version)
 		} else if err := e.tellArtifactOpening(ctx, tx, gate, updated, fact, carried, withApproval); err != nil {
@@ -1850,9 +1847,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 // approved an older version than that, which Dispatch reports current for it (dispatch://INFRA-6065
 // R3), the approval is named with the clause `, which Dispatch reports current for version
 // <current>,` after it. onBasis is the gated steps that stand open on an ancestor's approval.
-// The merger's guidance (prompts/roles/merger.md) says that a closed design gate holds only work
-// that has not started: it does not hold a merge already at work. Where the step whose move opened
-// the gate stands on a person's approval, that approval is named first, as the person's clause.
+// If a person's approval opened the gate, name that approval first.
 // Where onBasis is empty, that clause is the whole cause of the opening, and the message says the
 // design worked to is the approved one. Otherwise each step on a basis is named after it with the
 // ancestor's approval it stands on, and with the root's version that no person approved.

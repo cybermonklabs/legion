@@ -129,27 +129,19 @@ func IsHead(commit string) bool {
 // own text can replace the reviewer's, so the daemon's prompt, not the role's text, carries what
 // the daemon reads.
 //
-// comment is the project's `review_on_github: comment` (config's Project.CommentReviews): its
-// reviewer submits each review as a `COMMENT`, which decides nothing, and its completion's verdict,
-// at the head it names, decides the round (workflow's PullRequest.CommentReviews). The paragraph
-// then says so.
+// The project loader refuses comment mode until the reviewer can send a completion verdict.
 func Contract(head string, comment bool) string {
 	read := "the head you read"
 	if head != "" {
 		read = "`" + head + "`"
 	}
-	var rules string
 	if comment {
-		rules = "\n\nSubmit each review as a `COMMENT`, which decides nothing: the verdict of your `handoff_complete` decides your round. " +
-			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `comment`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
-			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
-			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ", your verdict, `approve` or `changes`, and `commit` set to " + read + ". "
-	} else {
-		rules = "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
-			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `approve` or `request_changes`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
-			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
-			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
+		return "\n\nLegion cannot complete a review round in comment mode. Tell the architect and end the turn."
 	}
+	rules := "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
+		"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `approve` or `request_changes`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
+		"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
+		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
 	return rules +
 		"Where your pull request's head is no longer " + read + ", end the turn with no review and no completion. " +
 		"Where Legion starts your process again at another head, the paragraph it gives you then names that head."

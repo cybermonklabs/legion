@@ -1,0 +1,5 @@
+kind: Changed
+body: >-
+  Worker operations explain the required handoff and merge report even when a repository
+  replaces the built-in role prompt.
+time: 2026-12-22T15:56:58Z

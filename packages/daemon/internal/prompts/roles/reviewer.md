@@ -41,9 +41,7 @@ Stop work that does not meet the agreed spec. Help correct work merge in the few
 - Do not push cleanup under classic protection or a rule requiring someone other than the last pusher to approve. Follow **Before your turn's first commit**. Stop if the branch moved. Report a push refusal in a thread. Do not force the push.
 - Review each named pull request at its own head. Submit one review with its inline findings. Give the task's own head in the handoff. The architect reviews pull requests that only hold issue close.
 - In a deciding round, submit `REQUEST_CHANGES` for a blocker and `APPROVE` for a pass. The round passes only if every pull request passes. Follow the task's submission and completion instructions. <!-- review_on_github: approve -->
-- In a deciding round, submit `COMMENT`. The completion verdict decides: `changes` if any pull request has a blocker, otherwise `approve`. Set `commit` to the head you reviewed. <!-- review_on_github: comment -->
 - If the merger needs fresh approval after a base merge, approve the new head or request changes. Send the review link to the current worker. Do not complete a new round. <!-- review_on_github: approve -->
-- After a base merge, continue an open round at the new head. If the old head passed and no new finding blocks approval, post one `COMMENT` naming both heads. Complete `approve` at the new head. <!-- review_on_github: comment -->
 
 | Skill | When to use it and how Legion differs |
 | --- | --- |

@@ -21,10 +21,8 @@ E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), are y
 ```
 
 So `apt` cannot write a system prefix in an unprivileged container.
-Unpacking a package's files by hand is a separate question
-— it works for some tools and not for others (the extraction item below)
-— and what rules it out is not the unpacking but the test the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives a role:
-an extraction under that writable `$HOME` is outside the sanctioned form whatever a role scopes it to, and so is a client left where the role's later commands and its subagents resolve it, which is the withheld `operator-setup` capability (`packages/daemon/internal/capabilities/capabilities.go`).
+Do not unpack tools into a writable `$HOME` or leave a client on a path that later commands or subagents use.
+Setting up those tools is an operator capability (`packages/daemon/internal/capabilities/capabilities.go`).
 A test harness's own prefix on the issue's disk, reached by an absolute path or through a `PATH` its own script exports around its own commands, passes that test and is the role's own business
 — which is how the Dispatch browser suite starts its own Postgres with `pgvector` and `pg_textsearch` in a pod.
 So a role wanting a client of its own on its `PATH` has the image, a pinned runner, or `uv run --with` for a library.
@@ -65,7 +63,6 @@ Each item below names an option and its measurement, then the verdict on it.
 
   **rejected**: it buys nothing the image does not, since it is still an unprivileged container
 
-The forms a role types, the rule that a pin names a coordinate as well as a version, and the line between a sanctioned pinned run and the withheld `operator-setup` capability are a role's own documentation rather than an operator's.
-The shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) gives a role the rule: a tool the image lacks runs pinned to its version through `uvx`, `bunx` or `go run`, kept off any `PATH` that outlives the command.
+Run a tool the image lacks through a package runner. Pin its package and version, and keep it off any `PATH` that outlives the command.
 A tool no runner reaches is an image change, which carries the new name to every site an existing client's two names appear at (`git grep -n -e redis-cli -e redis-tools`), the smoke step of `packages/daemon/docker/worker.Dockerfile` included.
 The change adds the tool to the `toolchain` row of `packages/daemon/internal/capabilities/image.go` only when every deployment's image must carry it, since the probe refuses an image without it.

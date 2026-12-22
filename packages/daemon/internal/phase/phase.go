@@ -195,9 +195,8 @@ func buildMovePairSet() map[string]bool {
 
 // Handoff is the word of the Dispatch handoff record a phase ends with, the role that writes it,
 // and whether the phase ends with one: the planner's, the implementer's implementing rounds, the
-// tester's, and the reviewer's, each under the word its role's prompt spells
-// (internal/prompts/roles/*.md), the phase of the record whose newest version the `legion` tool's
-// `handoff_complete` reads and names (packages/pi-shared/src/handoff-record.ts). The writer is the
+// tester's, and the reviewer's. This word is the phase of the record that `handoff_complete`
+// reads and names (packages/pi-shared/src/handoff-record.ts). The writer is the
 // role of Legion's own step that runs as the phase (the planner, the implementer, the tester and
 // the reviewer of the default steps, which plan.RunsAs reads the other way round). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no

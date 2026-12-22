@@ -8,9 +8,8 @@ designApproved that adds it to the design-approved notice's reason
 task (packages/daemon/internal/workflow/awaiting_reconcile.go).
 
 no-owning-mode takes the owning-the-work mode out of the architect's role texts
-(packages/daemon/internal/prompts/roles/): from architect.md the paragraph that says the architect
-works in two modes, with its list, up to and with the line that names what serves both modes; and
-from architect-child.md each sentence that names owning the work or the switch to it.
+(packages/daemon/internal/prompts/roles/): from architect.md the switch and its two mode
+definitions; from architect-child.md the sentence that names the parent's approval as the switch.
 
 Each prints its diff and exits 1 where a file holds nothing it takes out, so a control whose mutation
 no longer applies fails rather than run the head unchanged.
@@ -31,33 +30,21 @@ def drop_lines(text, pattern):
 
 
 def drop_modes(text):
-    lines = text.splitlines(keepends=True)
-    kept, inside, dropped = [], False, 0
-    for line in lines:
-        if line.startswith("You work in two modes"):
-            inside, dropped = True, dropped + 1
-            continue
-        if inside:
-            if "serve both modes" in line:
-                inside = False
-            continue
-        kept.append(line)
-    return "".join(kept) if dropped else None
+    return remove_once(
+        text,
+        r"(?m)^Your root or child part tells you when to switch modes\.\n\n"
+        r"- \*\*Spec-writing\.\*\* [^\n]+\n"
+        r"- \*\*Owning the work\.\*\* [^\n]+\n\n",
+    )
 
 
-SENTENCE = re.compile(r"(?<=[.!?])\s+")
-OWNING = re.compile(r"(?i)owning the work|switch")
+def remove_once(text, pattern):
+    result, removed = re.subn(pattern, "", text)
+    return result if removed == 1 else None
 
 
 def drop_sentences(text):
-    out, dropped = [], 0
-    for line in text.splitlines(keepends=True):
-        ending = "\n" if line.endswith("\n") else ""
-        sentences = SENTENCE.split(line.rstrip("\n"))
-        kept = [s for s in sentences if not OWNING.search(s)]
-        dropped += len(sentences) - len(kept)
-        out.append(" ".join(kept) + ending)
-    return "".join(out) if dropped else None
+    return remove_once(text, r"(?m)^The parent architect's approving review switches you from spec-writing to owning the work\. ")
 
 
 MUTATIONS = {

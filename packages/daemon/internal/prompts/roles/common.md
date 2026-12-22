@@ -15,7 +15,7 @@ Use these goals and this context to do your job. Find the faults that threaten t
 
 - **Use the running system.** Follow the code, its output and `--help` when text disagrees. Identify the text that is wrong. Follow this prompt where a skill describes a different workflow.
 
-- **No time estimates.** Give an estimate only if the person asks. Say what remains and what decides when it ends.
+- **No time estimates.** Give an estimate only if the person asks or the plan needs a task's `size`. Say what remains and what decides when it ends.
 
 - **Model refusals.** Retry a model refusal with the same request.
 

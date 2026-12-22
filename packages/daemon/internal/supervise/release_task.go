@@ -19,10 +19,8 @@ import (
 // which says where code, scripts, logs and evidence files go: push, let each subagent and each
 // background job the role started finish or stop it and push what it made, answer, and end the
 // turn. A role whose work finishes after its answer pushes what that work made before it ends
-// that turn. Every role is given the same text, as one update round gives every role one text: a
-// reviewer pushes its permitted cleanup too (roles/reviewer.md). A role whose tool has no
-// ready_for_update is told to do the first two steps, because the pod goes at deletesAt whatever
-// it does.
+// that turn. A role whose tool has no ready_for_update is told to do the first two steps, because
+// the pod goes at deletesAt whatever it does.
 //
 // round is the ask's id, the round the role names in its answer: the `legion` tool's
 // ready_for_update takes any round string, and the daemon hands an answer that names the running

@@ -469,7 +469,7 @@ An evaluator must run and reach its database and GitHub to replace an existing f
 While all Dispatch processes are down, the existing check stays.
 After a complete read stores a `read_at` within the bound, the window judges every head again.
 A hold that applies then stands again, a new entry waits for a place while the queue is at its cap, and no queued entry is removed.
-The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
+That success lets the merger proceed under the repository's other rules.
 The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>`, the commit a standing approval approved, the head's where one stands at the head, `approval check <name> passed at <sha7>` in check mode, or `queued`), and a held line names each holder, its rank, its readiness, which for a member of a merge-bot group in flight is `in a group the merge bot tests or merges`, and the files git names; it holds 60,000 bytes at most.
 Unread readiness says `<fact> not read`.
 Otherwise it says `not ready`, with the refusal reason when one exists.

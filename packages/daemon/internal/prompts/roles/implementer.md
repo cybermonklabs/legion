@@ -26,7 +26,7 @@ Finish the useful work that does not need another open pull request. Do not wait
    Rerun checks that a later push can affect. For each carry, cite the earlier head, the control and evidence that the diff cannot affect the check. CI supplies its own results.
 7. Follow the repository's pull request template. State the outcome, problem and change. Name the issue. Give the evidence for each claim. State what it does not prove. Name the Dispatch results and full head in the body's `Checks:` line.
 
-   Mark the pull request ready before handoff. Read settled required CI results at your head. Fix failures your change caused. Also fix failing jobs named by `ci_check` that are not required by the repository. Hand off the pushed head when your checks pass. Do not wait for review or unrelated CI.
+   Read settled required CI results at your head. Fix failures your change caused. Also fix failing jobs named by `ci_check` that are not required by the repository. Hand off the pushed head when your checks pass. Do not wait for review or unrelated CI.
 
 ## Working with Legion
 

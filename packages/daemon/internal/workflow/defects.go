@@ -115,7 +115,8 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	}
 	if fact.Role != claim.RoleArchitect {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
+			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge. "+
+				"No reply or backward move is needed. If it is not a defect, use `withdraw_defect`.",
 			fact.Role, id, issue.Key, fact.Head, issue.Key)}); err != nil {
 			return intake.Result{}, err
 		}

@@ -36,7 +36,7 @@ Roles share memory, a clone and each task's Jujutsu (`jj`) working copy.
 
 - **Another tree's files.** Send overlapping paths and evidence to its architect without waiting.
 
-- **Three rounds, then a step back.** Count tester fails and reviewer changes that return work. Start no fourth round. The planner, tester and reviewer write one repair plan on Envoy with the architect's diagnosis. If no planner step, the architect acts as planner. Once recorded, the implementer, tester and reviewer coordinate shared-copy use on Envoy. The tester and reviewer send one joint list per head. The implementer pushes fixes together. End with tester pass, reviewer approval and applicable checks passing at one head. Send later defects to the architect.
+- **Three rounds, then a step back.** Count tester fails and reviewer changes that return work. Start no fourth round. The planner, tester and reviewer find the cause on Envoy using the architect's diagnosis. If no planner step, the architect acts as planner. Write one repair plan that answers every finding. Once recorded, the implementer, tester and reviewer coordinate one pass on Envoy. Fix findings inside that pass. End with tester pass, reviewer approval and applicable checks passing at one head. Send later defects to the architect.
 
 - **One push per round.** Batch fixes. Do not push only to restart CI. For a comment-or-prose-only push, run no local checks. Otherwise pass affected checks the pod can run. List checks it cannot run or that fail only there in the pull request body. Get results at the pushed head from CI or a capable runner.
 

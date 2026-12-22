@@ -1,1 +1,1 @@
- Return work for an unmet requirement, not wording alone.
+ Return unmet work with the version and requirement.

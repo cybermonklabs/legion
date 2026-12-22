@@ -79,6 +79,20 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 	return task + reviewround.RoundSentence(row.ReviewedHead)
 }
 
+const reviewCleanupTask = "\n\nBefore pushing neutral cleanup, read the base branch rules at `repos/<owner>/<repo>/rules/branches/<base>`. " +
+	"Push nothing if a `pull_request` rule sets `require_last_push_approval`. " +
+	"Push nothing if `repos/<owner>/<repo>/branches/<base>` shows `protection.enabled`. " +
+	"The repository's `permissions` field does not show the GitHub App's grant. " +
+	"If you cannot push, leave the fix in a review thread. Quote the command and any refusal.\n\n" +
+	"Use the shared first-commit procedure in the task's working copy. " +
+	"Do not commit or push unless its starting commit is `LEGION_REVIEW_HEAD`. " +
+	"Set the task's bookmark with `jj -R \"<copy>\" bookmark set <branch> -r @-`. " +
+	"Then push it with `jj -R \"<copy>\" git push --remote origin --bookmark <branch>`. " +
+	"If either command refuses, report the refusal. Do not force it. " +
+	"Use the same procedure for an empty commit needed to make the pull request carry the pushed head. " +
+	"Compare GitHub's `headRefOid` with the pushed bookmark. Do not submit while GitHub still names the old head. " +
+	"Wait for Legion to record the new head before reviewing it or handing off."
+
 func namingReviewHead(task, head, other string) string {
 	switch {
 	case reviewround.IsHead(head):

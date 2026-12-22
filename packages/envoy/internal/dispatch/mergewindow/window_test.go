@@ -838,8 +838,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 	})
 }
 
-// gaveWayPrefix is the title prefix of a head the window gives way on: a success the merger may
-// enter on (prompts/roles/merger.md, step 1), so the test holds it to its spelling.
+// gaveWayPrefix marks a success that lets the merger proceed when the window could not judge the head.
 const gaveWayPrefix = "Could not judge, holds nothing: "
 
 // The window gives way when the last completed repository read's start time is over 15 minutes

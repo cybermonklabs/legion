@@ -28,8 +28,8 @@ const (
 )
 
 // Through admission's real re-admission. A member stands at its merge: its merger
-// called handoff_complete at the head of its own pull request #42, as its role does before it merges
-// (prompts/roles/merger.md, step 2), so its merger's row is completed. Then GitHub's close of #42
+// called handoff_complete at the head of its own pull request #42 before it merges,
+// so its merger's row is completed. Then GitHub's close of #42
 // arrives in the run. It is the last open pull request of the member's set, so the daemon reads the
 // member's branches, finds none open, and tells the architect `pr-closed-unmerged` (workflow's
 // lastClosed). The record holds #42 closed.

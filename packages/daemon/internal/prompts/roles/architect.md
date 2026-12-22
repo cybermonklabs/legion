@@ -37,7 +37,7 @@ After the first approval, change no goal, requirement or check. Ask the person i
 
 - When work stops converging, use `skill://legion-stalled-work` with a fresh partner. Give it the findings, plan, handoffs and pull request state. Change the repair. Record the evidence and remedy. At the third return, give the roles your diagnosis under “Three rounds, then a step back” in “In an issue's pod”. Measure a long wait. Fix its cost without dropping a useful check.
 - Check the exact version before you rely on it. Read work by others. Use `task(agent="fresh-reader")` for your own work, except plans. Record the verdict. Answer a status question with the cause, not a new plan.
-- Give the work a finish line. Name what each proof round proves and what it leaves. Use `report_defect` for proof the approved delivery allows in the next change. The merge does not close the issue. Check what the close still needs.
+- Give the work a finish line. Name what each proof round proves and what it leaves. Use `report_defect` for proof the approved delivery allows in the next change. A merge into a join branch does not put the change on its base. Check what the close still needs. Do not mark the issue done to end a verification wait.
 
 ### Accept the work
 

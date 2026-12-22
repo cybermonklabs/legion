@@ -166,6 +166,41 @@ function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
+// Workflow guidance belongs in CLI help, not in the generated Dispatch action catalog.
+const PLAN_WRITE_HELP =
+  "For a Legion plan, set `size` on each `plan_task` you write, including a new `default` block.";
+
+const CHECK_WRITE_HELP =
+  "Use GitHub's exact check run name for `ci_check`. For a called workflow, use `<caller> / <job>`. " +
+  "If the check needs an individual test result, name a targeted `run`, not a suite job or matrix leg in `ci_check`.";
+
+function commandHelpNotes(tool: string): string {
+  switch (tool) {
+    case "dispatch_doc_edit":
+      return (
+        "For a planner step, edit only your subordinate `plan_task` blocks. Use `dispatch doc-edit --issue <KEY> --artifact plan-md`. " +
+        "If the plan does not exist, first create it with `dispatch artifact --issue <KEY> --name plan.md`. " +
+        "Preserve the architect's other edits.\n\n" +
+        `${PLAN_WRITE_HELP}\n\n${CHECK_WRITE_HELP}`
+      );
+    case "dispatch_artifact":
+    case "dispatch_issue":
+      return `${PLAN_WRITE_HELP}\n\n${CHECK_WRITE_HELP}`;
+    case "dispatch_result":
+      return (
+        "For a non-CI issue check, record `--verdict fail` if the check fails or its negative control misses the break. " +
+        "To carry an unaffected `before_merge` pass, record `--verdict pass` at the new `--commit`. " +
+        "In `--observed`, cite the qualifying result ID and its commit instead of new run output. " +
+        "Explain why the diff cannot affect the check. Cite the independent review of the carry. " +
+        "Copy the original `--negative-control`. Do not rerun the carried check or its control."
+      );
+    case "dispatch_results":
+      return "If `ci_check` names a job that cannot prove the check, tell the architect. An absent run is not a behavior failure.";
+    default:
+      return "";
+  }
+}
+
 /** How long before its personal token's expiry a run warns of it: the token's last 7 days. */
 const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
 
@@ -543,7 +578,12 @@ export async function runDispatchCli(
     return refuse(`dispatch: ${job ? printable(messageFor(error)) : messageFor(error)}`, USAGE);
   }
   if (parsed.kind === "help") {
-    print(parsed.tool === undefined ? commandsHelp(hostlessTools) : commandHelp(parsed.tool));
+    if (parsed.tool === undefined) {
+      print(commandsHelp(hostlessTools));
+    } else {
+      const notes = commandHelpNotes(parsed.tool);
+      print(notes === "" ? commandHelp(parsed.tool) : `${commandHelp(parsed.tool)}\n${notes}`);
+    }
     return OK;
   }
   if (parsed.kind === "refused") {

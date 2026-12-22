@@ -318,6 +318,30 @@ func testRoleReplayPromptBytes(t *testing.T) {
 		parts, err := approve.ComposeReplaced(role)
 		check([]string{"replaced", string(role)}, parts, err)
 	}
+	t.Run("repository replacement file", func(t *testing.T) {
+		const body = "This repository is acme/widgets."
+		file := filepath.Join(t.TempDir(), "architect.md")
+		if err := os.WriteFile(file, []byte("---\nmode: replace\n---\n"+body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		kept, err := approve.ComposeReplaced(claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := runtime.ComposePrompt(runtime.PromptParts{
+			RolePromptPaths: kept.RolePromptPaths, RepositoryRole: body,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got bytes.Buffer
+		if err := writeComposedPrompt(&got, []string{"replaced", "architect", file}); err != nil {
+			t.Fatal(err)
+		}
+		if got.String() != want {
+			t.Fatal("the replay did not retain the architect operations and place the repository text after them")
+		}
+	})
 	for _, args := range [][]string{
 		{"controller", "child"},
 		{"controller", "headless", "unknown"},

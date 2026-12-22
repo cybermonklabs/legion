@@ -290,6 +290,56 @@ func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
 	assertIssuePhase(t, h, phase.Implementing)
 }
 
+func TestASubmittedReviewAndItsHandoffUseTheReviewedHead(t *testing.T) {
+	for _, tc := range []struct {
+		event       string
+		githubEvent string
+		body        string
+		want        phase.Phase
+	}{
+		{"approve", "APPROVE", "The change satisfies the spec.", phase.Accepting},
+		{"request_changes", "REQUEST_CHANGES", "The empty list is not covered.", phase.Implementing},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			h, engine, github := newReviewHarness(t)
+			reviewer := inReview(t, h)
+			applyEntryFact(t, h, engine, "clean-review-head", intake.PullRequestMergeability{
+				Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+			})
+			assertIssuePhase(t, h, phase.Reviewing)
+
+			refused(t, submitReview(h, map[string]any{
+				"grantId": reviewer.grant(t), "head": pushedSHA, "event": tc.event, "body": tc.body,
+			}), http.StatusConflict, "REVIEW_HEAD_MOVED")
+			assertIssuePhase(t, h, phase.Reviewing)
+
+			answer := submitted(t, submitReview(h, map[string]any{
+				"grantId": reviewer.grant(t), "head": headSHA, "event": tc.event, "body": tc.body,
+			}))
+			if answer.ReviewID == 0 || answer.Head != headSHA {
+				t.Fatalf("the submission answered %+v, want a review id and head %s", answer, headSHA)
+			}
+			creates := github.creates()
+			if len(creates) != 1 || creates[0]["event"] != tc.githubEvent || creates[0]["commit_id"] != headSHA {
+				t.Fatalf("GitHub was asked to create %+v, want one %s at %s", creates, tc.githubEvent, headSHA)
+			}
+			assertIssuePhase(t, h, tc.want)
+
+			report := fmt.Sprintf(`{"head":%q,"summary":%q}`, headSHA, tc.body)
+			completion(t, h.complete(HandoffCompleteRequest{
+				GrantID: reviewer.grant(t), Summary: tc.body, Commit: headSHA, Report: report,
+			}))
+			assertIssuePhase(t, h, tc.want)
+			written := h.writtenRecord(report)
+			row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
+			if row == nil || row.HandoffCommit != headSHA || row.HandoffRecord != written.ID || row.HandoffSession != reviewer.session {
+				t.Fatalf("the reviewer row is %+v, want handoff %s at %s from session %s", row, written.ID, headSHA, reviewer.session)
+			}
+		})
+	}
+}
+
 // A review the review App submitted whose Legion footer names the reviewer's session, its head
 // and its entry, with no record of the daemon's beside it, is nobody's: it decides no round,
 // whatever its footer says.

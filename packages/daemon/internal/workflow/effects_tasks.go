@@ -207,7 +207,7 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 	if reason != "" {
 		text += " " + reasonLabel + ": " + sentence(reason)
 	}
-	return text + at.owners
+	return text + phaseTaskGuidance(at.phase) + at.owners
 }
 
 // deploymentReportInStanding says whether a start's standing, which names the earlier reports of
@@ -318,6 +318,27 @@ func taskOpening(issue record.Issue, at Standing) string {
 	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
+// Keep step mechanics out of generic wakes, which also reach workers with no active step.
+func phaseTaskGuidance(at phase.Phase) string {
+	switch at {
+	case phase.Planning:
+		return "\n\nEdit only the assigned `plan_task` blocks in the issue's `plan.md` with `dispatch doc-edit`. " +
+			"If the plan does not exist, create it first with `dispatch artifact`. Preserve the architect's other edits. " +
+			"After plan review passes, use `dispatch plan-approve` for that exact version before completing the phase."
+	case phase.Implementing:
+		return "\n\nIf this repository skips CI on drafts, open the pull request as a draft with the first push. " +
+			"When work returns to implementation, make its open pull request a draft with `gh pr ready --undo`. " +
+			"Mark it ready at the point your task names, or before completion if it names none.\n\n" +
+			"Stack only for code you need from another open issue in this repository. " +
+			"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
+			"In the pull request body's `Chain` line, record the base branch and starting commit. " +
+			"After the prerequisite merges, retarget to the default branch if GitHub did not. Retargeting alone starts no merge."
+	case phase.Reviewing:
+		return reviewCleanupTask
+	}
+	return ""
+}
+
 // continueOpening is how the continue line begins (continueLine), and so how a task an earlier
 // release composed begins, which opened with that line (earlierWorkingCopy).
 const continueOpening = "Continue "
@@ -391,7 +412,7 @@ func handoffWord(role claim.Role) string {
 // tells that line alone of the pull requests, and nothing a start of the retro or the merge reads
 // of them (Standing.pullNotes).
 func resumeText(issue record.Issue, at Standing) string {
-	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + at.owners
+	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + phaseTaskGuidance(at.phase) + at.owners
 }
 
 // ResumeTask is the resume task of the worker of the step of s's task, standing where the record

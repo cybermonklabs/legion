@@ -519,7 +519,10 @@ export const PHASE_OP_SENTENCES = {
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
     "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
-    "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
+    "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. " +
+    "A merger returns a failed merge only for an irreconcilable conflict or a required check that fails on the change alone. " +
+    "Give both conflicting intents or the failing check's evidence in `reason`. " +
+    "Use `report_defect` for other defects and continue. ",
   reportDefect:
     "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
     "`defect` says what is wrong, with its evidence, `head` is the whole commit id the pull request's head stood at when you saw it (" +
@@ -635,23 +638,28 @@ export function legionToolDescription(host: {
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "Before completing as a planner, put your `plan_task` blocks in `plan.md` under the owner's task block. Keep that block unchanged. " +
+    "See `dispatch doc-edit --help` for plan writes. " +
     "Set each block's `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`, using the id in your Task: line, or `default`. " +
-    "If your task is `default` and that block is missing, first write `:::plan_task{#default}` with the start task's text and no `steps`. " +
+    "If your task is `default` and its `:::plan_task{#default}` block is missing, create it at the top level. Give it the start task's text and no `steps`. " +
     "Do not set `steps`, `owner` or `merges` on your subordinate blocks. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes. Set \`head\` to the full 40-character lowercase commit you worked at. ` +
     "For a tester completing testing, use the head you tested and recorded results at, or the cleanup head where you recorded your carries. Do not use a newer head you did not assess. " +
-    "In that report give `implementerProof` with `verdict` (`verified` or `rejected`) and `how`: reject proof with a gap its author could close. " +
+    "For `implementerProof`, give `verdict` (`verified` or `rejected`) and `how`. A missing implementer pass rejects its proof, not your test result. " +
+    "Use `how` to explain missing or inadequate proof. " +
     "Give `failures` as entries with `check` and `evidence`; for a finding about no check, name the requirement or test in `check`. Give their count as `failed`. " +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
-    "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
+    "and sends `report.head` as `commit`. Do not give a separate `commit` field. In implementing, the report's head must be the commit the " +
     "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the deployment or of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
-    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
+    "The merger's call before submission takes the `summary` the task asks for. It records no merge. " +
+    "After GitHub confirms the merge, send only `summary` and `merged_pull_request`: `repo` (owner/name), `number`, full `head` and full `merge_commit`. " +
+    "The daemon verifies the merge on GitHub. If the answer is lost, resend the same report, not the merge. " +
+    "If GitHub does not confirm the report, read the pull request again before reporting. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -719,6 +727,7 @@ export function legionToolDescription(host: {
     "subagent or background job. No answer delays that moment, and the end of a turn is no answer. If a subagent or a background " +
     "job finishes after you answer, commit and push what it made. Then call ready_for_update again with the same round. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session. " +
+    "declare_wait names the blocker in `waiting_on` and the next wake time in `wake_at` (RFC 3339 with seconds). It does not complete the step. " +
     (host.after ?? "") +
     `What a later phase needs goes in your report; a question for another live role goes to its role topic with ${host.envoyPublish}.`
   );

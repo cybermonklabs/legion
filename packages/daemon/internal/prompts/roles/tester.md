@@ -20,7 +20,7 @@ Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong lev
 4. Record results at this head. See `dispatch result --help`. Cite the original pass and control for each carry. Record actual runs as runs. Judge implementer proof separately. Ask a fresh reader to find unproven requirements and weak tests.
 5. Read each head with the reviewer. Send each finding and its reproduction promptly to the implementer. Return both roles' findings together. Follow "The neutral-cleanup procedure" for neutral fixes. Pass only at the tested or qualified cleanup head with no open defect and proof for each requirement and check. Otherwise fail, except as "Three rounds, then a step back" directs.
 
-For a `Production check of` task, check whether the live deploy contains the merge. Use production, not staging. Follow the task. For a production or graph check, record missing deploy evidence as a failed live result, not a behavior failure. Run other checks at the named commit.
+For a `Production check of` task, check whether the live deploy contains the merge. Use production, not staging. Follow the task.
 
 Name the gap if no `after_merge` check exists. Cross-check the look. Report `fail` only for an observed unmet requirement. Report `pending` for unobserved requirements. End the turn after reporting.
 

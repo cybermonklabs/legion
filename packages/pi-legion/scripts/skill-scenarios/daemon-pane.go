@@ -39,7 +39,7 @@
 //	prompt <role> <root|child> [approve|comment]
 //	prompt controller <headless|interactive> [overlay|replace]
 //	prompt sub-owner <role>
-//	prompt replaced <role>
+//	prompt replaced <role> [repository_role_file]
 //	                         print only Legion's composed role text, without launch addressing
 package main
 
@@ -70,7 +70,7 @@ import (
 )
 
 const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>] | prompt step <prompt_file> <repository> <default branch> [checker|critic]" +
-	" | prompt <role> <root|child> [approve|comment] | prompt controller <headless|interactive> [overlay|replace] | prompt sub-owner <role> | prompt replaced <role>"
+	" | prompt <role> <root|child> [approve|comment] | prompt controller <headless|interactive> [overlay|replace] | prompt sub-owner <role> | prompt replaced <role> [repository_role_file]"
 
 func main() {
 	args := os.Args[1:]
@@ -297,6 +297,7 @@ func writeComposedPrompt(out io.Writer, args []string) error {
 	kind, variant := args[0], args[1]
 	review := prompts.ReviewApprove
 	mode := prompts.Overlay
+	var repositoryText string
 	switch kind {
 	case string(claim.RoleController):
 		if variant != "headless" && variant != "interactive" {
@@ -311,7 +312,22 @@ func writeComposedPrompt(out io.Writer, args []string) error {
 				return fmt.Errorf("controller prompt mode %q: use overlay or replace", args[2])
 			}
 		}
-	case "replaced", string(claim.RoleSubOwner):
+	case "replaced":
+		if len(args) == 3 {
+			raw, err := os.ReadFile(args[2])
+			if err != nil {
+				return err
+			}
+			role, err := prompts.ParseRepositoryRole(string(raw))
+			if err != nil {
+				return err
+			}
+			if role.Mode != prompts.Replace {
+				return errors.New("a replaced prompt needs a repository role file with mode: replace")
+			}
+			repositoryText = role.Text
+		}
+	case string(claim.RoleSubOwner):
 		if len(args) != 2 {
 			return fmt.Errorf("%s takes one role", kind)
 		}
@@ -348,7 +364,7 @@ func writeComposedPrompt(out io.Writer, args []string) error {
 	if err != nil {
 		return err
 	}
-	prompt, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	prompt, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths, RepositoryRole: repositoryText})
 	if err != nil {
 		return err
 	}

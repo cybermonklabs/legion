@@ -2927,7 +2927,10 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
+			"If this next change opened no pull request and corrected only an external record after a retained merge, arrange independent results instead. "+
+			"Do not ask for an empty pull request. See \"A next change without a pull request\" in `cybermonklabs/legion`'s `docs/site/src/content/docs/legion/concepts.md`. "+
+			"Otherwise, if the work should continue, tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s. "+
+			"The daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
 			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
 }

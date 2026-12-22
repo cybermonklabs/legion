@@ -79,7 +79,8 @@ type Family = (typeof FAMILIES)[number];
 
 /** What an arm gives its owner, from the design of the slice: the label whose texts it runs (`head`
  * is the label commit with no manifest, `ctl-d` and `ctl-e` the trees of the label checkout's
- * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`, `ctl-r` the label commit with
+ * `controls/owner-cases-D.txt` (only on checkouts with the earlier-plans instruction) and
+ * `controls/owner-cases-E.txt`, `ctl-r` the label commit with
  * the one line of its daemon's non-test Go that gives the owner's launch the deployment's roles
  * taken out, roles-line-tree.sh, and `ctl-a` the label commit with each sentence of the owner's
  * prompt parts that the source head's record lists under `attestation.sentences` taken out,

@@ -563,7 +563,7 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 	} else {
 		text.WriteString("A fail starts the next change of this issue, so send it to no controller. ")
 	}
-	text.WriteString("A defect outside this issue goes as your role prompt says for a defect outside the change. " +
+	text.WriteString("For a defect outside this issue, follow \"Found work stays with the issue's team\" in \"In an issue's pod\". " +
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
 		text.WriteString(" Report pending for a requirement still unobserved. " +

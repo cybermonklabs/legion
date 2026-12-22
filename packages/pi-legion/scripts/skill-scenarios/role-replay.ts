@@ -1,6 +1,7 @@
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runDaemonPane } from "./daemon-pane";
+import { RIG_WORLD } from "./rig-world";
 import { type ReplayCase, scoreReplayCommand } from "./role-replay-score";
 import { ROLE_REPLAY_ARMS, runFields } from "./run-names";
 import { contentText, modelFailure, session } from "./transcript";
@@ -54,8 +55,8 @@ function prompt(checkout: string, args: string[]) {
   let composerArgs: string[];
   if (role === "controller" || role === "sub-owner") {
     composerArgs = args;
-  } else if (place === "replaced" && mode === undefined) {
-    composerArgs = ["replaced", role];
+  } else if (place === "replaced") {
+    composerArgs = mode === undefined ? ["replaced", role] : ["replaced", role, mode];
   } else {
     composerArgs = [role, place ?? "root", ...args.slice(2)];
   }
@@ -249,7 +250,16 @@ function prepare(checkout: string, run: string, replay: ReplayCase) {
       : [replay.role, string(replayFields.place) || "root"];
   if (process.env.SKILL_SCENARIOS_ROLE_REPLAY_REPLACE === "1") {
     if (replay.role === "controller") args.push("replace");
-    else args[1] = "replaced";
+    else {
+      const repository = issue.repository;
+      const name = string(repository) || string(object(repository).full_name) || RIG_WORLD.repository;
+      const directory = path.join(run, "repository-role", ".legion", "roles");
+      mkdirSync(directory, { recursive: true });
+      const roleFile = path.join(directory, `${replay.role}.md`);
+      writeFileSync(roleFile, `---\nmode: replace\n---\nThis repository is ${name}.\n`);
+      args[1] = "replaced";
+      args.push(roleFile);
+    }
   }
   writeFileSync(path.join(run, "system-prompt.md"), prompt(checkout, args));
 }

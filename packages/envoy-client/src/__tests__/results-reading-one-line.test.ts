@@ -10,10 +10,8 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 // the row clock keeps before the row's end.
 setDefaultTimeout(fileLimit(60_000 + ROW_MARGIN_MS));
 
-// `dispatch results --issue` is the read the reviewer's gate decides by, under each check's own
-// line saying whether a pass stands (packages/daemon/internal/prompts/roles/reviewer.md). A role's
-// reading is text from outside it, such as the output of the change's own tests that a tester
-// copied. Printed one line of the reading to a line, a line of it reads as a line of the
+// A role's reading can contain text from outside the record, such as output copied from tests.
+// Printed one line of the reading to a line, a line of it reads as a line of the
 // command's own: the head line of another check ("- k1 (before_merge). A pass stands: yes, from
 // tester.") above k1's real one, and a second "A pass stands:" line. So the command prints the
 // whole reading on one line, its line breaks as `\n`, and `--json` keeps them inside the JSON
