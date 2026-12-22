@@ -46,12 +46,13 @@ test("phone strip and head take at most 92 px with 12 px to the body and no byli
   const card = await open(page, 390);
   const actions = await box(place(card, "actions"));
   const line = await box(card.locator("[data-card-head-line]"));
-  const body = await box(card.getByTestId("card-body"));
+  const body = await box(card.locator("[data-card-byline]"));
   expect(actions.height).toBe(44);
   expect(line.height).toBe(36);
   expect(line.y).toBe(actions.bottom);
   expect(body.y - line.bottom).toBe(12);
   expect(body.y - actions.y).toBeLessThanOrEqual(92);
+  expect((await box(card.getByTestId("card-question"))).y).toBeGreaterThanOrEqual(body.bottom);
   for (const name of ["who", "time"]) {
     const byline = await box(place(card, name));
     expect(byline.y, `${name} belongs below the phone head, not on either line`).toBeGreaterThanOrEqual(line.bottom);
@@ -64,7 +65,7 @@ for (const width of [1440, 1024, 390]) {
     const locators = [
       ...["issue", "urgency", "kind", "who", "time", "status", "actions"].map((name) => place(card, name)),
       card.getByRole("button", { name: "Snooze" }),
-      card.getByTestId("card-body"),
+      card.getByTestId("card-question"),
     ];
     const before = await Promise.all(locators.map(box));
     for (const state of ["Saving…", "Saved", "Could not save", "Rewriting…", "Rewritten", "Open"]) {

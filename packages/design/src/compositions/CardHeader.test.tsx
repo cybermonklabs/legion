@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
-import * as compositions from "./index";
+import { CardHeader, type CardHeaderPlace, type CardHeaderProps } from "./index";
 
 test("CardHeader carries all seven supplied values", () => {
-  const Header = Reflect.get(compositions, "CardHeader");
-  expect(Header, "CardHeader is a package composition").toBeFunction();
   const values = {
     issue: { kind: "issue", issueKey: "CORE-1", title: "Review the plan", href: "/issues/CORE-1" },
     urgency: { level: 1, urgency: "high" },
@@ -13,8 +11,8 @@ test("CardHeader carries all seven supplied values", () => {
     time: { relative: "2h ago", full: "2026-12-18 10:30 UTC" },
     status: { write: { word: "Saving" } },
     actions: [{ kind: "button", label: "Snooze", onPress: () => {} }],
-  };
-  const { container } = render(<Header {...values} />);
+  } satisfies CardHeaderProps;
+  const { container } = render(<CardHeader {...values} />);
   const expected = {
     issue: /CORE-1\s+Review the plan/,
     urgency: /P1.*High/,
@@ -29,4 +27,25 @@ test("CardHeader carries all seven supplied values", () => {
   }
   expect(screen.getByRole("link", { name: "CORE-1 Review the plan" }).getAttribute("href")).toBe("/issues/CORE-1");
   expect(screen.getByRole("button", { name: "Snooze" })).toBeDefined();
+});
+
+test("the seven places reject a free React element", () => {
+  const element = <span />;
+  const rejects = {
+    // @ts-expect-error an issue is typed data
+    issue: element,
+    // @ts-expect-error urgency is typed data
+    urgency: element,
+    // @ts-expect-error a kind is typed data
+    kind: element,
+    // @ts-expect-error a byline is typed data
+    who: element,
+    // @ts-expect-error a time is typed data
+    time: element,
+    // @ts-expect-error a status is typed data
+    status: element,
+    // @ts-expect-error actions are typed data
+    actions: element,
+  } satisfies Pick<CardHeaderProps, CardHeaderPlace>;
+  expect(Object.keys(rejects)).toHaveLength(7);
 });
