@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..38d81da26d 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -302,9 +302,7 @@ func (s *supervision) tellHeldRefreshes(ctx context.Context, claims []supervise.
+ func heldRefreshDue(c supervise.Claim, hold store.StaleRefreshHold, limit time.Duration, now time.Time) (string, []string, *supervise.Delivery) {
+ 	task := waitingTask(c)
+ 	if hold.ToldAt.IsZero() {
+-		if !workflow.PastBound(hold.HeldSince, limit, now) {
+-			return "", nil, nil
+-		}
++		// Mutant l2-start: a hold not told yet owes its telling from its start, with no wait for the limit.
+ 		var covers []string
+ 		if task != nil {
+ 			covers = []string{refreshHoldTaskEventID(c.Token, hold.Generation, hold.HeldSince, task.ID)}

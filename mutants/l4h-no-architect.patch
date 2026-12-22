@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 5b59bd9a14..8e58b40194 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2901,10 +2901,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 		return nil
+ 	}
+ 	if errors.Is(err, errNoticeUnroutable) {
+-		notice, key := payload.Published(row.ID)
+-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, "", "the issue has no architect the notice can reach"); err != nil {
+-			return err
+-		}
++		// Mutant l4h-no-architect: a telling whose issue has no architect is neither written on its
++		// issue nor alerted.
+ 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
+ 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
+ 	}

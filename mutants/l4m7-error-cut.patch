@@ -1,0 +1,31 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..520dbd8de2 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -14,7 +14,6 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+ 	"github.com/sjawhar/legion/daemon/internal/supervise"
+ 	"github.com/sjawhar/legion/daemon/internal/workflow"
+ )
+@@ -435,7 +434,8 @@ func (t heldTelling) holdReason() string {
+ 	if t.holdErr == nil {
+ 		return "Reason: the daemon could not read the last report of the process."
+ 	}
+-	return fmt.Sprintf("Reason: the daemon could not read the last report of the process: %s.", storetext.FarSideError(t.holdErr.Error()))
++	// Mutant l4m7-error-cut: a failed read's error is named whole, past storetext.FarSideErrorRunes.
++	return fmt.Sprintf("Reason: the daemon could not read the last report of the process: %s.", t.holdErr.Error())
+ }
+ 
+ // lastReport names the report's kinds with repeats removed, each once in the order it first
+@@ -445,7 +445,7 @@ func (t heldTelling) holdReason() string {
+ func (t heldTelling) lastReport() string {
+ 	switch {
+ 	case t.reportErr != nil:
+-		return fmt.Sprintf("Last report: unread (%s).", storetext.FarSideError(t.reportErr.Error()))
++		return fmt.Sprintf("Last report: unread (%s).", t.reportErr.Error())
+ 	case !t.reported:
+ 		return "Last report: none for this launch."
+ 	case !t.report.Background:

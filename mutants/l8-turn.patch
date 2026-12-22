@@ -1,0 +1,19 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..542c8be150 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -156,6 +156,14 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// Mutant l8-turn: a turn's decision starts the launch's hold again from now.
++	if held.Hold == supervise.HoldTurn && !hold.HeldSince.Equal(now) {
++		if _, err := tx.Exec(ctx, `update stale_refresh_holds set held_since = $3 where claim_token = $1 and generation = $2`,
++			string(c.Token), int64(held.Generation), now); err != nil {
++			return nil, err
++		}
++		hold.HeldSince = now
++	}
+ 	limit := s.cfg.WorkerBackground
+ 	eventID, covers, task := heldRefreshDue(c, hold, limit, now)
+ 	if eventID == "" {

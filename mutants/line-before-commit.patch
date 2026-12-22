@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..7fbba6f3fb 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -11,7 +11,6 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+ 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+@@ -233,7 +232,8 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
+ 			fields = append(fields, "task", task.ID, "phase", task.Phase)
+ 		}
+ 		fields = append(fields, "telling", owed.telling.reason())
+-		pg.OnCommit(ctx, func() { s.log.Warn(heldRefreshOperatorLine, fields...) })
++		// Mutant line-before-commit: the line is written inside the transaction, before its commit.
++		s.log.Warn(heldRefreshOperatorLine, fields...)
+ 		return nil
+ 	}); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+ 		s.log.Warn(heldRefreshWarnLine, "claim", c.Token, "generation", held.Generation, "hold", held.Hold, "error", err)

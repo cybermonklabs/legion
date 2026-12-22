@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index 06ebea74ab..4f6f227fe1 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -248,11 +248,17 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
+ 		return fmt.Errorf("the held claim of the %s notice of %s: %w", notice.Kind, issue, err)
+ 	}
+ 	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
++	// Mutant l4m-mark-apart: the key is marked in a transaction of its own, which commits before the
++	// rows are queued.
++	var fresh bool
++	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
++		var err error
++		fresh, err = r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
++		return err
++	}); err != nil {
++		return err
++	}
+ 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+-		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
+-		if err != nil {
+-			return err
+-		}
+ 		pg.OnCommit(ctx, func() {
+ 			if !fresh {
+ 				r.log.Debug("outbox refresh-held telling written on its issue before under this key", args...)

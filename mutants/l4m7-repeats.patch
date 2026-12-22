@@ -1,0 +1,27 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..75de2369a0 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -4,7 +4,6 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
+-	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -453,12 +452,8 @@ func (t heldTelling) lastReport() string {
+ 	case len(t.report.Kinds) == 0:
+ 		return fmt.Sprintf("Last report: %s, background work runs.", t.report.At.UTC().Format(time.RFC3339))
+ 	}
+-	var kinds []string
+-	for _, kind := range t.report.Kinds {
+-		if !slices.Contains(kinds, kind) {
+-			kinds = append(kinds, kind)
+-		}
+-	}
++	// Mutant l4m7-repeats: the report's kinds are named as the store keeps them, repeats and all.
++	kinds := t.report.Kinds
+ 	return fmt.Sprintf("Last report: %s, background work runs (%s).", t.report.At.UTC().Format(time.RFC3339), strings.Join(kinds, ", "))
+ }
+ 

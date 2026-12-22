@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 5b59bd9a14..8c190e3adc 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3024,6 +3024,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+ 			return err
+ 		}
++		// Mutant l4j-owner-copy-ended: once its message and its alert are made, the telling's row ends
++		// rather than wait for the suspended owner.
++		if payload.Kind == record.RefreshHeldNotice {
++			return nil
++		}
+ 	}
+ 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
+ 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
