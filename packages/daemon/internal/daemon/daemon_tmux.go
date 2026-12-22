@@ -378,7 +378,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		Launchers:               launchers,
 		StopGrace:               cfg.WorkerStopTimeout,
 		ProbeInterval:           cfg.ProbeInterval,
-		AdoptTimeout:            cfg.SlowCommandTimeout,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,

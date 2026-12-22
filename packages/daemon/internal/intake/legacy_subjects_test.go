@@ -185,8 +185,8 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	// A hang guard, not the subject: a copy delivered again while it is handled is prepared
-	// again, which would miscount the row, so the window is what is left of the test binary's
-	// deadline less 30 s (testwait.Remaining), and no handling here comes near it.
+	// again, which would miscount the row, so the window is testwait.Remaining, and no handling
+	// here comes near it.
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex
 	prepared := map[string]int{}

@@ -3162,6 +3162,42 @@ func TestAStateMessageWhoseEventsDoNotRunFromFirstSeqToSeqDoesNotDecode(t *testi
 	}
 }
 
+// TestADesignGateChangeDecodesAndObservesNothing: a daemon publishes each move of one step's
+// design-gate answer as a designGate change that names its step, beside changes of the fields
+// Dispatch observes or alone in its event. Such a message decodes, every other change in it is
+// observed, and the designGate changes observe nothing, so a Dispatch deployed before or after the
+// daemon reads each message the daemon publishes and writes no row of a field no whole read serves.
+func TestADesignGateChangeDecodesAndObservesNothing(t *testing.T) {
+	t.Parallel()
+	gate := func(step string, old, value any) map[string]any {
+		return map[string]any{"field": "designGate", "step": step, "old": old, "new": value}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"project": "INFRA", "run": rigRun, "stateId": rigStateID, "firstSeq": 11, "seq": 12,
+		"at": "2026-11-19T12:00:00.000000Z", "events": []map[string]any{
+			change(11, "INFRA-1", moved("phase", "planning"), gate("spec", nil, "closed")),
+			change(12, "INFRA-1", gate("spec", "closed", "open"), gate("criteria", "open", nil)),
+		},
+	})
+	if err != nil {
+		t.Fatalf("encode the message: %v", err)
+	}
+	message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+	if err != nil {
+		t.Fatalf("decode a message carrying designGate changes: %v, want it decoded", err)
+	}
+	if len(message.Events) != 2 {
+		t.Fatalf("the message decoded to %d events, want its two", len(message.Events))
+	}
+	got := lastValues(message.Events)
+	if len(got) != 1 || got[0].IssueKey != "INFRA-1" || got[0].Field != FieldPhase || string(got[0].Value) != `"planning"` {
+		t.Errorf("the message observes %+v, want INFRA-1's phase planning alone", got)
+	}
+	if observed := message.Events[1].observations; len(observed) != 0 {
+		t.Errorf("the event of designGate changes alone observes %+v, want nothing", observed)
+	}
+}
+
 // TestAMessageWhoseSequenceItsEventsDoNotReachMovesNoCursor: a message with one event at the
 // cursor's next sequence, the daemon's own store and run, and a seq of 2^62 breaks the contract's
 // rule for its events, so it does not decode: it is acknowledged and logged, writes nothing and
