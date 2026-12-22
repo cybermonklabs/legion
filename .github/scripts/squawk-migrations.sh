@@ -23,6 +23,12 @@
 # --no-assume-in-transaction. Every other file runs inside one transaction the runner opens
 # (pgmigrate.Exec) and is linted with --assume-in-transaction.
 #
+# A file whose first line is `-- pgmigrate:baseline`, with LF or CRLF endings, is a baseline
+# (internal/pgmigrate/baseline.go). It is not linted, and one line names each baseline the change
+# adds: it is pg_dump's text of what the files it covers built, each of which was linted when it
+# was added, and it runs only on a database whose version table records nothing, where no lock it
+# takes waits for a reader and no table it changes holds a row.
+#
 # Usage, in the checkout: BASE=<commit> .github/scripts/squawk-migrations.sh
 #   BASE     the commit the change lands onto, as the edited-migrations check takes it
 #            (.github/scripts/edited-migrations-base.sh).
@@ -55,6 +61,7 @@ if ! git diff --name-only -z --no-renames --diff-filter=A "$BASE" HEAD -- ':(glo
 fi
 transactional=()
 non_transactional=()
+baselines=()
 refused=()
 while IFS= read -r -d '' file; do
   [[ /$file/ == */testdata/* ]] && continue
@@ -65,6 +72,8 @@ while IFS= read -r -d '' file; do
   first_line=$(head -n 1 -- "$file")
   if [[ ${first_line%$'\r'} == '-- pgmigrate:non-transactional' ]]; then
     non_transactional+=("$file")
+  elif [[ ${first_line%$'\r'} == '-- pgmigrate:baseline' ]]; then
+    baselines+=("$file")
   else
     transactional+=("$file")
   fi
@@ -75,8 +84,12 @@ if ((${#refused[@]} > 0)); then
   exit 1
 fi
 
+if ((${#baselines[@]} > 0)); then
+  echo "squawk-migrations: skipping ${#baselines[@]} baseline(s), each a dump of the migrations it covers, not linted:$(printf ' %q' "${baselines[@]}")"
+fi
+
 if ((${#transactional[@]} + ${#non_transactional[@]} == 0)); then
-  echo "squawk-migrations: the change adds no migration under packages/envoy since $BASE"
+  echo "squawk-migrations: the change adds no migration to lint under packages/envoy since $BASE"
   exit 0
 fi
 
