@@ -234,20 +234,21 @@ func stopContext(ctx context.Context, c intakeClock, budget time.Duration) (stop
 // redelivers them at once -- to the next holder, which can then not start a pull request's or run's
 // next message while this process still works on the one before it. A message the callback is
 // handed after that is handed back at once. Each of those hand-backs is made or withheld by one
-// rule (handBack): withheld once the hold's loss deadline has passed, and withheld when the bus
-// reads the stop's connection as down, the messages staying outstanding for the take-over or ack wait.
-// It returns once a drain it began has ended, or once it has unsubscribed where awaitDrain gives up
-// the wait for that end. The drain gives up the subscription's registration on the client
+// rule (handBack): withheld once the hold's loss deadline has passed, withheld unless NATS took the
+// stop's drain on a live link, withheld once the delivery is sealed, and withheld when the bus
+// reads the stop's connection as down, the messages staying outstanding for the take-over or ack
+// wait. It returns once a drain it began has ended, or once it has unsubscribed where awaitDrain
+// gives up the wait for that end. The drain gives up the subscription's registration on the client
 // (bus.Client.DrainSubscription), so that no reconnect binds it again and a later subscribe on the
-// same client starts afresh. Every
-// drain, unsubscribe and message answer the stop waits for waits for NATS at most the intake's
-// callWait on its tuning's callClock (callNATS; bus.ConnLockWait on the real clock outside tests).
-// Connection checks use the bus's own bounded status read (natsConnected). nats.go holds its
-// connection lock through a reconnect's dial and handshake. A hand-back
-// NATS has not taken by then is published later, and the hold is released only once every
-// hand-back has reached the server, renewing until then (publishHandBack, heldDurable.stop). Once
-// its drain has ended, or it has unsubscribed, no hand-back of this subscription begins any more
-// (seal), so the hold's release waits for every hand-back there will be.
+// same client starts afresh. Every drain, unsubscribe and message answer the stop waits for waits
+// for NATS at most the intake's callWait on its tuning's callClock (callNATS; bus.ConnLockWait on
+// the real clock outside tests). Connection checks use the bus's own bounded status read
+// (natsConnected). nats.go holds its connection lock through a reconnect's dial and handshake. A
+// hand-back NATS has not taken by then is published later, and the hold is released only once
+// every hand-back has reached the server or been discarded with a reset of the socket that
+// carried it, renewing until then (publishHandBack, heldDurable.stop). Once its drain has ended,
+// or it has unsubscribed, no hand-back of this subscription begins any more (seal), so the hold's
+// release waits for every hand-back there will be.
 // A message the client had buffered and the callback had not handled when it unsubscribes waits
 // for take-over. A callback in progress either reserves its hand-back before seal or leaves the
 // message with the durable (admitHandBack).

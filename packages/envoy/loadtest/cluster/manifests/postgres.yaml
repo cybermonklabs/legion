@@ -18,7 +18,8 @@
 #   The page's own examples (45 GB: shared_buffers 15085 MB, effective_cache_size 18537160 kB)
 #   compute from 45255 MB, a little less than 45 × 1024; the copy computes from the tier's MB, so
 #   its shared_buffers and effective_cache_size can be up to about 2% above the instance's.
-# Every other setting is PostgreSQL's default, except jit=off, which is Cloud SQL's, and
+# Every other setting is PostgreSQL's default or the image's, such as shared_preload_libraries =
+# 'pg_textsearch' from its postgresql.conf.sample, except jit=off, which is Cloud SQL's, and
 # pg_textsearch.compress_segments=off, which the database flags of Dispatch's Cloud SQL instances
 # set (production's, and each one the gcp:Dispatch component creates), both at the arguments
 # below, and two of the copy's own:

@@ -19,20 +19,22 @@ import (
 )
 
 // artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
-// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
-// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
-// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
-// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
-// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
-// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
-// document stands as it was, and the removal sent again once the holder lets go removes it.
+// lock and has re-read the document's row under it: the document's room, the tables and rows its
+// later reads and deletes take, and the check of each foreign key to artifacts (id) that the delete
+// of the artifact row runs. Every comment, ask and upload of the issue queues behind that owner
+// lock, so a removal that meets a lock it cannot take gives up rather than hold them for as long as
+// the lock's holder lives: Postgres ends the waiting statement with lock_not_available (55P03), the
+// transaction rolls back with nothing removed, and the route answers 500 INTERNAL, as it answers
+// any statement that failed (writeHandlerError). The document stands as it was, and the removal
+// sent again once the holder lets go removes it.
 //
-// It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
-// turn for that lock, and its holder writes and commits. It is five seconds, the bound the
-// migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a search's
-// progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do without. The
-// removal waits on purpose for a room's own writer - a batch of browser updates, a compaction, a
-// snapshot - to let the room's lock go, so that it reads what that writer stored and refuses
+// It is set after the owner lock and the reads made under it (beginRemovalWrite), which it leaves
+// unbounded: every writer of the issue waits its turn for that lock, and its holder writes and
+// commits. It is five seconds, the bound the migration runner gives every migration
+// (pgmigrate.LockTimeout), and not the 200 ms of a search's progress read
+// (embeddingProjectKeysFilledLockWait), whose answer that search can do without. The removal waits
+// on purpose for a room's own writer - a batch of browser updates, a compaction, a snapshot - to
+// let the room's lock go, so that it reads what that writer stored and refuses
 // (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer that ran longer.
 const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
@@ -171,19 +173,24 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 // (artifactRowIsUntouched); and what the document holds (artifactIsUntouched).
 //
-// It takes two locks: the owner's lock (beginRemovalWrite), as the title correction does
-// (renameArtifact), so a correction and a removal of one owner cannot each miss the other, and then
-// the document's room (docs.LockDocumentRoom), which is the lock a durable write of the document
-// takes. In that order, which is the one docs/persistence.go states: the owner's lock first, then
-// the room, as a settlement takes them, and a room's own writers take no owner lock, so this joins
-// no lock cycle. After both it writes the document's node, whose every writer takes the owner's
-// lock first.
+// The removal of an issue's document takes two locks: the issue's owner lock (beginRemovalWrite),
+// as the title correction does (renameArtifact), so a correction and a removal of one owner cannot
+// each miss the other, and then the document's room (docs.LockDocumentRoom), which is the lock a
+// durable write of the document takes. In that order, which is the one docs/persistence.go states:
+// the owner's lock first, then the room, as a settlement takes them, and a room's own writers take
+// no owner lock, so this joins no lock cycle. After both it writes the document's node, whose every
+// writer takes the owner's lock first. A request for a project's document takes the project's
+// upload lock (docs.LockProjectArtifacts) and then the document's own owner lock
+// (beginRemovalWrite), and is answered under them before the room: refused
+// (artifactRowIsUntouched), or 204 where a database holds it marked deleted.
 //
-// Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
-// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
-// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
-// led by its key's column. A wait past it ends the statement, the transaction rolls back with
-// nothing removed, and the route answers as it answers any statement that failed.
+// Every lock it waits for once it has re-read the document's row under the owner's locks waits at
+// most artifactRemovalLockTimeout: the room's, and each lock its later reads and its deletes take,
+// among them the checks of the foreign keys to artifacts (id) that the delete of the artifact row
+// runs, each such check a probe of an index led by its key's column. The owner's locks and the
+// reads beginRemovalWrite makes under them wait with no such bound. A wait past the timeout ends
+// the statement, the transaction rolls back with nothing removed, and the route answers as it
+// answers any statement that failed.
 //
 // What the document holds needs the room's lock and is read under it (artifactIsUntouched),
 // inside this transaction and from the row this transaction re-read: a version written, an edit

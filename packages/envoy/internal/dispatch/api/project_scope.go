@@ -3,43 +3,49 @@ package api
 // project_scope.go answers what a write is about to touch — which project does the object it
 // addresses belong to, and which session does its path name? — and refuses a caller whose
 // credential does not cover that project, or proves another session. owner.go is not this: it
-// resolves collaboration ownership, the issue or unlinked document a comment, an ask or an
-// event hangs from and whether that owner is still open, and decides no authority at all.
+// resolves collaboration ownership, the issue, unlinked document or project a comment, an ask or
+// an event hangs from and whether that owner is still open, and decides no authority at all.
 // These resolvers decide authority.
 //
 // Each check runs in one place — withinProjectScope and withinSessionScope, which register
-// wraps around every mutating route after the caller is resolved and before the handler —
-// rather than in each of the seventy routes that write. Two things make a pre-handler read
-// sound, and both were read out of the tree rather than assumed:
+// wraps around every route whose method is not GET, after the caller is resolved and before the
+// handler — rather than in each route that writes. Two things make a pre-handler read sound, and
+// both were read out of the tree rather than assumed:
 //
 //   - Nothing moves an object between projects. An issue's, an artifact's, an ask's, a comment's
 //     and a message's project is written when the row is inserted and updated by no route: no
 //     update of issues, artifacts, asks, comments or messages sets project_key or issue_key
 //     outside the migrations and the tests, and the three writes that take another issue's
-//     project into account move nothing: a rank neighbour outside the issue's own project is
-//     refused, while a parent and a `blocked_by` target may each be an issue of any project. The
-//     write asks access.CredentialCovers about a parent or a target of another project itself,
-//     because this check reads the project of the object the path names and no key in the body.
-//     So the project this check reads before the handler runs is the project the handler will
-//     write, and the check needs no transaction of its own.
+//     project into account move nothing: a rank neighbour, a parent and a `blocked_by` target
+//     may each be an issue of any project, a rank neighbour one of another project where the
+//     writer's view sees it (boardrank's neighbourStatement). The write asks
+//     access.CredentialCovers about a parent or a target of another project itself, because this
+//     check reads the project of the object the path names and no key in the body. So the
+//     project this check reads before the handler runs is the project of the object the handler
+//     writes, and the check needs no transaction of its own. A rank move between two neighbours of
+//     one rank also rewrites the rank of each issue of that rank from the one it lands before
+//     onward, of any project and whoever may see it (boardrank.Plan's Run), keeping every issue's
+//     place in the one board order, and no check of the caller's projects limits that rewrite.
 //   - The check is a no-op for a credential that carries no project: a browser cookie, a personal
-//     agent token, a Kubernetes service-account token and the shared token name none, and so do
-//     six access tokens the broker issues, each of which reaches brokerTokenActor with no
-//     Project. Two of them the broker scopes to a person rather than to one project, and both
-//     carry `project_scope` `person`: a dev box session's, unscoped here with no second mechanism
-//     of its own, and a machine's that names a service and no person, whose every write
-//     writeNeedsASignedInPerson refuses below. The third is the `named` token of an account
-//     entry that names no project (`<service account>==<person>`, the shared public-session
-//     account's), which names its person and writes wherever Dispatch's own rules let it
-//     (brokerTokenActor). The fourth is the `named` token of an account entry that names no
-//     person either (`<service account>==`), which names the account as its service and writes
-//     the same way, recorded under that account. The fifth is a job's `public` token, which
-//     names its job's identity as its service and no person, carries the private projects its
-//     list names, which no check here reads, and writes wherever Dispatch's own rules let a token
-//     naming no project: writeNeedsASignedInPerson lets it write, and a write that belongs to the
-//     deployment is not refused here. The sixth is the read entry's token, which carries
-//     `project_scope` `none` and the scope `read` alone and names a service and no person. It
-//     never reaches this check but on a caller-introspection POST, and nor does any other
+//     agent token, a Kubernetes service-account token and the shared token name none, and so does
+//     every access token the broker issues that brokerTokenActor gives no Project. Those the
+//     broker scopes to a person rather than to one project, each read under the project scope
+//     `person` (ciphertoken.Caller.ProjectScope), are a dev box session's and a Dispatch
+//     sign-in's, unscoped here with no second mechanism of their own, an approve-only token,
+//     which refuseLimitedToken holds to the routes that state ApproveOnly, and a machine's that
+//     names a service and no person, whose every write writeNeedsASignedInPerson refuses below.
+//     Another is the `named` token of an account entry that names no project
+//     (`<service account>==<person>`, the shared public-session account's), which names its
+//     person and writes wherever Dispatch's own rules let it (brokerTokenActor). Another is the
+//     `named` token of an account entry that names no person either (`<service account>==`),
+//     which names the account as its service and writes the same way, recorded under that
+//     account. Another is a job's `public` token, which names its job's identity as its service
+//     and no person, carries the private projects its list names, which no check here reads, and
+//     writes wherever Dispatch's own rules let a token naming no project:
+//     writeNeedsASignedInPerson lets it write, and a write that belongs to the deployment is not
+//     refused here. Another is the read entry's token, which carries `project_scope` `none` and
+//     the scope `read` alone and names a service and no person. It never reaches this check but
+//     on a caller-introspection POST, and nor does any other
 //     read-only credential (a token narrowed to reading, which may name the project it reads as,
 //     or an account it would have written as): the limited-token gate register puts outside it
 //     answers every such credential 403 READ_ONLY_TOKEN on every route outside the read class
@@ -58,9 +64,10 @@ package api
 // A target of a private project that the credential does not name gets the refusal of a target
 // that resolves to nothing: an object that the caller cannot see answers as one that does not
 // exist. A target that resolves to no project at all, or to nothing at all — no such row, or an
-// id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver sends
-// Postgres the value the prefix layer resolved, the one the handler behind it sends too: an id
-// written as a unique prefix is the whole id by the time either reads it, and anything else is
+// id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver reads
+// the value the prefix layer left, the one the handler behind it reads too: an id written as a
+// unique prefix is the whole id by the time either reads it, a whole uuid written in another
+// spelling uuid.Parse reads is its canonical spelling (canonicalizeUUIDPath), and anything else is
 // the path value as written (resolveIDPrefixes, which register wraps outside this check for
 // exactly that reason). So the parser that decides what this check resolved is the parser the
 // handler then addresses its row by, and the two cannot disagree about which object a path
@@ -95,10 +102,12 @@ package api
 // when its project scope is `named` or `public`: the two shapes of a job's token, which the
 // exchange mints from an entry that names the job's identity and its projects and no person, and
 // under `named` the token of an account entry that names no person and no project, whose service
-// is that account. Every other broker credential naming no person is refused SIGN_IN_REQUIRED. The
-// rule names the scopes that write rather than the one that does not, so it fails closed: today the
-// one other scope that reaches it is `person`, a machine nobody has signed in on, and a project
-// scope the broker answers later is refused until this rule names it.
+// is that account. Every other broker credential naming no person that may write is refused
+// SIGN_IN_REQUIRED; a read-only one is refused 403 READ_ONLY_TOKEN further out
+// (refuseLimitedToken), and on a caller-introspection POST, which reaches this check, it passes
+// (signInRequired). The rule names the scopes that write rather than the one that does not, so it
+// fails closed: today the one other scope that reaches it is `person`, a machine nobody has signed
+// in on, and a project scope the broker answers later is refused until this rule names it.
 
 import (
 	"context"

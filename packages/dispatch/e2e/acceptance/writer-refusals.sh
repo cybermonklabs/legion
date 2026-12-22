@@ -10,8 +10,8 @@
 #     bash e2e/acceptance/writer-refusals.sh <section>
 #
 # Sections:
-#   close       c-close: as `ses-other` on a fresh Legion-labelled tree whose project was marked by
-#               role-holder publication (architect `ses-architect`):
+#   close       c-close: as `ses-other` on a fresh Legion-labelled tree whose role holders were
+#               published (architect `ses-architect`):
 #                 v1-patch-close                        PATCH /api/v1/issues/{key} close with reason
 #                 v1-patch-reopen                       PATCH /api/v1/issues/{key} reopen
 #                 v2-patch-close                        PATCH /api/v2/issues/{key} close with reason
@@ -81,7 +81,7 @@
 #               read-back records alice):
 #                 person-token-whoami                   GET /api/v1/whoami answers scopes ["person"]
 #                 person-token-{rename,accept,reject,reopen}-{v1,v2}   the raw rows above
-#   own-post    c-own-post: under each of three credentials - the shared bearer naming `ses-other`
+#   own-post    c-own-post: under each of four credentials - the shared bearer naming `ses-other`
 #               (token); alice's personal tokens, one minted with no scope (personal) and one with
 #               the person scope (personal-person); and a broker token of `ses-own-broker` from
 #               broker-session.ts (broker) - the session posts with `dispatch comment` or

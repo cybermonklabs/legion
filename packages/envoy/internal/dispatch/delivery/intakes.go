@@ -25,7 +25,8 @@ const (
 )
 
 // IntakeWriteDeadline is the write deadline of every NATS connection of an intake's client
-// (bus.WithWriteDeadline): the GitHub intakes' and the Legion state intake's, which cmd/dispatch
+// (bus.WithWriteDeadline): the GitHub intakes', the CI record watch's, which StartIntakes connects
+// alone where there is no GitHub App key, and the Legion state intake's, each of which cmd/dispatch
 // connects with it. A write to a socket that takes no byte holds nats.go's connection lock until
 // its deadline (timeoutWriter, nats.go v1.55.0), and the client's Close and nats.go's ping timer
 // wait for that lock, so at nats.go's default of a minute each write to a frozen link would hold the
@@ -47,9 +48,10 @@ const (
 // the deadline ends has failed on its socket, which the bus resets rather than closes, as it resets
 // one that carries a hand-back no flush has confirmed (bus.Client.MarkUnconfirmed), so what the
 // kernel still holds of it is discarded rather than sent after the hold is released. nats.go's ping
-// timer, which notices a silent cut, waits behind the same writes. The intakes' clients publish only
-// acknowledgements and hand-backs, a few hundred bytes each, so a link that takes none of them for
-// 5 s is not one that is merely slow.
+// timer, which notices a silent cut, waits behind the same writes. The intakes' clients publish
+// acknowledgements and hand-backs, a few hundred bytes each, beside the JetStream API requests of
+// their durables' checks and take-overs, so a link that takes none of them within this deadline
+// is not one that is merely slow.
 // The stop's drain wait and its hand-backs read the connection alike (intakeDelivery.natsConnected),
 // and intakeDelivery.awaitDrain says when that read takes a frozen link as down.
 const IntakeWriteDeadline = 5 * time.Second

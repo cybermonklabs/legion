@@ -6,7 +6,8 @@
 # refused by name, and a directory's path it holds as a file or with a symbolic link or a
 # submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
 # shallow list or object of the clone's written and no scratch left, also where the origin is a
-# path relative to the clone; each variable git names as local to a repository, pointed at another
+# path relative to the clone; each variable git names as local to a repository, but
+# GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which change-base.sh keeps, pointed at another
 # repository, leaving the reads and the fetch on the checkout and that repository as it was; and a
 # commit no one holds, a checkout with no origin, a directory that is no checkout, and bad
 # arguments refused.
@@ -154,7 +155,7 @@ check "it exits 0" "$(is "$status" 0)"
 check "it writes the file as the origin the relative path names holds it" \
   "$(cmp -s "$out/files/web/scripts/baseline.json" <(git -C "$origin" cat-file blob "$first:web/scripts/baseline.json") && echo true || echo false)"
 
-echo "case: each variable git names as local to a repository, pointed at another repository"
+echo "case: each variable git names as local to a repository, but GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, pointed at another repository"
 # The other repository is a clone one commit deep: it holds no first commit, and its shallow file
 # lists the second.
 other=$work/other

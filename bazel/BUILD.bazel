@@ -97,8 +97,8 @@ harness_test(
 # repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, each file
 # below a directory's path, a path held as no file or no directory refused, a commit a shallow
 # clone lacks fetched from its origin with nothing of the clone's written, each variable git names
-# as local to a repository pointed at another repository with the reads left on the checkout, and
-# a commit no one holds refused.
+# as local to a repository, but GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, pointed at another
+# repository with the reads left on the checkout, and a commit no one holds refused.
 harness_test(
     name = "change_base_test",
     src = "change-base.test.sh",
