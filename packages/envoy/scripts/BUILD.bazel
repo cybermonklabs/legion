@@ -47,7 +47,8 @@ harness_test(
 # database, model or Lean). Each mutant patch of proxyrules, proxy, policy and requests, and each
 # nats-*.patch of the packages airlock-mutants.sh's NATS_MUTANT_PACKAGES names, must apply to the
 # files it mutates: each of those packages' all_files, beside its testdata/mutants, and those of
-# cmd/listener and internal/contracts, whose files the source-scan patches mutate.
+# cmd/listener and internal/contracts, whose files the source-scan patches mutate. proxyrules'
+# patches mutate airlock.go and lean/Airlock/Model.lean, both of the proxyrules package.
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
@@ -63,7 +64,7 @@ harness_test(
         "//packages/envoy/internal/cipher/natscallout:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/proxy:all_files",
-        "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/cipher/proxyrules:all_files",
         "//packages/envoy/internal/cipher/requests:all_files",
         "//packages/envoy/internal/contracts:all_files",
         "//packages/envoy/natscensus:all_files",
