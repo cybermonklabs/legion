@@ -170,9 +170,13 @@ func (e *Evaluator) broker() *events.Broker {
 const StackLendingChangedEventType = "merge_window.stack_lending_changed"
 
 // StackLendingChangedPayload is a merge_window.stack_lending_changed's payload: the repository, the
-// pass's completion time, and each lending the pass leaves, in (lower, lender) order.
+// pass's number and completion time, and each lending the pass leaves, in (lower, lender) order.
+// Pass is taken from merge_window_judgements, in the transaction that completes the pass, under the
+// merge window's lease, so the repository's passes are in the order of their numbers whatever the
+// replicas' clocks say, and no two share one.
 type StackLendingChangedPayload struct {
 	Repo    string             `json:"repo"`
+	Pass    int64              `json:"pass"`
 	PassAt  time.Time          `json:"pass_at"`
 	Lending []StackLendingEdge `json:"lending"`
 }
@@ -225,11 +229,15 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		return nil, nil
 	}
 	projects, err := events.RepositoryProjects(ctx, tx, repo)
-	if err != nil {
+	if err != nil || len(projects) == 0 {
+		return nil, err
+	}
+	var pass int64
+	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
 		return nil, err
 	}
 	return broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: StackLendingChangedEventType,
-		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, PassAt: passAt, Lending: edges}})
+		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or

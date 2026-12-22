@@ -13,21 +13,27 @@
 -- VIEW and a GRANT.
 
 -- Each record of a repository's pull requests that wait for others, one row for each repository,
--- source and pass: Dispatch appends the same record on each project that names the repository, and
--- the copies share the key, so FINAL keeps one. source is waits_for_layer (a merge bot group) or
--- stack_lending (the merge window's stack lending); edges holds, by position, (the waiting pull
--- request, the pull request it waits for). Filled by events.pull_request_prerequisite_records_mv
--- from each insert into events.dispatch_events. Both events are newer than the history load
--- (events.dispatch_events_history), which holds none.
+-- source and record: Dispatch appends the same record on each project that names the repository,
+-- and the copies share the key, so FINAL keeps one. source is waits_for_layer (a merge bot group)
+-- or stack_lending (the merge window's stack lending). sequence orders a source's records: a
+-- group's judgement, or a lending pass's number, both from Dispatch's merge_window_judgements, so
+-- the order holds whatever the replicas' clocks say, and two records of one time stay two; record
+-- is the group's id (a recheck of the current judgement that records another group keeps the
+-- judgement, a later pass time and its own id), empty for a lending. edges holds, by
+-- position, (the waiting pull request, the pull request it waits for). Filled by
+-- events.pull_request_prerequisite_records_mv from each insert into events.dispatch_events. Both
+-- events are newer than the history load (events.dispatch_events_history), which holds none.
 CREATE TABLE IF NOT EXISTS events.pull_request_prerequisite_records (
     repo LowCardinality(String),
     source LowCardinality(String),
+    sequence UInt64,
     pass_at DateTime64(6, 'UTC'),
+    record String,
     edges Array(Tuple(UInt64, UInt64)),
     event_id UInt64,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
-ORDER BY (repo, source, pass_at)
+ORDER BY (repo, source, sequence, pass_at, record)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.pull_request_prerequisite_records_mv TO events.pull_request_prerequisite_records
@@ -35,7 +41,9 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
     lower(JSONExtractString(payload, 'repo')) AS repo,
     if(type = 'merge_bot.group_recorded', 'waits_for_layer', 'stack_lending') AS source,
+    if(type = 'merge_bot.group_recorded', JSONExtractUInt(payload, 'judgement'), JSONExtractUInt(payload, 'pass')) AS sequence,
     parseDateTime64BestEffort(JSONExtractString(payload, 'pass_at'), 6, 'UTC') AS pass_at,
+    if(type = 'merge_bot.group_recorded', JSONExtractString(payload, 'group'), '') AS record,
     if(type = 'merge_bot.group_recorded',
         arrayMap(w -> (JSONExtractUInt(w, 'number'), JSONExtractUInt(w, 'behind')), JSONExtractArrayRaw(payload, 'waits')),
         arrayMap(l -> (JSONExtractUInt(l, 'lender'), JSONExtractUInt(l, 'lower')), JSONExtractArrayRaw(payload, 'lending'))) AS edges,
@@ -46,8 +54,11 @@ WHERE issue_key = '' AND type IN ('merge_bot.group_recorded', 'merge_window.stac
 
 -- Each wait of a pull request for another, from the first record that holds it to the first later
 -- record of its repository and source that does not, or to no end while it stays: each record is
--- the whole set at its pass, in the order of the passes. The tuples hold, by position: a record
--- (pass_at, edges, event_id); a wait (pull_request, prerequisite, from_at, to_at, added_event_id,
+-- the whole set at its pass, in the order of (sequence, pass_at, record), never of pass_at alone.
+-- A wait ends no earlier than the pass of the last record that holds it, so a record whose clock
+-- runs behind ends it at that pass rather than before it began. The tuples hold, by position: a
+-- record (pass_at, edges, event_id, sequence, record); a start and its end (the start's index, the
+-- end's index, 0 for none); a wait (pull_request, prerequisite, from_at, to_at, added_event_id,
 -- removed_event_id).
 CREATE OR REPLACE VIEW events.pull_request_prerequisites
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -55,14 +66,13 @@ SELECT repo, source, w.1 AS pull_request, w.2 AS prerequisite, w.3 AS from_at, w
     w.5 AS added_event_id, w.6 AS removed_event_id
 FROM (
     SELECT repo, source,
-        arraySort(x -> x.1, groupArray(CAST((pass_at, edges, event_id)
-            AS Tuple(DateTime64(6, 'UTC'), Array(Tuple(UInt64, UInt64)), UInt64)))) AS sets,
-        arrayFlatten(arrayMap(p -> arrayMap(i -> (p.1, p.2, sets[i].1,
-                    if(arrayFirstIndex((y, j) -> j > i AND NOT has(y.2, p), sets, arrayEnumerate(sets)) = 0, NULL,
-                        toNullable(sets[arrayFirstIndex((y, j) -> j > i AND NOT has(y.2, p), sets, arrayEnumerate(sets))].1)),
-                    sets[i].3,
-                    sets[arrayFirstIndex((y, j) -> j > i AND NOT has(y.2, p), sets, arrayEnumerate(sets))].3),
-                arrayFilter(i -> has(sets[i].2, p) AND (i = 1 OR NOT has(sets[i - 1].2, p)), arrayEnumerate(sets))),
+        arraySort(x -> (x.4, x.1, x.5), groupArray(CAST((pass_at, edges, event_id, sequence, record)
+            AS Tuple(DateTime64(6, 'UTC'), Array(Tuple(UInt64, UInt64)), UInt64, UInt64, String)))) AS sets,
+        arrayFlatten(arrayMap(p -> arrayMap(ik -> (p.1, p.2, sets[ik.1].1,
+                    if(ik.2 = 0, NULL, toNullable(greatest(sets[ik.2].1, sets[ik.2 - 1].1))),
+                    sets[ik.1].3, sets[ik.2].3),
+                arrayMap(i -> (i, arrayFirstIndex((y, j) -> j > i AND NOT has(y.2, p), sets, arrayEnumerate(sets))),
+                    arrayFilter(i -> has(sets[i].2, p) AND (i = 1 OR NOT has(sets[i - 1].2, p)), arrayEnumerate(sets)))),
             arraySort(arrayDistinct(arrayFlatten(arrayMap(x -> x.2, sets)))))) AS waits
     FROM events.pull_request_prerequisite_records FINAL
     GROUP BY repo, source

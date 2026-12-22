@@ -1791,8 +1791,8 @@ Each edge from an issue to an issue that blocks it, from when it started to when
 
 Migration `20261222075634_prerequisite_edges` makes the objects below from two Dispatch events, each appended on every project that names the repository (its default repository, or one of its issues' own), in the transaction of the record, quiet, and naming pull requests by number alone, since a rank names an issue a reader of one of those projects may not see:
 
-- `merge_bot.group_recorded` (`mergebotstore.RecordGroup`): each group the merge bot records for a repository, with each pull request it leaves out because it waits for the layer below it (`waits`: `number`, `behind`).
-- `merge_window.stack_lending_changed` (`mergewindow`'s `storeStackLending`): each completed pass of the merge window that changes a repository's stack lending, and each Dispatch process's first completed pass of it, with each ready upper layer that lends its rank to the open lower layer it waits for (`lending`: `lower`, `lender`, `stack`, `trunk`).
+- `merge_bot.group_recorded` (`mergebotstore.RecordGroup`): each group the merge bot records for a repository, with its `judgement` and each pull request it leaves out because it waits for the layer below it (`waits`: `number`, `behind`).
+- `merge_window.stack_lending_changed` (`mergewindow`'s `storeStackLending`): each completed pass of the merge window that changes a repository's stack lending, and each Dispatch process's first completed pass of it, with the pass's number (`pass`, taken from the same sequence as judgements, under the merge window's lease) and each ready upper layer that lends its rank to the open lower layer it waits for (`lending`: `lower`, `lender`, `stack`, `trunk`).
 
 Each record is the whole set at its pass, so a wait runs from the record that holds it to the first later record of its repository and source that does not. `events.issue_blocked_by_edges` turns each wait into an edge between the pull requests' issues. `legion_dispatch_reader` reads both objects; `legion_reader` reads neither, since they name repositories and pull requests of projects not marked public, and reads the waits only as edges, through `events.issue_blocked_by_edges_public`.
 
@@ -1800,20 +1800,22 @@ A group recorded or a lending stored before the Dispatch release that appends th
 
 ### events.pull_request_prerequisite_records
 
-One row for each repository, source and pass, filled by `events.pull_request_prerequisite_records_mv` from each insert into `events.dispatch_events`: Dispatch appends the same record on each project that names the repository, and the copies share the key, so `FINAL` keeps one. Both events are newer than the history load, so `events.dispatch_events_history` holds none.
+One row for each repository, source and record, filled by `events.pull_request_prerequisite_records_mv` from each insert into `events.dispatch_events`: Dispatch appends the same record on each project that names the repository, and the copies share the key, so `FINAL` keeps one. A source's records are in the order of (`sequence`, `pass_at`, `record`), never of `pass_at` alone: two Dispatch replicas' clocks can disagree, and two records of one time are two records. Both events are newer than the history load, so `events.dispatch_events_history` holds none.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `repo` | `LowCardinality(String)` | The repository, `owner/name` in lower case. |
 | `source` | `LowCardinality(String)` | `waits_for_layer` (a merge bot group) or `stack_lending` (the merge window's stack lending). |
+| `sequence` | `UInt64` | The record's place among its source's: a group's judgement, or a lending pass's number, both from Dispatch's `merge_window_judgements` sequence. |
 | `pass_at` | `DateTime64(6, 'UTC')` | The pass the record is of: the group's, or the merge window pass's completion. |
+| `record` | `String` | The group's id (a recheck of the current judgement that records another group keeps the judgement and has its own id); empty for a lending. |
 | `edges` | `Array(Tuple(UInt64, UInt64))` | Each wait the record holds: (the waiting pull request, the pull request it waits for). |
 | `event_id` | `UInt64` | The Dispatch event of one of its copies. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row. |
 
 ### events.pull_request_prerequisites
 
-Each wait of a pull request for another, from the first record that holds it to the first later record of its repository and source that does not, or to no end while it stays.
+Each wait of a pull request for another, from the first record that holds it to the first later record of its repository and source that does not, in the records' order, or to no end while it stays. A wait ends no earlier than the pass of the last record that holds it, so a record stamped by a clock that runs behind ends it at that pass rather than before it began.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1822,7 +1824,7 @@ Each wait of a pull request for another, from the first record that holds it to 
 | `pull_request` | `UInt64` | The waiting pull request: the layer a group leaves out, or the upper layer that lends its rank. |
 | `prerequisite` | `UInt64` | The pull request it waits for: the layer below, or the lower layer it lends to. |
 | `from_at` | `DateTime64(6, 'UTC')` | The pass of the record that started the wait. |
-| `to_at` | `Nullable(DateTime64(6, 'UTC'))` | The pass of the first later record without it; NULL while it stays. |
+| `to_at` | `Nullable(DateTime64(6, 'UTC'))` | The pass of the first later record without it, or of the last record that holds it where that is later; NULL while it stays. |
 | `open` | `UInt8` | 1 while it stays. |
 | `added_event_id` | `UInt64` | The record that started it. |
 | `removed_event_id` | `UInt64` | The record that ended it; 0 while it stays. |
