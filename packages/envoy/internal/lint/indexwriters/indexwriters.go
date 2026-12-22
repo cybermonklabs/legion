@@ -301,6 +301,9 @@ var IndexPasses = map[string]string{
 	"cmd/dispatch-seed/write_core.go#writeIssues":    "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeAsks":     "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
+	// The lists' corpus fixture: its big issue's and document's comments (the statements
+	// Seed runs), drawn from listseed.Sizes into a database no server serves yet.
+	"store/storetest/listseed/listseed.go#Seed": "the list seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of

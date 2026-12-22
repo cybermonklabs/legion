@@ -8,20 +8,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 )
 
-// rankScope is the project scope of a listing in the one board order, which picks its text: every
-// project, one project, or (on /api/v2) several.
+// rankScope is the project scope of an /api/v1 listing in the one board order, which picks its
+// text: every project or one. /api/v2 writes its texts in that order with the rest of its own
+// (issuePlainRankListingV2Query, v2Order).
 type rankScope int
 
 const (
 	rankScopeAll rankScope = iota
 	rankScopeOneProject
-	rankScopeProjects
 )
 
 // rankListingTexts are one order's texts: the four shapes of each source of the present
 // (listingTexts), the same shapes with the route_status filter in SQL (routed: its argument after
-// the page's limit and offset, routeStatusPredicate), and /api/v1's unpaged and paged texts at a
-// cut.
+// the page's limit and offset, routeStatusPredicate), and the unpaged and paged texts at a cut.
 type rankListingTexts struct {
 	present, routed   listingTexts
 	atCut, pagedAtCut string
@@ -29,89 +28,52 @@ type rankListingTexts struct {
 
 // The project arms of a rank listing's scopes. Every project's keeps its parameter, as a test of
 // no column that the plan answers once, so every text binds the same arguments; one project's is an
-// equality the scan of issues_project_rank_order seeks, and /api/v2 binds that project as $1 alone.
+// equality the scan of issues_project_rank_order seeks.
 const (
-	rankArmAllV1    = `($1::text = '')`
-	rankArmAllV2    = `(cardinality($1::text[]) = 0)`
-	rankArmOne      = `(i.project_key = $1::text)`
-	rankArmProjects = `(i.project_key = any($1::text[]))`
+	rankArmAllV1 = `($1::text = '')`
+	rankArmOne   = `(i.project_key = $1::text)`
 )
 
-var (
-	// rankListingsV1 are /api/v1's texts in the one board order, by scope: each scope before
-	// rankScopeProjects, since /api/v1 names one project at most.
-	rankListingsV1 = [rankScopeProjects]rankListingTexts{
-		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
-		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
-	}
-	// rankListingsV2 are /api/v2's texts in the one board order, by whether they read it
-	// descending, then by scope.
-	rankListingsV2 = func() map[bool][rankScopeProjects + 1]rankListingTexts {
-		texts := map[bool][rankScopeProjects + 1]rankListingTexts{}
-		for _, descending := range []bool{false, true} {
-			order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank, Descending: descending})
-			var scoped [rankScopeProjects + 1]rankListingTexts
-			for scope, arm := range [rankScopeProjects + 1]string{rankScopeAll: rankArmAllV2, rankScopeOneProject: rankArmOne, rankScopeProjects: rankArmProjects} {
-				scoped[scope] = rankListingTextsOf(true, arm, order, true)
-			}
-			texts[descending] = scoped
-		}
-		return texts
-	}()
-	// reverseStatusListingsV2 are /api/v2's texts for sort=-status: every term of the status order
-	// reversed, in main's terms, so the read with no sort and this one list ties as mirror images.
-	reverseStatusListingsV2 = rankListingTextsOf(true, issueListProjectFilterV2,
-		issueStatusCase+` desc, i.rank desc, i.created_at desc, i.key desc`, false)
-)
-
-// rankScopeOf is the scope of a listing that names projects.
-func rankScopeOf(projects int) rankScope {
-	return rankScope(min(projects, int(rankScopeProjects)))
+// rankListingsV1 are /api/v1's texts in the one board order, by scope.
+var rankListingsV1 = [...]rankListingTexts{
+	rankScopeAll:        rankListingTextsOf(rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})),
+	rankScopeOneProject: rankListingTextsOf(rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})),
 }
 
-// rankListingTextsOf writes one order's texts over /api/v1's filters or /api/v2's (v2), with arm
-// for the project arm. indexed reads each page of the present straight from issues in order
-// (orderedIssueListingQuery's pageFilters): the arm stays a condition of the scan, and every other
-// filter is a test of each row behind OFFSET 0, so a generic plan, which multiplies the unknown
-// selectivities of those filters down to one row, still reads the order's index into the page's
-// limit instead of sorting every issue.
-func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTexts {
-	filters, projectArm, parameters := issueListFilters, issueListProjectFilter, issueListFiltersParameters
-	if v2 {
-		filters, projectArm, parameters = issueListFiltersV2, issueListProjectFilterV2, issueListFiltersV2Parameters
-	}
-	filters = strings.Replace(filters, projectArm, arm, 1)
+// rankListingTextsOf writes one order's texts over /api/v1's filters, with arm for the project
+// arm. Each page of the present reads straight from issues in order (orderedIssueListingQuery's
+// pageFilters): the arm stays a condition of the scan, and every other filter is a test of each
+// row behind OFFSET 0, so a generic plan, which multiplies the unknown selectivities of those
+// filters down to one row, still reads the order's index into the page's limit instead of sorting
+// every issue.
+func rankListingTextsOf(arm, order string) rankListingTexts {
+	filters := strings.Replace(issueListFilters, issueListProjectFilter, arm, 1)
 	priorityTerms := issuePriorityFilterTermsOver(arm)
 	build := func(pinned, paged, routed bool, source issueListingSource) string {
 		filters := filters
 		if routed {
 			// The roster binds after the pinned login, the page's limit and its offset.
-			parameter := parameters + 3
+			parameter := issueListFiltersParameters + 3
 			if pinned {
 				parameter++
 			}
 			filters += "\n\t\tand " + routeStatusPredicate(parameter)
 		}
 		pageFilters := ""
-		if indexed && paged && source != listingAtCut {
+		if paged && source != listingAtCut {
 			pageFilters = "where " + arm + " and exists (select 1 " +
 				strings.Replace(filters, "where "+arm, "where true", 1) + " offset 0)"
 		}
-		return orderedIssueListingQuery(filters, priorityTerms, parameters, pinned, paged, true, source, order, pageFilters)
+		return orderedIssueListingQuery(filters, priorityTerms, issueListFiltersParameters, pinned, paged, true, source, order, pageFilters)
 	}
 	shapes := func(source issueListingSource, routed bool) listingShapes {
 		return listingShapesOf(func(pinned, paged bool) string { return build(pinned, paged, routed, source) })
 	}
-	texts := rankListingTexts{present: listingTexts{
-		walk: shapes(listingWalk, false), stored: shapes(listingStored, false), resolved: shapes(listingResolved, false),
-	}}
-	if indexed {
-		texts.routed = listingTexts{walk: shapes(listingWalk, true), stored: shapes(listingStored, true), resolved: shapes(listingResolved, true)}
+	return rankListingTexts{
+		present: listingTexts{walk: shapes(listingWalk, false), stored: shapes(listingStored, false), resolved: shapes(listingResolved, false)},
+		routed:  listingTexts{walk: shapes(listingWalk, true), stored: shapes(listingStored, true), resolved: shapes(listingResolved, true)},
+		atCut:   build(false, false, false, listingAtCut), pagedAtCut: build(false, true, false, listingAtCut),
 	}
-	if !v2 {
-		texts.atCut, texts.pagedAtCut = build(false, false, false, listingAtCut), build(false, true, false, listingAtCut)
-	}
-	return texts
 }
 
 // routedQuery is the paged text from source with the route_status filter in SQL.
@@ -145,20 +107,20 @@ func (s *server) rankListing(
 // indexedPageTerms are a paged listing's `page` and `listed` terms read straight from issues in
 // order, through an index of that order, where the listing's pageFilters let it (rankListingTextsOf),
 // with no `filtered` term to sort; and the select's columns, total first, which counts the issues
-// filters match. parameter binds the page's limit and parameter+1 its offset.
-func indexedPageTerms(filters, pageFilters, pinnedJoin, order string, parameter int, columns string) (string, string) {
+// filters match. limit and offset name the parameters of the page's limit and offset.
+func indexedPageTerms(filters, pageFilters, pinnedJoin, order, limit, offset, columns string) (string, string) {
 	terms := fmt.Sprintf(`page as materialized (
 		select i.key from issues i%s
 		%s
 		order by %s
-		limit $%d offset $%d
+		limit %s offset %s
 	), listed as (
 		select p.key, true as in_page from page p
 		union all
 		select (select i.key from issues i%s
 		%s
 		limit 1), false where not exists (select 1 from page)
-	)`, pinnedJoin, pageFilters, order, parameter, parameter+1, pinnedJoin, filters)
+	)`, pinnedJoin, pageFilters, order, limit, offset, pinnedJoin, filters)
 	return terms, "(select count(*) from issues i" + pinnedJoin + "\n\t\t" + filters + ") as total, listed.in_page,\n\t       " + columns
 }
 

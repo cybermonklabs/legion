@@ -34,7 +34,7 @@ const (
 	sightPath
 	// sightFiltered is a route whose handler's statements bind the caller's viewer themselves
 	// (access.ProjectClause and the clauses over thread rows): search, the search records, the
-	// search coverage and the answerer.
+	// search coverage, the answerer and GET /api/v2/issues.
 	sightFiltered
 	// sightUntilPrivate is a route whose rows no statement holds to the caller's viewer yet: the
 	// gate admits every full member, whatever is private, and refuses a restricted member 403

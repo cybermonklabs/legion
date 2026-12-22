@@ -35,6 +35,7 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/api/decision_block_route_guard_test.go", "TestTheDecisionBlockGuardSeesWhatItGuards", "decisionblock"},
 	{"internal/dispatch/api/decision_block_route_guard_test.go", "TestTheGuardReadsABodyStringOffARequestType", "decisionblock"},
 	{"internal/dispatch/api/event_insert_guard_test.go", "TestOnlyTheBrokerInsertsEvents", "eventinsert"},
+	{"internal/dispatch/api/flush_error_test.go", "TestEveryFlushingWriterPassesTheFlushErrorUp", "flusherror"},
 	{"internal/dispatch/api/issue_route_writer_guard_test.go", "TestOnlyTheIssuePatchWritesTheRoute", "issueroute"},
 	{"internal/dispatch/api/issue_route_writer_guard_test.go", "TestTheRouteWriterGuardSeesAPlantedWriter", "issueroute"},
 	{"internal/dispatch/api/issue_route_writer_guard_test.go", "TestNoServerPackageImportsTheFixtureWriters", "fixtureimports"},

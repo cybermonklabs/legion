@@ -461,8 +461,8 @@ func priorityPageStatement(source issueListingSource, priority string, open bool
 
 // readPriorityPage reads the complete listing or page of one priority's issues, finished as
 // every listing is (finishIssueListing), each row with the tree of its components reason as every
-// listing's rows carry it (shapeComponentsReasons). Both API versions use the same statement and
-// scan, and write their own envelope. A refusal is written here and answers ok false.
+// listing's rows carry it (shapeComponentsReasons). Its one caller, listPriorityPage, writes the
+// answer in /api/v1's shape. A refusal is written here and answers ok false.
 func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []displaymodel.IssueSummary, total int, more, ok bool) {
 	text, arguments := priorityPageStatement(source, priority, open, page)
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)

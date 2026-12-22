@@ -51,6 +51,18 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 	} else {
 		roster = s.routeRosterOrUnknown(r.Context())
 	}
+	encoded, err := routeStatusArgumentOf(roster, routeStatus)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, nil, false
+	}
+	return &roster, encoded, true
+}
+
+// routeStatusArgumentOf encodes the argument a statement cuts route_status=routeStatus by against
+// roster (routeStatusPredicate): the routes roster judges live and those it judges
+// holder_unresponsive, and whether it answered.
+func routeStatusArgumentOf(roster routeRoster, routeStatus string) ([]byte, error) {
 	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}}
 	if roster.answered {
 		// A route reaches a holder only by naming a listed session or a role a listed session
@@ -71,10 +83,5 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 			}
 		}
 	}
-	encoded, err := json.Marshal(argument)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, nil, false
-	}
-	return &roster, encoded, true
+	return json.Marshal(argument)
 }

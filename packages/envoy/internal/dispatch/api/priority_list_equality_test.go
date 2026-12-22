@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswers checks that the optimized listing gives the
@@ -36,9 +38,10 @@ import (
 // The fixture counts rule out comparisons that agree only because the filter matched nothing
 // or omitted some rows. A separate plan witness reads the production-size corpus.
 //
-// /api/v2's texts are written over its own filters, which main's frozen texts do not cover, so
-// its requests' stored and resolved texts are held to its walking text on the same arguments.
-// Last, an issue parentDepthCap+1 links below an issue that states the same priority is
+// /api/v2's list writes texts of its own (issue_list_v2.go), over its own filters, which main's
+// frozen texts do not cover; its answers are held by the /api/v2 issue-list tests
+// (v2_issue_filters_test.go, v2_issue_page_test.go). Last, an issue parentDepthCap+1 links below an
+// issue that states the same priority is
 // added to the graph (seedOriginPastTheCap), which `own=true` must keep as main's text does, and a
 // chain of parentDepthCap+2 issues whose root alone holds a priority, a repository and a component
 // attachment (seedValuesPastTheCap), whose issue parentDepthCap links below the root takes all
@@ -87,6 +90,65 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
 }
 
+// TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree is the comparison over a second
+// corpus, AccessTree (issuelistseed.AccessTree), as a reader who sees every project, which
+// /api/v1's listing reads every issue as: its chains pass from one project into the other and back,
+// its hidden middle holds a priority of its own that the issues below it inherit, its priority top
+// passes one down through an issue of the other project, d4 states access-03 and its restating
+// child states access-01, which an issue above it carries. Both fills are recorded done, so each
+// request, each naming an `advances` key, sends the resolved text, which takes the membership from
+// priority_members and each row's priority from issue_resolved: its answers must be main's walk
+// byte for byte. The /api/v2 list reads the same two tables for a reader who sees every project
+// (issueChainFilterTermsV2Stored), so this holds them to the walk on AccessTree's shapes beside
+// the listing graph's (seedListGraph).
+func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	// The route fills each routed row's route_status from the listener's roster, which the merge
+	// base's text read alone does not, so AccessTree's routes are cleared: what this test compares
+	// is the membership the stored read and the walk answer.
+	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
+		t.Fatalf("clear AccessTree's routes: %v", err)
+	}
+	recordV2ChainFills(t, database, true)
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+		t.Fatalf("vacuum and analyze AccessTree: %v", err)
+	}
+	trace := &speedTrace{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	if !served.priorityMembersFilled(ctx) || !served.issueResolvedFilled(ctx) {
+		t.Fatalf("the server reads the fills of priority_members and issue_resolved done = %t and %t, want both done",
+			served.priorityMembersFilled(ctx), served.issueResolvedFilled(ctx))
+	}
+	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)}}
+	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)}}
+	for _, query := range []string{
+		"advances=access-01",
+		"advances=access-02",
+		"advances=access-03",
+		"advances=access-01&advances=access-03",
+		"advances=any",
+		"advances=none",
+		"advances=access-01&own=true",
+		"advances=any&own=true",
+		"advances=any&priority=1",
+		"advances=any&priority=2",
+		"advances=any&priority=3",
+		"advances=access-01&priority=3&project=PA",
+	} {
+		for _, paging := range []string{"", "limit=50", "limit=50&offset=50"} {
+			target := "/api/v1/issues?" + strings.Trim(query+"&"+paging, "&")
+			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
+				t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+			}
+		}
+	}
+}
+
 // listAnswersAsTheMergeBaseAnswers is the comparison of all three, with the fills' records written
 // before the server's first read as a deployment's stand where a request that names an `advances`
 // key sends source's texts (server.listingSource): neither fill done for the walking texts,
@@ -117,7 +179,6 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
-	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
 	// Single-priority listings share the indexed builder wherever membership is stored
 	// (priorityPageSource: the graph's fields and order fills are done), complete or paged.
 	priorityList := listingTextsV1.selectText(false, false, source)
@@ -202,54 +263,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	for _, priority := range []string{largest, second, third} {
 		for _, open := range []bool{false, true} {
 			target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
-			want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
-			if want.total == 0 {
+			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
 				t.Fatalf("%s answers no issue, so its complete-listing comparison proves nothing", target)
 			}
-		}
-	}
-
-	generalHandler, generalTrace := newGeneralListingServer(t, database)
-	for _, check := range listGraphV2Requests {
-		target := check.target
-		response, sent := listingRequest(t, handler, trace, target)
-		generalResponse, general := listingRequest(t, generalHandler, generalTrace, target)
-		if general.sql != wantPagedTextV2 {
-			t.Fatalf("%s sent a statement that is not the general /api/v2 text of source %d", target, source)
-		}
-		expected := wantPagedTextV2
-		if source != listingWalk && check.indexed {
-			expected = priorityPage
-		}
-		if sent.sql != expected {
-			t.Fatalf("%s sent a statement that is not the /api/v2 listing of source %d", target, source)
-		}
-		if !bytes.Equal(response.Body.Bytes(), generalResponse.Body.Bytes()) {
-			t.Fatalf("%s answered other bytes than the general /api/v2 listing", target)
-		}
-		page := &issuePage{}
-		walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, general.arguments, page, false)
-		if walked.total == 0 {
-			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
-		}
-		if target == "/api/v2/issues?advances="+listGraphLargest {
-			first, second := slices.Index(walked.keys, "PRD01-5"), slices.Index(walked.keys, "PRD01-10")
-			if first < 0 || second <= first {
-				t.Errorf("%s orders %v, want PRD01-5 before PRD01-10 by rank", target, walked.keys)
-			}
-		}
-		for _, plan := range []*server{mergeBase, generic} {
-			holdToAnswer(t, target, "the server's statement answer", "the walking text's",
-				listStatementAnswer(t, plan, sent.sql, sent.arguments, page, false), walked)
-		}
-		for _, text := range []struct{ name, sql string }{
-			{"stored", listingTextsV2.stored.paged},
-			{"resolved", listingTextsV2.resolved.paged},
-		} {
-			holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
-				listStatementAnswer(t, mergeBase, text.sql, general.arguments, page, false), walked)
-			holdToAnswer(t, target, "the "+text.name+" text's answer under the generic plan", "the walking text's",
-				listStatementAnswer(t, generic, text.sql, general.arguments, page, false), walked)
 		}
 	}
 

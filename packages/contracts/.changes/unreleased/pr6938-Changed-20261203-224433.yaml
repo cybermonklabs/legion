@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    The `/api/v2` document (`schemas/dispatch-openapi-v2/`) gives `GET /api/v2/issues` and
+    `GET /api/v2/projects/{key}/issues` the query parameters `ancestor` (a string), `key` (an array
+    of strings) and `changed_after` (an integer of 0 or more), and answers both with
+    `IssueListPageV2` in place of `PageOfIssueSummary`. Its `items` are `IssueListItemV2`, the
+    members of an issue summary beside `last_event_id`, a required integer that is null for an
+    issue with no event; its `total` is nullable, and null on a `changed_after` page; and it holds
+    the optional `changed_through` (an integer) and `changed_complete` (a boolean), which only a
+    `changed_after` page carries. The two routes' descriptions say that no row names or counts an
+    issue its reader may not see, that a priority or an `advances` entry inherited from or through
+    such an issue reads as none, that a `changed_after` read examines only the changes of projects
+    the reader may see, and that `ancestor` stops at the first such issue, and the
+    description of `GET /api/v1/issues` (`schemas/dispatch-openapi/`) says which unpaged listings
+    stream.
+time: 2026-12-03T22:44:33Z
+custom:
+    Issue: pr6938
