@@ -770,6 +770,34 @@ test("a loading view hands its pause to the document before the shared first wav
   expect(reads.sent).toEqual([[comment(1)]]);
 });
 
+test("an opening pause that never releases cannot strand the shared reads", async () => {
+  jest.useFakeTimers();
+  try {
+    const reads = answeringEach();
+    const together = new ReadsTogether(reads.readSeveral);
+    const first = together.pause();
+    together.open();
+    const pending = together.read(comment(1));
+    await jump(2_500);
+    expect(reads.sent).toEqual([]);
+    const second = together.pause();
+    await jump(2_500);
+    expect(reads.sent).toEqual([[comment(1)]]);
+    expect(await pending).toEqual({ read: comment(1) });
+    first();
+    second();
+    const third = together.pause();
+    const later = together.read(comment(2));
+    await jump(0);
+    expect(reads.sent).toHaveLength(1);
+    third();
+    await jump(0);
+    expect(await later).toEqual({ read: comment(2) });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("closing a page sends its reads despite a document pause and a reader's hold", async () => {
   const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);

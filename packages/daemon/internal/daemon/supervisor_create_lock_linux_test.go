@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type gatedAdmission struct {
@@ -139,7 +140,8 @@ func TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim(t *testing.T) {
 	}
 	second := createInGoroutine(r.ctx, r.sup, c, "role prompt")
 	closeGate.Do(func() { close(gate.gate) })
-	a, b := <-first, <-second
+	a := testwait.Receive(t, "the first Create", first)
+	b := testwait.Receive(t, "the second Create", second)
 	if a.release != nil {
 		defer a.release()
 	}
@@ -228,7 +230,7 @@ func TestACreateWritingItsPromptHoldsNoOtherClaim(t *testing.T) {
 	}
 	requireUnrelatedCreateAndLookup(t, r, existing)
 	releaseReader.Do(func() { close(drain) })
-	result := <-created
+	result := testwait.Receive(t, "the Create after the drain", created)
 	if result.release != nil {
 		defer result.release()
 	}
