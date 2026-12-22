@@ -129,6 +129,58 @@ func TestARootClaimThatCannotBeRecoveredIsOneFault(t *testing.T) {
 	}
 }
 
+func TestAnAcceptanceArchitectThatCannotBeRecoveredOpensOneParkAsk(t *testing.T) {
+	t.Parallel()
+	for _, recovered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovered=%t", recovered), func(t *testing.T) {
+			pool := migratedPool(t)
+			a := quiet(t, 1)
+			f := architectWakeRoot("LEGION-820")
+			f.stands, f.status, f.state, f.task = phase.Accepting, "needs_review", supervise.StateFailed, false
+			seedArchitectWakeRoot(t, pool, f)
+			ask := func(want int) {
+				t.Helper()
+				var count int
+				var question string
+				if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'question'), '')
+					from outbox where issue = $1 and kind = 'person_ask'`, f.key).Scan(&count, &question); err != nil {
+					t.Fatal(err)
+				}
+				if count != want || want == 1 && (!strings.Contains(question, "acceptance") || !strings.Contains(question, "backlog")) {
+					t.Fatalf("person asks = %d, %q; want %d with the acceptance and backlog act", count, question, want)
+				}
+			}
+			applySweep(t, pool, a, "first-failure")
+			ask(0)
+			var pending int64
+			if err := pool.QueryRow(t.Context(), `update outbox set lease_token = 'lane', lease_until = now() + interval '1 minute'
+				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' returning id`, f.key).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			applySweep(t, pool, a, "live-retry")
+			ask(0)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().RetryOutbox(t.Context(), tx, pending, "lane", fixedNow, "runtime refused restart", nil); err != nil {
+					t.Fatal(err)
+				}
+			})
+			want := 1
+			if recovered {
+				if _, err := pool.Exec(t.Context(), `update claims set state = 'idle' where issue = $1`, f.key); err != nil {
+					t.Fatal(err)
+				}
+				want = 0
+			}
+			applySweep(t, pool, a, "after-retry")
+			applySweep(t, pool, a, "repeated-sweep")
+			ask(want)
+			if root := issue(t, pool, f.key); root.Phase != phase.Accepting || root.Status != f.status {
+				t.Fatalf("root moved after failure: %s at %s", root.Status, root.Phase)
+			}
+		})
+	}
+}
+
 func TestABlockedArchitectRecheckStopsSuppressingAFaultAtTheExistingBound(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {

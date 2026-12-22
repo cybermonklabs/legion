@@ -19,18 +19,19 @@ import (
 )
 
 type architectStall struct {
-	root        record.Issue
-	arm         record.ArchitectStallArm
-	why         string
-	at          time.Time
-	token       claim.Token
-	entry       record.PhaseEntry
-	run         record.RoleRun
-	admittedAt  time.Time
-	slotIndex   int
-	pause       stallFloor
-	recheck     bool
-	startQueued bool
+	root                    record.Issue
+	arm                     record.ArchitectStallArm
+	why                     string
+	at                      time.Time
+	token                   claim.Token
+	entry                   record.PhaseEntry
+	run                     record.RoleRun
+	admittedAt              time.Time
+	slotIndex               int
+	pause                   stallFloor
+	recheck                 bool
+	startQueued             bool
+	acceptanceRestartFailed bool
 }
 
 // mark is the stall as the mark that keeps its arm to one wake keys it (record.ArchitectStall).
@@ -108,6 +109,8 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 					root: root, arm: arm.arm, why: arm.why, at: now, token: held.token, entry: row, run: run,
 					admittedAt: held.admittedAt, slotIndex: held.slotIndex, pause: floor, startQueued: sent[root.Key],
 					recheck: arm.arm == record.ArchitectClaimUnreachable && relaunch == workflow.RelaunchNone && canRecheckArchitect(root, run, facts),
+					acceptanceRestartFailed: arm.arm == record.ArchitectClaimUnreachable && root.Phase == phase.Accepting &&
+						relaunch == workflow.RelaunchFailing && canRecheckArchitect(root, run, facts),
 				})
 			}
 		}
@@ -374,6 +377,16 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 				return err
 			}
 			noticeRow = &id
+		}
+		if stall.acceptanceRestartFailed {
+			if err := record.EnqueuePersonAsk(ctx, a.store, tx, stall.root.Key, record.PersonAsk{
+				Question: fmt.Sprintf("The architect for %s stopped during acceptance. Legion tried to restart it, but the restart failed. "+
+					"Do you want to park this issue? If so, set %s to backlog.", stall.root.Key, stall.root.Key),
+				Urgency: "med",
+				Episode: key,
+			}, stall.at); err != nil {
+				return err
+			}
 		}
 		if acted[key] {
 			if noticeRow != nil && stall.arm != record.ArchitectSlowBeforeGate {

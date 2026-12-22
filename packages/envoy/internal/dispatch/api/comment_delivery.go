@@ -1849,12 +1849,16 @@ type commentReplyPlan struct {
 // read that gives a stored reply its block would find no row yet, and addressing a document's
 // comment is itself a read (ownerAddress).
 func (s *server) planCommentReply(
-	ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment, body string, replyToBlock, quote *string, occurrence *int,
+	ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment, ownerOpen bool, body string, replyToBlock, quote *string, occurrence *int,
 ) (commentReplyPlan, error) {
 	var plan commentReplyPlan
 	var err error
 	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
 	if plan.thread, err = s.threadHeadOf(ctx, tx, owner, comment); err != nil {
+		plan.refusal, err = deferredRefusal(err)
+		return plan, err
+	}
+	if err := refuseAgentReplyToClosedDaemonAsk(ctx, tx, ownerOpen, owner, plan.thread.AskID, who); err != nil {
 		plan.refusal, err = deferredRefusal(err)
 		return plan, err
 	}
@@ -1981,7 +1985,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	comment, ownerOpen, err := s.lockedCommentAndOwnerState(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, r, apicode.CommentNotFound, "comment not found")
@@ -1999,13 +2003,13 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	// Everything this reply is decided on, its own body included, is read here, before the
 	// first statement that takes a row lock, so no document work runs while the transaction
 	// holds a transaction id (INFRA-636). It is all decided under the comment's owner lock,
-	// which lockedCommentAllowingClosed took and which assigns no transaction id
+	// which lockedCommentAndOwnerState took and which assigns no transaction id
 	// (store.LockOwner), so it reads what it read below it. A refusal it raises is raised where
 	// it was raised, after the mention and the attempt have been checked, so no answer of this
 	// route moves; every statement it plans is written with the reply's own writes.
 	var plan commentReplyPlan
 	if input.Body != nil {
-		if plan, err = s.planCommentReply(r.Context(), tx, actor, comment, *input.Body, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		if plan, err = s.planCommentReply(r.Context(), tx, actor, comment, ownerOpen, *input.Body, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

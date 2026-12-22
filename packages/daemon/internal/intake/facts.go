@@ -1829,15 +1829,11 @@ type MergeRead struct {
 
 func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
 
-// MergeUnread is the outbox's read of an older issue's merge (record.MergeRead) ending with no
-// candidate that answers it, or stopping after its third failed attempt, carried back once as a
-// fact: never decoded from an event. Issue and Generation are the pending row's, and Cause is what
-// the read waits on. The workflow tells the project's controller (merge-unread) while the request
-// still stands, since a person ends that wait.
+// MergeUnread names the outbox row that exhausted its merge read without finding a merge.
 type MergeUnread struct {
 	Issue      string
 	Generation uint64
-	Cause      string
+	ReadID     int64
 }
 
 func (f MergeUnread) namedIssue() (string, bool) { return f.Issue, true }
@@ -2211,6 +2207,22 @@ const (
 	EscalateDecision RetryOrEscalateDecision = "escalate"
 )
 
+type EscalationTarget string
+
+const (
+	EscalationParent   EscalationTarget = "parent"
+	EscalationPerson   EscalationTarget = "person"
+	EscalationOperator EscalationTarget = "operator"
+)
+
+func (t EscalationTarget) Valid() bool {
+	return t == EscalationParent || t == EscalationPerson || t == EscalationOperator
+}
+
+func InvalidEscalationTarget() *Refusal {
+	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent, person or operator"}
+}
+
 // RetryOrEscalate is an API-originated response to a held phase. Reason is why the architect
 // answered as it did, which a retry writes into the task the restarted role is given and into
 // the daemon's own log line for the release; it is empty for a response that names none, which
@@ -2232,6 +2244,7 @@ const (
 type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
+	To         EscalationTarget
 	Reason     string
 	By         claim.Token
 	Generation uint64

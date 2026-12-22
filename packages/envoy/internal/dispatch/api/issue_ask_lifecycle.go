@@ -79,8 +79,8 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	}
 }
 
-// The close withdraws every open ask of its issue and the reopen restores them, in two halves
-// each, so their document work runs in the transaction's read phase, before its first write
+// The close withdraws open asks other than the daemon's. The reopen restores withdrawn asks.
+// Each uses two halves so its document work runs before the first write
 // (INFRA-636). The first half (prepareWithdrawal, prepareRestoration) reads the asks and writes
 // their blocks and copies into the issue's documents (docs.WriteIssueAskStates), whose writes queue
 // on ctx's ledger, and the close's first half plans each ask's withdrawal too, since the plan
@@ -96,10 +96,10 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 // lock and has locked every event owner it appends to (LockOwners) before calling, and commits
 // through the ledger and publishes the returned events once it has.
 
-// prepareWithdrawal is the close's first half: it reads every open ask of issueKey and writes the
-// blocks showing them in the issue's documents, and their copies, resolved, while the rows still
-// read open (docs.WriteIssueAskStates classifies copies by the rows as they stand), and then plans
-// each ask's withdrawal (planWithdrawal), all before the close's first write. Unindexed blocks are
+// prepareWithdrawal is the close's first half: it finds the open asks that close with the issue
+// and writes the blocks showing them in the issue's documents, and their copies, resolved,
+// while the rows still read open. It then plans each ask's withdrawal (planWithdrawal) before the
+// close's first write. Unindexed blocks are
 // the close's final sweep's to mark (sweepClosedIssueAsks). It answers the withdrawal planned,
 // oldest id first, for recordWithdrawnAsksTx.
 func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, actor model.Actor) (withdrawal, error) {
@@ -147,15 +147,14 @@ func planWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, open []askW
 	return planned, nil
 }
 
-// readOpenIssueAsks reads every open ask of issueKey, oldest id first, each beside its scope
-// (readIssueAsksWithScope), in tx, which the caller holds the issue's owner lock in, and answers
-// them beside the same asks as their blocks show them once withdrawn: resolved.
+// readOpenIssueAsks reads the asks still owed a withdrawal and their scopes, oldest id first.
+// It reads under the issue's owner lock. The result includes how each withdrawn block appears.
 // WriteIssueAskStates writes nothing from a resolution. The rows are read plainly: every writer of
 // an issue's asks takes the issue's owner lock first (store.LockOwner), so none moves them while
 // the caller holds it.
 func (s *server) readOpenIssueAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]askWithScope, []model.Ask, error) {
 	open, err := s.readIssueAsksWithScope(ctx, tx, `
-		where a.issue_key = $1 and a.state = 'open'
+		where a.issue_key = $1 and a.state = 'open' and not `+daemonAskIDSQL+`
 		order by a.id
 	`, issueKey)
 	if err != nil {

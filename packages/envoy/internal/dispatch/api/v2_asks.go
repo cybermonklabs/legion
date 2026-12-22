@@ -636,14 +636,14 @@ func askListOrder(sort querySort) string {
 // /api/v1 pick it. Only the open list across projects keeps the partial index of open asks
 // (asks_open) usable, since a generic plan reads its row's state as that literal: an open ask
 // there is one whose row and node are both open (askOpenOf), so the index picks the candidates by
-// the row's state, and whose issue is open too, as the Inbox and GET /api/v1/asks/open read it;
+// the row's state, and whose owner admits open asks, as the Inbox and GET /api/v1/asks/open read it;
 // acrossProjects says which list it is. Every other list filters on the node's state alone, which
 // no index of asks holds, as the same lists of /api/v1 do (asks.go, listIssueAsksQuery*).
 func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":
 		if acrossProjects {
-			return askOpenOf("a") + " and (i.key is null or i.closed_at is null)"
+			return askOpenOf("a") + " and " + askOwnerAcceptsOpenAsk
 		}
 		return asks.NodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
@@ -1129,7 +1129,10 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
-	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack)
+	input := v2Body[createAskInput](r)
+	// An anchor can write a document. A recipient override would bypass the issue's usual routing.
+	daemonDecision := input.Anchor == nil && input.AskedOf == nil && s.provesDaemonAsk(r, key)
+	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), input, written.readBack, daemonDecision)
 	if !ok {
 		return
 	}

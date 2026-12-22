@@ -379,9 +379,7 @@ const (
 	// ownerLeft is an issue out of the workflow or in a tree that lingers: nothing of its
 	// acceptance runs, and nothing starts its owner.
 	ownerLeft ownerRestart = iota
-	// ownerStopped is an issue whose task was stopped at its acceptance (stoppedAtAcceptance):
-	// that stop is how the architect above a child stops an owner that fails at each start; a
-	// root's owner is parked on a person's word, which the controller asks for.
+	// ownerStopped is an issue whose task was stopped at its acceptance.
 	ownerStopped
 	// ownerElsewhere is an issue at no acceptance of its owner's: the next phase start of a child
 	// starts its failed architect again (reviveArchitect).
@@ -406,12 +404,7 @@ const (
 // acceptance again when it runs again in a session no owner-step of the step's run reached
 // (claimReady's owedOwnersStep and toldThisSession).
 //
-// No count of restarts stops it: the claim reaches failed only after supervise's own attempts, so
-// each restart is one more set of those attempts, and whoever is told of each failure stops an
-// owner that fails at each start for a cause that stays: the architect above a child by stopping
-// its task (stop_task), which holds the issue, or, where stop_task answers PLAN_NOT_TAKEN, by
-// asking a person whether to park the child; the controller a root by asking whether to park it.
-// A stopped task, or a park, leaves the issue at no acceptance, so a later failure starts nothing.
+// Acceptance restarts leave recovery to the stall check, which can tell a pending restart from a failed one.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
@@ -470,11 +463,6 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
 }
 
-// rootRestartSentence is what the worker-died to the controller adds to the cause of the failure
-// of a root's architect (deathReason) where restartFailedOwner started it again or found a start
-// queued (claimFailed), and "" where it did neither. stop_task is the architect's, and the
-// controller writes a root's backlog only on a person's word, so for an owner of a root that fails
-// at each start for a cause that stays the controller asks whether to park the root.
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	start := "so the daemon starts it again now"
 	switch restart {
@@ -484,7 +472,7 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	default:
 		return ""
 	}
-	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to park %[1]s.", issue.Key, start)
+	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s.", issue.Key, start)
 }
 
 // stoppedAtAcceptance is whether s's task, the task that stands where its issue stands

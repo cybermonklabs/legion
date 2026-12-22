@@ -2367,6 +2367,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// These write a status or a message on the Dispatch issue, not to a role.
 		record.OutboxKindDispatchStatus:  false,
 		record.OutboxKindDispatchMessage: false,
+		record.OutboxKindPersonAsk:       false,
 		// These publish metadata or a document to Dispatch, not to a role.
 		record.OutboxKindGatedStepsPublish:        false,
 		record.OutboxKindProjectControllerPublish: false,

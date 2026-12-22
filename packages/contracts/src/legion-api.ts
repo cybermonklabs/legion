@@ -3862,35 +3862,43 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-/** `api.PhaseRetryRequest`, the retry-or-escalate decision of the architect that owns a held issue.
- * `reason` says why the decision was made, and both decisions carry it: a retry writes it into
- * the task the restarted role is given and into the daemon's own log line for the release, and
- * an escalation sends it to the controller in the held notice, beside the cause that hold
- * already names. A request that names none is unchanged: the restarted role is told the
- * daemon's own words, and the escalation's notice carries no such field. `task` names the held
- * task of the issue's plan the decision is of (entry 20261130093045, owner-acts-task): a request
- * that names none is of the one held task, and the daemon answers `409 TASK_REQUIRED` where two
- * or more are held and `409 TASK_NOT_AT_PHASE` for a named task that is not held. */
-export const LegionPhaseRetryRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  decision: z.enum(["retry", "escalate"]),
-  reason: nonEmptyString.optional(),
-  task: nonEmptyString.optional(),
-});
+const escalationDestination = z.enum(["parent", "person", "operator"]);
 
-/** `api.EscalateRequest`, an architect's escalation to its project's controller (`POST
- * /legion/v1/escalations`, entry 20261130065724, architect-escalation): its grant; `requestId`, the
- * UUID the call names itself by and keeps across its retries; and `reason`, the architect's words
- * and evidence for what it needs of the controller, an action on an agent or a move of a tree to
- * the backlog. The daemon queues one `architect-escalation` notice on the architect's own issue
- * for the controller, and a request under a `requestId` the same architect already sent queues
- * nothing and is answered the same. It takes an architect's grant alone (`ARCHITECT_REQUIRED`)
- * and a UUID `requestId` (`INVALID_REQUEST_ID`), and answers the empty object. */
+/** `api.PhaseRetryRequest`, the architect's decision on a held issue
+ * (`POST /legion/v1/phase/retry`). `escalate` requires `to` (`escalation-to`).
+ * `retry` omits `to` and passes an optional `reason` to the restarted worker and the daemon's log.
+ * An escalation keeps the hold and sends the optional `reason` with it. `task` names the held
+ * task. If more than one task is held, the daemon requires `task` (`409 TASK_REQUIRED`).
+ * The daemon refuses a named task that is not held (`409 TASK_NOT_AT_PHASE`). */
+export const LegionPhaseRetryRequest = z
+  .strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    decision: z.enum(["retry", "escalate"]),
+    reason: nonEmptyString.optional(),
+    task: nonEmptyString.optional(),
+    to: escalationDestination.optional(),
+  })
+  .refine(({ decision, to }) => decision !== "escalate" || to !== undefined, {
+    path: ["to"],
+    error: "Escalation requires to.",
+  })
+  .refine(({ decision, to }) => decision !== "retry" || to === undefined, {
+    path: ["to"],
+    error: "Retry does not accept to.",
+  });
+
+/** `api.EscalateRequest` (`POST /legion/v1/escalations`). `to` selects the parent architect
+ * (`parent`), a Dispatch ask on the issue (`person`), or an operator fault (`operator`).
+ * An issue at the root of its Legion tree cannot select `parent`. `reason` gives the evidence
+ * and the requested action. The architect uses the same UUID `requestId` across retries so
+ * the daemon acts once. The daemon requires an architect's grant (`ARCHITECT_REQUIRED`) and
+ * refuses a non-UUID `requestId` (`INVALID_REQUEST_ID`). It answers with an empty object. */
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
   requestId: z.uuid(),
   reason: nonEmptyString,
+  to: escalationDestination,
 });
 
 /** `api.StallStoppedRequest`, a root architect's report that its stall watch stopped short of the

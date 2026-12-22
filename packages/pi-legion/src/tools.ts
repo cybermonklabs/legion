@@ -9,7 +9,9 @@ import {
   zodSchemaApi,
 } from "@legion/contracts";
 import {
+  LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PHASES,
+  LegionEscalateRequest,
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
@@ -167,8 +169,8 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
-  retry_or_escalate: ["issue", "decision", "reason", "task"],
-  escalate: ["reason"],
+  retry_or_escalate: ["issue", "decision", "reason", "task", "to"],
+  escalate: ["reason", "to"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
@@ -666,7 +668,12 @@ function toolSchema(pi: PiApi): unknown {
         "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
-    to: phaseOp.to,
+    to: z
+      .enum([...LEGION_PHASE_BACKWARD_TARGETS, ...LegionEscalateRequest.shape.to.options])
+      .describe(
+        "Target phase for request_backward_move. Destination for escalate or retry_or_escalate with decision escalate. Omit for retry."
+      )
+      .optional(),
     // The why of the operations that take one, a string as the phase op's own `reason` is, and
     // register_gate's reason for its basis. Agents sent it to rerun_child too, whose daemon route
     // keeps no why, so the field says where that why goes.
@@ -676,7 +683,10 @@ function toolSchema(pi: PiApi): unknown {
         "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
-    decision: z.enum(["retry", "escalate"]).optional(),
+    decision: z
+      .enum(["retry", "escalate"])
+      .describe("For retry_or_escalate. Give to for escalate. Omit to for retry.")
+      .optional(),
     summary: phaseOp.summary,
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
@@ -791,6 +801,20 @@ function requiredString(
   if (typeof value !== "string" || value.trim() === "")
     throw new Error(`${operation} requires ${name}`);
   return value;
+}
+
+function escalationDestination(value: unknown, operation: string, issue: string, tree: string) {
+  const destination = LegionEscalateRequest.shape.to;
+  const parsed = destination.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(`${operation} requires to: ${destination.options.join(", ")}`);
+  }
+  if (parsed.data === "parent" && issue === tree) {
+    throw new Error(
+      `${operation}: This root has no parent architect. Use to: person or to: operator.`
+    );
+  }
+  return parsed.data;
 }
 
 /** A whole number from 1: a give-up's record id, a stream sequence, or an issue's Dispatch sequence
@@ -1065,17 +1089,16 @@ export function createLegionTool(deps: {
         "legion label and is not accepted, and the version is that document's latest, approved by a person or asked of one in an " +
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open ask block, as dispatch request-approval does. " +
-        "retry_or_escalate decides a task the daemon holds after its worker failed (issue, decision, and task where two or more " +
-        "tasks of the issue are held, TASK_REQUIRED where it names none): retry puts the task back in the phase it was held from " +
-        "and starts that phase's worker again, escalate leaves it held for the controller, and an optional reason says why you " +
-        "decided as you did: a retry writes it into the restarted worker's task and the daemon's own log line for the release, " +
-        "and an escalation sends it to the controller with the hold. The issue is held with the task only where no other task " +
-        "of it runs. " +
-        "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
-        "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
-        "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
-        "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
-        "restart queues one notice. " +
+        "Use retry_or_escalate to decide a held task. Give issue and decision. Give task when two or more tasks are held " +
+        "(TASK_REQUIRED). For decision retry, omit to. The daemon restores the task's previous phase and starts its worker. " +
+        "An optional reason goes to the worker and the daemon's log. For decision escalate, give to. The task stays held. " +
+        "The destination gets the hold and an optional reason. The issue stays held only when none of its tasks run. " +
+        "Use escalate (to, reason) for an escalation on your own issue without changing its phase. " +
+        "Give the requested action and evidence in reason. " +
+        "For both operations, use to=parent for a remedy the parent issue's architect owns. " +
+        "Use to=person for a decision that only a person can make. The daemon opens a Dispatch ask on the issue. " +
+        "Use to=operator for a fault that requires the operator. The daemon records an operator fault. " +
+        "A root issue cannot select parent because it has no parent architect in its Legion tree. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` lists the roles in execution order: built-in step roles, deployment roles or roles its `plan_role` blocks define. " +
@@ -1762,28 +1785,34 @@ export function createLegionTool(deps: {
             if (decision !== "retry" && decision !== "escalate") {
               throw new Error("retry_or_escalate requires decision retry or escalate");
             }
-            // The reason is optional: one given is written into the task the restarted role is
-            // given and into the daemon's own log line for the release, and a call that names
-            // none is unchanged.
             const reason =
               parameters.reason === undefined
                 ? {}
                 : { reason: requiredString(parameters, operation, "reason") };
             const task = namedTask(parameters, operation);
+            const issue = requiredString(parameters, operation, "issue");
+            if (decision === "retry" && parameters.to !== undefined) {
+              throw new Error("retry_or_escalate with decision retry does not accept to");
+            }
+            const destination =
+              decision === "escalate"
+                ? { to: escalationDestination(parameters.to, operation, issue, active.tree) }
+                : {};
             const grantId = await mintClaimGrant(client, active);
             await client.phaseRetry({
               grantId,
-              issue: requiredString(parameters, operation, "issue"),
+              issue,
               decision,
               ...reason,
               ...task,
+              ...destination,
             });
             return jsonSuccess({});
           }
           case "escalate": {
             const reason = requiredString(parameters, operation, "reason");
-            // One id for every attempt of this call: the daemon queues one notice per architect
-            // and id, so a retry across its restart sends the controller no second escalation.
+            const to = escalationDestination(parameters.to, operation, active.issue, active.tree);
+            // The daemon deduplicates attempts by architect and request ID.
             const requestId = crypto.randomUUID();
             await retryWhileDaemonRestarts(
               "escalate",
@@ -1792,6 +1821,7 @@ export function createLegionTool(deps: {
                   grantId: await mintClaimGrant(client, active),
                   requestId,
                   reason,
+                  to,
                 }),
               restart
             );

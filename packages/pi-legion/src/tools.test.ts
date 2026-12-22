@@ -638,6 +638,94 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
+test("the legion tool sends each escalation destination without changing retry or backward move", async () => {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/escalations": { status: 200, body: {} },
+    "/legion/v1/phase/retry": "phase-retry.json",
+    "/legion/v1/phase/backward": "phase-backward.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect", "LEGION-209"),
+  });
+  const issue = "LEGION-209";
+  const reason = "Needs a decision on the deployment";
+  const grantId = "grant-for-one-command";
+  const cases = [
+    { op: "retry_or_escalate", issue, decision: "retry" },
+    { op: "request_backward_move", issue, to: "implementing", reason },
+    ...["parent", "person", "operator"].flatMap((to) => [
+      { op: "escalate", reason, to },
+      { op: "retry_or_escalate", issue, decision: "escalate", to, task: "b", reason },
+    ]),
+  ];
+  for (const { op, ...args } of cases) {
+    expect((tool.parameters as z.ZodType).safeParse({ op, ...args }).success).toBeTrue();
+    await expect(
+      tool.execute("", { op, ...args }, undefined, undefined, context())
+    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    if (op === "escalate") {
+      expect(posted.at(-1)).toEqual([
+        "/legion/v1/escalations",
+        { grantId, requestId: expect.any(String), ...args },
+      ]);
+    } else {
+      expect(posted.at(-1)).toEqual([
+        op === "request_backward_move" ? "/legion/v1/phase/backward" : "/legion/v1/phase/retry",
+        { grantId, ...args },
+      ]);
+    }
+  }
+});
+
+test("the legion tool refuses a missing, wrong, or unnecessary escalation destination before minting a grant", async () => {
+  const { posted, daemon } = goldenDaemon({});
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const direct = { op: "escalate", reason: "The deploy is stuck" };
+  const phase = { op: "retry_or_escalate", issue: "LEGION-208" };
+  const held = { ...phase, decision: "escalate" };
+  for (const args of [
+    direct,
+    held,
+    ...["implementing", "controller", "", 1, null].flatMap((to) => [
+      { ...direct, to },
+      { ...held, to },
+    ]),
+    { ...phase, decision: "retry", to: "person" },
+    { op: "request_backward_move", issue: "LEGION-208", to: "person", reason: direct.reason },
+  ]) {
+    await expect(tool.execute("", args, undefined, undefined, context())).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringMatching(/\bto\b/) }],
+    });
+  }
+  for (const args of [direct, held]) {
+    await expect(
+      tool.execute("", { ...args, to: "parent" }, undefined, undefined, context())
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringMatching(/\bto\b.*\bperson\b.*\boperator\b/) }],
+    });
+  }
+  expect(posted).toEqual([]);
+});
+
 // The release carries why it was made: the architect's retry_or_escalate takes an optional
 // reason, which the daemon writes into the task the restarted role is given and into its own log
 // line for the release. The field has to be declared in three places or the call is refused two
@@ -679,11 +767,11 @@ test("retry_or_escalate takes a reason", async () => {
   // The reason is the daemon's own where the call names none: the request carries no key at all,
   // so nothing below reads an empty one as a reason given.
   await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate" })
+    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "person" })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual([
     "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate" },
+    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate", to: "person" },
   ]);
 
   // An empty reason is no reason: refused before the grant is minted, as every other empty
@@ -760,7 +848,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   for (const [parameters, text] of [
     [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
     [
-      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
+      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "person", task: "" },
       "retry_or_escalate requires task",
     ],
   ] as const) {

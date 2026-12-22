@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -89,6 +90,13 @@ func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.S
 // A reply on an ask's thread is relayed whatever the ask's kind (workflow's dispatchAskReply), so
 // no reply asks this.
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
+
+// Dispatch reserves variant RFC 4122, version 8 ask IDs for the issue daemon's asks.
+// The ID identifies the origin even when a reply arrives before the opening event.
+func DaemonPersonAsk(ask string) bool {
+	id, err := uuid.Parse(ask)
+	return err == nil && id.Variant() == uuid.RFC4122 && id.Version() == 8
+}
 
 // RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
 // both paths that find one follow: the workflow's answer, resolution or reply on an ask of a tree

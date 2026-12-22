@@ -73,8 +73,9 @@ const approvalMoved = `(a.kind = 'approval'
 // applies it to the reply it just inserted (commentThreadTarget.waitingOnAfter). A moved approval
 // request waits on its agent until that agent hands its current version back. A hand-back records
 // the reply that was newest when it ran (handed_back_reply_id), so the request waits on the human
-// until a newer reply's turn decides it. Every other ask follows its newest reply's turn.
+// until a newer reply's turn decides it. A daemon ask still waits on the person after a reply.
 const waitingOnExpression = `case
+	when ` + daemonAskIDSQL + ` then 'human'
 	when ` + approvalMoved + `
 	then 'agent'
 	when a.kind = 'approval' and lr.id = a.handed_back_reply_id

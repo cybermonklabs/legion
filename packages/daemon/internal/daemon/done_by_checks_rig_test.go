@@ -95,6 +95,7 @@ type doneByChecksOptions struct {
 	// controllerWake is the controller tick's period (controller_wake_interval_seconds); zero is
 	// the configuration's default hour.
 	controllerWake time.Duration
+	noController   bool
 	// issues is each issue the run makes, in order, so Dispatch numbers the first ACME-1.
 	issues []doneByChecksIssueSpec
 	// tune, when set, changes the overrides the daemon boots with, after the rig's own
@@ -240,7 +241,9 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		r.on(issue.Key)
 		r.worker(claim.RoleArchitect)
 	}
-	r.registerController()
+	if !options.noController {
+		r.registerController()
+	}
 	r.on(made[0].Key)
 	return r
 }

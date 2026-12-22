@@ -360,13 +360,13 @@ func (a RootAsk) GateRequestOf(gateArtifacts ...string) bool {
 	return slices.Contains(gateArtifacts, a.Artifact)
 }
 
-// PersonActSeq is the newest act of a person on the ask that would answer a root waiting on that
-// person, 0 for none: every act PersonSeq records, and an answer of the ask unless it is an
-// approval request of one of gateArtifacts, the documents the root's design gates are registered
-// on (none for a root with no gate), whose answer is a review that answers through its own
-// artifact.* event. It reads the row's own facts and those documents as they stand, so it gives
-// the same whatever order the ask's events, the gates' registrations and their reviews arrive in.
+// PersonActSeq returns the last act that can answer a generic root wait. A response to the
+// daemon's own ask is not permission to resume work. Answers to gate requests reach the wait
+// through the document's review instead. The mirror keeps the original acts in both cases.
 func (a RootAsk) PersonActSeq(gateArtifacts ...string) int64 {
+	if DaemonPersonAsk(a.Ask) {
+		return 0
+	}
 	if a.GateRequestOf(gateArtifacts...) {
 		return a.PersonSeq
 	}

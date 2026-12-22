@@ -382,6 +382,9 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
+	if notice.Kind == record.ParentEscalationNotice && !record.HasEscalationParent(tree, issue) {
+		return "", fmt.Errorf("parent escalation from %s has no parent in its tree %s", issue.Key, issue.Tree)
+	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
 }
 

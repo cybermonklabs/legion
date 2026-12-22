@@ -137,19 +137,14 @@ type PhaseBackwardRequest struct {
 // PhaseBackwardResponse confirms the phase-backward fact committed.
 type PhaseBackwardResponse struct{}
 
-// PhaseRetryRequest records the retry-or-escalate choice of the architect that owns a held issue.
-// Reason is why the architect made it, and both decisions carry it: a retry writes it into the
-// task the restarted role is given and into the daemon's own log line for the release, and an
-// escalation sends it to the controller in the held notice, beside the cause that hold already
-// names (record.Notice.Escalation). A request naming none leaves the daemon's own words in the
-// restarted role's task and the escalation's notice without the field, so it is optional. Task
-// is the held task of the issue's plan the decision is of (intake.RetryOrEscalate.Task), optional
-// too: a request that names none is of the one held task, and the workflow refuses it where two
-// or more are held (TASK_REQUIRED), and a named task that is not held (TASK_NOT_AT_PHASE).
+// PhaseRetryRequest names one held task, or leaves Task empty when only one is held.
+// To is required for an escalation and absent for a retry. RawMessage distinguishes omission
+// from an explicit null so a retry rejects every supplied destination.
 type PhaseRetryRequest struct {
 	GrantID  string                         `json:"grantId"`
 	Issue    string                         `json:"issue"`
 	Decision intake.RetryOrEscalateDecision `json:"decision"`
+	To       json.RawMessage                `json:"to,omitempty"`
 	Reason   string                         `json:"reason,omitempty"`
 	Task     string                         `json:"task,omitempty"`
 }
@@ -1801,12 +1796,25 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DECISION", "decision must be retry or escalate")
 		return
 	}
+	var to intake.EscalationTarget
+	switch req.Decision {
+	case intake.EscalateDecision:
+		if len(req.To) == 0 || json.Unmarshal(req.To, &to) != nil || !to.Valid() {
+			s.writeRefusal(w, r, intake.InvalidEscalationTarget())
+			return
+		}
+	case intake.RetryDecision:
+		if len(req.To) != 0 {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ESCALATION_TARGET", "omit to when decision is retry")
+			return
+		}
+	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
 	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
 		return
 	}
 	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, To: to, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the

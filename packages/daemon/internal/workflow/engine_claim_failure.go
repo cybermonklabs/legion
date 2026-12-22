@@ -96,9 +96,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
-		// A root's own architect is the owner of the root's acceptance as a child's is of the
-		// child's, so its failure there starts it again at once, each time, and the controller is
-		// told each time, with the failure's cause and how it stops the owner; both rows say so.
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err

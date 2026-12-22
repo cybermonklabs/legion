@@ -300,10 +300,7 @@ func (r *outbox) answerMergeRead(ctx context.Context, row record.OutboxRow, payl
 
 // saveMergeRead saves progress under the row's lease and answers when the row runs next: at once
 // after a turn that left work, when its stage's retry is due, and a day on for a read that is
-// unread or stopped, waiting on what merge-unread names (workflow.MergeUnreadCause). A read that
-// this save ends unread or stopped tells the workflow so once (tellMergeUnread), so the controller
-// hears of it at once, and the daily turn after that. payload is the row's payload as this turn
-// leased it.
+// unread or stopped, waiting on what merge-unread names (workflow.MergeUnreadCause).
 func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead, progress record.MergeReadProgress, now time.Time) error {
 	saved, err := checkpointMergeRead(ctx, func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		return store.Transact(ctx, r.pool, write)
@@ -315,7 +312,7 @@ func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payloa
 		return fmt.Errorf("save the merge read of %s: %w", row.Issue, record.ErrOutboxLeaseLost)
 	}
 	if progress.State != "" {
-		r.tellMergeUnread(ctx, row, payload, progress)
+		r.tellMergeUnread(ctx, row, payload)
 	}
 	switch {
 	case progress.State != "":
@@ -326,18 +323,13 @@ func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payloa
 	return wait.Until(now.Add(mergeReadTurnGap), fmt.Sprintf("the merge read of %s goes on at its next turn", row.Issue))
 }
 
-// tellMergeUnread posts the read's end with no answer (intake.MergeUnread) where the row stood
-// still reading when this turn leased it (leased, the row's payload), so a read tells it once: a
-// read that was unread or stopped already, and only reads its links again, posts nothing. The
-// workflow applies it under the fact lock. A fact that fails to apply is logged, and the
-// controller's daily turn tells the controller instead (workflow's tellEachMergeUnread).
-func (r *outbox) tellMergeUnread(ctx context.Context, row record.OutboxRow, leased record.MergeRead, progress record.MergeReadProgress) {
+func (r *outbox) tellMergeUnread(ctx context.Context, row record.OutboxRow, leased record.MergeRead) {
 	if leased.Progress.State != "" {
 		return
 	}
-	fact := intake.MergeUnread{Issue: leased.Issue, Generation: leased.Generation, Cause: workflow.MergeUnreadCause(progress)}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-unread:%s:%d:%d", row.Issue, row.ID, progress.Attempts), fact, r.handlers...); err != nil {
-		r.log.Error("outbox merge read could not tell that it found no merge; the daily turn tells it", "row", row.ID, "issue", row.Issue, "error", err)
+	fact := intake.MergeUnread{Issue: leased.Issue, Generation: leased.Generation, ReadID: row.ID}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-unread:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
+		r.log.Error("outbox merge read could not report the unread merge; the daily turn will report it", "row", row.ID, "issue", row.Issue, "error", err)
 	}
 }
 
@@ -400,9 +392,8 @@ func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Ti
 // branch, or that it holds no such pull request (a 404, send), or the stage stopped after its third
 // failed attempt. The known merge then never answers the read, and the read goes on as the search
 // of an issue with no proof of its merge does from its candidates: another row of the record that
-// answers ends it, and else it ends unread, so the workflow tells the controller what the record
-// lacks (workflow's tellMergeUnread). A door's refresh then reads the links, whose new candidates
-// are read, and a refresh of a read stopped at its metadata stage tries that read again
+// answers ends it, and otherwise it ends unread. A door's refresh reads the links and any new
+// candidates. A refresh of a read stopped at its metadata stage tries that read again
 // (applyMergeAnswer).
 //
 // Otherwise the stages run in order: the issue's links, its results, each merge commit's pull

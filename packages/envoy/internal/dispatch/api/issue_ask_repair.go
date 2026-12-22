@@ -170,10 +170,9 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 	return &since, unrepaired
 }
 
-// closedIssueHoldingOpenAsk is the SQL predicate, on issues i, that holds for a closed issue one
-// of whose asks is open: an issue whose asks RepairIssueAsks withdraws, as a close withdraws them.
+// closedIssueHoldingOpenAsk identifies closed issues with asks still owed a withdrawal.
 const closedIssueHoldingOpenAsk = `i.closed_at is not null
-	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`
+	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open' and not ` + daemonAskIDSQL + `)`
 
 // openIssueHoldingWithdrawnAsk is the SQL predicate, on issues i, that holds for an open issue one
 // of whose asks a close withdrew and whose document no delete marked (restorableAsk): an issue
@@ -299,7 +298,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	}
 	if err := tx.QueryRow(ctx, `
 		select
-			count(*) filter (where a.state = 'open'),
+			count(*) filter (where a.state = 'open' and not `+daemonAskIDSQL+`),
 			count(*) filter (where `+restorableAsk+`),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id

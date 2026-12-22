@@ -209,8 +209,8 @@ const restartReason = "the issue was set to todo while its task was stopped"
 
 // retryOrEscalate is the architect's decision on a held issue: a retry restores the phase the
 // hold is from and starts its role again (retryPhase), and an escalation records the reason
-// `escalated` and tells the controller (escalateHold). A hold its plan holds the issue in, a
-// stopped task or a parent held for its children, is neither one's to release, and both are
+// `escalated` and routes the request (escalateHold). A stopped task or a parent held for its children
+// is neither one's to release, and both are
 // refused (planHoldRefusal) with nothing changed. The decision is of one held task (heldScope),
 // read on its scope with the stored issue, whatever the plan's count of tasks: the task it
 // names, else the one held task of the run. A decision that names no task while two or more are
@@ -223,15 +223,23 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		return intake.Result{}, err
 	}
 	s, refusal, err := e.heldScope(ctx, tx, *issue, fact.Task)
-	if err != nil || refusal != nil || !standsHeld(s) {
+	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
+	}
+	if !standsHeld(s) {
+		if fact.Decision == intake.EscalateDecision {
+			a := Escalation{Issue: issue, By: fact.By, To: fact.To}
+			refusal, err := a.parentRefusal(ctx, tx, e.store, a.architectIssue())
+			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
+		}
+		return intake.Result{}, nil
 	}
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	switch fact.Decision {
 	case intake.EscalateDecision:
-		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
+		return e.escalateHold(ctx, tx, s, fact)
 	case intake.RetryDecision:
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
@@ -250,38 +258,6 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	default:
 		return intake.Result{}, nil
 	}
-}
-
-// escalateHold records the owner's escalation of the hold of s's task, why being its own words.
-// The hold is recorded on the task (holdTask, which writes its reason), so its hold reads as
-// escalated and the issue is written where its tasks put it (putScope): the controller reads holds
-// from the record at every start, so an escalation made while none ran still reaches it. The held
-// notice names the task and its step where the plan holds several (heldSummary).
-func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why string) error {
-	from := s.placedAt()
-	if s.walk.State == record.TaskHeld {
-		if err := e.holdTask(ctx, tx, &s, record.HoldEscalated); err != nil {
-			return err
-		}
-	}
-	if _, err := e.putScope(ctx, tx, &s); err != nil {
-		return err
-	}
-	// The escalation is a line of its own once the fact commits, as the hold's beginning is
-	// (claimFailed): it is the moment the hold became the controller's to act on. The role is
-	// the held phase's, as the held notice names it (heldNoticeOf).
-	held, err := heldNoticeOf(ctx, e.store, tx, s)
-	if err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
-		"role", held.Role, "reason", held.Reason)
-	// The architect's own words where it named any, beside the cause the hold already names: the
-	// controller must act on this hold, and why the architect escalated it is what it acts on.
-	// They travel in a field of their own, since Reason is the word `escalated` both agents' texts
-	// branch on (record.Notice.Escalation).
-	return e.noticeWithController(ctx, tx, s.issue.Key, record.Notice{Kind: "held", Phase: from,
-		Reason: string(record.HoldEscalated), Escalation: why, Summary: heldSummary(s)})
 }
 
 // retryHold is the owner's retry of the hold of s's task (fact): it restores the phase the hold is

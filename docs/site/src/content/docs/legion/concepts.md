@@ -1405,12 +1405,23 @@ The daemon counts what goes wrong with each agent: launches that fail, deaths wh
 outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
 that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
 `prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
-the issue. A held phase worker is its architect's to retry or escalate to the controller. A root's
-architect that runs out goes to the controller, which restarts a running tree when it finds no
-cause or the cause is gone, and otherwise asks a person whether to park it. A child's architect
-that runs out holds nothing: the architect above it is told and takes the child's notices, and
-the daemon starts the child's architect again, with fresh budgets, at the child's next phase
-start.
+the issue. The issue's architect decides a held phase with `retry_or_escalate`.
+Use `decision: "retry"` without `to` to restart the worker in the held phase.
+Use `decision: "escalate"` with `to` to leave the task held and send the escalation.
+The `escalate` operation also requires `to` and acts on the architect's own issue without changing its phase.
+
+- `parent` notifies the parent issue's architect about a remedy that architect owns.
+- `person` opens a Dispatch ask on the issue for a decision that only a person can make.
+- `operator` records a fault that needs the operator.
+
+A root issue cannot select `parent`. It has no parent architect in its Legion tree.
+
+The controller still receives a notice when a root's architect runs out of retries. If the
+architect remains unreachable at acceptance after a failed restart, the daemon opens one
+Dispatch ask on the root. The ask tells the person to set the issue to `backlog` if they want
+to park it. A child's architect that runs out holds nothing. The architect above it is told and
+takes the child's notices. The daemon starts the child's architect with fresh budgets at the
+child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of

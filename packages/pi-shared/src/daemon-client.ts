@@ -393,15 +393,12 @@ export interface LegionDaemonClient {
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  /** Retry a held phase without `to`, or escalate it to the destination named by `to`. */
   readonly phaseRetry: (
     input: z.input<typeof LegionPhaseRetryRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  /** The architect's `escalate` (`POST /legion/v1/escalations`, entry 20261130065724,
-   * architect-escalation): the daemon queues one `architect-escalation` notice on the architect's
-   * own issue for the project's controller, with `reason`, the architect's words and evidence for
-   * an action on an agent or a move of a tree to the backlog. A request under a `requestId` the
-   * same architect already sent queues nothing and is answered the same, so one call keeps one id
-   * across its retries. Refused for a grant that is no architect's (`ARCHITECT_REQUIRED`). */
+  /** Escalate on the architect's own issue to `parent`, `person`, or `operator`.
+   * Reuse the `requestId` when retrying so the daemon records one escalation. */
   readonly escalate: (
     input: z.input<typeof LegionEscalateRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -723,8 +720,8 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
- * repeat finds the task stopped and changes nothing), `escalate` (the daemon queues one notice per
- * architect and `requestId`, which the call keeps across its attempts, so a repeat queues nothing),
+ * repeat finds the task stopped and changes nothing), `escalate` (the daemon acts once per
+ * architect and `requestId`, which the call keeps across its attempts),
  * `stall/stopped` (the daemon queues one alert per claim, tool call and stop, so a repeat queues
  * nothing) and `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat
  * writes the cell its first attempt wrote). `call` is the whole

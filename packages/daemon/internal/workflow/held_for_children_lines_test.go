@@ -893,8 +893,12 @@ func heldParentReaders() []heldParentReader {
 			by, generation := claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), h.issue(t).Generation
 			var answers []string
 			for _, decision := range []intake.RetryOrEscalateDecision{intake.RetryDecision, intake.EscalateDecision} {
+				var to intake.EscalationTarget
+				if decision == intake.EscalateDecision {
+					to = intake.EscalationOperator
+				}
 				answers = append(answers, fmt.Sprintf("%s: %s", decision, h.r.written(t, key, h.r.applying(intake.RetryOrEscalate{Issue: key,
-					Decision: decision, Reason: "the runner is back", By: by, Generation: generation}))))
+					Decision: decision, To: to, Reason: "the runner is back", By: by, Generation: generation}))))
 			}
 			return answers
 		}},

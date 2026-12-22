@@ -31,8 +31,9 @@ import (
 // ledger when the caller joined one, and the events After returns are filled in once Commit has run
 // the write phase (queueEvent).
 type askTransition struct {
-	EventType      string
-	ReplacesAnswer *time.Time
+	EventType             string
+	ReplacesAnswer        *time.Time
+	PersonAnswerOrResolve bool
 	// Apply writes the transition's answer state through the one writer of an ask's answer state
 	// (docs.Ledger.PlanSettle, queued on ledger), and leaves what that write states on the ask's
 	// node in held: closeAskTx queues its append under the transition's event, right after that
@@ -308,6 +309,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 			return s.deps.Docs.KeepAskBlockInStep(ctx, ask, actor)
 		},
 	})
+	transition.PersonAnswerOrResolve = directPersonLogin(actor) != ""
 	// The approve scope an approval request's answer needs (approvalAnswerRefusal) cannot be
 	// checked at the gate: an ask's kind is known only once its row is read, and reading it before
 	// the transaction would decide on a row another writer could still move. It sits here instead,
@@ -466,7 +468,8 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	// Read before closeAsk opens its transaction, for the approval request's check in Apply.
 	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
-		EventType: "ask.resolved",
+		EventType:             "ask.resolved",
+		PersonAnswerOrResolve: kind == "resolved" && directPersonLogin(actor) != "",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			// An approval request waits on its person's review, so closing it without an answer
 			// is the asking session's act or the person's, by editAsk's rule for a reword: another
@@ -770,7 +773,7 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if err != nil {
 		return model.Ask{}, "", err
 	}
-	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
+	if err := s.requireOpenAskOwner(ctx, tx, own, id, transition.PersonAnswerOrResolve); err != nil {
 		return model.Ask{}, "", err
 	}
 	ask, document, scope, err := readTransitionAsk(ctx, tx, ledger, id)

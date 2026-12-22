@@ -991,7 +991,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
-	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
+	       coalesce(case when i.closed_at is null then open_asks.total else open_asks.daemon_total end, 0),
 	       ` + issueProgressColumns + `,
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
@@ -1036,10 +1036,9 @@ const issueProgressGroupedJoin = `left join (
 // (listingProgressJoin); and the move a request asked for (moved: issueMovedJoin for a listing
 // text), one issue at a time. The open-ask read keeps the state filter in its own where clause,
 // so it matches the partial asks_open(issue_key) where state = 'open' index instead of scanning
-// asks, and the closed-issue rule stays in the select list: a closed issue reports 0 open asks
-// however many it has. The `advances` join is the one a text may leave out (issueSummaryQuery's
-// readAdvances), since nothing else reads its terms. values names the joins of the components,
-// repository and priority (listingValues).
+// asks. A closed issue counts only daemon asks. A text may omit the advances join
+// (issueSummaryQuery's readAdvances) because nothing else reads those terms. values names the
+// joins of the components, repository and priority (listingValues).
 // progress is the join that counts each row's children (listingProgressJoin), passed in because
 // a page at a cut counts them from each page row's candidates and every other text in one
 // grouped read.
@@ -1058,7 +1057,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved 
 	) blockers on blockers.issue_key = i.key
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
-		select a.issue_key, count(*) as total
+		select a.issue_key, ` + issueAskTotals + `
 		from asks a
 		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key

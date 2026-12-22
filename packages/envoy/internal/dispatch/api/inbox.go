@@ -98,8 +98,7 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	}
 }
 
-var inboxOpenAsk = askOpenOf("a") + `
-		  and (i.key is null or i.closed_at is null)`
+var inboxOpenAsk = askOpenOf("a") + ` and ` + askOwnerAcceptsOpenAsk
 
 // Use the same filter for the list, its priority walk, the counts, and write answers so that they
 // cannot disagree about which asks the Inbox shows. $1 narrows to a project; empty means all.
