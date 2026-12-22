@@ -159,8 +159,10 @@ func msPassedAt(pull string, line []LineStep) State {
 	return s
 }
 
+// msPullEvent is a pull request event of b's own pull request, the one s holds, which the core reads
+// as b's own (State.OwnsPullRequest).
 func msPullEvent(s State) Event {
-	return NewPullRequest(200, PullRequestEvent{Task: "b", PullRequest: s.PullRequest, Own: true})
+	return NewPullRequest(200, PullRequestEvent{Task: "b", PullRequest: s.PullRequest})
 }
 
 // msLateTwo: Go only. c reviews a and b; its request for changes at c1 failed both (evidence of entry 1,
@@ -434,6 +436,17 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_passed_not_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
+		// A passed task's own open pull request changes neither its place nor its effects.
+		{name: "site5_passed_open_moves_nothing", start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}),
+			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
+			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"}},
+		// The same event moves a running task to its retro.
+		{name: "site5_control_running_open", start: with(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), func(s *State) {
+			s.Tasks[0].State = TaskRunning
+		}),
+			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
+			want: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
+				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
 		// Go only: site 5's guard at a passed task's line's end, which the core makes (step.go moveOn,
 		// doneState): the event moves nothing.
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),
