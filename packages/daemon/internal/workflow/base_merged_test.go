@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The issues of TestBaseMergedNotice: the root whose pull request merges (Y), a child of it (Z),
@@ -92,7 +93,7 @@ func TestBaseMergedNotice(t *testing.T) {
 			merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 12, MergeSHA: "merge-12"}
 			applyMerge := func(id string) {
 				t.Helper()
-				if result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", id, merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
@@ -532,7 +533,7 @@ func assertBaseMergeClockRead(t *testing.T, pool *pgxpool.Pool, number int) {
 
 func applyBaseMergedFact(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) {
 	t.Helper()
-	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 	}
 }

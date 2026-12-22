@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The Go broker client (`cipherclient`, which `agent-secrets`, `agent-secrets-helper` and
+  `legion controller start` use) now trades a broker token again once half the life it had when
+  it landed has passed, as the TypeScript client does: a 900 s token at 450 s, where it was 600 s.
+  `testdata/renewal.json` now holds both clients to that rule. `Config.RenewBefore` and
+  `DefaultRenewBefore` are gone. While the token in hand is live, `Run` retries a trade that failed
+  at most half of what is left of that token apart, and never less than 1 s apart, unless a 503's
+  Retry-After asks for longer, which wins. So after a failed trade the token is renewed in time
+  where the wait the loop then takes, such a Retry-After included, and a trade the broker answers
+  both fit in what the token has left. A launcher credential still falls due
+  15 minutes before its expiry where that comes first.
+time: 2026-12-21T05:58:18Z
+custom:
+  Issue: INFRA-7414
