@@ -135,22 +135,9 @@ func newConflictCarryGraph(t *testing.T) *conflictCarryGraph {
 
 func (r *conflictCarryGraph) takeStep(task string, at phase.Phase) (*stepClaimant, taskStep) {
 	r.t.Helper()
-	var held []takenPrompt
-	for {
-		c, prompt := r.nextPrompt(task + " at " + string(at))
-		step, ok := taskStepOf(prompt)
-		if !ok {
-			r.passOver(c, prompt)
-			continue
-		}
-		if step.task != task || step.phase != string(at) {
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
-			continue
-		}
-		r.queue = append(held, r.queue...)
-		r.take(c, prompt, step)
-		return c, step
-	}
+	return r.stepWhere(task+" at "+string(at), func(step taskStep) bool {
+		return step.task == task && step.phase == string(at)
+	})
 }
 
 func (r *conflictCarryGraph) acceptA(branch, head string) (int, *stepClaimant, map[record.StepPlace]record.Run) {
@@ -185,7 +172,7 @@ func (r *conflictCarryGraph) renewA(number int, merger *stepClaimant, head strin
 	r.reviewAt(number, head)
 	ownerPlace := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 4}
 	owner := r.worker(claim.RoleArchitect)
-	testwait.Eventually(r.t, "the acceptance rerun is delivered to the original owner at the moved head", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the acceptance rerun is delivered to the original owner at the moved head", func() bool {
 		run := r.runsOfA()[ownerPlace]
 		return run.Mark == record.RunOpen && run.Ref.Starts() == before[ownerPlace].Ref.Starts()+1 && run.StartCommit == head &&
 			run.Claim == owner.token && run.Role == claim.RoleArchitect && run.OwnerTold.Session == owner.session
@@ -200,7 +187,7 @@ func (r *conflictCarryGraph) renewA(number int, merger *stepClaimant, head strin
 	}
 	r.signOffA()
 	r.requireTaskAtMerge()
-	testwait.Eventually(r.t, "the merger released after the owner's new sign-off", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the merger released after the owner's new sign-off", func() bool {
 		return r.mergeDecision(number, head) == "merge@"+head
 	})
 	rerun := r.runsOfA()
@@ -342,7 +329,7 @@ func (r *conflictCarryGraph) mergeDecision(number int, head string) string {
 func (r *conflictCarryGraph) awaitMergeDecision(number int, head string) string {
 	r.t.Helper()
 	var decision string
-	testwait.Eventually(r.t, "the daemon's merge decision at "+head, func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the daemon's merge decision at "+head, func() bool {
 		decision = r.mergeDecision(number, head)
 		return decision != ""
 	})
@@ -396,7 +383,7 @@ func (r *conflictCarryGraph) mergeIntoA(branch, from, other, edit, content strin
 
 func (r *conflictCarryGraph) publishPull(number int, action, branch, before, head, merge string) {
 	r.t.Helper()
-	r.pullEvent(number, action, branch, before, head, merge, "legion-implementer[bot]")
+	r.pullEvent(number, action, branch, before, head, merge, "legion-implement[bot]")
 }
 
 func (r *conflictCarryGraph) pullEvent(number int, action, branch, before, head, merge, sender string) {

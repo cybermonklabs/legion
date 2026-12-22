@@ -21,8 +21,8 @@ import (
 
 func TestApprovalCommitGraphLive(t *testing.T) {
 	const (
-		implementer = "legion-implementer[bot]"
-		reviewApp   = "legion-reviewer[bot]"
+		implementer = "legion-implement[bot]"
+		reviewApp   = reviewAppLogin
 	)
 	for _, tc := range []struct {
 		name, actor string

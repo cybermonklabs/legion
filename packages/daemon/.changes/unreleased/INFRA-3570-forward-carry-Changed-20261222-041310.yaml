@@ -1,6 +1,5 @@
 kind: Changed
 body: |-
-    A merge of the default branch keeps passed steps, including the owner's acceptance, even if it resolves conflicts or includes edits.
     The merger leaves an unchanged queue entry in place. The controller checks for entries that have not moved.
 time: 2026-12-22T04:13:10Z
 custom:
