@@ -169,7 +169,7 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if w.Start.AuxiliaryRead != nil {
 		step, ok := stepAt(t, w.Place)
 		if !ok || !isStepPlace(t, w.Place) || !step.Attests || step.Role != w.Role || claimOf(s, t, w.Place) != w.Claim ||
-			!auxiliaryInputsCurrent(s, w.Start.AuxiliaryRead) || s.Lingers || s.OutOfWorkflow {
+			!auxiliaryInputsCurrent(s, t, w.Place, w.Start.AuxiliaryRead) || s.Lingers || s.OutOfWorkflow {
 			return core.NoLongerWanted
 		}
 		return ""

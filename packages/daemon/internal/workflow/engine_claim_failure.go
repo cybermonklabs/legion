@@ -201,6 +201,16 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
 			Failure: noticeFailure(fact), Reason: reason})
 	}
+	if worker := factClaim(*issue, fact.Role, fact.Claim); worker != "" {
+		run, found, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, worker)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if found && run.Mark == record.RunOpen && run.Role == fact.Role && run.AuxiliaryRead != nil {
+			ranAt, _ := run.Phase()
+			return e.restartLostWorker(ctx, tx, *issue, fact, worker, ranAt)
+		}
+	}
 	// The failure is of the step of the claim that failed (scopeOfRole), whatever the plan's count
 	// of tasks: that step's task, read where it stands (TaskScope.standing). A role that runs no step
 	// of the plan and stands at no held or stopped one is read on the task that stands where the
@@ -251,9 +261,14 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil {
 		return intake.Result{}, err
 	}
+	return e.restartLostWorker(ctx, tx, *issue, fact, worker, s.at())
+}
+
+func (e *Engine) restartLostWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed,
+	worker claim.Token, at phase.Phase) (intake.Result, error) {
 	// An issue held for its plan's unrecorded needs keeps the failure for the version that ends the
 	// hold, which gives it to the workflow core (holdLostWorker); a report again of it tells nothing.
-	held, fresh, err := e.holdLostWorker(ctx, tx, *issue, fact.Role, worker, fact.StartRow)
+	held, fresh, err := e.holdLostWorker(ctx, tx, issue, fact.Role, worker, fact.StartRow)
 	if err != nil || held && !fresh {
 		return intake.Result{}, err
 	}
@@ -266,7 +281,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
+	failure := noticeFailure(fact)
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: at,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
 }
 

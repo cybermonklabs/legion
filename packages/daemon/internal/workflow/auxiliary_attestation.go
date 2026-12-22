@@ -49,11 +49,15 @@ func (e *Engine) StartAuxiliaryStep(ctx context.Context, tx pgx.Tx, issue record
 		GivenPull: pull.snapshot(), From: from}, pull, &read); err != nil {
 		return false, err
 	}
-	marks := owedStartMarks(owed, generation)
+	return true, e.queueAuxiliaryStart(ctx, tx, s, role, worker, work, entry, owedStartMarks(owed, generation))
+}
+
+func (e *Engine) queueAuxiliaryStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role,
+	worker claim.Token, task string, entry int64, marks startMarks) error {
 	marks.roundNamed = true
-	start := startRequest(s, role, worker, work, entry, marks)
+	start := startRequest(s, role, worker, task, entry, marks)
 	start.Auxiliary = true
-	return true, startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, issue, start, e.now(), reassertion, s.plan)
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), reassertion, s.plan)
 }
 
 // EndAuxiliaryStep records a result against the run that read it, not the phase's report row.

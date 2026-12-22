@@ -890,13 +890,11 @@ func Merges(t Task) bool {
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
 	t := st.s.Tasks[ti]
+	if !gateInputsReady(st.s.Tasks, t) {
+		return false
+	}
 	if !onMain(t) {
 		st.queueAttestationRead(st.s, t)
-	}
-	for _, u := range st.s.Tasks {
-		if u.ID != t.ID && !inputDone(u) && reads(st.s.Tasks, t.ID, u.ID) {
-			return false
-		}
 	}
 	if auxiliaryPending(st.s, t.ID, 0) {
 		return false
@@ -904,8 +902,30 @@ func (st *stepping) mergeAttested(ti int) bool {
 	if onMain(t) {
 		return true
 	}
-	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
+	return passedHeadCurrent(st.s, t) && joinedCurrent(st.s.Tasks, t) &&
 		gateAttestationsCovered(st.s, t) && containsAttestationHeads(st.s, t)
+}
+
+// A non-merging input can keep its ordinary passed state because of an attester of a co-read
+// input. That wait does not hold this merge. Self-merging inputs must finish their own merge.
+func gateInputsReady(tasks []Task, merger Task) bool {
+	for _, u := range tasks {
+		if u.ID != merger.ID && !gateInputReady(u) && reads(tasks, merger.ID, u.ID) {
+			return false
+		}
+	}
+	return true
+}
+
+func gateInputReady(input Task) bool {
+	return inputDone(input) || input.State == TaskPassed && input.PassedHead != "" && !Merges(input)
+}
+
+func readInputsReady(s State, t Task) bool {
+	if WaitsAtMergeGate(t) {
+		return gateInputsReady(s.Tasks, t)
+	}
+	return inputsDone(s.Tasks, t)
 }
 
 // WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
@@ -1243,7 +1263,7 @@ func (st *stepping) finishAttested() {
 				continue
 			}
 			for _, a := range round.Evidence {
-				if a.Task == t.ID && a.SourceHead == t.PassedHead && a.Verdict == VerdictPass {
+				if a.Task == t.ID && a.SourceHead == t.PassedHead && a.Verdict == VerdictPass && attestationDeclared(round, a) {
 					st.tellInputHead(t.ID, t.PassedHead, "passed", a.ReadHead)
 				}
 			}
@@ -1252,8 +1272,11 @@ func (st *stepping) finishAttested() {
 			if t.State != TaskPassed {
 				continue
 			}
+			if !inputsDone(round.Tasks, t) {
+				continue
+			}
 			st.queueAttestationRead(round, t)
-			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
+			if !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
 				!attesterCovered(round, t) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
 				continue
 			}
@@ -1297,7 +1320,7 @@ func verifyingWaits(tasks []Task) int {
 // its place; where the current generation holds none, no read is asked (unreadable). Main's
 // queueAttestationRead, workflow/attestation.go:1003-1027 at cybermonklabs/legion#9982's 22fa0ba1.
 func (st *stepping) queueAttestationRead(s State, t Task) {
-	if !inputsDone(s.Tasks, t) || readStands(s, t) {
+	if readStands(s, t) {
 		return
 	}
 	run, ok := latestRunAt(s.Runs, t.ID, t.At)
@@ -1511,7 +1534,8 @@ func taskAttested(s State, task string) bool {
 func containsAttestationHeads(s State, t Task) bool {
 	inputs := implementationInputs(s.Tasks, t)
 	for _, a := range s.Evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass || reads(s.Tasks, a.Attester, t.ID) {
+		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass ||
+			reads(s.Tasks, a.Attester, t.ID) || !attestationDeclared(s, a) {
 			continue
 		}
 		if input, ok := taskOf(s.Tasks, a.Task); !ok || input.PassedHead != a.SourceHead {
@@ -1533,7 +1557,8 @@ func neededAttestationHeads(s State, t Task) []Input {
 	inputs := implementationInputs(s.Tasks, t)
 	var heads []Input
 	for _, a := range s.Evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass || reads(s.Tasks, a.Attester, t.ID) {
+		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass ||
+			reads(s.Tasks, a.Attester, t.ID) || !attestationDeclared(s, a) {
 			continue
 		}
 		if input, ok := taskOf(s.Tasks, a.Task); !ok || input.PassedHead != a.SourceHead {
@@ -1542,6 +1567,11 @@ func neededAttestationHeads(s State, t Task) []Input {
 		heads = putInput(heads, Input{Key: fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position), Head: a.ReadHead})
 	}
 	return heads
+}
+
+func attestationDeclared(s State, a Attestation) bool {
+	t, found := taskOf(s.Tasks, a.Attester)
+	return found && isStepPlace(t, a.Position) && slices.Contains(attestedInputs(s, t, a.Position), a.Task)
 }
 
 // readInputs is what an ancestry read of t's own head compares with it: the inputs its join takes now
@@ -1600,7 +1630,7 @@ func lackingInputs(s State, t Task) []Input {
 // returns t to its last implementation step (returnLacking), unless it stands as on main (LEGION's
 // decision of 2026-12-16 22:36Z, INFRA-3570; main's workflow/attestation.go:216-229 at 22fa0ba1).
 func readLacksInput(s State, t Task) bool {
-	return implements(t) && inputsDone(s.Tasks, t) && readStands(s, t) &&
+	return implements(t) && readInputsReady(s, t) && readStands(s, t) &&
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
 }
 
@@ -1618,7 +1648,7 @@ func readLacksInput(s State, t Task) bool {
 func unreadable(s State, t Task) bool {
 	_, ready := readInputs(s, t)
 	_, ran := latestRunAt(s.Runs, t.ID, t.At)
-	return inputsDone(s.Tasks, t) && ready && !readStands(s, t) && !ran
+	return readInputsReady(s, t) && ready && !readStands(s, t) && !ran
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or

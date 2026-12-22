@@ -87,10 +87,11 @@ func auxiliaryRunOpen(s State, run Run) bool {
 	})
 }
 
-func auxiliaryInputsCurrent(s State, read *AuxiliaryRead) bool {
+func auxiliaryInputsCurrent(s State, attester Task, place int64, read *AuxiliaryRead) bool {
+	targets := attestedInputs(s, attester, place)
 	return !slices.ContainsFunc(read.Inputs, func(in Input) bool {
 		t, found := taskOf(s.Tasks, in.Key)
-		return !found || in.Head != t.PassedHead
+		return !found || in.Head != t.PassedHead || !slices.Contains(targets, in.Key)
 	})
 }
 
@@ -115,8 +116,9 @@ func (st *stepping) completeAuxiliary(run Run, r Report) (State, []Effect) {
 	matches := func(o Owed) bool {
 		return o.Auxiliary && o.Task == run.Task && o.Place == run.Place && o.Role == run.Role && o.Claim == run.Claim && o.Entry == run.Entry
 	}
-	// The read still identifies the old entry; it cannot revoke or cover a newer input head.
-	if !auxiliaryInputsCurrent(st.s, read) {
+	// The read identifies the old entry. It cannot cover or revoke an input the plan no longer
+	// names or whose head has moved.
+	if !auxiliaryInputsCurrent(st.s, t, run.Place, read) {
 		st.spend(r)
 		st.mootOwed(matches, core.EntrySuperseded)
 		st.endAuxiliary(end)

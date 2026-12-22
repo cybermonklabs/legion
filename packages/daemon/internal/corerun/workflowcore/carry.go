@@ -916,7 +916,9 @@ func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflo
 	}
 	at := on.place.StepPlace(on.line.runTask())
 	for _, run := range runs {
-		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry {
+		if run.Ref.Generation() != on.issue.Generation || run.Ref.Place() != at || string(run.Role) != o.Role || run.Entry.Entry != o.Entry ||
+			(run.AuxiliaryRead == nil) != (o.AuxiliaryRead == nil) ||
+			run.AuxiliaryRead != nil && (run.Mark != record.RunOpen || string(run.Claim) != o.Claim) {
 			continue
 		}
 		return c.flow.SendOwedEntryOfStep(ctx, tx, on.issue, record.RunningStep{Task: o.Task, Place: on.place, Role: run.Role}, run,

@@ -576,7 +576,8 @@ func retry(s State, at core.Time, r Retry) (State, []Effect) {
 func lostRun(s State, w WorkerLost) (Run, bool) {
 	var latest *Run
 	for i := range s.Runs {
-		if run := &s.Runs[i]; run.Claim == w.Claim && run.Role == w.Role && (latest == nil || run.Entry > latest.Entry) {
+		if run := &s.Runs[i]; run.Claim == w.Claim && run.Role == w.Role &&
+			(run.AuxiliaryRead == nil || auxiliaryRunOpen(s, *run)) && (latest == nil || run.Entry > latest.Entry) {
 			latest = run
 		}
 	}
@@ -636,13 +637,19 @@ func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
 	}
 	ti, _ := taskIndex(s.Tasks, run.Task)
 	t := taskAtIndex(s.Tasks, ti)
-	current, _ := entryRun(s.Runs, run.Task, run.Place, w.Role)
+	ordinary := run.AuxiliaryRead == nil
 	step, onLine := stepAt(t, run.Place)
-	if run.Entry == 0 || current.Entry != run.Entry || !runsFreeAt(s.Tasks, run.Task, run.Place) || owes(s.Owed, w.Claim, run) ||
-		!onLine || step.Role != w.Role {
+	if run.Entry == 0 || owes(s.Owed, w.Claim, run) || !onLine || step.Role != w.Role {
 		return restart{kind: restartNothing}
 	}
-	owe := Owe{Claim: w.Claim, Role: w.Role, Task: run.Task, Place: run.Place, Phase: step.Phase, Entry: run.Entry, MovedBack: run.MovedBack}
+	if ordinary {
+		current, _ := entryRun(s.Runs, run.Task, run.Place, w.Role)
+		if current.Entry != run.Entry || !runsFreeAt(s.Tasks, run.Task, run.Place) {
+			return restart{kind: restartNothing}
+		}
+	}
+	owe := Owe{Claim: w.Claim, Role: w.Role, Task: run.Task, Place: run.Place, Phase: step.Phase, Entry: run.Entry,
+		MovedBack: run.MovedBack, AuxiliaryRead: run.AuxiliaryRead}
 	point := &LostWorker{Claim: w.Claim, Task: run.Task, Place: run.Place, Entry: run.Entry, At: at, N: 1}
 	if w.Limit > 0 && lostAtRun(s, *point)+1 >= w.Limit {
 		return restart{kind: restartStopped, owe: owe, lost: point, limit: w.Limit}
