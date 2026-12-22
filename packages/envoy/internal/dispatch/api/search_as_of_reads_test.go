@@ -783,8 +783,8 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 // (cutReadsMirrorTriggers says why). It then fills the keyword table past the cut
 // (fillTextVersionsPast), builds the vector indexes again (asOfSyntheticFinish), records the
 // embeddings project_key fill done, turns autovacuum off for every table of its database outside
-// the system catalogs, clusters graph_nodes and graph_tuples, then vacuums and analyzes every
-// table so later vacuums cannot change index-only scans' reads.
+// the system catalogs, then vacuums and analyzes every table so later vacuums cannot change
+// index-only scans' reads.
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -839,14 +839,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			end loop;
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
-	}
-	// graph_nodes and graph_tuples hold rows the migrations seed, laid out by how the template was
-	// built: the files write them one migration at a time, and the baseline writes them at once and
-	// then sets the cells a migration computed when it ran, which writes each row it sets again at
-	// another place in the heap. Rewritten in key order, they lie on the same pages whichever way
-	// the template was built, as embeddings' rows do after its VACUUM FULL.
-	if _, err := database.Pool.Exec(ctx, "cluster public.graph_nodes using graph_nodes_pkey; cluster public.graph_tuples using graph_tuples_pkey"); err != nil {
-		t.Fatalf("rewrite the seeded graph tables in key order: %v", err)
 	}
 	// The meaning statements also read tables inherited from the template or written while
 	// deriving the corpus. Settle their visibility maps after the last write, before counting
