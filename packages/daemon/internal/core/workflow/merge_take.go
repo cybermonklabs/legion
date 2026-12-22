@@ -147,8 +147,11 @@ func mergeEntry(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 // place, done among them. Outside a batch (merge) it applies the implementing gate (pullRequestEvent,
 // which moves a held implementation on), then tells the owner (pr-merged, naming MergeNoticePhase,
 // the phase before the gate). At a batch's trigger (merge_batch) it only tells; the batch's flush
-// (merge_batch_round) applies the gate and tells nothing. A merge into another issue's branch tells
-// nothing: outside a batch it reaches the implementing gate alone.
+// (merge_batch_round) applies the gate and tells nothing. At each of them a task that stood outside
+// its merge place keeps that merge as its witness that its work is on main (keepWitness), so a
+// later fail or move back never returns it (R7, R12); a task at its merge place keeps only the merge
+// it takes there (standAtMerge). A merge into another issue's branch tells nothing and keeps no
+// witness: outside a batch it reaches the implementing gate alone.
 func earlyOwnMerge(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	ti, found := taskIndex(s.Tasks, p.Task)
 	pr := p.PullRequest
@@ -165,6 +168,9 @@ func earlyOwnMerge(s State, at core.Time, p PullRequestEvent) (State, []Effect) 
 	st := &stepping{s: s, at: at}
 	if p.Cause != CauseMergeBatch {
 		st.s, st.effects = pullRequestEvent(s, at, p)
+	}
+	if _, atMerge := mergePlaceOf(t); !atMerge {
+		st.keepWitness(ti, PullRequestKey{Repo: pr.Repo, Number: pr.Number})
 	}
 	if p.Cause != CauseMergeBatchRound {
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticePullRequestMerged, Task: t.ID, Role: Architect,

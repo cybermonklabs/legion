@@ -114,18 +114,29 @@ func mainHead(t Task, pr PullRequest) string {
 // and its passed head is the head on main. The completion's commit stays in the step
 // row and run end so the close's loader can read it as an unmerged head. Where the hold ends on the
 // merge of the task's own pull request to main (merge, named), the task keeps that merge as its
-// witness (TakenMerge) unless it holds one already: the head on main is one the loader computed no
-// ancestry at (PassedHeadOnMain falls there) and its branch can rank another pull request, so the
-// witness is the on-main fact that keeps the task from going back.
+// witness (keepWitness): the head on main is one the loader computed no ancestry at
+// (PassedHeadOnMain falls there) and its branch can rank another pull request, so the witness is the
+// on-main fact that keeps the task from going back.
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string, merge PullRequestKey) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
 	t := st.s.Tasks[ti]
 	t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 	t.PassedHead = head
-	if !takenOwnMerge(t) && merge.Repo != "" && merge.Number > 0 {
-		t.TakenMerge = merge
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.keepWitness(ti, merge)
+}
+
+// keepWitness has the task at ti keep merge, the merge to main of its own pull request, as its
+// witness that its work is on main (TakenMerge, onMain), unless merge names no pull request or the
+// task holds a witness already: the record keeps one per task (the carrier's keepTakenMerge). A
+// task whose work is on main never returns (R7).
+func (st *stepping) keepWitness(ti int, merge PullRequestKey) {
+	t := st.s.Tasks[ti]
+	if takenOwnMerge(t) || merge.Repo == "" || merge.Number <= 0 {
+		return
 	}
+	t.TakenMerge = merge
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 

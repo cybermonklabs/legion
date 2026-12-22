@@ -92,16 +92,17 @@
 //     Key, State and MergedIntoIssueBase, or its recorded absence, the zero Key), projected per
 //     task: the departing run's before the merge, the merge run's at it; Known false leaves the
 //     branch-ranked fields. The merge reads the selected pull request (selectedPull): DepartingPull
-//     where Known, else the branch-ranked fields. TakenMerge names the pull request whose merge the
-//     task took, or whose merge to main ended its held completion as work on main; the first one
-//     stays. MergeNoticePhase is the phase the event's task stood at before the implementing
-//     gate (the engine's TaskScope.at()), which only the early merge notice's words read. Its work
-//     is on main (onMain) by each of three ways: its own branch-ranked pull request merged to main
-//     (PullState merged, not PullMergedIntoIssueBase), a person merged that work outside Legion's
-//     merge (PassedHeadOnMain), or it took its selected pull request's merge (TakenMerge, a
-//     repository and a positive number). Every rule of merged work below reads that one fact; the
-//     take of a merge (take_merge) reads the selected pull request alone, never onMain or
-//     TakenMerge, since it takes that pull request's merge.
+//     where Known, else the branch-ranked fields. TakenMerge is the task's witness that its work is
+//     on main, not a record that its merge step ran: the pull request whose merge the task took, or
+//     its own pull request whose merge to main was observed before its merge place or ended its held
+//     completion as work on main; the first one stays. MergeNoticePhase is the phase the event's
+//     task stood at before the implementing gate (the engine's TaskScope.at()), which only the early
+//     merge notice's words read. Its work is on main (onMain) by each of three ways: its own
+//     branch-ranked pull request merged to main (PullState merged, not PullMergedIntoIssueBase), a
+//     person merged that work outside Legion's merge (PassedHeadOnMain), or it holds a witness
+//     (TakenMerge, a repository and a positive number). Every rule of merged work below reads that
+//     one fact; the take of a merge (take_merge) reads the selected pull request alone, never onMain
+//     or TakenMerge, since it takes that pull request's merge.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
 //     (Walk.returnTarget reads the plan's steps, not a run's), and Attests, whether its step attests
@@ -846,7 +847,9 @@
 //     batch (merge). A merge to main outside a batch (merge) applies the gate, then tells notice
 //     (pr-merged) to Owner (Role architect, Task T, no Place or Phase; Why names the pull request,
 //     the issue, T and MergeNoticePhase). At a batch's trigger (merge_batch) it only tells; the
-//     flush (merge_batch_round) applies the gate and tells nothing.
+//     flush (merge_batch_round) applies the gate and tells nothing. At each of them, where T stood
+//     outside its merge place, T keeps p's pull request as TakenMerge unless T holds one already, so
+//     T stays on main.
 //   - merge_entry: where T stands at its merge place, p's pull request (the zero pull request for a
 //     known absence) becomes T's selection (DepartingPull, Known), decided as merge_recheck decides
 //     it; where nothing is taken, the engine starts the merger.
