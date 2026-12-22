@@ -70,7 +70,9 @@ func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 }
 
 // If a root leaves the workflow under the teardown's pod lock, the unowned release cancels.
-// It must not start a claim or overtake the close that takes the Sandbox and its role Secrets.
+// It must not start a claim or overtake the close that takes the Sandbox and its role Secrets. The
+// leave is a person's icebox: a backlog stops the root and keeps it in the workflow, and its stop
+// suspends the pod on its own row (R36 of dispatch://INFRA-3570/spec).
 func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -89,7 +91,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 		parked.Do(func() {
 			result, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
 				Key: rig.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine)
+				Status: "icebox", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine)
 			if err != nil || result.Refusal != nil {
 				t.Errorf("park the root: result %+v, error %v", result, err)
 			}

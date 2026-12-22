@@ -122,14 +122,15 @@ func closedByAPersonOnANextChange(r *closeWaitRig) {
 }
 
 // parkedByAPersonOnANextChange takes the child into its first next change, written by hand, and
-// has a person park it there: Dispatch's issue.updated with status backlog. No leave ends a
+// has a person park it there: Dispatch's issue.updated with status icebox (a backlog stops the
+// child and keeps it in the workflow, R36 of dispatch://INFRA-3570/spec). No leave ends a
 // change, so the record it leaves is done with that change still open, under a lifecycle status
 // the workflow runs in: a delivery that read the open change, or the status, rather than the
 // phase the record holds would take the parked issue for one still at work.
 func parkedByAPersonOnANextChange(r *closeWaitRig) {
 	r.t.Helper()
 	byHand(onNextChange())(r)
-	parked := personMoves(r, "LEGION-2-parked-by-a-person", "issue.updated", "backlog")
+	parked := personMoves(r, "LEGION-2-parked-by-a-person", "issue.updated", "icebox")
 	if parked.Phase != phase.Done || !record.OnNextChange(parked) || record.OutOfWorkflow(parked.Status) {
 		r.t.Fatalf("after the person's park LEGION-2 stands in %s with status %s at generation %d and next change %d, want done with a status of the workflow and its change still open",
 			parked.Phase, parked.Status, parked.Generation, parked.NextChange)

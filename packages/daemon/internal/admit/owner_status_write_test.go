@@ -617,7 +617,8 @@ func TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack(t *testing.T) {
 
 // The owner's move is the child's status from its sequence on. An event of the child at or below
 // that sequence that the consumer delivers late, here a person's todo that would run the child
-// again, teaches the record nothing and changes nothing (the sequence fence of dispatchIssue).
+// again, teaches the record nothing and changes nothing (the sequence fence of dispatchIssue). The
+// move is the owning architect's icebox: Dispatch refuses an architect's backlog.
 func TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -629,8 +630,8 @@ func TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
-			move := rig.write(ownerChild, "backlog", rootArchitect)
-			rig.assertLeft(ownerChild, "backlog")
+			move := rig.write(ownerChild, "icebox", rootArchitect)
+			rig.assertLeft(ownerChild, "icebox")
 			before, rows := withoutMovement(issue(t, rig.pool, ownerChild)), effects(t, rig.pool)
 			rig.writeAt(ownerChild, "todo", "", move.Seq-tc.behind)
 			if got := withoutMovement(issue(t, rig.pool, ownerChild)); !reflect.DeepEqual(got, before) {
@@ -643,25 +644,26 @@ func TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing(t *tes
 	}
 }
 
-// A later move of the same child by the same architect is taken in its turn, so a backlog and then
+// A later move of the same child by the same architect is taken in its turn, so an icebox and then
 // a done end at done. The second leave finds the child already at phase done and repeats only what
 // is safe to repeat: a close of each claim, which retires a suspended claim, and a second pod
 // suspension, which finds no Sandbox, beside the architect's child-closed. It opens no production
 // check, since the child has no merged pull request. No issue stands under the child, so the
-// child-closed names nothing after its first sentence and is compared whole.
-func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
+// child-closed names nothing after its first sentence and is compared whole. (Dispatch refuses an
+// architect's backlog: R36 of dispatch://INFRA-3570/spec.)
+func TestTheOwningArchitectsIceboxThenDoneEndsAtDone(t *testing.T) {
 	t.Parallel()
 	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) { delete(issues, ownerGrandchild) })
-	rig.write(ownerChild, "backlog", rootArchitect)
-	rig.assertLeft(ownerChild, "backlog")
+	rig.write(ownerChild, "icebox", rootArchitect)
+	rig.assertLeft(ownerChild, "icebox")
 	first := effects(t, rig.pool)
 	rig.write(ownerChild, record.DoneStatus, rootArchitect)
 	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
-		t.Fatalf("%s after the backlog and the done = phase %s, status %s, want phase done at done", ownerChild, got.Phase, got.Status)
+		t.Fatalf("%s after the icebox and the done = phase %s, status %s, want phase done at done", ownerChild, got.Phase, got.Status)
 	}
 	rows := effects(t, rig.pool)
 	if len(rows) < len(first) || !reflect.DeepEqual(rows[:len(first)], first) {
-		t.Fatalf("the outbox after the done = %#v, want the backlog's rows %#v first", rows, first)
+		t.Fatalf("the outbox after the done = %#v, want the icebox's rows %#v first", rows, first)
 	}
 	reason := ownerChild + " is done"
 	var closes []effect

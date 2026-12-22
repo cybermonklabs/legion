@@ -696,28 +696,30 @@ func TestALostRoundTripOfAClosedChildReachesTheListingsProof(t *testing.T) {
 	}
 }
 
-// A session's backlog of a running root, whose event the daemon lost, is set back by the reconcile
+// A session's icebox of a running root, whose event the daemon lost, is set back by the reconcile
 // as its delivered event is (workflow's sessionStatusWrite): the root keeps working, where a
-// person's backlog would stop it, and the set-back's own status write is queued through the outbox,
-// as the delivered event queues it. The reconcile itself calls no write of the Dispatch client.
-func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
+// person's icebox would take it out of the workflow, and the set-back's own status write is queued
+// through the outbox, as the delivered event queues it. The reconcile itself calls no write of the
+// Dispatch client. (Dispatch refuses a session's backlog, and the daemon takes every backlog it
+// shows as a stop: R36 of dispatch://INFRA-3570/spec.)
+func TestALostSessionIceboxIsSetBackAsItsEventIs(t *testing.T) {
 	t.Parallel()
-	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
-	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
-		delivered.deliver(t, "backlog", delivered.client.moveBy(t, reconcileRunning, "status", aSession, backlog))
+	icebox := func(summary *dispatch.IssueSummary) { summary.Status = "icebox" }
+	want := eventPath(t, "the delivered icebox", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
+		delivered.deliver(t, "icebox", delivered.client.moveBy(t, reconcileRunning, "status", aSession, icebox))
 	})
 	if want.Phase != phase.Implementing || want.Status != "in_progress" || !want.Slot {
-		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it set back, at work in implementing with its slot", reconcileRunning, want)
+		t.Fatalf("the delivered session's icebox leaves %s at %+v, want it set back, at work in implementing with its slot", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
-	rig.client.moveBy(t, reconcileRunning, "status", aSession, backlog)
+	rig.client.moveBy(t, reconcileRunning, "status", aSession, icebox)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
-	if got, want := reassertRows(t, rig.w.pool, reconcileRunning), record.ReassertStatusWrite("in_progress", "backlog", 2); len(got) != 1 || got[0] != want {
-		t.Fatalf("the re-assert rows of %s after the reconcile = %+v, want the set-back's one write of in_progress back over the backlog at 2, %+v",
+	if got, want := reassertRows(t, rig.w.pool, reconcileRunning), record.ReassertStatusWrite("in_progress", "icebox", 2); len(got) != 1 || got[0] != want {
+		t.Fatalf("the re-assert rows of %s after the reconcile = %+v, want the set-back's one write of in_progress back over the icebox at 2, %+v",
 			reconcileRunning, got, want)
 	}
 	rig.client.assertNoWrite(t)
@@ -760,8 +762,8 @@ func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
 
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || got.Slot {
-		t.Fatalf("%s after a pass whose log read outlasted the attempt bound = %+v, want Dispatch's backlog applied", reconcileRunning, got)
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "backlog" || !got.Parked || got.BacklogStops != 1 {
+		t.Fatalf("%s after a pass whose log read outlasted the attempt bound = %+v, want Dispatch's backlog applied: the root stopped, its one backlog stop queued", reconcileRunning, got)
 	}
 	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 }
@@ -808,7 +810,9 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 		applied func(reconcileView, *record.Issue) bool
 	}{
 		{name: "a stale move", change: "status", move: func(summary *dispatch.IssueSummary) { summary.Status = "backlog" },
-			applied: func(got reconcileView, _ *record.Issue) bool { return got.DispatchStatus == "backlog" && !got.Slot }},
+			applied: func(got reconcileView, _ *record.Issue) bool {
+				return got.DispatchStatus == "backlog" && got.Parked && got.BacklogStops == 1
+			}},
 		{name: "a level rename", change: "title", move: func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" }, level: true,
 			applied: func(got reconcileView, issue *record.Issue) bool {
 				return issue != nil && issue.Title == "renamed in Dispatch" && got.LastDispatchSeq == 2 && got.Phase == phase.Implementing && got.Slot

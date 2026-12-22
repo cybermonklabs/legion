@@ -211,13 +211,14 @@ func (r *mainPathRig) decide(ask string) string {
 	return ref
 }
 
-// park is a person setting the running root to backlog: the engine takes it out of the workflow,
-// where its tree lingers and every claim of it is queued a suspend.
+// park is a person setting the running root to icebox: the engine takes it out of the workflow,
+// where its tree lingers and every claim of it is queued a suspend. A backlog would stop the root
+// and keep it in the workflow (R36 of dispatch://INFRA-3570/spec).
 func (r *mainPathRig) park() {
 	r.t.Helper()
-	r.apply("backlog", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "A", HandedOver: true})
-	if got := r.issue(); got.Status != "backlog" || !got.Lingers() {
+	r.apply("icebox", intake.DispatchIssue{Key: r.key, ResolvedRepo: "acme/widgets", Seq: r.nextSeq(), Type: "issue.updated",
+		Status: "icebox", Title: "root", Rank: "A", HandedOver: true})
+	if got := r.issue(); got.Status != "icebox" || !got.Lingers() {
 		r.t.Fatalf("the parked root = %+v, want it out of the workflow with its tree lingering", got)
 	}
 }
@@ -501,8 +502,8 @@ func toldInPlacePath(r *mainPathRig) string {
 	if got := r.issue(); got.DeclaredSeq == 0 || got.AwaitingPerson() {
 		r.t.Fatalf("the root while a child of its tree is in a phase = %+v, want it admitted with its hand-back declared", got)
 	}
-	r.apply("child-backlog", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
-		Status: "backlog", Title: "child", Parent: r.key, Rank: "B"})
+	r.apply("child-icebox", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
+		Status: "icebox", Title: "child", Parent: r.key, Rank: "B"})
 	if got := r.issue(); got.Phase != phase.Admitted || got.AwaitingPerson() {
 		r.t.Fatalf("the root told in place = %+v, want it admitted, holding its slot", got)
 	}

@@ -24,16 +24,18 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 }
 
 // A child's architect leaves the workflow with its child and comes back with it. The architect
-// above the child writes backlog on it in Dispatch, and the daemon takes that write's event, whose
-// actor is that architect's session, as it takes a person's move: the child leaves the workflow,
-// which ends the session of every claim of the child (the workflow's leave), the child's
-// architect's among them. The claim stays the child's, queued with the session its agent
-// registered, and its process is stopped once. The rerun_child of the architect above (its own
-// write of todo on the child in backlog) starts the child's first phase again, and that start
-// resumes the child's architect's claim in its session: the runtime is asked to resume the
-// process from the session file the claim recorded, and no fresh one is spawned. Its ready tells
-// it the child at the generation the rerun opened.
-func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *testing.T) {
+// above the child writes icebox on it in Dispatch, the first step of a restart (Dispatch refuses an
+// architect's backlog, which stops an issue and keeps it in the workflow: R36 of
+// dispatch://INFRA-3570/spec), and the daemon takes that write's event, whose actor is that
+// architect's session, as it takes a person's move: the child leaves the workflow, which ends the
+// session of every claim of the child (the workflow's leave), the child's architect's among them.
+// The claim stays the child's, queued with the session its agent registered, and its process is
+// stopped once. The rerun_child of the architect above (its own write of todo on the child in
+// icebox) starts the child's first phase again, and that start resumes the child's architect's
+// claim in its session: the runtime is asked to resume the process from the session file the
+// claim recorded, and no fresh one is spawned. Its ready tells it the child at the generation the
+// rerun opened.
+func TestAChildsArchitectsSessionEndsAtTheOwnersIceboxAndItsRerunResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	rig.written("release", childAt("todo", 2))
@@ -46,19 +48,19 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 		t.Fatalf("the child's architect before the backlog = %+v, want it ready on the session it registered", before)
 	}
 
-	// The root's architect, whose claim the rig seeds on session ses-root-architect, writes backlog
+	// The root's architect, whose claim the rig seeds on session ses-root-architect, writes icebox
 	// on the child in Dispatch, and the consumer delivers that write's event.
-	rig.dispatch.issue = childAt("backlog", 3)
-	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
+	rig.dispatch.issue = childAt("icebox", 3)
+	rig.apply("owner-icebox", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "icebox",
 		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})
 	rig.drain()
-	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" {
-		t.Fatalf("the child after its owning architect's backlog = %s, %s; want it out of the workflow, done and in backlog", got.Phase, got.Status)
+	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "icebox" {
+		t.Fatalf("the child after its owning architect's icebox = %s, %s; want it out of the workflow, done and in icebox", got.Phase, got.Status)
 	}
 	ended := rig.machine(doorChild, claim.RoleArchitect).Claim()
 	if ended.State != supervise.StateQueued ||
 		ended.Session != before.Session || ended.SessionFile != before.SessionFile || ended.Issue != doorChild {
-		t.Fatalf("the child's architect after the backlog = %+v, want it queued with its session %s kept", ended, before.Session)
+		t.Fatalf("the child's architect after the icebox = %+v, want it queued with its session %s kept", ended, before.Session)
 	}
 	stops := 0
 	for _, call := range rig.rt.Calls() {
@@ -67,7 +69,7 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 		}
 	}
 	if stops != 1 {
-		t.Fatalf("the backlog stopped the child's architect's process %d times, want once", stops)
+		t.Fatalf("the icebox stopped the child's architect's process %d times, want once", stops)
 	}
 
 	called := len(rig.rt.Calls())

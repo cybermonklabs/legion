@@ -1124,7 +1124,7 @@ var leftHolders = []leftHolder{
 	}},
 }
 
-// R1 of dispatch://INFRA-3144: a move of an issue to backlog, icebox or triage takes it out of the
+// R1 of dispatch://INFRA-3144: a move of an issue to icebox or triage takes it out of the
 // workflow, and releases the Dispatch claim its own tree's session holds, in every generation of
 // that tree. Its own tree's session is the issue's own architect in three ways: the claim's current
 // session; a session a fresh session left behind earlier in that generation, whose own release
@@ -1134,10 +1134,12 @@ var leftHolders = []leftHolder{
 // holds the claim of a root, and of a child, where the child's own architect holds it
 // (dispatch://INFRA-3915). The tree runs a second generation after the first move, through a
 // person's todo and the admission pass that re-admits it, and the same move releases the claim of
-// that generation's session. No release leaves a claim as one the daemon cannot attribute.
+// that generation's session. No release leaves a claim as one the daemon cannot attribute. A
+// backlog is no such move: it stops the issue and keeps it in the workflow (R36 of
+// dispatch://INFRA-3570/spec).
 func TestAMoveOutOfTheWorkflowReleasesTheClaimOfItsOwnTreesSessionInEveryGeneration(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"backlog", "icebox", "triage"} {
+	for _, status := range []string{"icebox", "triage"} {
 		for _, issue := range []string{leftRoot, leftChild} {
 			for _, holder := range leftHolders {
 				kind := "a root"
@@ -1364,7 +1366,9 @@ func wantLeftAt(t *testing.T, left map[string]any, before, after time.Time) {
 // R3 of dispatch://INFRA-3144, in the order dispatch://INFRA-3108's Dispatch events and the daemon's
 // log show it. The root's first architect session S1 claims the root. S1's claim fails, and S1's
 // process with it. The controller's fresh_session starts the architect again in a new session S2,
-// which does not claim the root, and S2's claim fails too. A person moves the root to backlog, and
+// which does not claim the root, and S2's claim fails too. A person moves the root to icebox (the
+// incident's backlog, which under R36 of dispatch://INFRA-3570/spec stops a root and keeps it in the
+// workflow, so its leave is an icebox now), and
 // the claim lane runs at once, as the daemon's log shows the move's release running 41 ms after
 // the move and 3 seconds before the person's todo; there that release left S1's claim as one the
 // daemon could not attribute to the root's tree. The root moves to todo 4 seconds later on the
@@ -1373,7 +1377,7 @@ func wantLeftAt(t *testing.T, left map[string]any, before, after time.Time) {
 // the release that took it was the left session's own row, naming S1, queued by the fresh
 // session's write before the move's and so run before it. No release says it could not attribute
 // a holder.
-func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced(t *testing.T) {
+func TestAMoveToIceboxReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced(t *testing.T) {
 	t.Parallel()
 	const s1, s2 = "ses-3108-first", "ses-3108-second"
 	r := newLeftRig(t)
@@ -1393,9 +1397,9 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	r.failTask(architect)
 	r.dispatch.ends(s2)
 
-	r.move(leftRoot, "backlog")
+	r.move(leftRoot, "icebox")
 	if got := r.issue(leftRoot); !record.Stopped(got) {
-		t.Fatalf("the root moved to backlog = %+v, want it out of the workflow", got)
+		t.Fatalf("the root moved to icebox = %+v, want it out of the workflow", got)
 	}
 	r.releases()
 	r.clock.advance(4 * time.Second)
@@ -1441,7 +1445,7 @@ func TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow(t *testing.
 		tr := leftTreeOf(r, leftRoot)
 		r.dispatch.forbid()
 		r.dispatch.takes(leftRoot, tr.session)
-		r.move(leftRoot, "backlog")
+		r.move(leftRoot, "icebox")
 		r.move(leftRoot, "todo")
 		r.admitPass()
 		if got := r.issue(leftRoot); got.Generation != 2 || record.Stopped(got) {

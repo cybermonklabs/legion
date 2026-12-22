@@ -185,7 +185,7 @@ func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 		grant := h.controllerSession()
 		standingAsker(t, h, standing)
 		before := askerRowsWhole(t, h, statusChild)
-		refused(t, setStatusOfChild(h, grant, "backlog", 4), http.StatusConflict, "ISSUE_CHANGED")
+		refused(t, setStatusOfChild(h, grant, "icebox", 4), http.StatusConflict, "ISSUE_CHANGED")
 		if len(statuses.writes) != 0 || len(statuses.statusKeys) != 0 {
 			t.Fatalf("Dispatch was sent %v and took the writes %+v, want no status request", statuses.statusKeys, statuses.writes)
 		}
@@ -204,7 +204,7 @@ func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 		h, _, statuses := statusHarness(t)
 		standingAsker(t, h, standing)
 		before := askerRowsWhole(t, h, statusChild)
-		refused(t, setStatusOfChild(h, h.controllerSession(), "backlog", 4), http.StatusConflict, "ISSUE_CHANGED")
+		refused(t, setStatusOfChild(h, h.controllerSession(), "icebox", 4), http.StatusConflict, "ISSUE_CHANGED")
 		refused(t, setStatusOfChild(h, controllerGrant(t, h).GrantID, "icebox", 4), http.StatusConflict, "ISSUE_CHANGED")
 		if len(statuses.writes) != 0 || len(statuses.statusKeys) != 0 {
 			t.Fatalf("Dispatch was sent %v and took %+v, want nothing: no write may land over a standing one's asker", statuses.statusKeys, statuses.writes)
@@ -224,7 +224,7 @@ func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 	t.Run("the daemon's own write holds its reading, and its event takes no asker", func(t *testing.T) {
 		h, _, statuses := statusHarness(t)
 		standingAsker(t, h, record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "backlog", Operation: "legion:outbox:9"})
-		refused(t, setStatusOfChild(h, h.controllerSession(), "backlog", 4), http.StatusConflict, "ISSUE_CHANGED")
+		refused(t, setStatusOfChild(h, h.controllerSession(), "icebox", 4), http.StatusConflict, "ISSUE_CHANGED")
 		if len(statuses.writes) != 0 || len(statuses.statusKeys) != 0 {
 			t.Fatalf("Dispatch was sent %v and took %+v, want nothing", statuses.statusKeys, statuses.writes)
 		}

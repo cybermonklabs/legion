@@ -145,13 +145,14 @@ func atWork(t *testing.T, what string, got reconcileView) {
 	}
 }
 
-// stoppedRoot holds the running root stopped: out of implementing, at Dispatch's backlog. A root
-// the backlog closed lingers, and a lingering root keeps its slot until its linger ends, so the
-// slot says nothing here.
+// stoppedRoot holds the running root stopped: at Dispatch's backlog, its stop recorded
+// (record.Issue.BacklogAt) and its one backlog stop queued. A backlog stops the root and keeps its
+// step and slot until that stop runs (R36 of dispatch://INFRA-3570/spec), so neither says anything
+// here.
 func stoppedRoot(t *testing.T, what string, got reconcileView) {
 	t.Helper()
-	if got := readRunning(t, what, got); got.Phase == phase.Implementing || got.DispatchStatus != "backlog" {
-		t.Fatalf("%s after %s = %+v, want it stopped, out of implementing at Dispatch's backlog: the control cannot fail", reconcileRunning, what, got)
+	if got := readRunning(t, what, got); got.DispatchStatus != "backlog" || !got.Parked || got.BacklogStops != 1 {
+		t.Fatalf("%s after %s = %+v, want it stopped at Dispatch's backlog with its one backlog stop queued: the control cannot fail", reconcileRunning, what, got)
 	}
 }
 

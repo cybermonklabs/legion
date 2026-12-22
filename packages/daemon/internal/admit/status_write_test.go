@@ -138,6 +138,8 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 // Where no tree runs — on a child of a running tree, a root still waiting for its slot, or a
 // lingering root — a session with no claim there writes a status as a person does: the child parks
 // and its architect is told, the waiting root leaves the line, the lingering root is re-admitted.
+// The parks are icebox: Dispatch refuses a session's backlog, and a person's backlog stops an issue
+// and keeps it in the workflow (R36 of dispatch://INFRA-3570/spec).
 // A session that holds a claim only in another tree, that tree's architect among them, is such a
 // session. So is an earlier session of the tree's own architect, which a fresh session replaced:
 // the claims row names the later session alone. Each case compares the session's write with a
@@ -163,18 +165,18 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 		// closed issue with no merge in its record runs as today only on that confirmation.
 		neverMerged []string
 	}{
-		{name: "a running tree's child parked", key: "LEGION-2", status: "backlog",
+		{name: "a running tree's child parked", key: "LEGION-2", status: "icebox",
 			issues: []record.Issue{
 				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 				{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-2", Tree: "LEGION-1", Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
 			},
 			slots: []string{"LEGION-1"},
 			taken: func(t *testing.T, pool *pgxpool.Pool) {
-				if got := issue(t, pool, "LEGION-2"); got.Phase != phase.Done || got.Status != "backlog" {
-					t.Fatalf("child after a person's backlog = %#v, want it parked", got)
+				if got := issue(t, pool, "LEGION-2"); got.Phase != phase.Done || got.Status != "icebox" {
+					t.Fatalf("child after a person's icebox = %#v, want it parked", got)
 				}
 			}},
-		{name: "a root waiting for its slot parked", key: "LEGION-5", status: "backlog",
+		{name: "a root waiting for its slot parked", key: "LEGION-5", status: "icebox",
 			issues: []record.Issue{
 				{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1},
 				{Key: "LEGION-5", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-5", Tree: "LEGION-5", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1},

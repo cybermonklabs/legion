@@ -395,7 +395,7 @@ func TestAReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 		// A person parks the root: the close stops its role and queues the issue's suspension.
 		if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
 			Key: rig.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "backlog", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine); err != nil {
+			Status: "icebox", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine); err != nil {
 			t.Fatal(err)
 		}
 		rig.drain(t)
@@ -496,10 +496,12 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 
 	// (c) The parked child: its claims suspended with their sessions, and its Sandbox deleted as
 	// the done child's was, since its pod and the disk under it go either way.
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: parked.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: parked.Title, Parent: root.Key, Rank: "W"}, engine, admission); err != nil {
+	// The park is a person's icebox: a backlog stops the child and keeps it in the workflow (R36 of
+	// dispatch://INFRA-3570/spec).
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "child-icebox", intake.DispatchIssue{Key: parked.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: parked.Title, Parent: root.Key, Rank: "W"}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
-	run("the parked child's move to backlog")
+	run("the parked child's move to icebox")
 	if got := api.mode(parkedSandbox); got != "deleted" {
 		t.Fatalf("parked child's Sandbox = %s, want it suspended and then deleted", got)
 	}
@@ -856,7 +858,7 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("in_progress", phase.Planning, claim.RolePlanner))
 		child := rig.children[0]
 		start := rig.enqueueStart(child.Key, claim.RolePlanner, rig.base.Add(time.Second))
-		if _, err := intake.ApplyFact(rig.ctx, rig.pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: child.Title, Parent: "LEGION-208", Rank: "V"}, rig.engine, rig.admission); err != nil {
+		if _, err := intake.ApplyFact(rig.ctx, rig.pool, "dispatch", "child-icebox", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: child.Title, Parent: "LEGION-208", Rank: "V"}, rig.engine, rig.admission); err != nil {
 			t.Fatal(err)
 		}
 		rig.run("the child's park, with a start queued before it")
@@ -934,7 +936,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		// the runner behind the park that took it out: its next_at puts it behind the park's own
 		// rows in the drain (record.Store.DueRows).
 		startID := rig.enqueueStart(child.Key, claim.RoleImplementer, rig.base.Add(time.Second))
-		if _, err := intake.ApplyFact(rig.ctx, rig.pool, "dispatch", "child-backlog", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission); err != nil {
+		if _, err := intake.ApplyFact(rig.ctx, rig.pool, "dispatch", "child-icebox", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission); err != nil {
 			t.Fatal(err)
 		}
 		rig.run("the child's park, with its implementer's start queued behind it")
@@ -1097,7 +1099,7 @@ func checkReopenedMembers(t *testing.T) {
 	// member's claims where they stand, each claim queued (workflow's beginLinger). A root parked
 	// rather than finished hands no member to Legion when the linger ends (workflow's
 	// unfinishedHandOvers), so the member is still this tree's when the tree comes back.
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-icebox", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "icebox", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	run("the root's park")

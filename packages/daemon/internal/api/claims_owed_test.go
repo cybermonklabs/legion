@@ -517,9 +517,11 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	// A person moves the child out of the workflow in Dispatch, to each status besides done that
 	// takes an issue out of it (record.OutOfWorkflowStatuses, read here so a status added to that
 	// list gets its row): the workflow puts the child's phase in done (workflow's leave), a phase
-	// no role works, so the tester owes nothing and its completion is refused.
+	// no role works, so the tester owes nothing and its completion is refused. Backlog is in that
+	// list but takes no issue out of the workflow: it stops the issue where it stands (R36 of
+	// dispatch://INFRA-3570/spec), so it has no row here.
 	for _, status := range record.OutOfWorkflowStatuses {
-		if status == record.DoneStatus {
+		if status == record.DoneStatus || status == "backlog" {
 			continue
 		}
 		t.Run("moved out of the workflow to "+status, func(t *testing.T) {

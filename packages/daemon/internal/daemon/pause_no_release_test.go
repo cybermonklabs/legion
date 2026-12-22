@@ -60,8 +60,10 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	r.board.show(parked, "backlog")
 	r.applyFact("dispatch", "park", intake.DispatchIssue{Key: parked, Seq: 2, Type: "task", Status: "backlog", Title: parked,
 		Rank: "U", HandedOver: true, ResolvedRepo: liveRepo})
+	// A person's backlog stops the issue and keeps its own status (R36 of
+	// dispatch://INFRA-3570/spec): the record shows Dispatch's backlog and its stop.
 	r.eventually("the second issue to stand in backlog", func() bool {
-		return r.count(`select count(*) from issues where key = $1 and status = 'backlog'`, parked) == 1
+		return r.count(`select count(*) from issues where key = $1 and dispatch_status = 'backlog' and backlog_at is not null`, parked) == 1
 	})
 
 	keptBefore, parkedBefore := len(r.rt.launchesOf(worker(kept))), len(r.rt.launchesOf(worker(parked)))

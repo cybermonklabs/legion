@@ -10,8 +10,9 @@ import (
 )
 
 // A root's leave drops the read of the ancestor's approval request its step waited on, on the
-// whole daemon against a real scratch Dispatch: the person moves the root to the backlog through
-// Dispatch's own route while its spec step waits on the request and the registration's
+// whole daemon against a real scratch Dispatch: the person moves the root to icebox through
+// Dispatch's own route (a backlog stops the root and keeps it in the workflow, R36 of
+// dispatch://INFRA-3570/spec) while its spec step waits on the request and the registration's
 // pending-basis seed waits to run. The leave ends the wait (workflow's leaveBases), so no step
 // waits on the seed, and the leave's own transaction deletes it (workflow's dropUnreadRows), with
 // one line naming the root and the request. The seed is held from the lanes throughout
@@ -34,10 +35,10 @@ func TestARootThatLeavesDropsThePendingBasisSeedItsStepWaitedOn(t *testing.T) {
 		t.Fatalf("%s holds %d pending-basis seeds after its pending registration on %s, want the registration's one, held", run.root.Key, seeds, run.ask)
 	}
 
-	r.patch(run.root.Key, asPerson, map[string]any{"status": "backlog"})
-	settled(t, r.d, "move "+run.root.Key+" out of the workflow on the person's backlog", func(s api.State) bool {
+	r.patch(run.root.Key, asPerson, map[string]any{"status": "icebox"})
+	settled(t, r.d, "move "+run.root.Key+" out of the workflow on the person's icebox", func(s api.State) bool {
 		issue := s.Issues[run.root.Key]
-		return issue.Phase == phase.Done && issue.Status == "backlog"
+		return issue.Phase == phase.Done && issue.Status == "icebox"
 	})
 
 	if seeds := r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed); seeds != 0 {

@@ -407,13 +407,15 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		})
 	}
 
-	t.Run("2 a first move to backlog with no open retro keeps no claim and tells nothing", func(t *testing.T) {
+	// The park is a person's icebox: a backlog stops the child and keeps its run (R36 of
+	// dispatch://INFRA-3570/spec), and its backlog stop, not the move, ends its sessions.
+	t.Run("2 a first move to icebox with no open retro keeps no claim and tells nothing", func(t *testing.T) {
 		t.Parallel()
 		r := childCloseRig(t, workflow.Config{}, phase.Planning)
 		r.markRunStarted(pathChild)
 		turn := r.implementingTurn(pathChild)
 		mark := r.markFor(turn.token)
-		r.personMoves(pathChild, "backlog", "park-"+pathChild)
+		r.personMoves(pathChild, "icebox", "park-"+pathChild)
 		var suspended bool
 		for _, row := range r.seenSince(mark.row, addressedTo(pathChild, claim.RoleImplementer, turn.token)) {
 			if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "end_session" {

@@ -402,12 +402,14 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.seed("the cursor of "+deployed, func(ctx context.Context, tx pgx.Tx) error { return r.records.SetCaughtUp(ctx, tx, deployed, 9) })
 
 	// 5. A labelled root waiting on its gate, which Dispatch shows the person parked at 9 and then
-	// approved at 10.
+	// approved at 10. The park is an icebox: a person's approval of a root in backlog is recorded
+	// and hands nothing over (R36 of dispatch://INFRA-3570/spec, decision (a)), and this case is
+	// about the handover's todo.
 	r.showDraft("spec-"+raced, 1)
 	r.caughtUpRoot(raced, phase.AwaitingPerson, 1, &record.Awaiting{GateVersion: 1, Artifact: "spec-" + raced, Since: record.EventMark{Seq: 6}}, 10,
 		record.DesignGate{Step: record.DesignStepSpec, ArtifactID: "spec-" + raced, LatestVersion: 1})
-	r.board.placeParked(raced, "backlog", "spec-"+raced)
-	park := r.issueUpdated(raced, "backlog", 9)
+	r.board.placeParked(raced, "icebox", "spec-"+raced)
+	park := r.issueUpdated(raced, "icebox", 9)
 	approval := r.approval(raced, "spec-"+raced, 1, 10, busPerson)
 	r.store(park)
 	r.store(approval)
