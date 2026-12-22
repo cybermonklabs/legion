@@ -2324,6 +2324,10 @@ of a subject list, so with none listed it admits no token of them. Pick an audie
 kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
 behaves today: neither variable renders and no token is verified.
 
+| Input | Default | What it is |
+| --- | --- | --- |
+| `sessionMoveConsumers` | unset | A list of service accounts allowed to call `POST /api/v2/session-moves/consume` and `POST /api/v2/session-moves/assign`. Each entry has the form `system:serviceaccount:<namespace>:<name>=<issuer name>`, for example `system:serviceaccount:watch:agent-session-watch=watch-cluster`. Requires `oidcAudience` and named `oidcIssuer` entries; the list cannot repeat a subject and issuer pair. Dispatch's app container receives the entries separated by spaces in `DISPATCH_SESSION_MOVE_CONSUMERS`. The variable is omitted if the list is unset or empty. |
+
 `projectOwnerFallback` (plain) renders `DISPATCH_PROJECT_OWNER_FALLBACK`: the lowercase email of a
 full member, whom Dispatch makes, at boot, the owner of every project the migration left without
 one. Unset, nothing renders.
