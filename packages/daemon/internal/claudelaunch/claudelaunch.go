@@ -255,10 +255,7 @@ func Transcript(file string) (session string, ok bool) {
 // ResumeSession validates that the transcript belongs to this Claude Code configuration directory.
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
-		if _, ok := Transcript(file); ok {
-			return "", fmt.Errorf("%w: %s is not under %s", runtime.ErrClaudeTranscriptDirectory, file, configDir)
-		}
-		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s: the role's backend changed since it was recorded", file, configDir)
+		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)
 	}
 	session, ok := Transcript(file)
 	if !ok {

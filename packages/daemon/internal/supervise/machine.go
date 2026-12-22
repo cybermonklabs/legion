@@ -6134,11 +6134,16 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
 	}
+	if m.claim.SessionFile != "" {
+		if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
+			return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
+		}
+	}
 	backend := runtime.Of(spec.Backend)
 	claude := backend == runtime.BackendClaude
 	recorded := worksession.Launch{Backend: string(m.claim.recordedSessionBackend()), Role: string(m.claim.SessionRun.Role)}
 	next := worksession.Launch{Backend: string(backend), Role: string(spec.Role)}
-	if change := worksession.ChangeOfLaunch(recorded, next, false); change != "" {
+	if change := worksession.ChangeOfLaunch(recorded, next, claude); change != "" {
 		return m.startFresh(ctx, token, SessionLoss(change), nil,
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
@@ -6148,9 +6153,6 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
 		return m.resumeByID(ctx, token, spec)
-	}
-	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
-		return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
@@ -6163,10 +6165,6 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 		return m.startFresh(ctx, token, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
-	case errors.Is(err, runtime.ErrClaudeTranscriptDirectory):
-		if change := worksession.ChangeOfLaunch(recorded, next, true); change != "" {
-			return m.startFresh(ctx, token, SessionLoss(change), err)
-		}
 	}
 	return loc, wayFile, spec.Repository, err
 }
@@ -6344,12 +6342,8 @@ var errForgetUnwritten = errors.New("the forget of a session another role profil
 // forget's warning line and of its two texts (forgetWords): the reason the claim keeps with the
 // session it abandons (Claim.Abandoned), which the fresh agent is told at its first task, and the
 // detail the workflow tells the issue and its architect (Deps.SessionLost).
-// answer is the runtime's answer that led to the forget, nil for a Claude Code claim's, which
-// asked the runtime nothing. It is a far side's error text, so the line carries it as the claim
-// keeps one (logFarSideError). Only the texts of a session no store holds (SessionLossGone) carry
-// that kept text; the texts of the other causes carry no answer (forgetWords). fields are what the
-// line names beside the session and its file: the generation and the two profiles of a forget for
-// a changed role profile (start).
+// answer is the runtime's refusal, if a resume was attempted. It can include text from outside
+// the daemon, so the log bounds it and only the missing-session cause carries that text to readers.
 //
 // The workflow is told once, by the launch's next claim write, whatever its spawn answered: the
 // report joins the acts that wait for the claim's record (awaitRecord, afterRecord.lost), and the

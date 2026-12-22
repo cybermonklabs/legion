@@ -15,14 +15,13 @@ const (
 	ClaudeRoleChanged Change = "claude-role-changed"
 )
 
-// ChangeOfLaunch keeps a session on its own backend. Claude Code also keeps the original system
-// prompt on resume, so it cannot carry the session to another role. wrongClaudeDir is a runtime
-// observation about a valid transcript outside the launch's Claude Code directory.
-func ChangeOfLaunch(recorded, next Launch, wrongClaudeDir bool) Change {
+// ChangeOfLaunch keeps a session on its own backend. If a resume keeps the original system
+// prompt, it cannot carry the session to another role.
+func ChangeOfLaunch(recorded, next Launch, keepsSystemPrompt bool) Change {
 	if recorded.Backend != "" && recorded.Backend != next.Backend {
 		return BackendChanged
 	}
-	if next.Backend == "claude" && (wrongClaudeDir || recorded.Role != "" && recorded.Role != next.Role) {
+	if keepsSystemPrompt && recorded.Role != "" && recorded.Role != next.Role {
 		return ClaudeRoleChanged
 	}
 	return ""

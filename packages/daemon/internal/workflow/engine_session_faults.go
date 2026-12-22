@@ -23,25 +23,14 @@ import (
 // the architect is the one who acts on it, and a person reads the issue (#4065). An issue the
 // record does not hold tells nobody.
 //
-// The fact's cause chooses the words, the notice kind and the warning line. A session no store
-// holds (gone, and a fact with no cause), a Claude Code claim's session with no transcript file
-// and a Claude Code session left behind because its role instructions changed since its
-// last launch are told as lost, in a notice of the kind session-lost, whose detail says which. A
-// session that the pod's launcher, older than this release, could not look up by its id, and that
-// Oh My Pi did not resume by that id, is told as forgotten, in a notice of the kind
-// session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
-// it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
-// outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
-// has a kind of its own.
-// A session incompatible with the next backend or Claude Code role uses the same forgotten notice.
+// An incompatibility can leave the transcript available for inspection. The headline names the
+// notice kind, so using session-lost would tell the architect it was gone before they read why.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is
 // read into an agent's prompt, so it is quoted as a Go string (strconv.Quote): the quotes bound it,
 // and a quote or a newline inside it is escaped rather than closing the one around it.
-// sessionStoreFault quotes its own detail for the same reason. The words of a forgotten session
-// carry no detail; they name the session the claim forgot (intake.SessionLost.Session), which the
-// agent's registration chose, quoted the same way.
+// The session name comes from the agent's registration and needs the same quoting.
 //
 // A lost session of a keyed claim names the agent, as the current plan identifies it: a token
 // named for its role can belong to a keyed or an unkeyed step. The fact's claim selects its stored

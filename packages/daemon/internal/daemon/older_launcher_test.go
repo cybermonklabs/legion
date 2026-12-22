@@ -382,13 +382,10 @@ func resumedByAgent(call fake.Call) bool {
 // keeps its session.
 func (r *olderLauncherRig) startByAgentLookup() fake.Call {
 	r.t.Helper()
-	if r.claim().State == supervise.StateLaunchUncertain {
-		if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
-			r.t.Fatalf("release the claim's unfinished launch: %v", err)
-		}
-	}
 	from := len(r.rt.Calls())
-	r.must(supervise.RequestSpawn{Claim: r.token})
+	if err := r.spawnAfterBoot(); err != nil {
+		r.t.Fatalf("launch the restored claim: %v", err)
+	}
 	starts := r.starts(from)
 	if len(starts) != 2 || !resumedByID(starts[0]) || !resumedByAgent(starts[1]) || starts[0].Spec.Generation != starts[1].Spec.Generation {
 		r.t.Fatalf("the launch of a claim recording %s and no file, through a launcher without the lookup, made %s; want a Resume of the session by its id, which the launcher refuses, then one with ResumeByAgent in the same generation, and no Spawn",
@@ -481,14 +478,12 @@ func (r *olderLauncherRig) noticeKinds(kind record.OutboxKind) []string {
 	return kinds
 }
 
-// awaitForgetTold holds that the machine told the workflow of one forget, for the cause
-// not-resumed-by-id, and waits for the workflow's rows of it: the workflow applies the fact on a
-// goroutine of its own (applySessionFact), whose message and notices commit in one transaction. A
-// workflow that could not apply it logs that with its error, which ends the wait at once.
-func (r *olderLauncherRig) awaitForgetTold() {
+// awaitForgetTold waits for the workflow's transaction after the supervisor reports the cause.
+// A logged error ends the wait even if the workflow could not write its rows.
+func (r *olderLauncherRig) awaitForgetTold(cause supervise.SessionLoss) {
 	r.t.Helper()
-	if told := r.toldCauses(); len(told) != 1 || told[0] != supervise.SessionLossNotResumedByID {
-		r.t.Fatalf("the machine told the workflow of forgets for the causes %q; want one, for %q", told, supervise.SessionLossNotResumedByID)
+	if told := r.toldCauses(); len(told) != 1 || told[0] != cause {
+		r.t.Fatalf("the machine told the workflow of forgets for the causes %q; want one, for %q", told, cause)
 	}
 	failed := func() bool { return strings.Contains(r.workflowLog.String(), `"error":`) }
 	testwait.Eventually(r.t, "the workflow's rows of the forget, or its line that it could not write them", func() bool {
@@ -569,7 +564,7 @@ func (r *olderLauncherRig) wantForgotAtTheNextTry(from, failures int) {
 		r.t.Errorf("the claim keeps turn outcomes %+v and a run of %d provider errors; want both started again with the fresh session", c.TurnOutcomes, c.ProviderErrorRun)
 	}
 
-	r.awaitForgetTold()
+	r.awaitForgetTold(supervise.SessionLossNotResumedByID)
 	r.wantToldOnce()
 
 	if err := r.registerAs(olderLauncherFresh, olderLauncherFreshFile, api.DaemonAPIVersion()); err != nil {
@@ -620,17 +615,20 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 	const claudeDir = "/legion/scratch/state/implementer/claude"
 	const claudeFile = claudeDir + "/projects/-workspaces/11111111-2222-4333-8444-555555555555.jsonl"
 	for _, tc := range []struct {
-		name, file   string
-		backend      runtime.Backend
-		previousRole claim.Role
-		fresh        bool
+		name, file    string
+		backend       runtime.Backend
+		previousRole  claim.Role
+		cause         supervise.SessionLoss
+		wrongDir      bool
+		heldElsewhere bool
 	}{
-		{"Oh My Pi to Claude Code", olderLauncherSessionFile, runtime.BackendClaude, "", true},
-		{"Claude Code to Oh My Pi", claudeFile, runtime.BackendOmp, "", true},
-		{"Claude Code in another claim directory", "/legion/scratch/state/tester/claude/projects/-workspaces/11111111-2222-4333-8444-555555555555.jsonl", runtime.BackendClaude, "", true},
-		{"Claude Code changes role but keeps its claim directory", claudeFile, runtime.BackendClaude, claim.RoleTester, true},
-		{"unchanged Claude Code", claudeFile, runtime.BackendClaude, "", false},
-		{"unchanged Oh My Pi", olderLauncherSessionFile, runtime.BackendOmp, "", false},
+		{name: "Oh My Pi to Claude Code", file: olderLauncherSessionFile, backend: runtime.BackendClaude, cause: supervise.SessionLossBackendChanged},
+		{name: "Claude Code to Oh My Pi", file: claudeFile, backend: runtime.BackendOmp, cause: supervise.SessionLossBackendChanged},
+		{name: "same Claude Code role in another claim directory", file: "/legion/scratch/state/tester/claude/projects/-workspaces/11111111-2222-4333-8444-555555555555.jsonl", backend: runtime.BackendClaude, wrongDir: true},
+		{name: "switch to Claude Code but another claim holds the session", file: olderLauncherSessionFile, backend: runtime.BackendClaude, heldElsewhere: true},
+		{name: "Claude Code changes role but keeps its claim directory", file: claudeFile, backend: runtime.BackendClaude, previousRole: claim.RoleTester, cause: supervise.SessionLossClaudeRoleChanged},
+		{name: "unchanged Claude Code", file: claudeFile, backend: runtime.BackendClaude},
+		{name: "unchanged Oh My Pi", file: olderLauncherSessionFile, backend: runtime.BackendOmp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOlderLauncherRig(t, 0)
@@ -642,6 +640,19 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 			}
 			if err := r.st.PutClaim(r.ctx, c); err != nil {
 				t.Fatal(err)
+			}
+			if tc.heldElsewhere {
+				other := mustClaimToken(t, olderLauncherIssue, claim.RoleTester)
+				names := supervise.RecordedHolds(c.Session, c.SessionFile)
+				holders, err := r.st.HoldSessions(r.ctx, c.Project, other, names)
+				if err != nil || len(holders) == 0 || len(holders) != len(names) {
+					t.Fatalf("hold %v for %s: holders %v, error %v", names, other, holders, err)
+				}
+				for _, holder := range holders {
+					if holder != other {
+						t.Fatalf("the session hold belongs to %s, want %s", holder, other)
+					}
+				}
 			}
 			r.specs.backendFor = func(claim.Role) runtime.Backend { return tc.backend }
 			var refused error
@@ -660,7 +671,9 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.restart()
-				r.spawnAfterBoot()
+				if err := r.spawnAfterBoot(); err != nil {
+					t.Fatalf("launch the first role: %v", err)
+				}
 				if err := r.registerAs(c.Session, tc.file, api.DaemonAPIVersion()); err != nil {
 					t.Fatalf("register the first role's session: %v", err)
 				}
@@ -676,17 +689,39 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 			}
 			r.restart()
 			from := len(r.rt.Calls())
-			r.spawnAfterBoot()
+			err := r.spawnAfterBoot()
 			starts := r.starts(from)
-			if !tc.fresh {
+			if tc.wrongDir || tc.heldElsewhere {
+				if tc.wrongDir {
+					if err == nil || !strings.Contains(err.Error(), "not a Claude Code transcript under") ||
+						!strings.Contains(err.Error(), tc.file) || len(starts) == 0 {
+						t.Errorf("launch returned %v and made %s, want the directory refusal", err, olderLauncherStarts(starts))
+					}
+					for _, attempt := range starts {
+						if attempt.Method != "Resume" || attempt.Spec.ResumeSessionFile != tc.file {
+							t.Errorf("launch made %s, want only resume attempts with the recorded file", olderLauncherStarts(starts))
+						}
+					}
+				}
+				if tc.heldElsewhere && (!supervise.IsSessionHeldElsewhere(err) || len(starts) != 0) {
+					t.Errorf("launch returned %v and made %s, want the session hold refusal before any runtime call", err, olderLauncherStarts(starts))
+				}
+				if kept := r.stored(); kept.Session != c.Session || kept.SessionFile != c.SessionFile || kept.Abandoned.Session != "" {
+					t.Errorf("refused launch recorded session %q (%s) and abandoned %q, want the session %q kept",
+						kept.Session, kept.SessionFile, kept.Abandoned.Session, c.Session)
+				}
+				r.wantNothingForgotten()
+				return
+			}
+			if err != nil {
+				t.Fatalf("launch the restored claim: %v", err)
+			}
+			if tc.cause == "" {
 				if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSessionFile != tc.file || r.claim().Session != c.Session {
 					t.Fatalf("launch made %s (refusal: %v); want one resume of %s", olderLauncherStarts(starts), refused, tc.file)
 				}
 				r.wantNothingForgotten()
 				return
-			}
-			if len(starts) == 2 && starts[0].Method == "Resume" && refused != nil {
-				starts = starts[1:]
 			}
 			if len(starts) != 1 || starts[0].Method != "Spawn" {
 				t.Fatalf("launch made %s (refusal: %v); want one fresh spawn", olderLauncherStarts(starts), refused)
@@ -700,9 +735,7 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 				t.Fatalf("stored session %q, file %q, abandoned %q and %d launch failures; want only %q abandoned, at no charge",
 					stored.Session, stored.SessionFile, stored.Abandoned.Session, stored.Budgets.LaunchFailures, c.Session)
 			}
-			testwait.Eventually(t, "a notice for the forgotten session", func() bool {
-				return len(r.rows(record.OutboxKindNotice)) != 0
-			})
+			r.awaitForgetTold(tc.cause)
 			r.wantToldOnce()
 			architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
 			r.notices.holds(string(architect), "ses_architect")
@@ -730,14 +763,14 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 	}
 }
 
-func (r *olderLauncherRig) spawnAfterBoot() {
+func (r *olderLauncherRig) spawnAfterBoot() error {
 	r.t.Helper()
 	if r.claim().State == supervise.StateLaunchUncertain {
 		if _, err := r.machine.ReleaseUncertainLaunch(r.ctx); err != nil {
 			r.t.Fatal(err)
 		}
 	}
-	r.must(supervise.RequestSpawn{Claim: r.token})
+	return r.handle(supervise.RequestSpawn{Claim: r.token})
 }
 
 // Through a launcher that has not said it can look a session up by its id, the claim's launch has
@@ -852,7 +885,7 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 	if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
 		t.Fatalf("the next try made %s; want one Resume of %s by its id, which the launcher refuses, then one Spawn", olderLauncherStarts(starts), olderLauncherSession)
 	}
-	r.awaitForgetTold()
+	r.awaitForgetTold(supervise.SessionLossNotResumedByID)
 
 	// A registered controller session holds the controller's role live, so a controller notice of
 	// the forget would be published to that role's topic (the outbox's controllerNotice): none is.
