@@ -119,6 +119,7 @@ type tasksRig struct {
 	// It is guarded by githubMu and is empty in every positive walk.
 	attestationCompareControl  string
 	attesterHistoryUnavailable bool // guarded by githubMu
+	pullListingUnavailable     bool // guarded by githubMu
 
 	// What the walk saw.
 	// queue holds the prompts nextPrompt took while waiting for others (takeStarts).
@@ -589,9 +590,14 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
 	failHistory := r.attesterHistoryUnavailable && strings.HasPrefix(req.URL.Path, "/repos/"+liveRepo+"/compare/") && req.URL.Query().Has("page")
+	failListing := r.pullListingUnavailable && req.Method == http.MethodGet && req.URL.Path == "/repos/"+liveRepo+"/pulls" && req.URL.Query().Has("head")
 	r.githubMu.Unlock()
 	if failHistory {
 		http.Error(w, "commit history unavailable", http.StatusBadGateway)
+		return
+	}
+	if failListing {
+		http.Error(w, "pull request listing unavailable", http.StatusBadGateway)
 		return
 	}
 	if oldPassControl {

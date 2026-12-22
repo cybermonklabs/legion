@@ -518,9 +518,15 @@ func TestKeyedReviewOfTheSameTaskAfterALatePullRequestUsesAnIndependentAgent(t *
 	head := r.repo.Commit(t, work.branch, map[string]string{"a.txt": "implementation A\n"},
 		"Implement A\n\nOmp-Session: "+builder.session+"\nLegion-Role: implementer")
 	req := api.HandoffCompleteRequest{Summary: "implemented A before opening its pull request", Commit: head, Report: r.report(builder.session, "implement")}
+	r.githubMu.Lock()
+	r.pullListingUnavailable = true
+	r.githubMu.Unlock()
 	if status, body := r.complete(builder, req); status != http.StatusOK {
 		t.Fatalf("the completion before the pull request opened = %d %s, want 200", status, body)
 	}
+	r.githubMu.Lock()
+	r.pullListingUnavailable = false
+	r.githubMu.Unlock()
 	builder.endTurn()
 	var open bool
 	if err := r.st.Pool().QueryRow(t.Context(), `select run = 'open' from step_starts
