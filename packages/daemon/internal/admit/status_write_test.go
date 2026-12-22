@@ -430,10 +430,11 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 // A person moves a tree the daemon has just admitted to backlog, while the promotion's in_progress
 // is still on its way to Dispatch, and sets it back to todo. The backlog stops the tree and keeps
 // it in the workflow (R36 of dispatch://INFRA-3570/spec): it drops the promotion's queued write, so
-// that write never lands over the backlog. The todo restores the same run once the stop has ended
-// the root's writers: admission returns the root into a slot at its generation, at admitted and not
-// lingering, and the return writes the root's own status over the todo Dispatch shows, which is then
-// the one status write queued.
+// that write never lands over the backlog. The root had no run yet (it stands at admitted, its
+// architect at its spec), so once the stop has ended its writers the todo puts it back through
+// ordinary admission (record.Issue.OutOfLineForBacklog): its promotion takes a slot at its
+// generation, at admitted and not lingering, ends its backlog episode and writes its in_progress
+// over the todo Dispatch shows, which is then the one status write queued.
 func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -464,10 +465,10 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 	finishBacklogStop(t, pool, admission, engine, "LEGION-1")
 	got := issue(t, pool, "LEGION-1")
 	if got.Generation != 1 || got.LingerUntil != nil || got.Phase != phase.Admitted || got.BacklogAt != nil || !holdsSlot(t, pool, "LEGION-1") {
-		t.Fatalf("root after the backlog, the todo and the stop's end = %#v, slots %+v; want its run of generation 1 returned into a slot at admitted, not lingering",
+		t.Fatalf("root after the backlog, the todo and the stop's end = %#v, slots %+v; want it promoted again into a slot at generation 1, at admitted, not lingering",
 			got, slots(t, pool))
 	}
 	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}; !reflect.DeepEqual(statusWrites(), want) {
-		t.Fatalf("queued status writes %+v, want only the return's write of the root's own status over the todo, %+v", statusWrites(), want)
+		t.Fatalf("queued status writes %+v, want only the promotion's write of in_progress over the todo, %+v", statusWrites(), want)
 	}
 }
