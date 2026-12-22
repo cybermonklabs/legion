@@ -293,15 +293,3 @@ func TestAReviewKeptAfterARecordersReadsIsIncludedOnItsRetry(t *testing.T) {
 		})
 	}
 }
-
-// identityLockWaiters is the count of backends waiting on a pull request's identity lock
-// (legion_take_pull_request_keys, namespace 1208005).
-func identityLockWaiters(t *testing.T, pool *store.Pool) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208005 and not granted
-		and database = (select oid from pg_database where datname = current_database())`).Scan(&count); err != nil {
-		t.Fatalf("read the identity lock waiters: %v", err)
-	}
-	return count
-}

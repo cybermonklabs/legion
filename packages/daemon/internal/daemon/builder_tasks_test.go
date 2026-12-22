@@ -34,6 +34,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -83,7 +85,7 @@ func newBuilderRig(t *testing.T) *builderRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -254,7 +256,7 @@ func (r *builderRig) run() {
 // settle waits for every send any machine started to have had its outcome handled.
 func (r *builderRig) settle() {
 	for _, m := range r.sup.supervised() {
-		m.Wait()
+		testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 	}
 }
 
@@ -280,7 +282,7 @@ func (r *builderRig) handle(issue string, role claim.Role, ev supervise.Event) {
 	if err := m.Handle(r.ctx, ev); err != nil {
 		r.t.Fatalf("%s's %s handled %T: %v", issue, role, ev, err)
 	}
-	m.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 }
 
 // boot is the agent of issue's role coming up on the launch its claim stands at: the shim's hello,
