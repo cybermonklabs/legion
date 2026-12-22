@@ -449,6 +449,77 @@ func TestALateAttestationPublishesTheReportingRunsPullHeads(t *testing.T) {
 	}
 }
 
+func TestALateAttestationNamesItsRunFromAnEarlierGeneration(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	const ownHead = "own-head"
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: ownHead})
+	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
+	first := runOf(t, r.load(workflow.Event{}), workflow.Tester)
+	records := record.NewStore()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, issueKey, 7, issueKey, epoch.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "default", ownHead); err != nil {
+			return err
+		}
+		if err := records.CarryPlan(ctx, tx, issueKey, 7, 8, true); err != nil {
+			return err
+		}
+		if err := records.CarryRunRetro(ctx, tx, issueKey, 7, 8, issueKey); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update issues set generation = 8 where key = $1`, issueKey); err != nil {
+			return err
+		}
+		runs, err := records.OpenRuns(ctx, tx, []string{issueKey})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		plan, err := records.Plan(ctx, tx, issueKey, 8)
+		if err != nil {
+			return err
+		}
+		task, ok := plan.TaskOf("default")
+		if !ok {
+			return fmt.Errorf("carried plan has no default task")
+		}
+		at := epoch.Add(-time.Minute)
+		_, err = records.StartRun(ctx, tx, task.ID, task.Place, record.RunStart{
+			Claim: claim.Token(first.Claim), StartedAt: at, Entry: record.RunEntry{Entry: 2, Task: "test in generation 8", Given: "test in generation 8"},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: engine.StepID(issueKey, 8, ref.Place(), ref.Starts()), Task: "default", Step: ref.Position(),
+					Kind: ref.Kind(), Role: first.Role, Agent: first.Claim, Generation: 8, StartedAt: &at}
+			},
+		})
+		return err
+	})
+
+	report := workflow.Report{
+		Key: "tester-late-failure", Task: first.Task, Claim: first.Claim, Role: first.Role, Entry: 1, Generation: 8, Serving: 8,
+		Commit: ownHead, Verdict: workflow.VerdictFail, Record: "rec-test", Version: 1, Body: `{"head":"own-head","verdict":"fail"}`,
+		Read: workflow.AttestationRead{Task: first.Task, Position: first.Place, Entry: 2, Head: ownHead,
+			Inputs: []workflow.Input{{Key: first.Task, Head: ownHead}}},
+	}
+	event := workflow.NewReport(0, report)
+	loaded := r.load(event)
+	if current := runOf(t, loaded, workflow.Tester); current.Entry != 2 || current.StepID == "" || current.StepID == first.StepID {
+		t.Fatalf("standing run = %+v, want a new run at entry 2, not %+v", current, first)
+	}
+	got, effects := workflow.Step(loaded, event)
+	want := workflow.Attestation{Task: first.Task, Attester: first.Task, Position: first.Place, Entry: 2,
+		StepID: first.StepID, SourceHead: ownHead, ReadHead: ownHead, Verdict: workflow.VerdictFail, Report: report.Record}
+	if len(got.Evidence) != 1 || got.Evidence[0] != want {
+		t.Fatalf("late failure attested %+v, want %+v; effects %+v", got.Evidence, want, effects)
+	}
+}
+
 // The loader's contract of the core's readStands: where the task's joined inputs name, beside its
 // read's digest (read:<task>), the inputs that read compared with that digest
 // (read:<task>.compared), the task loads with ReadCompared those inputs and ReadComparedKnown,

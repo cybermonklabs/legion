@@ -352,10 +352,11 @@ type PlanAttester struct {
 }
 
 // AttestationWrite mirrors record.AttestationRecord without the actor and route parameters.
-// Step, Entry and Attempt identify the run that gave the verdict and its join attempt. SourceHead
-// is the attested task's head. ReadHead is the read of the named pull request, or the attester's
-// verified head if the write names no pull request. Block IDs and any named pull request further
-// scope the verdict. Report is omitted when the completion named no handoff.
+// Step identifies the reporting run when known. Entry is the standing entry used to order
+// verdicts, and Attempt is the join attempt. SourceHead is the attested task's head. ReadHead
+// names the head of the pull request, or the attester's verified head if no pull request is named.
+// Block IDs and any named pull request further scope the verdict. Report is omitted when the
+// completion named no handoff.
 type AttestationWrite struct {
 	Step            string `json:"step"`
 	TaskBlockID     string `json:"task_block_id,omitempty"`

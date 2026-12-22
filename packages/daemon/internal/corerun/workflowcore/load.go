@@ -154,7 +154,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 		if err == nil {
-			s.AttestationRun, err = c.attestationRun(ctx, tx, *issue, lines, &s, e.Report)
+			s.AttestationRun, err = attestationRun(ctx, tx, lines, &s, e.Report)
 		}
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
@@ -645,9 +645,9 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	return runs, nil
 }
 
-// attestationRun supplies the run of the entry the claim reports, without adding it to the runs
-// that decide where the report stands.
-func (c Core) attestationRun(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, s *workflow.State, report workflow.Report) (workflow.Run, error) {
+// attestationRun reads the report's launch, which can predate a carried plan. It does not add
+// that run to the runs that decide where the report stands.
+func attestationRun(ctx context.Context, tx pgx.Tx, lines []line, s *workflow.State, report workflow.Report) (workflow.Run, error) {
 	if !s.Attests || report.Claim == "" || report.Entry <= 0 {
 		return workflow.Run{}, nil
 	}
@@ -655,12 +655,16 @@ func (c Core) attestationRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if !found || report.Entry >= site.Entry.Entry {
 		return workflow.Run{}, nil
 	}
-	run, found, err := c.store.RunOfEntry(ctx, tx, issue.Key, issue.Generation, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
+	l, found := lineOfRun(lines, s.Tasks[site.Task].ID)
+	if !found {
+		return workflow.Run{}, nil
+	}
+	run, found, err := record.AttestationRunOfEntry(ctx, tx, &l.task, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
 	if err != nil || !found {
 		return workflow.Run{}, err
 	}
-	read, _ := c.runOf(issue, lines, run)
-	return read, nil
+	return workflow.Run{Task: l.task.Task, Place: l.place(run.Ref.Place().TaskPlace()),
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, StepID: run.Kept.ID}, nil
 }
 
 // entries is the highest entry the record holds for each worker role of issue, by role, as the

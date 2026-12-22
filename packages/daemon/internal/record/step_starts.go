@@ -808,6 +808,24 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 	return run, found, nil
 }
 
+// AttestationRunOfEntry reads the reporting run at the attester's task and place, including runs
+// that started before its plan was carried. It accepts the current block ID or a legacy run that
+// raised an entry. RunOfEntry, for current work and delivery, still reads only the named generation.
+func AttestationRunOfEntry(ctx context.Context, tx pgx.Tx, attester *PlanTask, token claim.Token, role claim.Role, entry int64) (Run, bool, error) {
+	if attester.Place.Kind != PlaceStep {
+		return Run{}, false, nil
+	}
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
+		where issue = $1 and generation <= $2 and task = $3 and kind = 'step' and place = $4
+			and claim = $5 and role = $6 and entry = $7 and (block_id = $8 or block_id = '' and entry > 0)
+		order by generation desc, started_at desc nulls last, starts desc limit 1`,
+		attester.Issue, int64(attester.Generation), attester.Task, attester.Place.Position, string(token), string(role), entry, attester.BlockID))
+	if err != nil {
+		return Run{}, false, fmt.Errorf("read the attesting run of %s task %s that %s reports at entry %d: %w", attester.Issue, attester.Task, token, entry, err)
+	}
+	return run, found, nil
+}
+
 // Phase is the phase of the run's stored role and place, independent of later plan changes: the
 // phase of that run's place on its task's line, read from the role the run stores (Run.Role,
 // pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as

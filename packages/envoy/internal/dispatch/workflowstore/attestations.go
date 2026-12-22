@@ -56,8 +56,8 @@ var replaceableAttestationAttributes = []string{
 	AttributeRun, AttributeEntry, AttributeAttempt, AttributeSourceHead, AttributeReadHead, AttributeVerdict, AttributeReport,
 }
 
-// AttestationWrite states the whole fact for one key (AttestationID). Step is the attesting run's
-// step record ID, a UUID. Entry and Attempt are its entry and join attempt, zero or more.
+// AttestationWrite states the whole fact for one key (AttestationID). Step identifies the reporting
+// run when known. Entry is the standing entry and Attempt is the join attempt, both zero or more.
 // SourceHead and ReadHead are commits. Report is the handoff UUID or "" where none was named.
 // PullRequest is nil when none was named. The route takes Project from the issue, not the request.
 type AttestationWrite struct {
