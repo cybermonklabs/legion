@@ -370,7 +370,7 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	// it itself (TestTheListReaderReadsOnlyTheFixedPath), or names its own to a run of this binary
 	// as `legion` (testPrepushListEnv, testPrepushCheckEnv).
 	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // legionState points the registry at a directory of this test's own, so nothing here reads or
