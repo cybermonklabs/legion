@@ -540,12 +540,12 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 // A meaning walk whose transaction has passed its first call's gate, or the gate of the call that
 // would resume it once its first call has handed up a row (searchMeaningWalkCalls), ends the
 // meaning statement as its bound does, and the search answers its keyword hits, marked. The search
-// transaction records no deadline, so each gate is measured from its start plus its
-// transaction_timeout (searchWalkDeadline).
+// transaction records its deadline (searchDeadlineSetting), so each gate is measured from it
+// (searchWalkDeadline).
 func TestASearchWhoseMeaningWalkPassedAGateReturnsMarkedKeywordHits(t *testing.T) {
 	// Not parallel: it swaps the process-wide logger (captureLog, logtest.SetDefault).
 	calls := searchMeaningWalkCalls["meaning_issue"]
-	first, resumed := walkGate(meaningTransactionTimeout, calls.first), walkGate(meaningTransactionTimeout, calls.resumed)
+	first, resumed := walkGate(searchStatementBound, calls.first), walkGate(searchStatementBound, calls.resumed)
 	if first >= searchStatementBound.Milliseconds() || resumed >= first {
 		t.Fatalf("the issue walk's gates (resume %d ms, first call %d ms) are not in order before the meaning statement's bound (%s)", resumed, first, searchStatementBound)
 	}
@@ -559,17 +559,18 @@ func TestASearchWhoseMeaningWalkPassedAGateReturnsMarkedKeywordHits(t *testing.T
 	}
 }
 
-// A meaning walk whose transaction records the end of its statements' bound
-// (dispatch.search_deadline) is gated at that deadline (searchWalkDeadline), before its
-// transaction_timeout and the server's 5 s: past its first call's gate the index hands up no row,
-// and a search whose meaning transaction records it answers its keyword hits, marked, rather than
-// failing. Both transactions record the deadline as a search transaction records it, its
-// statements' bound past its start, after the bounds searchScanSettings sets.
+// A meaning walk is gated at the deadline its transaction records (dispatch.search_deadline,
+// searchWalkDeadline), before its transaction_timeout and the server's 5 s, whatever that deadline
+// is: past its first call's gate the index hands up no row, and a search whose meaning transaction
+// records it answers its keyword hits, marked, rather than failing. Both transactions record, after
+// the deadline searchScanSettings records, one a second short of the statements' bound, which the
+// search's statements then run to as well (searchStatementLeft).
 func TestAMeaningWalkWhoseTransactionRecordsItsDeadlineIsGatedAtIt(t *testing.T) {
 	// Not parallel: it swaps the process-wide logger (captureLog, logtest.SetDefault) and writes the
 	// package variable searchMeaningScan.
-	record := recordSearchDeadline(searchStatementBound)
-	first := walkGate(searchStatementBound, searchMeaningWalkCalls["meaning_issue"].first)
+	const end = searchStatementBound - time.Second
+	record := searchDeadlineSetting(end)
+	first := walkGate(end, searchMeaningWalkCalls["meaning_issue"].first)
 	fixture := newRelatedGateFixture(t)
 	ctx := context.Background()
 
@@ -578,7 +579,7 @@ func TestAMeaningWalkWhoseTransactionRecordsItsDeadlineIsGatedAtIt(t *testing.T)
 	returned, walked := runRelatedIssueWalk(t, ctx, tx, relatedIssueWalk(), fixture.plain)
 	if returned != 0 {
 		t.Fatalf("the issue walk of a transaction whose deadline is %s past its start handed up %d rows past its first call's gate at %d ms; want none",
-			searchStatementBound, returned, first)
+			end, returned, first)
 	}
 	requireGateEnded(t, "the issue walk of a transaction that records its deadline", walked, first)
 	if err := tx.Rollback(ctx); err != nil {
@@ -589,14 +590,6 @@ func TestAMeaningWalkWhoseTransactionRecordsItsDeadlineIsGatedAtIt(t *testing.T)
 	searchMeaningScan = append(slices.Clip(healthy), record)
 	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 	requireMarkedSearchPastAWalkGate(t, "first call", first)
-}
-
-// recordSearchDeadline is the setting by which a search transaction records the end of its
-// statements' bound, end past its start on Postgres's clock, in milliseconds since the epoch, local
-// to the transaction, which searchWalkDeadline reads.
-func recordSearchDeadline(end time.Duration) string {
-	return `select set_config('dispatch.search_deadline', (extract(epoch from transaction_timestamp()) * 1000 + ` +
-		strconv.FormatInt(end.Milliseconds(), 10) + `)::text, true)`
 }
 
 // requireMarkedSearchPastAWalkGate fails the test unless a search whose meaning statement waits on a
