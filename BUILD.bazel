@@ -33,6 +33,10 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
 #
+# packages/envoy/infra/frontdoor-tailscale/servetest is a Go module of its own, outside go.work,
+# that requires tailscale.com, which no Bazel repository holds: only its image's build runs its
+# test (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
+# gazelle:exclude packages/envoy/infra/frontdoor-tailscale/servetest
 gazelle(name = "gazelle")
 
 # keep
@@ -64,12 +68,14 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/actions/setup-bun/action.yml",
         ".github/scripts/workflow_paths.py",
+        ".github/workflows/frontdoor-tailscale-image.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
         "//bazel:bazel_patterns.py",
         "//packages/daemon:release_worker_image_inputs",
         "//packages/envoy:release_envoy_image_inputs",
+        "//packages/envoy/infra:frontdoor_tailscale_image_inputs",
         "//scripts:daemon-contract-order.sh",
     ],
     tools = ["pyyaml"],

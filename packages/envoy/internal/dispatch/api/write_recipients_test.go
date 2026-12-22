@@ -824,6 +824,77 @@ func TestWriteRecipientsObserveDocumentCreatedAsks(t *testing.T) {
 	}
 }
 
+func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	assigned := f.write(t, "/api/v1/issues", map[string]any{
+		"project": "RECIP", "title": "Check the delivery", "assignee": "bob",
+	}, false)["key"].(string)
+	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`); err != nil {
+		t.Fatalf("make the project private: %v", err)
+	}
+	for _, tc := range []struct {
+		issue string
+		want  []string
+	}{{assigned, nil}, {f.issue, []string{"alice"}}} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.issue+"/asks",
+			map[string]any{"question": "Is the delivery on time?"}, false, uuid.NewString(), true))
+		var people []string
+		for _, item := range answer.Items {
+			if item.Kind == "person" && item.State == "inbox" {
+				people = append(people, item.ID)
+			}
+		}
+		if !answer.Known || !slices.Equal(people, tc.want) {
+			t.Errorf("Inbox recipients of the ask on %s: %v (known=%t), want %v", tc.issue, people, answer.Known, tc.want)
+		}
+	}
+}
+
+func TestWriteRecipientsOmitParticipantsWhoLostProjectAccess(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	people := peoplestore.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
+	const alice, bob, carol = "alice@example.com", "bob@example.com", "carol@example.com"
+	for _, person := range []string{alice, bob, carol} {
+		if err := people.Record(t.Context(), person); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/api/v1/issues/" + f.issue + "/comments"
+	root := f.request(t, http.MethodPost, path, map[string]any{"body": "Is the delivery on time?"}, false, uuid.NewString(), false, alice)
+	if root.Code != http.StatusCreated {
+		t.Fatalf("Alice's root: status=%d body=%s", root.Code, root.Body.String())
+	}
+	var comment model.Comment
+	if err := json.Unmarshal(root.Body.Bytes(), &comment); err != nil {
+		t.Fatal(err)
+	}
+	replied := f.request(t, http.MethodPost, path, map[string]any{"body": "It is on time.", "reply_to": comment.ID}, false, uuid.NewString(), false, bob)
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("Bob's reply: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	if _, err := f.db.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'RECIP'`, carol); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Pool.Exec(t.Context(), `insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('RECIP', 'person', $1, '{"kind":"user","id":"carol@example.com"}')`, alice); err != nil {
+		t.Fatal(err)
+	}
+	answer := audienceOf(t, f.request(t, http.MethodPost, path, map[string]any{
+		"body": "The delivery arrived.", "reply_to": comment.ID,
+	}, false, uuid.NewString(), true, carol))
+	var named []string
+	for _, item := range answer.Items {
+		if item.Kind == "person" && item.State == "inbox" {
+			named = append(named, item.ID)
+		}
+	}
+	if !answer.Known || !slices.Equal(named, []string{alice}) {
+		t.Errorf("Inbox recipients of the reply on the private project: %v (known=%t), want only %s", named, answer.Known, alice)
+	}
+}
+
 func TestReadRowsDoNotCarryWriteRecipients(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
