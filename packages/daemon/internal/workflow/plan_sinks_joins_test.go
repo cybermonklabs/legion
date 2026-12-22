@@ -56,7 +56,7 @@ func TestRepairOfHeldPlanStartsOnlyTheMissingJoinedMember(t *testing.T) {
 			before := len(roleStartsOf(t, pool, root.Key, claim.RoleTester))
 			mustTake(t, "version that repairs the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 				keyed(t, "a", "", versionSteps), keyed(t, "b", "", []string{"implementer"}),
-				keyed(t, "c", "", []string{"implementer"}, "a", "b"))))
+				keyed(t, "c", "", []string{"implementer", "tester"}, "a", "b"))))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
 				t.Fatalf("plan repair left its hold: %+v", issue.Hold)
 			}
