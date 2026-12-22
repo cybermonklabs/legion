@@ -9,8 +9,8 @@ A new target gets a preparation by declaring its tag; no list of names in a scri
 ## Earlier Dispatch builds
 
 Each leg, as every leg of the three test jobs, fetches HEAD's and main's history and the release tags without their files right after its checkout ([the comparison base](ci-job-targets.md#the-comparison-base)).
-A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then runs .github/actions/dispatch-builds-restore, which resolves the previous, first-rollout and release 1's base, listener and daemon builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
-It restores each build by its commit and the hash of its builder, packages/envoy/scripts/build-dispatch-build.sh or, for release 1's listener and daemon, packages/envoy/scripts/build-release-one-binary.sh.
+A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then runs .github/actions/dispatch-builds-restore, which resolves the previous, first-rollout and release 1's base and listener builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
+It restores each build by its commit and the hash of its builder, packages/envoy/scripts/build-dispatch-build.sh or, for release 1's listener, packages/envoy/scripts/build-release-one-binary.sh.
 A release-1 build whose resolve is refused, an interim pin or a pin line not yet written, gets a notice and no restore, so the leg's other tests still run, and a release-one target that runs refuses the pin itself.
 ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
 Wrappers copy verified cache entries of their own build's kind into private test directories rather than writing the shared restored directories.

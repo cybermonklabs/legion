@@ -358,15 +358,15 @@ for family in base rank-first; do
     "$(is "$status|$deleted|$(contains "$out" 'does not have the shape dispatch-builds gives it')" "1||true")"
 done
 
-# release_one_other <kind>: another release-one kind; the base's and the listener's builds share
-# one pin, so each is the other's.
+# release_one_other <kind>: the other release-one kind; the base's and the listener's builds share
+# one pin.
 release_one_other() {
   case "$1" in
     release-one-base) echo release-one-listener ;;
     *) echo release-one-base ;;
   esac
 }
-for kind in release-one-base release-one-listener release-one-daemon; do
+for kind in release-one-base release-one-listener; do
   echo "case: build mode: a $kind key is kept, its older entries deleted, and another kind's at its commit kept"
   kind_keep="dispatch-$kind-build-Linux-X64-$HASH_NEW-$NEW"
   other_kind="dispatch-$(release_one_other "$kind")-build-Linux-X64-$HASH_NEW-$NEW"

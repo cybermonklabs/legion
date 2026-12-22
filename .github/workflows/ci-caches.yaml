@@ -593,7 +593,6 @@ jobs:
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
       release-one-base: ${{ steps.dispatch-release-one-base.outputs.cache-primary-key }}
       release-one-listener: ${{ steps.dispatch-release-one-listener.outputs.cache-primary-key }}
-      release-one-daemon: ${{ steps.dispatch-release-one-daemon.outputs.cache-primary-key }}
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -706,28 +705,6 @@ jobs:
             ${{ runner.temp }}/dispatch-release-one-listener
           key: ${{ steps.dispatch-release-one-listener.outputs.cache-primary-key }}
 
-      - id: dispatch-release-one-daemon
-        if: steps.builds.outputs.release-one-daemon != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-release-one-daemon
-          key: dispatch-release-one-daemon-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-release-one-binary.sh') }}-${{ steps.builds.outputs.release-one-daemon }}
-          lookup-only: true
-
-      - name: Build release 1's daemon build
-        if: steps.builds.outputs.release-one-daemon != '' && steps.dispatch-release-one-daemon.outputs.cache-hit != 'true'
-        env:
-          DISPATCH_BUILD_CACHE: ''
-        run: packages/envoy/scripts/dispatch-build-prepare.sh prepare release-one-daemon "$RUNNER_TEMP/dispatch-release-one-daemon"
-
-      - if: steps.builds.outputs.release-one-daemon != '' && steps.dispatch-release-one-daemon.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-release-one-daemon
-          key: ${{ steps.dispatch-release-one-daemon.outputs.cache-primary-key }}
-
   # The entries of the earlier Dispatch builds this repository keeps no more.
   # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
@@ -736,7 +713,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout, release-one-base, release-one-listener, release-one-daemon]
+        build: [previous, first-rollout, release-one-base, release-one-listener]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

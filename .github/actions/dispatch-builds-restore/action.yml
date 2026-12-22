@@ -1,7 +1,7 @@
 name: Restore the earlier Dispatch builds
 description: >-
   Resolves each earlier Dispatch build a test-x86_64 leg of ci.yaml restores (the previous, the
-  first-rollout, and release 1's base, listener and daemon builds) with
+  first-rollout, and release 1's base and listener builds) with
   packages/envoy/scripts/dispatch-build-prepare.sh, names their directories in DISPATCH_BUILD_CACHE,
   and restores each by the key ci-caches.yaml's dispatch-builds job fills it under on main. A
   release-1 build whose resolve is refused gets a notice and no restore, so the leg's other tests
@@ -40,9 +40,3 @@ runs:
         path: |
           ${{ runner.temp }}/dispatch-release-one-listener
         key: dispatch-release-one-listener-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-release-one-binary.sh') }}-${{ steps.builds.outputs.release-one-listener }}
-    - if: steps.builds.outputs.release-one-daemon != ''
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: |
-          ${{ runner.temp }}/dispatch-release-one-daemon
-        key: dispatch-release-one-daemon-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-release-one-binary.sh') }}-${{ steps.builds.outputs.release-one-daemon }}

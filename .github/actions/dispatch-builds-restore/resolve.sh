@@ -21,7 +21,7 @@ readonly prepare
 for build in previous first-rollout; do
   echo "$build=$("$prepare" resolve "$build")" >>"$GITHUB_OUTPUT"
 done
-for build in release-one-base release-one-listener release-one-daemon; do
+for build in release-one-base release-one-listener; do
   if commit=$("$prepare" resolve "$build"); then
     echo "$build=$commit" >>"$GITHUB_OUTPUT"
   else
@@ -29,7 +29,7 @@ for build in release-one-base release-one-listener release-one-daemon; do
   fi
 done
 directories=()
-for build in previous first-rollout release-one-base release-one-listener release-one-daemon; do
+for build in previous first-rollout release-one-base release-one-listener; do
   directories+=("$RUNNER_TEMP/dispatch-$build")
 done
 (

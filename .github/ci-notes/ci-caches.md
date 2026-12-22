@@ -747,11 +747,11 @@ The two-build targets that build an earlier Dispatch build from git history use 
 tree: `dispatch_twobuild_newest_release_test` and release 1's two-build targets in the `test-x86_64`
 legs of ci.yaml, the browser cross-build and multiprocess targets of //packages/dispatch, and the
 two builders of //packages/envoy/scripts. The fill resolves `previous`, `first-rollout`,
-`release-one-base`, `release-one-listener` and `release-one-daemon` through
+`release-one-base` and `release-one-listener` through
 `.github/actions/dispatch-builds-restore/resolve.sh`, which runs
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve` for each: the newest legion-envoy-v*
 release in main's history, the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`, and its
-three `RELEASE_ONE_*_COMMIT` lines. A release-1 resolve that is refused, of an interim pin, which no
+two `RELEASE_ONE_*_COMMIT` lines. A release-1 resolve that is refused, of an interim pin, which no
 CI workflow admits (`DISPATCH_RELEASE_ONE_INTERIM`), or of a pin line not yet written, writes no
 commit and a notice, and that build's lookup, build and save skip; a release-one target that runs
 refuses the pin itself.
@@ -759,7 +759,7 @@ The legs restore those entries through that action; a target with no matching en
 requested commit and saves nothing. A prepared build copies only an entry of its own kind, named
 `dispatch-<build>`, since the base and the listener share one pin. ci-caches.yaml's dispatch-builds
 job fills the entries in main's scope, which every merge group and train reads: `previous` and
-`first-rollout` with `build-dispatch-build.sh`, release 1's three with
+`first-rollout` with `build-dispatch-build.sh`, release 1's two with
 `dispatch-build-prepare.sh prepare` and no cache entry, so it builds them. The cacheable two-build
 targets hold their releases as Bazel outputs (`//packages/envoy/scripts:dispatch_*_release`) and
 read none of these entries, so the base release, the keyed-write rollback build and the rank-first
@@ -773,14 +773,14 @@ A merge group's entry reached no later run and a pull request's only that pull r
 
 Each key is the key that the restore action of the `test-x86_64` legs of ci.yaml restores, with the
 hash of the build's builder (`build-dispatch-build.sh` for the Dispatch builds,
-`build-release-one-binary.sh` for release 1's listener and daemon) and the resolved commit. Each is
+`build-release-one-binary.sh` for release 1's listener) and the resolved commit. Each is
 looked up first, so an unchanged key builds nothing.
 The dispatch-builds job runs on each push to main and again once release-envoy-listener.yaml has
 tagged a release ([When the workflow runs, and why it has no paths](#when-the-workflow-runs-and-why-it-has-no-paths)).
 It runs on ubuntu-24.04, the runner of the `test-x86_64` legs.
 
 One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22.
-At most five builds miss in one run: after a move of release 1's pins all three of its builds do.
+At most four builds miss in one run: after a move of release 1's pins both of its builds do.
 
 ## What dispatch-builds-superseded deletes
 
@@ -801,8 +801,8 @@ among main's entries and has the shape dispatch-builds gives it (the build, the 
 architecture, the builder's 64-hex hash, the 40-hex commit), from which the job's delete step takes
 the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
 of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
-same reasons (cache-superseded.sh). The builds are `previous`, `first-rollout`, `release-one-base`,
-`release-one-listener` and `release-one-daemon`, the shape's only builds; a build whose fill wrote
+same reasons (cache-superseded.sh). The builds are `previous`, `first-rollout`, `release-one-base`
+and `release-one-listener`, the shape's only builds; a build whose fill wrote
 no key, as a release-1 build whose resolve was refused, skips its leg. The keyed-write rollback
 build's last entry is a previous-build entry of an older release, which the previous build's
 cleanup deletes, and the base release's entries, which nothing saves or reads now, leave the cache

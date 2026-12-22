@@ -44,9 +44,8 @@ run_resolve() {
 all="previous=commit-of-previous
 first-rollout=commit-of-first-rollout
 release-one-base=commit-of-release-one-base
-release-one-listener=commit-of-release-one-listener
-release-one-daemon=commit-of-release-one-daemon"
-cache="DISPATCH_BUILD_CACHE=$work/runner/dispatch-previous:$work/runner/dispatch-first-rollout:$work/runner/dispatch-release-one-base:$work/runner/dispatch-release-one-listener:$work/runner/dispatch-release-one-daemon"
+release-one-listener=commit-of-release-one-listener"
+cache="DISPATCH_BUILD_CACHE=$work/runner/dispatch-previous:$work/runner/dispatch-first-rollout:$work/runner/dispatch-release-one-base:$work/runner/dispatch-release-one-listener"
 
 echo "case: every build resolves"
 run_resolve
@@ -56,19 +55,19 @@ check "names each build's directory in DISPATCH_BUILD_CACHE" "$(is "$env" "$cach
 check "gives no notice" "$(is "$(contains "$out" '::notice::')" false)"
 
 echo "case: a refused release-one resolve writes no key and a notice naming the build"
-run_resolve release-one-daemon
+run_resolve release-one-listener
 check "exits 0, so the leg's other steps run" "$(is "$status" 0)"
-check "writes no release-one-daemon line" "$(is "$(contains "$output" '^release-one-daemon=')" false)"
+check "writes no release-one-listener line" "$(is "$(contains "$output" '^release-one-listener=')" false)"
 check "writes every other build's commit" \
-  "$(is "$output" "$(grep -v '^release-one-daemon=' <<<"$all")")"
-check "gives a notice naming release-one-daemon" "$(contains "$out" '^::notice::.*release-one-daemon')"
+  "$(is "$output" "$(grep -v '^release-one-listener=' <<<"$all")")"
+check "gives a notice naming release-one-listener" "$(contains "$out" '^::notice::.*release-one-listener')"
 check "still names every directory in DISPATCH_BUILD_CACHE" "$(is "$env" "$cache")"
 
-echo "case: the three release-one resolves refused"
-run_resolve release-one-base release-one-listener release-one-daemon
+echo "case: both release-one resolves refused"
+run_resolve release-one-base release-one-listener
 check "exits 0" "$(is "$status" 0)"
 check "writes previous and first-rollout alone" "$(is "$output" "$(head -n 2 <<<"$all")")"
-check "gives a notice for each" "$(is "$(grep -c '^::notice::' <<<"$out")" 3)"
+check "gives a notice for each" "$(is "$(grep -c '^::notice::' <<<"$out")" 2)"
 
 for build in previous first-rollout; do
   echo "case: a refused $build resolve writes its line with no commit, as the step before the action did"
