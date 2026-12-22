@@ -24,7 +24,7 @@ import (
 
 // The stop of a task holds its issue and leaves the role of the step it stopped stopped until the
 // task starts again (workflow.StoppedStepRole), whether its architect stopped it (stop_task) or a
-// boot did, for a role the deployment no longer defines (stopLostRoles). A claim of that role the
+// boot did for an issue-plan role whose model the deployment no longer lists. A claim of that role the
 // project release stopped is left to the task's restart (workflow.LeftToTaskRestart): the
 // release's line and the dry run's say that the next boot does not start it (bootLeaves), and a
 // role message for it waits for no boot's start, so it meets the rule for a role nobody holds:
@@ -35,16 +35,17 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 	for _, tc := range []struct {
 		name string
 		// role works step 2 of task a, `implementer <role>`, where the issue stands at at.
-		role claim.Role
-		at   phase.Phase
-		// stops is the fact that stops task a, applied by an engine whose deployment is Legion's own.
+		role  claim.Role
+		at    phase.Phase
+		model string // the stored role model, where the boot no longer has it
+		// stops is the fact that stops task a.
 		stops func(issue record.Issue, architect claim.Token) intake.Fact
 	}{
 		{name: "a task its architect stopped", role: claim.RoleTester, at: phase.Testing,
 			stops: func(issue record.Issue, architect claim.Token) intake.Fact {
 				return intake.TaskStopped{Issue: issue.Key, Task: "a", By: architect, Generation: issue.Generation}
 			}},
-		{name: "a task the boot stopped for a role the deployment lost", role: "checker", at: phase.Step,
+		{name: "a task the boot stopped for an unavailable model", role: "checker", at: phase.Step, model: "checker-model",
 			stops: func(record.Issue, claim.Token) intake.Fact { return intake.DaemonBooted{Boot: 1} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,6 +75,14 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 				if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 					return err
 				}
+				if tc.model != "" {
+					if err := rig.records.PutPlanRoles(ctx, tx, issue.Key, issue.Generation, version.Version, []record.PlanRole{{
+						Issue: issue.Key, Generation: issue.Generation, PlanVersion: version.Version,
+						Role: string(tc.role), Type: "testing", Model: tc.model, Prompt: "# Checker\n\nCheck the change.",
+					}}); err != nil {
+						return err
+					}
+				}
 				if _, err := seedIssueAt(ctx, tx, rig.records, issue, tc.at); err != nil {
 					return err
 				}
@@ -83,7 +92,8 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 			}
 			openTree(t, rig.pool, "LEGION", issue.Tree)
 			engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+				Steps: config.DesignGateRootIssues.Steps(), Deployment: (config.Config{Models: []string{"available-model"}}).Deployment(),
+			}, quietLogger(), workflowtest.Core)
 			if result, err := intake.ApplyFact(ctx, rig.pool, "test", "stop", tc.stops(issue, architect), engine); err != nil || result.Refusal != nil {
 				t.Fatalf("the stop of task a = %+v, %v; want it taken", result.Refusal, err)
 			}
