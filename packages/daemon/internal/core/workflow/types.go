@@ -203,8 +203,8 @@ type Task struct {
 	// task that stood at its merge before the upgrade; the record clears it on each move out of the
 	// merge (record.Store.MoveTask, StopTask), and the core reads it only at the merge
 	// (ReplacedAtMerge). The loader reads the binding the core decides: while the bound pull request
-	// stands open or merged it is the task's own (PullNumber; record's mergeStandsOn), so a task's
-	// own pull request that is another one replaced it (ReplacedAtMerge).
+	// stands open or merged as the issue's own it is the task's own (PullNumber; record's
+	// mergeStandsOn), so a task's own pull request that is another one replaced it (ReplacedAtMerge).
 	MergePull int64
 	// MergePullHead is the head of the pull request MergePull names, as the record holds its row (the
 	// loader's read, like PullHead of the task's own): "" where the record holds no such row, as after
@@ -231,10 +231,10 @@ type Task struct {
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
 	// PullRepo and PullNumber name the task's own pull request, as the record reads it: at a merge
-	// bound to a pull request (MergePull) the bound one while it stands open or merged (record's
-	// mergeStandsOn), else the one the record ranks first. It is the merge its move into merging and
-	// the last pass of its stale steps take (takeMerge) and the one whose close's holds that move tells
-	// (EffectTellCloseHolds).
+	// bound to a pull request (MergePull) the bound one while it stands open or merged as the issue's
+	// own (record's mergeStandsOn), else the one the record ranks first. It is the merge its move into
+	// merging and the last pass of its stale steps take (takeMerge) and the one whose close's holds
+	// that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
 }

@@ -31,7 +31,10 @@ const msNotOwn = "it is no task's own pull request"
 // core's rerunPassed, takesMergeNow) or by the engine's take of a merge with no rerun owed
 // (closeMerged). Before the fix the engine read the ended merge run's #42 as the task's own, so #43's
 // merge was another pull request's: no merge as own, the architect told so, and after a passed rerun
-// no take at all.
+// no take at all. A bound #42 that merged into another issue's branch instead (MergedIntoIssueBase)
+// is no merge of this issue, and #43, opened later onto main, carries its work: it is a replacement
+// as a closed #42's is (the quality and deep reviews at 0bb019a7: before that fix the stacked #42
+// stayed the task's own, so #43 was never bound and its review and merge counted for nothing).
 //
 // The control is a pull request the merge is not bound to: #42 stands open, bound, on another base
 // (release/v1), and owes the reviewer's step after a push of new work; #43 opens onto the task's
@@ -46,9 +49,12 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 		// passFirst gives #43 GitHub's clean merge state before the App's approval, so the rerun
 		// passes before the merge; otherwise its round waits for that state through the merge.
 		passFirst bool
+		// stacked has #42 merge into another issue's branch, where it otherwise closes unmerged.
+		stacked bool
 	}{
 		{name: "the merge lands while the reviewer's rerun waits"},
 		{name: "the merge lands after the reviewer's rerun passed", passFirst: true},
+		{name: "the bound pull request merged into another issue's branch", stacked: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +64,11 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 			}
 			msEndMergeRun(t, r, key)
 			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				if c.stacked {
+					_, err := tx.Exec(t.Context(), `update pull_requests set state = 'merged', base = 'legion/LEGION-209', merged_into_issue_base = true,
+						merge_sha = 'merge-42', merged_at = $2 where issue = $1 and number = 42`, key, r.engine.Now())
+					return err
+				}
 				_, err := tx.Exec(t.Context(), `update pull_requests set state = 'closed' where issue = $1 and number = 42`, key)
 				return err
 			})

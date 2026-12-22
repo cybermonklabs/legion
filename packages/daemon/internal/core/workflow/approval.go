@@ -302,12 +302,13 @@ func boundToOwn(t Task) Task {
 // ReplacedAtMerge says whether t stands at its merge bound to a pull request (Task.MergePull) while
 // its own pull request (Task.PullNumber) is another one that stands open or merged to main: a
 // replacement opened on the task's branch, which no binding chose. The record gives the task the
-// bound pull request as its own while that one stands open or merged (record's mergeStandsOn), so
-// another one is its own only once the bound one closed unmerged or its row is gone, and the core
-// alone decides to bind the merge to it (resetForReplacement). A task bound to none, as one that
-// stood at its merge before the upgrade, has no replacement. The loader reads it to load the
-// replacement's row for a settle (workflowcore's settleSubject); every other read of the task at its
-// merge loads it already (workflowcore's pullRequestRow, record's boundMergeRun).
+// bound pull request as its own while that one stands open or merged as the issue's own (record's
+// mergeStandsOn), so another one is its own only once the bound one closed unmerged, merged into
+// another issue's branch or its row is gone, and the core alone decides to bind the merge to it
+// (resetForReplacement). A task bound to none, as one that stood at its merge before the upgrade, has
+// no replacement. The loader reads it to load the replacement's row for a settle (workflowcore's
+// settleSubject); every other read of the task at its merge loads it already (workflowcore's
+// pullRequestRow, record's boundMergeRun).
 func ReplacedAtMerge(t Task) bool {
 	return standing(t) == Merging && t.MergePull != 0 && t.PullNumber != 0 && t.PullNumber != t.MergePull &&
 		(t.PullState == PullRequestOpen || onMainByOwnPullRequest(t))
