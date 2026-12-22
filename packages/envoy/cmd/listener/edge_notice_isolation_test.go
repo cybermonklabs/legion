@@ -274,7 +274,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	}
 	dispatchEvent := func(project string) func(*testing.T, string) contracts.Envelope {
 		return func(t *testing.T, session string) contracts.Envelope {
-			return readdressed(t, "owner route: "+project+"'s issue event", session)
+			return decoded(t, readdressed(t, "owner route: "+project+"'s issue event", contracts.LegacyAgentSubject(session)))
 		}
 	}
 	roleLane := func(role string) func(*testing.T, string) contracts.Envelope {

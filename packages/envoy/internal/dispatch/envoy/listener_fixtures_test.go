@@ -241,12 +241,12 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 	return frameJSON(t, item)
 }
 
-// edgeVerdictFrames are the frames the listener's edge frame rule judges
+// edgeVerdictFrames are the frames the listener's edge frame rule and private rule judge
 // (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject,
-// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation,
-// edge_withheld_log_test.go and edge_notice_isolation_test.go in cmd/listener), each by its row's
-// name: every kind Dispatch sends an issue's or a document's event to a session by, built as
-// Dispatch builds it.
+// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation, edge_withheld_log_test.go,
+// edge_notice_isolation_test.go, private_frames_test.go and private_scope_test.go in cmd/listener),
+// each by its row's name: every kind Dispatch sends an issue's or a document's event to a session
+// by, built as Dispatch builds it.
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
@@ -298,6 +298,12 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		frameDocumentEvent("PRIV", "artifact.updated", map[string]any{"version": 2}), "notifications.dispatch.document.PRIV.spec.artifact.updated", "", "")
 	frames["owner route: OTHER's issue event"] = routedFrame(t,
 		frameIssueEvent("OTHER", "comment.created", frameCommentPayload("OTHER-1", "OTHER's comment")), own, "", "")
+	contradictory := frameIssueEvent("PRIV", "comment.created", frameCommentPayload("PRIV-1", "PRIV's comment"))
+	infraKey := "INFRA-1"
+	contradictory.IssueKey = &infraKey
+	frames["a Dispatch event of PRIV whose issue key is INFRA's"] = routedFrame(t, contradictory, own, "", "")
+	frames["a Dispatch event naming neither a project nor an issue"] = routedFrame(t,
+		frameAPIEvent("", "comment.created", frameCommentPayload("", "no project")), own, "", "")
 
 	conversation := func(change func(*model.MessageEventPayload)) string {
 		payload := frameMessagePayload("", "Look at the build.", target)
@@ -458,25 +464,26 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 	})
 }
 
-// TestARoutedFrameForAnotherSessionDiffersOnlyInItsTopic holds the listener's readdressed
+// TestARoutedFrameForAnotherTopicDiffersOnlyInItsTopic holds the listener's readdressed
 // (cmd/listener/edge_dispatch_payload_test.go), which moves an owner route's frame from
-// frameSession's agent subject to another session's: the frame Dispatch writes for the other
-// session is the fixture's frame with that topic, and nothing else.
-func TestARoutedFrameForAnotherSessionDiffersOnlyInItsTopic(t *testing.T) {
+// frameSession's agent subject to another session's subject or to a role's lane: the frame
+// Dispatch writes to the other topic is the fixture's frame with that topic, and nothing else.
+func TestARoutedFrameForAnotherTopicDiffersOnlyInItsTopic(t *testing.T) {
 	t.Parallel()
-	other := contracts.LegacyAgentSubject("ses_w")
-	for _, project := range []string{"PRIV", "OTHER"} {
+	for _, project := range []string{"PRIV", "PUB", "OTHER"} {
 		event := frameIssueEvent(project, "comment.created", frameCommentPayload(project+"-1", project+"'s comment"))
-		var fixture, written contracts.Envelope
-		if err := json.Unmarshal([]byte(routedFrame(t, event, contracts.LegacyAgentSubject(frameSession), "", "")), &fixture); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal([]byte(routedFrame(t, event, other, "", "")), &written); err != nil {
-			t.Fatal(err)
-		}
-		fixture.Topic = other
-		if !reflect.DeepEqual(written, fixture) {
-			t.Errorf("%s's owner route frame for ses_w is %+v, want the frame for %s on ses_w's subject, %+v", project, written, frameSession, fixture)
+		for _, other := range []string{contracts.LegacyAgentSubject("ses_w"), contracts.RoleTopicPrefix + "lead-reviewer"} {
+			var fixture, written contracts.Envelope
+			if err := json.Unmarshal([]byte(routedFrame(t, event, contracts.LegacyAgentSubject(frameSession), "", "")), &fixture); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(routedFrame(t, event, other, "", "")), &written); err != nil {
+				t.Fatal(err)
+			}
+			fixture.Topic = other
+			if !reflect.DeepEqual(written, fixture) {
+				t.Errorf("%s's owner route frame on %s is %+v, want the frame for %s on that topic, %+v", project, other, written, frameSession, fixture)
+			}
 		}
 	}
 }

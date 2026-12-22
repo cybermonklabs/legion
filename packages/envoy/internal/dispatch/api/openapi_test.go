@@ -400,16 +400,29 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 		Description string      `json:"description"`
 		Parameters  []parameter `json:"parameters"`
 	}
-	var document struct {
+	type document struct {
 		Paths map[string]struct {
 			Get *operation `json:"get"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode the committed document: %v", err)
+	// Every answers route is a /api/v1 route but the one /api/v2 row that answers as_of (decision 18
+	// of dispatch://INFRA-1152/artifact/plan-md, GET /api/v2/me/inbox), so each version's document
+	// is read.
+	documents := map[apiVersion]document{}
+	for _, version := range []apiVersion{apiV1, apiV2} {
+		var read document
+		if err := json.Unmarshal(committedOpenAPIOf(t, version), &read); err != nil {
+			t.Fatalf("decode the committed document of version %d: %v", version, err)
+		}
+		documents[version] = read
 	}
 	get := func(name string) *operation {
-		return document.Paths[strings.TrimPrefix(name, http.MethodGet+" ")].Get
+		path := strings.TrimPrefix(name, http.MethodGet+" ")
+		version := apiV1
+		if strings.HasPrefix(path, versionPrefix(apiV2)+"/") {
+			version = apiV2
+		}
+		return documents[version].Paths[path].Get
 	}
 	// declaredElsewhere names, for a route that answers as_of and does not declare it, the route
 	// whose operation declares it for the same handler.
