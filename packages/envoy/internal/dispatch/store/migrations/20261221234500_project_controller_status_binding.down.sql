@@ -9,4 +9,4 @@ set local lock_timeout = '5s';
 alter table project_controllers
   drop column status_session,
   drop column published_status_session;
-delete from schema_migrations where version = 20261221121234;
+delete from schema_migrations where version = 20261221234500;
