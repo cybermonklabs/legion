@@ -209,6 +209,18 @@ func wakePluginNoRate(t *testing.T) {
 				r.fails("released-row-id", "held row %d missing from %+v", row.ID, released)
 			}
 		}
+		// The resume itself starts each worker: one start of the queued owner of its issue's
+		// phase (workflow's projectResumed, startQueuedOwners), not a released wake.
+		starts := append(wakePluginLines(r, mark, "workflow: the resume starts a queued claim that owns its issue's phase"),
+			wakePluginLines(r, mark, "workflow: the resume starts a queued claim behind the entry its run names on that entry's work")...)
+		for _, token := range tokens {
+			issue := r.claim(token).Issue
+			if n := len(slices.DeleteFunc(slices.Clone(starts), func(line loggedRecord) bool {
+				return line.Attrs["issue"] != issue || line.Attrs["role"] != string(claim.RoleImplementer)
+			})); n != 1 {
+				r.fails("resume-starts-owner", "the resume logged %d starts of %s's implementer, want 1: %+v", n, issue, starts)
+			}
+		}
 		wakePluginUnpaced(r, tokens, mark)
 		if r.d.state().Paused != nil {
 			r.fails("pause-ended", "the state still lists an open pause")
