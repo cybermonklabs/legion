@@ -1,0 +1,28 @@
+chore(cipher): merge sg4 e4f304d8 into legion/INFRA-7125 (INFRA-7125)
+
+Merges the merge train's sg4 head, which holds sg2, sg3, #6834 (INFRA-7327)
+and sg4's other members, so #7530 rides the first cut after sg4.
+
+Conflicts, git's own merge against c7ebaf4d over sg1's 6e17e16e:
+- cmd/listener/relay_socket_test.go, oauth/grant_refusal_test.go (#8271):
+  #7530's comment, then #8271's nolint:paralleltest line.
+- cipher/proxyrules/BUILD.bazel: the airlock model's copy names both the
+  revocation model's ciphertoken directories and #9135's delivery-promise
+  directories.
+- ciphertoken/brokertoken.go, cache.go, dispatch/api/broker_token.go,
+  api/document_socket_heartbeat_test.go, cmd/listener/relay_socket.go,
+  docs/site/.../revoke-a-session.md (#6834): #7530's verifier, each answer
+  kept to its send plus valid_for (at most 8 s), with #6834's KeptUntil and
+  LiveKeptUntil reading that deadline, its DoChan flights with an unspent retry,
+  panic recovery and an introspection bounded by introspectTimeout; #6834's
+  brokerTokenStillLive; #7530's cache.go unchanged; Verifier.Lapsed dropped, as
+  nothing calls it.
+
+Beyond the conflicts, from INFRA-7327's tested resolution: server.go counts a
+broker socket's close from ValidFor; the api and multiprocess rows read the
+kept answer's end rather than a fixed TTL; the CI result call's reserve is 14 s
+(two broker asks, the proof spend and a margin), with the dispatch_result tool
+text regenerated. The revocation probe's newVerifier bounds each introspection
+by its window through WaitArm, since #6834 bounds it at 5 s otherwise and the
+probe's delaying transport would hand back its held answer early, inside its
+valid_for.
