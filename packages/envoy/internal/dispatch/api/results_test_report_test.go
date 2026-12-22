@@ -6,9 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -439,4 +442,58 @@ func testRepositoryRepin(t *testing.T, newRepositoryID, newOwnerID int64) {
 	readerTestReportFor(t, rig.database, issuer, ciJobRepository, eachHeadH1, "legion/work", "pull_request", 104)
 	wantEvents(t, "an empty inventory from the old repository cannot remove the declaration", settleOwed(t, rig))
 	requireNewPass()
+}
+
+func TestAnIssuerRepinResettlesOnlyConsumersOfItsPin(t *testing.T) {
+	t.Parallel()
+	for _, example := range []struct {
+		name          string
+		pinned        bool
+		state, ciCase string
+	}{
+		{"consumer uses issuer pin", false, "no", ""},
+		{"consumer uses its own pin", true, "yes", "test_pass"},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			rig := newCheckStatesRig(t, headRuleVerification)
+			const issuer = "OTHER"
+			if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+				map[string]string{"key": issuer, "name": "Other report issuer"}, "alice"); created.Code != http.StatusCreated {
+				t.Fatalf("create issuer: %d %s", created.Code, created.Body)
+			}
+			setDefaultRepository(t, rig.handler, issuer, ciJobRepository)
+			seedExec(t, rig.database, "pin the issuer's default repository",
+				`insert into project_default_repo_ids (project, repo, repo_id, owner_id) values ($1, lower($2), 42, 8)`,
+				issuer, ciJobRepository)
+			if example.pinned {
+				seedExec(t, rig.database, "pin the consumer's default repository",
+					`insert into project_default_repo_ids (project, repo, repo_id, owner_id) values ($1, lower($2), 42, 8)`,
+					ciJobProject, ciJobRepository)
+			}
+			pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+			settleOwed(t, rig)
+			readerTestReportFor(t, rig.database, issuer, ciJobRepository, eachHeadH1, "legion/work", "pull_request", 100,
+				readerReportBinding{rig.issue, "k1", "//:one", "pass", 1})
+			wantReportEvent(t, rig, eachHeadH1, "yes", "", "test_pass")
+
+			if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+				return specresults.RecordDefaultRepositoryIDs(t.Context(), tx, issuer, ciJobRepository,
+					specresults.RepositoryIDs{ID: 42, OwnerID: 9}, true)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if example.pinned {
+				wantEvents(t, "the consumer's own pin has not changed", settleOwed(t, rig))
+			} else {
+				wantReportEvent(t, rig, eachHeadH1, "no", "no_result", "")
+			}
+			if state, found := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !found ||
+				state.state != example.state || state.ciCase != example.ciCase {
+				t.Fatalf("stored state after issuer re-pin = %+v (present %v), want %s/%s", state, found, example.state, example.ciCase)
+			}
+			if check := checkOf(t, readResults(t, rig.handler, rig.issue), "k1"); check.PassStands.Answer != example.state {
+				t.Fatalf("direct result after issuer re-pin = %+v, want %s", check.PassStands, example.state)
+			}
+		})
+	}
 }

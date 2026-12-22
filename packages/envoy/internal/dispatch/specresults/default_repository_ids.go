@@ -56,7 +56,10 @@ func DefaultRepositoryIDs(ctx context.Context, q store.Queryer, project, reposit
 // Where the name did not change, its project trigger does not mark the checks owed.
 func RecordDefaultRepositoryIDs(ctx context.Context, tx pgx.Tx, project, repository string, ids RepositoryIDs, sameName bool) error {
 	_, err := tx.Exec(ctx, `
-		with written as (
+		with prior as (
+			select repo_id from project_default_repo_ids
+			where project = $1 and repo = lower($2) and repo_id is not null
+		), written as (
 			insert into project_default_repo_ids (project, repo, repo_id, owner_id)
 			values ($1, lower($2), $3, $4)
 			on conflict (project, repo) do update set repo_id = excluded.repo_id, owner_id = excluded.owner_id, refusal = null
@@ -64,7 +67,14 @@ func RecordDefaultRepositoryIDs(ctx context.Context, tx pgx.Tx, project, reposit
 				is distinct from (excluded.repo_id, excluded.owner_id)
 			returning repo_id
 		)
-		select check_states_owe_project($1) from written where $5`, project, repository, ids.ID, ids.OwnerID, sameName)
+		select check_states_owe_project($1) from written where $5 and not exists (select 1 from prior)
+		union all
+		select check_states_owe_pull_request($2, heads.number)
+		from (
+			select distinct h.number from pull_request_heads h
+			where lower(h.repo) = lower($2) and h.state = 'open'
+			  and exists (select 1 from written) and exists (select 1 from prior)
+		) heads`, project, repository, ids.ID, ids.OwnerID, sameName)
 	if err != nil {
 		return fmt.Errorf("record the default repository IDs of %s: %w", project, err)
 	}
