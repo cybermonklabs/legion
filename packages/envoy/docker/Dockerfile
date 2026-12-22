@@ -186,8 +186,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
 
 # The Dispatch server of the acceptance run (deploy/compose/dispatch.acceptance.compose.yml, whose
 # build.target names this stage, and which starts it with DISPATCH_TEST_* settings): ./cmd/dispatch
-# built as the step above builds envoy-dispatch, with -tags testhooks, the build that holds the test
-# hooks. It serves the web app the release image serves, from the same path. The release stage
+# built as the step above builds envoy-dispatch, with -tags testhooks. It serves the web app the
+# release image serves, from the same path. The release stage
 # below copies nothing from this stage, and a build with no --target builds only the last stage and
 # the stages it copies from, so no release image holds this server.
 FROM build AS dispatchd-test
