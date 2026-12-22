@@ -850,9 +850,9 @@ func TestARaiseWaitsForATransactionThatHoldsTheGate(t *testing.T) {
 // held at afterFenceGate past the raise's bound makes a raise to 3 wait on the gate and then answer
 // 503 FENCE_BUSY with Retry-After: 1, no sooner than 5 s and sooner than 6.5 s after it was sent, at
 // both versions; the fence stays at 2, and the held write commits once released.
+//
+//nolint:paralleltest // it holds the raise's FENCE_BUSY to between 5 s and 6.5 s after its send, a wall-clock bound the parallel tests' load could make it miss.
 func TestARaiseGivesUpAfterFiveSeconds(t *testing.T) {
-	// Not parallel: it holds the raise's FENCE_BUSY to between 5 s and 6.5 s after its send, a
-	// wall-clock bound the parallel tests' load could make it miss.
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	stood := rig.fence(t, fenceTestProject)
@@ -1777,8 +1777,9 @@ func TestTheFirstRaiseCutsAnUnfencedWrite(t *testing.T) {
 // to 3, and released, the write's transaction is refused at its step. That refusal writes one line
 // of legionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
 // check="transaction", as the first check's refusal names its own.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newFenceRig(t)
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	logged := &logtest.Buffer{}

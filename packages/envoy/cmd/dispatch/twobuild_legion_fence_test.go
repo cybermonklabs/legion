@@ -46,7 +46,9 @@ func fenceOf(t *testing.T, p *dispatchProcess, project string) int64 {
 // serving, while this tree's process serves on with FENCEA's fence at 1. Beside a previous build of
 // this tree's fence protocol, both serve and the raise to 1 answers 200.
 func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName())
 	var protocol int

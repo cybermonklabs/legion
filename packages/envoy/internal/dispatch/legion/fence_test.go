@@ -181,8 +181,9 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 // stands at 3, is refused at its step for its level (ErrFenceIsolation), and the line that logs the
 // refusal names the project, the write's epoch, the fence and the level: the API logs nothing of
 // that refusal itself.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnIsolationRefusalIsLoggedWithTheEpochAndTheFence(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	database := fenceRig(t)
 	mustRaise(t, database, "FENCEA", 3)
 	logged := &logtest.Buffer{}
