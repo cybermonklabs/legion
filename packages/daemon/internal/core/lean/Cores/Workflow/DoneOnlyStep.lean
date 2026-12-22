@@ -109,7 +109,7 @@ theorem NoNew.keeps {s : State} {x y : Stepping} (h : NoNew s x) (hk : KeepsDone
     · exact Or.inr (Or.inr (Or.inl h2))
   · exact Or.inr (Or.inl h1)
   · exact Or.inr (Or.inr (Or.inl (h.2.1.symm.trans h1)))
-  · exact Or.inr (Or.inr (Or.inr (attested_congr hk.2.1.symm hk.shapes.symm hk.2.2.1.symm h1)))
+  · exact Or.inr (Or.inr (Or.inr (attested_congr_receipts hk.2.1.symm hk.shapes.symm hk.2.2.1.symm h1)))
 
 /-- What a step reaches before the settle: a stepping the walk reached from one that makes no task done that does not
 merge. -/

@@ -11,8 +11,8 @@ This module holds what the statement over every step reads, and the gate's half 
 the task, at the task's passed head and read at a head of the attester's (`attested_of_taskAttested`), as the gate
 reads it (`attesterCovered`, `Attest.lean`: `a.sourceHead != input.passedHead` with `input := taskOf s.tasks id`, and
 `a.readHead == ""`, refuse); guarantee 7a(1) of INFRA-3570's plan and CHECK's assumption DK-6. What an attester reads
-depends only on the tasks' ids, needs and lines (`shape`), the plan's attests, and the evidence (`attested_congr`). The
-walk over every function of the copy is `DoneOnlyWalk.lean`.
+depends only on the tasks' ids, needs and lines (`shape`), the plan's attests, and the evidence apart from return
+receipts (`attested_congr_receipts`). The walk over every function of the copy is `DoneOnlyWalk.lean`.
 -/
 
 namespace Workflow
@@ -141,10 +141,24 @@ theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s
   rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
     implementationInputs_shape h htu]
 
-/-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,
-shapes and evidence. -/
-theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
-    (he : s.evidence = s'.evidence) {id head : String} (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
+/-- The return receipt is not part of the pass that `AttestedAtHead` reads. -/
+def dropReceipt (e : Attestation) : Attestation := { e with returnedFor := none }
+
+theorem markReturned_keeps_evidence_modulo_receipts (ev : List Attestation) (ts : List Task)
+    (input attester : String) (place : Int64) :
+    (markReturned ev ts input attester place).map dropReceipt = ev.map dropReceipt := by
+  induction ev with
+  | nil => rfl
+  | cons a ev ih =>
+    simp only [markReturned]
+    split
+    · rfl
+    · exact congrArg (List.cons (dropReceipt a)) ih
+
+/-- What every attester reads and the passes it holds are unchanged when only return receipts differ. -/
+theorem attested_congr_receipts {s s' : State} (ha : s.attests = s'.attests)
+    (h : s.tasks.map shape = s'.tasks.map shape) (he : s.evidence.map dropReceipt = s'.evidence.map dropReceipt)
+    {id head : String} (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
   intro X' hX' k hk hp hin
   obtain ⟨j, hj, hjX⟩ := List.getElem_of_mem hX'
   have hlen := length_of_shape h
@@ -157,7 +171,22 @@ theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks
   have hline := (shape_eq hsh).2.2
   obtain ⟨e, he', h1, h2, h3, h4⟩ := hA s.tasks[j] (List.getElem_mem hj') k (by rw [hline]; exact hk)
     (by rw [isStepPlace_shape hsh]; exact hp) (by rw [attestedInputs_shape ha h hsh]; exact hin)
-  exact ⟨e, he ▸ he', h1, h2.trans (shape_eq hsh).1, h3, h4⟩
+  have hem : dropReceipt e ∈ s'.evidence.map dropReceipt :=
+    he ▸ List.mem_map.mpr ⟨e, he', rfl⟩
+  obtain ⟨e', hmem, heq⟩ := List.mem_map.mp hem
+  refine ⟨e', hmem, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact (congrArg Attestation.task heq).trans h1
+  · exact (congrArg Attestation.attester heq).trans (h2.trans (shape_eq hsh).1)
+  · exact (congrArg Attestation.position heq).trans h3
+  · exact (congrArg Attestation.verdict heq).trans h4.1
+  · exact (congrArg Attestation.sourceHead heq).trans h4.2.1
+  · exact fun h0 => h4.2.2 ((congrArg Attestation.readHead heq).symm.trans h0)
+
+/-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,
+shapes and evidence. -/
+theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
+    (he : s.evidence = s'.evidence) {id head : String} (hA : AttestedAtHead s id head) : AttestedAtHead s' id head :=
+  attested_congr_receipts ha h (congrArg (List.map dropReceipt) he) hA
 
 /-! ## The gate gives a pass from every attester -/
 

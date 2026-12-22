@@ -1842,6 +1842,37 @@ theorem settle_request_returned :
       (failBesideRequest.tasks.getD 1 default) passBesideRequest = true := by
   decide +kernel
 
+/-- The same completed review, waiting for settlement with a current ancestry read and no merge step. -/
+private def receiptSettleCase : State :=
+  let m := failBesideRequest.tasks.getD 1 default
+  { failBesideRequest with
+    tasks := [inputAOnBase, { m with wait := WaitAttestation,
+      joinedInputs := [{ key := "a", head := "a1" }, { key := "head:m", head := "m1" }],
+      readComparedKnown := true, readCompared := [{ key := "a", head := "a1" }] }]
+    rows := [passBesideRequest] }
+
+/-- The return receipt makes the settle rejoin `m` instead of passing its last step. -/
+theorem step_return_receipt_rejoins :
+    let s := receiptSettleCase
+    let withReceipt := { s with evidence := markReturned s.evidence s.tasks "a" "m" 1 }
+    let out := step withReceipt (NewSettle 300)
+    let m := out.1.tasks.getD 1 default
+    m.id = "m" ∧ m.state = TaskRunning ∧ m.wait = WaitJoin ∧ m.joinAttempt = 2 ∧
+    (out.2.any fun e => e.kind == EffectJoin && e.join.task == "m" && e.join.attempt == 2) = true ∧
+    ((step out.1 (NewSettle 301)).1.tasks.getD 1 default).state ≠ TaskDone := by
+  decide +kernel
+
+/-- The explicit no-return stamp leaves the report standing. The first settle passes `m`; the next settle's
+`finishPass` makes it done. A missing receipt is legacy unknown, not this control. -/
+theorem step_no_return_receipt_finishes :
+    let out := step receiptSettleCase (NewSettle 300)
+    let m := out.1.tasks.getD 1 default
+    m.id = "m" ∧ m.state = TaskPassed ∧ m.joinAttempt = 1 ∧
+    (out.2.any fun e => e.kind == EffectJoin && e.join.task == "m") = false ∧
+    ((finishPass { s := out.1, effects := [], «at» := 301 }).s.tasks.getD 1 default).state = TaskDone ∧
+    ((step out.1 (NewSettle 301)).1.tasks.getD 1 default).state = TaskDone := by
+  decide +kernel
+
 /-- **The case of a report-decided return of what the report named** (d1541f1a): `m`'s own work on main, its report
 naming `a`, off main, failed with no fail evidence of `a` kept (its round held a read): the return sends `a` back, by
 the set the settlement resolved. Before d1541f1a the return read the evidence alone, found no failed input and erred,

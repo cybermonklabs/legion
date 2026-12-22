@@ -3,16 +3,23 @@ import Cores.Workflow.DoneOnly
 /-!
 # The walk: every function of the copy makes a task done only through the gate
 
-`KeepsDone a b`: `b` keeps `a`'s plan, evidence, task count and each task's shape (`DoneOnly.shape`), and holds a
-task done only where `a` holds it done, it merges, the plan does not attest, or every attester reading it holds a pass
-for it in `a`'s evidence at the task's own passed head, read at a head of the attester's (`DoneOnly.TaskOK`,
-`DoneOnly.AttestedAtHead`). Every function of the copy but the three writers of evidence (`keepAttestations`,
-`approveAttestation`, `rejectedAttestation`) keeps it (`KeepsDone.f` for each function `f`, through its body by
-`kd_step`, the walk `keeps_step` takes in `C5Starts.lean`); the writers of evidence run before any task is made done
-in a step (`NoNew`). Only `passAttested` writes a task's passed head (`SettleFrame.passRecorded`), and it keeps the
-task's state: the walk takes it of a task the gate of the walk did not make done (`DoneOnly.DoneBefore`), which every
-move of the copy meets (a move of the reference's own task, or the settle's move of a task that runs). The statement
-over every step is `DoneOnlyStep.lean`.
+`KeepsDone a b`: `b` keeps `a`'s plan, task count, task shapes (`DoneOnly.shape`) and evidence apart from return
+receipts. It holds a task done only where `a` holds it done, the task merges, the plan does not attest, or every
+attester that reads the task holds a pass for it in `a`'s evidence at its passed head, read at a head of the attester's
+(`DoneOnly.TaskOK`, `DoneOnly.AttestedAtHead`).
+
+The three evidence writers (`keepAttestations`, `approveAttestation`, `rejectedAttestation`) run before the walk can
+make a task done (`NoNew`). The return changes only receipts in the evidence. A return receipt can defer a finish by
+sending an attester to join again; it cannot justify a finish. Go reads it through `returnedReceipt` and
+`returnedFailure` into the settle's `requested` (`core/workflow/attest.go:594–627, 1322–1340`); Lean reads it through
+`returnRecordOf` and `returnedFailure` in `rowRejects` (`Attest.lean:205–225`, `rowRejects`). A missing receipt
+(`none`) is legacy unknown and also rejoins in this case; only the explicit no-return stamp leaves the report standing.
+`TaskOK` and `AttestedAtHead` read passes, not receipts.
+
+The walk follows each function's body (`kd_step`). Only `passAttested` writes a task's passed head
+(`SettleFrame.passRecorded`), and it keeps the task's state. The walk takes it of a task the gate did not make done
+(`DoneOnly.DoneBefore`): the reference's own task, or the settle's move of a running task. The statement over every
+step is in `DoneOnlyStep.lean`.
 -/
 
 namespace Workflow
@@ -66,9 +73,10 @@ theorem TaskOK.recorded {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) 
 
 end DoneOnly
 
-/-- `b` keeps `a`'s plan, evidence, task count and shapes, and holds a task done only as `TaskOK` says. -/
+/-- `b` keeps `a`'s plan, evidence apart from return receipts, task count and shapes, and holds tasks done as `TaskOK` says. -/
 def KeepsDone (a b : Stepping) : Prop :=
-  (a.s.tasks.map (·.id)).Nodup ∧ b.s.attests = a.s.attests ∧ b.s.evidence = a.s.evidence ∧
+  (a.s.tasks.map (·.id)).Nodup ∧ b.s.attests = a.s.attests ∧
+    b.s.evidence.map dropReceipt = a.s.evidence.map dropReceipt ∧
     b.s.tasks.length = a.s.tasks.length ∧ ∀ i, TaskOK a.s i (b.s.tasks.getD i default)
 
 /-- A task the stepping from `a` enters: `a`'s task of its id in shape, and done only as `TaskOK` says. -/
@@ -116,13 +124,13 @@ theorem DoneOnly.TaskOK.doneState {a y : Stepping} {i : Nat} {T : Task} (hT : Ta
 theorem KeepsDone.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsDone a x)
     (ht : S.tasks = x.s.tasks) (he : S.evidence = x.s.evidence) (hat : S.attests = x.s.attests) :
     KeepsDone a { s := S, effects := E, «at» := t } :=
-  ⟨h.1, hat.trans h.2.1, he.trans h.2.2.1, by rw [ht]; exact h.2.2.2.1, fun i => by rw [ht]; exact h.task i⟩
+  ⟨h.1, hat.trans h.2.1, by rw [he]; exact h.2.2.1, by rw [ht]; exact h.2.2.2.1, fun i => by rw [ht]; exact h.task i⟩
 
 /-- A record update that writes one task `TaskOK` holds of, keeping the evidence and the plan. -/
 theorem KeepsDone.put {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {i : Nat} {T : Task}
     (h : KeepsDone a x) (ht : S.tasks = putTask x.s.tasks i T) (he : S.evidence = x.s.evidence)
     (hat : S.attests = x.s.attests) (hT : TaskOK a.s i T) : KeepsDone a { s := S, effects := E, «at» := t } := by
-  refine ⟨h.1, hat.trans h.2.1, he.trans h.2.2.1, by rw [ht, putTask, List.length_set]; exact h.2.2.2.1,
+  refine ⟨h.1, hat.trans h.2.1, by rw [he]; exact h.2.2.1, by rw [ht, putTask, List.length_set]; exact h.2.2.2.1,
     fun j => ?_⟩
   rw [ht, putTask]
   by_cases hij : i = j
@@ -740,7 +748,7 @@ theorem KeepsDone.finishPass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
         have h1 := attested_of_taskAttested (s := x.s) hc.2.2.2.1
         rw [attestedByAll_iff, taskOf_at h.nodup hi] at h1
         exact h1
-      exact ⟨hx.1, fun _ => Or.inr (Or.inr (Or.inr (attested_congr h.2.1 h.shapes h.2.2.1 hA)))⟩
+      exact ⟨hx.1, fun _ => Or.inr (Or.inr (Or.inr (attested_congr_receipts h.2.1 h.shapes h.2.2.1 hA)))⟩
     · exact hx
   · have e1 : (x.s.tasks.map (SettleAttest.finished { x.s with tasks := x.s.tasks })).getD i default =
         x.s.tasks.getD i default := by
@@ -832,6 +840,12 @@ theorem KeepsDone.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : No
     KeepsDone a (goesOnFailed x ti c n w) :=
   KeepsDone.moveOn h hd
 
+/-- Marking a return keeps the evidence up to receipts, and leaves the rest of the invariant alone. -/
+theorem KeepsDone.receipt {a x : Stepping} (h : KeepsDone a x) (id attester : String) (place : Int64) :
+    KeepsDone a (markedEvidence x id attester place) :=
+  ⟨h.1, h.2.1, (markReturned_keeps_evidence_modulo_receipts x.s.evidence x.s.tasks id attester place).trans h.2.2.1,
+    h.2.2.2.1, h.task⟩
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsDone a p) : KeepsDone a (returnInputStep p t row carried id) := by
@@ -840,9 +854,31 @@ theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   split
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
-    exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
+    exact KeepsDone.receipt (KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
       (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
-        (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+        (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))) id t.id t.«at»
+
+private def receiptReturnCase : Stepping :=
+  { SettleAttest.completeCase with s.evidence :=
+    [{ (default : Attestation) with task := "x", attester := "review", position := 1, entry := 1, attempt := 1,
+       verdict := VerdictFail }] }
+
+private def receiptReturnAttester : Task := { (default : Task) with id := "review", «at» := 1 }
+
+/-- The old exact-evidence conjunct is false when the return writes its failure receipt. -/
+theorem returnInputStep_changes_receipt :
+    let p := receiptReturnCase
+    let q := returnInputStep p receiptReturnAttester default default "x"
+    q.s.evidence ≠ p.s.evidence ∧
+    (evidenceOf q.s.evidence "x" "review" 1).1.returnedFor = some "1:1:returned:0" := by
+  decide +kernel
+
+/-- A return with no matching failure row has no receipt to write and keeps exact evidence equality. -/
+theorem returnInputStep_no_receipt_keeps_evidence :
+    let p := receiptReturnCase
+    let q := returnInputStep p { receiptReturnAttester with id := "other" } default default "x"
+    (q.s.tasks.getD 0 default).state = TaskRunning ∧ q.s.evidence = p.s.evidence := by
+  decide +kernel
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsDone a p) :

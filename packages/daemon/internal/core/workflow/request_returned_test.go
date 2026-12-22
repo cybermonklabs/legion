@@ -82,3 +82,23 @@ func TestARequestJoinsTheAttesterAgainOnlyWhereItsFailedInputWentBack(t *testing
 		})
 	}
 }
+
+// The Lean case markReturned_unsorted uses the same rows and expected receipt.
+func TestMarkReturnedUpdatesFirstMatchInUnsortedEvidence(t *testing.T) {
+	t.Parallel()
+	fail := Attestation{Task: "a", Attester: "m", Position: 1, Entry: 1, Attempt: 1, Verdict: VerdictFail}
+	earlier := Attestation{Task: "b"}
+	middle := Attestation{Task: "c"}
+	later := fail
+	later.Report = "second match"
+	st := stepping{s: State{
+		Tasks:    []Task{{ID: "a", PassGap: 7}},
+		Evidence: []Attestation{earlier, middle, fail, later},
+	}}
+	st.markReturned("a", "m", 1)
+	fail.ReturnedFor, fail.ReturnedKnown = "1:1:returned:7", true
+	want := []Attestation{earlier, middle, fail, later}
+	if !slices.Equal(st.s.Evidence, want) {
+		t.Fatalf("markReturned evidence = %+v, want %+v", st.s.Evidence, want)
+	}
+}

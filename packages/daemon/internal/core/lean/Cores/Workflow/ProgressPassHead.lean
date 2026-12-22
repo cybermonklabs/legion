@@ -1004,14 +1004,20 @@ private theorem Ph.returnInput0 {st : Stepping} {id : String} {place : Int64} {w
 which the rule reads, stand. -/
 theorem good_markReturned {ev : List Attestation} {ts : List Task} {input attester : String} {place : Int64}
     (h : ∀ x ∈ ev, Good x) : ∀ x ∈ markReturned ev ts input attester place, Good x := by
-  unfold markReturned
-  rcases hE : evidenceOf ev input attester place with ⟨a, ok⟩
-  cases ok
-  · simpa [hE] using h
-  · have hf := DoneOnly.evidenceOf_found (ev := ev) (a := input) (b := attester) (p := place) (by rw [hE])
-    rw [hE] at hf
-    simp only [hE, ↓reduceIte]
-    exact good_put h (h a hf.1)
+  induction ev with
+  | nil => exact h
+  | cons a ev ih =>
+    have htail : ∀ x ∈ ev, Good x := fun x hx => h x (List.mem_cons_of_mem _ hx)
+    simp only [markReturned]
+    split
+    · intro x hx
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact h a List.mem_cons_self
+      · exact htail x hx
+    · intro x hx
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact h a List.mem_cons_self
+      · exact ih htail x hx
 
 /-- The return, marked or not (`returnInput`'s `mark`): the marked one writes the receipt (`good_markReturned`). -/
 theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff} {mark : Bool}

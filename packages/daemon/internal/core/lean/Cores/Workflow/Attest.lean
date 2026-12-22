@@ -261,16 +261,29 @@ def stampFail (tasks : List Task) (a : Attestation) : Attestation :=
 @[simp] theorem stampFail_report (ts : List Task) (a : Attestation) : (stampFail ts a).report = a.report := by
   unfold stampFail; split <;> rfl
 
-/-- Go's `markReturned`: the evidence of `input` by `attester` at `place` keeps the receipt of the return it made
-(`returnedFor`, the key of its own entry and join attempt and the input's gap, which this return does not move),
-leaving every other field of it as it stands. -/
-def markReturned (evidence : List Attestation) (tasks : List Task) (input attester : String) (place : Int64) :
-    List Attestation :=
-  let (a, ok) := evidenceOf evidence input attester place
-  if ok then
-    putAttestation evidence
-      { a with returnedFor := some (receiptKey a.entry a.attempt true (taskOf tasks input).1.passGap) }
-  else evidence
+/-- Go's `markReturned` (`core/workflow/attest.go:1149`): update the receipt on the first row for `input`,
+`attester` and `place` in place. The receipt names the row's entry and attempt and the input's unchanged gap. -/
+def markReturned : List Attestation → List Task → String → String → Int64 → List Attestation
+  | [], _, _, _, _ => []
+  | a :: rest, tasks, input, attester, place =>
+    if a.task == input && a.attester == attester && a.position == place then
+      { a with returnedFor := some (receiptKey a.entry a.attempt true (taskOf tasks input).1.passGap) } :: rest
+    else a :: markReturned rest tasks input attester place
+
+/-- The same first-match write as Go's `TestMarkReturnedUpdatesFirstMatchInUnsortedEvidence`. Binary insertion
+would add a fifth row because its search misses the two `a` rows after `b` and `c`. -/
+theorem markReturned_unsorted :
+    let fail : Attestation := { (default : Attestation) with
+      task := "a", attester := "m", position := 1, entry := 1, attempt := 1, verdict := VerdictFail }
+    let earlier : Attestation := { (default : Attestation) with task := "b" }
+    let middle : Attestation := { (default : Attestation) with task := "c" }
+    let later := { fail with report := "second match" }
+    let evidence := [earlier, middle, fail, later]
+    let marked := { fail with returnedFor := some "1:1:returned:7" }
+    markReturned evidence [{ (default : Task) with id := "a", passGap := 7 }] "a" "m" 1 =
+      [earlier, middle, marked, later] ∧
+    putAttestation evidence marked = [marked, earlier, middle, fail, later] := by
+  decide +kernel
 
 def putTold (told : List Told) (m : Told) : List Told :=
   put told m fun x y => (compare x.kind y.kind).then (compare x.key y.key)
