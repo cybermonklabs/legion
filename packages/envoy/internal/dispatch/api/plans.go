@@ -28,8 +28,12 @@ import (
 // against their set model. Both live in internal/dispatch/workflowstore, the one writer of the
 // nodes and tuples that hold the plans and the step records.
 //
-// The write is the daemon's alone, as a step record's is (403 STEP_WRITER), appends no issue
-// event and reads the issue with no open check. The read writes nothing, reads the project, then
+// The write is the daemon's alone, as a step record's is (403 STEP_WRITER), and reads the issue with
+// no open check. A write that sets a field appends one plan.recorded in the write's own
+// transaction, carrying the plan as the route answers it and the fields that write set
+// (model.PlanRecordedEventPayload); a write that sets none appends none. Like step.recorded
+// (steps.go) it is a row no issue owns, published on the record family alone, so it never moves
+// the issue's last_seq, and it is quiet. The read writes nothing, reads the project, then
 // its finished issues in one statement, which keeps those with a plan or a rating and bounds their
 // number itself when the query asks, and is a read of the read class (routeDecl.Read at /api/v1,
 // routeRow.Read at /api/v2), which a read-only credential may call.
@@ -148,7 +152,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			tasks[index] = workflowstore.PlanTask(task)
 		}
 	}
-	written, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
+	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: r.PathValue("id"), Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: input.document(), Tasks: tasks,
 	}, actor, time.Now())
@@ -163,11 +167,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, planRecord(written))
+	record := planRecord(written)
+	s.commitRecordWrite(w, r, tx, actor, set, model.PlanRecordedEventType, func(changed []string) any {
+		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
+	}, record)
 }
 
 // document is the owner's document input states as the store's one value: each half the body
