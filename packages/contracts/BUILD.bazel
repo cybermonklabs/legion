@@ -334,6 +334,21 @@ exports_files(
     ],
 )
 
+# A run's step.recorded and plan.recorded events as the bus carries them on the record family,
+# which outbox_test captures under -update and holds the committed copies to otherwise, and which
+# telemetry_test holds the event store's dispatch-record case to.
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-events/plan-recorded.json",
+        "fixtures/dispatch-events/step-recorded.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
 # The other route captures, compared byte-for-byte by api_test without -update.
 # keep
 exports_files(
