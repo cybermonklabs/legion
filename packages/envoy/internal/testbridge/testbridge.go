@@ -7,11 +7,9 @@
 // bridged container has a network namespace and an address of its own, so its servers keep their
 // fixed ports there and nothing asks this machine for one.
 //
-// It is the one place the event store's helper (internal/eventstoreimage), the smoke tests, the
-// start gate's live tests (startgate), the NATS image rig (internal/testnats and its natsimage
-// command) and the Docker canary take this from, so that each container they start publishes
-// nothing the same way. It links testcontainers-go, so a package whose test binary starts itself
-// again does not import it (docs/testing/containers-a-test-starts.md).
+// It is the one place a test's container takes this from, so that each container a test starts
+// publishes nothing the same way. It links testcontainers-go, so a package whose test binary
+// starts itself again does not import it (docs/testing/containers-a-test-starts.md).
 package testbridge
 
 import (
@@ -29,10 +27,11 @@ const DefaultBridge = "bridge"
 // NoPublish is a request option under which Docker publishes none of the container's ports.
 // Testcontainers turns each port a request exposes, or each port the image declares where the
 // request exposes none, into a binding to a host port Docker chooses, in a pre-create hook of its
-// own. The pre-create hook NoPublish adds runs after that one and clears the bindings. A request's
-// hooks are given no host configuration, so NoPublish wraps the request's host configuration
-// modifier, which testcontainers calls with the configuration it then creates the container with,
-// and keeps that configuration for its hook.
+// own. The pre-create hook NoPublish adds runs after that one, clears the bindings, and turns off
+// PublishAllPorts, under which Docker would publish every exposed port on a host port it chooses.
+// A request's hooks are given no host configuration, so NoPublish wraps the request's host
+// configuration modifier, which testcontainers calls with the configuration it then creates the
+// container with, and keeps that configuration for its hook.
 //
 // It calls the modifier the request already holds first, so it goes after the option that sets it
 // (testcontainers.WithHostConfigModifier replaces the modifier, and its hook then fails the start).
@@ -55,6 +54,7 @@ func NoPublish() testcontainers.CustomizeRequestOption {
 						return errors.New("testbridge.NoPublish kept no host configuration: an option after it replaced the request's host configuration modifier, so Docker would publish the container's ports")
 					}
 					kept.PortBindings = nil
+					kept.PublishAllPorts = false
 					return nil
 				},
 			},

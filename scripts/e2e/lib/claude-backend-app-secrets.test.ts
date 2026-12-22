@@ -131,7 +131,19 @@ beforeAll(() => {
   mkdirSync(bin);
   mkdirSync(proc);
   // The stand-ins the prerequisites need only find: each prints nothing and exits 0.
-  const quiet = ["go", "docker", "ss", "tmux", "mise", "gh", "jj", "pgrep", "claude", "python3"];
+  const quiet = [
+    "go",
+    "legion-testpg",
+    "psql",
+    "ss",
+    "tmux",
+    "mise",
+    "gh",
+    "jj",
+    "pgrep",
+    "claude",
+    "python3",
+  ];
   for (const name of quiet) stub(name, "exit 0");
   // Anthropic accepts the model key.
   stub("curl", "printf 200");

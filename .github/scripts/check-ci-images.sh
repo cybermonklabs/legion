@@ -136,18 +136,17 @@
 #      Bazel kept fetching the old one. This rule is numbered after the package mode's 9 and 10,
 #      because other files cite those by number.
 #  12. a constant a loader's test holds its loaded tag to, at a digest that tag does not carry.
-#      Outside Bazel, packages/envoy/scripts/dev-postgres.sh starts the image its variable image
-#      names, the NATS helper of packages/envoy-client the image NATS_IMAGE_DIGEST names, and
-#      pi-legion's rig.sh judges in the image judge_image names. Under Bazel each starts its
-#      loader's tag instead, and refuses a tag that does not end in the first eight hex of the
-#      constant's digest, so that a cached pass of the target speaks for the image the helper's
-#      other callers start. Rule 9 lets such a constant name any digest the package holds, so a
-#      loader that moved without it passed this check and failed its test.
+#      Outside Bazel, testpg starts the image its constant Image names, the NATS helper of
+#      packages/envoy-client the image NATS_IMAGE_DIGEST names, and pi-legion's rig.sh judges in
+#      the image judge_image names. Under Bazel each starts its loader's tag instead, and refuses
+#      a tag that does not end in the first eight hex of the constant's digest, so that a cached
+#      pass of the target speaks for the image the helper's other callers start. Rule 9 lets such
+#      a constant name any digest the package holds, so a loader that moved without it passed
+#      this check and failed its test.
 #      So each LOADED_CONSTANTS entry whose loader IMAGE_TAGS tags must be a string constant of
 #      its file, `ghcr.io/cybermonklabs/legion/ci@<digest>`, whose digest starts with the last
 #      `-`-separated part of that loader's tag: `const <name> = "<reference>"` in Go and
-#      TypeScript, `<name>=<reference>` or `<name>="<reference>"` at the start of a line in a shell
-#      script.
+#      TypeScript, `<name>=<reference>` at the start of a line in a shell script.
 #
 # IN PACKAGE MODE:
 #
@@ -469,7 +468,7 @@ LOADERS = "//bazel/images"
 # Rule 12: the loaders whose test holds the loaded tag to a string constant of its source, each
 # with that file and constant. A loader IMAGE_TAGS does not tag holds nothing.
 LOADED_CONSTANTS = {
-    "ci_pgvector_textsearch": (Path("packages/envoy/scripts/dev-postgres.sh"), "image"),
+    "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
     "ci_ubuntu_24_04": (Path("packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge_image"),
 }
@@ -519,12 +518,15 @@ REACH = (
     "packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
     "packages/envoy/internal/testnats/nats.go",
+    "packages/envoy/internal/testpg/testpg.go",
+    "packages/envoy/internal/tests3/seaweedfs.go",
     "packages/envoy/internal/eventstoreimage/main.go",
     "packages/envoy-client/test/nats-server.ts",
     ".github/scripts/dispatch-browser-visual-suite.sh",
     ".github/scripts/dispatch-e2e-prepare.sh",
     "packages/dispatch/e2e/visual-run.sh",
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
+    "scripts/e2e/stage1-skeleton.sh",
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/automatic-upgrade-kind.sh",
@@ -543,7 +545,8 @@ REACH = (
 IMAGE_FROM = {
     (".github/actions/pull-test-images/action.yml", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
-        "(packages/envoy/internal/testnats/nats.go), "
+        "(packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
+        "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
@@ -2102,8 +2105,7 @@ for name, (path, constant) in LOADED_CONSTANTS.items():
     suffix = tag.rpartition("-")[2]
     text = read_text(path) if path.is_file() else None
     found = re.search(
-        rf'^(?:(?:export\s+)?const\s+{constant}\s*=\s*"([^"\n]*)"|{constant}=([^\s"\'#;]+)$'
-        rf'|{constant}="([^"\n]*)"$)',
+        rf'^(?:(?:export\s+)?const\s+{constant}\s*=\s*"([^"\n]*)"|{constant}=([^\s"\'#;]+)$)',
         text or "",
         re.M,
     )
@@ -2112,12 +2114,11 @@ for name, (path, constant) in LOADED_CONSTANTS.items():
             f"{path}:1: the test of {LOADERS}:{name} holds its loaded tag to this file's constant "
             f"{constant}, and the file assigns {constant} no string literal. Write "
             f'const {constant} = "{REGISTRY}@<the digest of the oci.pull {name}>" (in a shell '
-            f"script, {constant}={REGISTRY}@<that digest> or "
-            f'{constant}="{REGISTRY}@<that digest>").'
+            f"script, {constant}={REGISTRY}@<that digest>)."
         )
         continue
     constants_held += 1
-    group = next(index for index in (1, 2, 3) if found.group(index) is not None)
+    group = 1 if found.group(1) is not None else 2
     line = text.count("\n", 0, found.start(group)) + 1
     host, repository, _, digest = split_reference(found.group(group)) or ("", "", "", "")
     named = f"{host}/{repository}" if host else repository

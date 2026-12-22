@@ -68,8 +68,8 @@
 # tar-build image even with its recipe unchanged, for a pin that main did not build.
 # A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
 # its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
-# (dev-postgres.sh's image, nats-server.ts's NATS_IMAGE_DIGEST, rig.sh's judge_image) together in
-# that push, because rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
+# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST, rig.sh's judge_image) together in that
+# push, because rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new
@@ -110,9 +110,10 @@ images:
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 
   # That image with pg_textsearch 1.5.1 preloaded, an index for linux/amd64 and linux/arm64, since
-  # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs (docs/testing/the-server-legion_test_pg_dsn-names.md,
-  # "The server LEGION_TEST_PG_DSN names"), the dev-postgres runtime test's loaded image, and the
-  # development, end-to-end and load-test scripts.
+  # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs, the server
+  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing/the-server-legion_test_pg_dsn-names.md,
+  # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
+  # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
     tag: pgvector-textsearch-9521c4ab
     digest: sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
@@ -162,8 +163,7 @@ images:
     tag: connect-4.123.0-ab320197
     digest: sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e
 
-  # The S3-compatible server image. No test starts it: tests3 runs the
-  # pinned weed binary under Bazel, and no dispatch job starts it either:
+  # The S3-compatible server ci.yaml's test-arm64 legs pull for their tests: tests3.Image. No dispatch job starts it:
   # a job inside a container cannot start a container it could reach, so
   # the `.github/docker/browser.Dockerfile#weed` stage copies /usr/bin/weed out of this image and
   # the shard job of .github/workflows/dispatch-browser.yaml starts that baked binary instead.
@@ -290,6 +290,15 @@ images:
   - upstream: ghcr.io/sbdchd/squawk:2.75.0
     tag: squawk-2.75.0-5c1fddee
     digest: sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
+
+  # The Postgres the Stage 1 live proof starts when no DSN is given: PostgreSQL 18, the major
+  # version CI's `services:` Postgres and Cloud SQL run. Its Bazel test,
+  # //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs, gives the script a DSN
+  # (LEGION_E2E_PG_DSN), so CI does not reach this pull today; the devbox does, and it was the
+  # one reference in a file CI runs that went to Docker Hub direct.
+  - upstream: docker.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
+    tag: postgres-979bccfd
+    digest: sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
 
   # Docker Compose 2.12.2, the oldest release packages/envoy/deploy/scripts/autodeploy.sh and
   # up-dispatch.sh are held to: their tests take the binary out of this copy by digest, from

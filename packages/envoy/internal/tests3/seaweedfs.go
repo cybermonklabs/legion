@@ -36,6 +36,12 @@ import (
 	"github.com/sjawhar/envoy/testservicetiming"
 )
 
+// Image is the SeaweedFS image, ghcr.io/cybermonklabs/legion/ci's copy of seaweedfs:3.97
+// (.github/ci-images.yaml). No test starts it: the server is the weed binary, the seaweedfs
+// service's or the one Start runs. The test-arm64 legs of ci.yaml read this declaration and pull
+// the image before Bazel runs a test; keep it a single-line string constant.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
+
 // The variables an opted-in target gives this package. TESTS3_WEED is the runfiles path of
 // SeaweedFS's weed, supplied as $(rlocationpath //bazel/seaweedfs:weed) with that label in data.
 // The other five describe //bazel/seaweedfs:server for a target that opts into the seaweedfs

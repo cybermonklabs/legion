@@ -77,10 +77,6 @@ var (
 	monitorListening = regexp.MustCompile(`Starting http monitor on (\S+:\d+)`)
 )
 
-// reachDeadline bounds the start's own read of the monitoring endpoint its server logged: on this
-// machine's loopback it answers at once.
-const reachDeadline = 5 * time.Second
-
 func main() { os.Exit(helper.Run(startRelease)) }
 
 // startRelease runs a container of args' release through the Testcontainers NATS module, as the
@@ -112,7 +108,7 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 	var reply helper.StartReply
 	if err == nil {
 		reply.Container = ctr.GetContainerID()
-		reply.URL, reply.Monitor, err = reached(ctx, ctr)
+		reply.URL, reply.Monitor, err = reached(ctx, ctr, args.Deadline)
 	}
 	if err != nil {
 		return helper.StartReply{}, nil, errors.Join(fmt.Errorf("start nats-server %s (%s): %w", args.Release, image, err), testcontainers.TerminateContainer(ctr))
@@ -124,8 +120,10 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 // addresses and ports it logged it bound, once this process has read the monitoring endpoint's
 // /varz there: a daemon whose network is not this process's (a DOCKER_HOST on another machine,
 // Docker Desktop's machine, a rootless Docker) runs the server where this process does not reach,
-// and the start names that rather than each test.
-func reached(ctx context.Context, ctr testcontainers.Container) (string, string, error) {
+// and the start names that rather than each test. The read waits until deadline, the caller's
+// test's own, or with none until ctx ends, since how long a loaded machine takes to answer is not
+// what the start measures.
+func reached(ctx context.Context, ctr testcontainers.Container, deadline time.Time) (string, string, error) {
 	logs, err := ctr.Logs(ctx)
 	if err != nil {
 		return "", "", fmt.Errorf("read the server's log: %w", err)
@@ -144,11 +142,19 @@ func reached(ctx context.Context, ctr testcontainers.Container) (string, string,
 		bound[i] = string(found[len(found)-1][1])
 	}
 	monitor := "http://" + bound[1]
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, monitor+"/varz", nil)
 	if err != nil {
 		return "", "", err
 	}
-	answer, err := (&http.Client{Timeout: reachDeadline}).Do(request)
+	answer, err := http.DefaultClient.Do(request)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && !deadline.IsZero() {
+		return "", "", fmt.Errorf("%s/varz did not answer by %s, the caller's test's deadline less its margin: %w", monitor, deadline.Format(time.RFC3339Nano), err)
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("%s could not be reached from this process (%v): the NATS container runs on its Docker daemon's network (--network host), so the test must run in that network namespace, as with CI's test Docker, the job's own Docker or a rootful Docker on this Linux machine", monitor, err)
 	}

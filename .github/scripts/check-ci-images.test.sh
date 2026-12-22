@@ -145,7 +145,8 @@ fixture() {
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
-    "$root/packages/envoy/internal/testnats" "$root/packages/envoy-client/test" \
+    "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
+    "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/packages/envoy/internal/eventstoreimage" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
@@ -251,7 +252,8 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/envoy/internal/testnats/nats.go \
+  for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+    packages/envoy/internal/tests3/seaweedfs.go \
     packages/envoy/internal/eventstoreimage/main.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
@@ -288,6 +290,11 @@ docker run --rm --init "\$judge_image" bash -c 'echo judged'
 # The shape IMAGE_FROM covers in the real rig.sh: its NATS server's image, which
 # scripts/e2e/lib/nats-image.sh sets.
 docker run -d --name rig-nats "\$nats_image" -js >/dev/null
+YAML
+  cat > "$root/scripts/e2e/stage1-skeleton.sh" <<YAML
+#!/usr/bin/env bash
+docker run -d --name pg --cpus 2 --memory 2g \\
+  -e POSTGRES_DB=legion $REGISTRY@$NATS >/dev/null
 YAML
   cat > "$root/packages/envoy/deploy/scripts/compose-2.12.2_test.sh" <<YAML
 # shellcheck shell=bash
@@ -511,8 +518,8 @@ check "says what the package holds" "$(contains "$out" 'holds 4 row(s), 4 of the
 
 echo "case: each mode runs its own half"
 root=$(fixture mode-halves)
-cat > "$root/packages/envoy/internal/eventstoreimage/main.go" <<'YAML'
-package main
+cat > "$root/packages/envoy/internal/testpg/testpg.go" <<'YAML'
+package testpg
 
 const Image = "docker.io/pgvector/pgvector:pg17"
 YAML
@@ -1133,8 +1140,8 @@ check "a row for the next Bun and Go, beside the pinned rows, passes" "$(is "$st
 
 echo "case: rule 4 — a reference on another registry"
 root=$(fixture other-registry)
-cat > "$root/packages/envoy/internal/eventstoreimage/main.go" <<YAML
-package main
+cat > "$root/packages/envoy/internal/testpg/testpg.go" <<YAML
+package testpg
 
 const Image = "docker.io/pgvector/pgvector@$NATS"
 YAML
@@ -1460,46 +1467,40 @@ check "names the file that is gone" "$(contains "$out" 'bazel/images/tags.bzl:1:
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: rule 12 — a constant a loader's test holds its tag to, left on another digest"
-# dev-postgres.sh starts the image its image pins outside Bazel, and under Bazel its runtime test
-# refuses a loaded tag that does not end in the start of that pin's digest. Rule 9 lets the pin keep
-# any digest the package holds, so a loader that moves without it passes rule 11 and fails its test.
-# as_pgvector_loader <root> <digest>: renames the fixture's loader to the one LOADED_CONSTANTS holds
-# to dev-postgres.sh's image, and writes that script with its pin, a double-quoted assignment at the
-# start of its line 2, at `digest`.
+# testpg starts the image its constant Image names outside Bazel, and under Bazel refuses a loaded
+# tag that does not end in the start of Image's digest. Rule 9 lets Image keep any digest the
+# package holds, so a loader that moves without it passes rule 11 and fails its test.
+# as_pgvector_loader <root>: renames the fixture's loader to the one LOADED_CONSTANTS holds to
+# testpg.go's Image.
 as_pgvector_loader() {
   sed -i "s|\"ci_nats\"|\"ci_pgvector_textsearch\"|; s|ci_nats_linux_amd64|ci_pgvector_textsearch_linux_amd64|" \
     "$1/MODULE.bazel"
   sed -i "s|:ci_nats\"|:ci_pgvector_textsearch\"|" "$1/bazel/images/tags.bzl"
-  mkdir -p "$1/packages/envoy/scripts"
-  cat >"$1/packages/envoy/scripts/dev-postgres.sh" <<YAML
-#!/usr/bin/env bash
-image="$REGISTRY@$2"
-docker run -d "\$image" >/dev/null
-YAML
 }
 root=$(fixture loaded-constant-kept)
-as_pgvector_loader "$root" "$UNKNOWN"
+as_pgvector_loader "$root"
+sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy/internal/testpg/testpg.go"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the pin, its line and the loader's tag" \
-  "$(contains "$out" "packages/envoy/scripts/dev-postgres.sh:2: image is $REGISTRY@$UNKNOWN, and //bazel/images:ci_pgvector_textsearch loads its image under $REGISTRY:nats-2.10-0a1b2c3d, whose digest starts with 0a1b2c3d")"
+check "names the constant, its line and the loader's tag" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:3: Image is $REGISTRY@$UNKNOWN, and //bazel/images:ci_pgvector_textsearch loads its image under $REGISTRY:nats-2.10-0a1b2c3d, whose digest starts with 0a1b2c3d")"
 check "and the digest to write" \
   "$(contains "$out" "Write $REGISTRY@$NATS, the digest of the oci.pull ci_pgvector_textsearch")"
 
 root=$(fixture loaded-constant-moved)
-as_pgvector_loader "$root" "$NATS"
+as_pgvector_loader "$root"
 run_check tree "$root"
-check "the pin at its tag's digest passes" "$(is "$status" 0)"
+check "the constant at its tag's digest passes" "$(is "$status" 0)"
 check "and is counted" \
   "$(contains "$out" "1 constant(s) a loader's test holds its tag to name that tag's digest")"
 
 root=$(fixture loaded-constant-gone)
-as_pgvector_loader "$root" "$NATS"
-sed -i 's|^image=|  image=|' "$root/packages/envoy/scripts/dev-postgres.sh"
+as_pgvector_loader "$root"
+printf 'package testpg\n' > "$root/packages/envoy/internal/testpg/testpg.go"
 run_check tree "$root"
-check "a script that assigns it only inside a block fails" "$(is "$status" 1)"
-check "naming the script and the constant" \
-  "$(contains "$out" "packages/envoy/scripts/dev-postgres.sh:1: the test of //bazel/images:ci_pgvector_textsearch holds its loaded tag to this file's constant image, and the file assigns image no string literal")"
+check "a file with no such constant fails" "$(is "$status" 1)"
+check "naming the file and the constant" \
+  "$(contains "$out" "packages/envoy/internal/testpg/testpg.go:1: the test of //bazel/images:ci_pgvector_textsearch holds its loaded tag to this file's constant Image, and the file assigns Image no string literal")"
 
 # The judge image's constant is a shell assignment in rig.sh, read at the start of its line.
 # as_judge_loader <root> <digest>: renames the fixture's loader to the one LOADED_CONSTANTS holds to
@@ -1778,7 +1779,7 @@ check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')
 
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)
-cat > "$root/scripts/e2e/tar-pin.sh" <<'YAML'
+cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash
 docker run -d --name pg "$PG_IMAGE" >/dev/null
 YAML
@@ -1876,17 +1877,17 @@ run_check tree "$root"
 check "passes" "$(is "$status" 0)"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# A file with no CI job may name mirror.gcr.io. The same line in tar-pin.sh, which the hosted
-# e2e workflow runs (.github/e2e-scripts.json), is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh, which
+# //scripts:stage1_skeleton_test runs in ci.yaml's test-x86_64 job, is refused.
 root=$(fixture mirror-in-reach-script)
-cat > "$root/scripts/e2e/tar-pin.sh" <<'YAML'
+cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash
 docker run -d --name pg mirror.gcr.io/library/postgres:16 >/dev/null
 YAML
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says a CI job runs it" "$(contains "$out" 'a CI job runs this file and it names mirror.gcr.io')"
-check "and names the line" "$(contains "$out" "tar-pin.sh:2:")"
+check "and names the line" "$(contains "$out" "stage1-skeleton.sh:2:")"
 
 echo "case: a file of the \`it fetches nothing\` ground, moved into CI's reach"
 # packages/envoy/scripts/dev-postgres.test.sh may name mirror.gcr.io, because the test-x86_64 leg
@@ -1948,7 +1949,7 @@ check "and reads the tracked file of the exception list that names mirror.gcr.io
 
 echo "case: a file of CI's reach that is gone"
 root=$(fixture reach-missing)
-rm "$root/packages/envoy/internal/eventstoreimage/main.go"
+rm "$root/packages/envoy/internal/tests3/seaweedfs.go"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says the list names it" "$(contains "$out" "CI's reach names this file, and it is gone")"

@@ -34,6 +34,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Release is the nats-server release the package's pool runs and the clustered hub runs: 2.15.4.
@@ -83,7 +85,13 @@ func StartContainer(t testing.TB, release string, users ...NkeyUser) (*Container
 	if len(users) > 0 {
 		config = nkeyConfig(users)
 	}
-	server, err := startContainer(release, config, filepath.Join(t.TempDir(), "nats-server.log"))
+	var deadline time.Time
+	if timed, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
+		if end, bounded := timed.Deadline(); bounded {
+			deadline = end.Add(-testwait.Margin)
+		}
+	}
+	server, err := startContainer(release, config, filepath.Join(t.TempDir(), "nats-server.log"), deadline)
 	if err != nil {
 		t.Fatalf("start nats-server %s: %v", release, err)
 	}
@@ -123,14 +131,15 @@ func nkeyConfig(users []NkeyUser) string {
 
 // startContainer has the image helper run a container of release, its configuration config when
 // it is not empty, its log written to log, and checks that the server reports release: an image
-// the helper names for one release that runs another would otherwise pass for it.
-func startContainer(release, config, log string) (*ContainerServer, error) {
+// the helper names for one release that runs another would otherwise pass for it. deadline, zero for
+// none, is when the helper gives up reaching the server it started.
+func startContainer(release, config, log string, deadline time.Time) (*ContainerServer, error) {
 	helper, err := imageHelperClient()
 	if err != nil {
 		return nil, err
 	}
 	var answer helperStarted
-	if err := helper.Call("Helper.Start", helperStart{Release: release, Config: config, Log: log}, &answer); err != nil {
+	if err := helper.Call("Helper.Start", helperStart{Release: release, Config: config, Log: log, Deadline: deadline}, &answer); err != nil {
 		return nil, fmt.Errorf("start nats-server %s: %w", release, err)
 	}
 	server := &ContainerServer{release: release, id: answer.Container, url: answer.URL, monitorURL: answer.Monitor, log: log}
@@ -168,9 +177,10 @@ func (s *ContainerServer) stop() error {
 // helperStart and helperStarted are Helper.Start's arguments and reply (the image helper's doc):
 // net/rpc/jsonrpc matches them by field name.
 type helperStart struct {
-	Release string
-	Config  string
-	Log     string
+	Release  string
+	Config   string
+	Log      string
+	Deadline time.Time
 }
 
 type helperStarted struct {

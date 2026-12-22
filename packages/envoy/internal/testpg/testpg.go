@@ -15,6 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// Image is the pgvector-textsearch image: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch
+// 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row). No Go test starts it;
+// //packages/envoy/scripts:dev_postgres_runtime_test starts the same image from dev-postgres.sh's
+// pin. CI's test-arm64 job reads this declaration and pulls the image before each leg's bazel test
+// (.github/workflows/ci.yaml, "Pull the test container images"), and
+// .github/scripts/check-ci-images.sh holds the //bazel/images:ci_pgvector_textsearch loader's tag to
+// it; keep it a single-line string constant.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
+
 // databaseURLEnv names the Postgres server a test is given. It is spelled here rather than taken
 // from internal/dispatch/store/storetest, which declares the same name as DatabaseURLEnv:
 // importing that package would pull Dispatch's whole store, and with it its dependency tree, into

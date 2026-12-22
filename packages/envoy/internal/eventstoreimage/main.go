@@ -87,9 +87,11 @@ const (
 	readerMemory       = 256 << 20
 )
 
-// startDeadline bounds ClickHouse's start until it answers: ClickHouse 26.8 answers /ping within
-// about 10 s of its start on a dev box, so a minute and more is a server that will not start.
-const startDeadline = 3 * time.Minute
+// startDeadline bounds ClickHouse's start until it answers /ping. It is the 60 s that
+// testcontainers' WithWaitStrategy puts on every wait it is given (testcontainers-go v0.41.0,
+// options.go), the bound the store's NATS start keeps, and no measurement of ClickHouse's start
+// sets a longer one: ClickHouse 26.8 answers /ping within about 10 s of its start on a dev box.
+const startDeadline = 60 * time.Second
 
 // networkRemoval bounds the retries of a store network's removal: removeAll removes a store and
 // its reader at once, and Docker refuses to remove a network while the reader's endpoint on it

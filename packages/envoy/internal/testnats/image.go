@@ -52,10 +52,6 @@ var (
 	monitorListening = regexp.MustCompile(`Starting http monitor on (\S+:\d+)`)
 )
 
-// reachDeadline bounds the start's own dial of the client port its server logged: on this
-// machine's loopback the dial is answered at once.
-const reachDeadline = 5 * time.Second
-
 // StartImageConfig runs image as a NATS test container whose whole configuration is config, at
 // /etc/nats/nats-server.conf, with the arguments -c /etc/nats/nats-server.conf and then serverArgs
 // (so -js for JetStream), removed when the test ends (even when its start fails). It returns the
@@ -206,9 +202,11 @@ func loggedAddress(t testing.TB, ctr testcontainers.Container, line *regexp.Rege
 // Docker daemon's network logged it listens for clients: a daemon whose network is not this
 // process's (a DOCKER_HOST on another machine, Docker Desktop's machine, a rootless Docker) runs
 // it where this process does not reach, and the start names that here rather than in each test.
+// The dial waits for the time left of the test's wait on a server's own fact (left), since how
+// long a loaded machine takes to answer is not what the start measures.
 func reachable(t testing.TB, address string) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", address, reachDeadline)
+	conn, err := (&net.Dialer{Timeout: left(t)}).Dial("tcp", address)
 	if err != nil {
 		t.Fatalf("%s could not be reached from this process (%v): the NATS container runs on its Docker daemon's network (--network host), so the test must run in that network namespace, as with CI's test Docker, the job's own Docker or a rootful Docker on this Linux machine", address, err)
 	}

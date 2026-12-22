@@ -636,7 +636,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 20,
-      "why_hosted": "The daemon refuses to start without tmux on PATH, and CI's tmux is the runner's apt binary; the script runs on the workflow's Postgres, which LEGION_E2E_PG_DSN names, and starts none of its own, while its Bazel test, //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs, runs on a PostgreSQL service of its own (services = [\"postgres\"])",
+      "why_hosted": "The daemon refuses to start without tmux on PATH, and CI's tmux is the runner's apt binary; with LEGION_E2E_PG_DSN set the script starts no container of its own, which is how its Bazel test, //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs, runs it",
       "jj": false
     },
     {
@@ -1055,7 +1055,7 @@
     },
     {
       "script": "claude-backend-tmux.sh",
-      "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, legion-testpg and psql (a Legion pod has both; elsewhere packages/daemon/docker/legion-testpg, with PGBIN naming a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the Bazel-fetched //bazel/postgres:bin_postgres's), the nats-server packages/envoy pins, which it builds, Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
+      "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
       "script": "claude-bridge-stop.sh",
@@ -1091,7 +1091,7 @@
     },
     {
       "script": "daemon-dispatch-skew.sh",
-      "needs": "two commits of this repository's own history, a daemon commit and a Dispatch commit, which a caller chooses and no job can pick, in a full checkout with git, go, python3, psql, curl and a Docker that shares this machine's network: a local run starts CI's PostgreSQL image, which publishes no port and which the tests reach at its address on Docker's bridge network, downloads the daemon commit's pinned Oh My Pi, and the daemon's tests start their own NATS containers; --job also needs what daemon-go-job.sh needs (jq, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS); it runs by hand, never on a hosted runner"
+      "needs": "two commits of this repository's own history, a daemon commit and a Dispatch commit, which a caller chooses and no job can pick, in a full checkout with git, go, python3, psql, curl and Docker: a local run starts CI's PostgreSQL image, downloads the daemon commit's pinned Oh My Pi, and the daemon's tests start their own NATS containers; --job also needs what daemon-go-job.sh needs (jq, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS); it runs by hand, never on a hosted runner"
     },
     {
       "script": "dispatch-two-builds.sh",
