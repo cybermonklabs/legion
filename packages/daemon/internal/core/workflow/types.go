@@ -235,9 +235,10 @@ type Task struct {
 	Forward Forward
 	// DepartingPull is S5's (INFRA-3570): the pull request the run at the task's present place
 	// selected, as the loader projects it per task (Known), its recorded absence among them (Known,
-	// the zero Key and an empty State). At the step before the merge it is the departing run's
-	// selection, which the move into merging carries; at the merge it is the merge run's. Known false
-	// leaves the merge to the branch-ranked fields above (selectedPull).
+	// the zero Key and an empty State). At the step before the merge it is the selection of that
+	// step's open run, which the move into merging carries; a step whose run ended has none. At the
+	// merge it is the merge run's, open or ended. Known false leaves the merge to the branch-ranked
+	// fields above (selectedPull).
 	DepartingPull MergeEntryPull
 	// TakenMerge is the task's witness that its work is on main (onMain), and not a record that its
 	// merge step ran: the pull request whose merge the task took at its merge, or its own pull request

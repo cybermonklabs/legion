@@ -953,7 +953,7 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 			read[row.Task] = true
 			var at int
 			if run, ran := runs[issue][row.Task]; ran {
-				at = rowNamed(rows, run)
+				at = rowNamed(rows, run.named)
 			} else {
 				at = ownPullRequest(rows, row.Task)
 			}
@@ -973,18 +973,25 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 	return requests, nil
 }
 
-// taskRunPullRequests is, by issue and task, the pull request the latest ordinary run of the task's
-// place names (Run.PullRequest, the run PullRequestRowOfLatestRun reads), of each task of the plan of
-// each of issues at the issue's generation, only that task where only is not "", whose place has a
-// run of that generation, in one statement whatever the number of issues or of tasks, as the read of
-// the handed-off runs finds each task's run (handedOffSQL). An extra run of the place
-// (Run.AuxiliaryRead) has its own entry and never stands for the place's run. A task that has not
-// started stands at no place, and has no run there. A task whose place has no run has no entry, and
-// an entry that is nil is a run that names none.
-func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]*RunPullRequest, error) {
-	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number
+// taskRun is what the latest ordinary run of a task's place names (Run.PullRequest), nil where it
+// names none, and whether that run is still open (RunOpen), as taskRunPullRequests reads it.
+type taskRun struct {
+	named *RunPullRequest
+	open  bool
+}
+
+// taskRunPullRequests is, by issue and task, what the latest ordinary run of the task's place names
+// (Run.PullRequest, the run PullRequestRowOfLatestRun reads) and whether that run is open, of each
+// task of the plan of each of issues at the issue's generation, only that task where only is not "",
+// whose place has a run of that generation, in one statement whatever the number of issues or of
+// tasks, as the read of the handed-off runs finds each task's run (handedOffSQL). An extra run of
+// the place (Run.AuxiliaryRead) has its own entry and never stands for the place's run. A task that
+// has not started stands at no place, and has no run there. A task whose place has no run has no
+// entry, and an entry whose named is nil is a run that names none.
+func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, describe string) (map[string]map[string]taskRun, error) {
+	rows, err := tx.Query(ctx, `select plan_tasks.issue, plan_tasks.task, run.pr_repo, run.pr_number, run.is_open
 		from plan_tasks join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
-		join lateral (select r.pr_repo, r.pr_number from step_starts r
+		join lateral (select r.pr_repo, r.pr_number, r.run = 'open' as is_open from step_starts r
 			where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task
 				and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position and r.auxiliary_read is null
 			order by r.starts desc limit 1) run on true
@@ -993,22 +1000,23 @@ func taskRunPullRequests(ctx context.Context, tx pgx.Tx, issues []string, only, 
 		return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
 	}
 	defer rows.Close()
-	runs := make(map[string]map[string]*RunPullRequest)
+	runs := make(map[string]map[string]taskRun)
 	for rows.Next() {
 		var issue, task string
 		var repo *string
 		var number *int
-		if err := rows.Scan(&issue, &task, &repo, &number); err != nil {
+		var open bool
+		if err := rows.Scan(&issue, &task, &repo, &number, &open); err != nil {
 			return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
 		}
 		if runs[issue] == nil {
-			runs[issue] = make(map[string]*RunPullRequest)
+			runs[issue] = make(map[string]taskRun)
 		}
-		var named *RunPullRequest
+		run := taskRun{open: open}
 		if repo != nil && number != nil {
-			named = &RunPullRequest{Repo: *repo, Number: *number}
+			run.named = &RunPullRequest{Repo: *repo, Number: *number}
 		}
-		runs[issue][task] = named
+		runs[issue][task] = run
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%s: read the pull requests the runs of their tasks name: %w", describe, err)
@@ -1033,10 +1041,12 @@ func rowNamed(rows []pullRequestRow, named *RunPullRequest) int {
 // RunPullRequestRow is what the latest ordinary run of a task's place names at its issue's
 // generation (PlanPullRequests.Run): the pull request it names (Run.PullRequest), nil where it
 // names none, and the row of that pull request among its issue's rows, nil where they hold none of
-// it.
+// it; and whether that run is still open (RunOpen), which a run whose step's report already came
+// (a pass the merge's gate holds among them) is not.
 type RunPullRequestRow struct {
 	Named *RunPullRequest
 	Row   *PullRequest
+	Open  bool
 }
 
 // PlanPullRequests is what one read of an issue's pull requests answers of each task of its plan
@@ -1048,9 +1058,9 @@ type PlanPullRequests struct {
 	// rows is every row of the issue, in branch and number order (issueRows); tasks is those the
 	// reads of the tasks' pull requests answer, in their order (taskPullRequestsOf).
 	rows, tasks []pullRequestRow
-	// runs is what the run of each task's place names (taskRunPullRequests): no entry for a place
-	// with no run of the generation, nil for a run that names none.
-	runs map[string]*RunPullRequest
+	// runs is what the run of each task's place names and whether it is open (taskRunPullRequests):
+	// no entry for a place with no run of the generation, named nil for a run that names none.
+	runs map[string]taskRun
 }
 
 // ReadPlanPullRequests reads issue's pull request rows once (issueRows) and, in one statement, the
@@ -1084,16 +1094,16 @@ func (p PlanPullRequests) Ranked(task string) *PullRequest {
 }
 
 // Run is what the latest ordinary run of the place task stands at names at the issue's
-// generation, with its row among the issue's rows (rowNamed), and whether that place has such a
-// run. A task whose place has no run of the generation, a task that has not started among them,
-// has none, which is not a run that names none (Named nil).
+// generation, with its row among the issue's rows (rowNamed) and whether it is open, and whether
+// that place has such a run. A task whose place has no run of the generation, a task that has not
+// started among them, has none, which is not a run that names none (Named nil).
 func (p PlanPullRequests) Run(task string) (RunPullRequestRow, bool) {
-	named, ran := p.runs[task]
+	stored, ran := p.runs[task]
 	if !ran {
 		return RunPullRequestRow{}, false
 	}
-	run := RunPullRequestRow{Named: named}
-	if at := rowNamed(p.rows, named); at >= 0 {
+	run := RunPullRequestRow{Named: stored.named, Open: stored.open}
+	if at := rowNamed(p.rows, stored.named); at >= 0 {
 		row := p.rows[at].PullRequest
 		run.Row = &row
 	}
@@ -1123,9 +1133,9 @@ func (s *Postgres) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue,
 		if err != nil {
 			return nil, err
 		}
-		var named *RunPullRequest
-		if named, ran = runs[issue][task]; ran {
-			at = rowNamed(rows, named)
+		var run taskRun
+		if run, ran = runs[issue][task]; ran {
+			at = rowNamed(rows, run.named)
 		}
 	}
 	if !ran {
