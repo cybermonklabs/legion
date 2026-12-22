@@ -469,14 +469,85 @@ def tellMerger (st : Stepping) (ti : Nat) : Stepping := Id.run do
   return (emit st { (default : Effect) with
     kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
 
-/-- S3: after a task's entry at `step`, a task that reaches its merge with steps whose pass went stale on the way runs
-the first of them again in place there, and its merger holds (INFRA-3570 R24: "once the last step of the task passed";
-R13; A8). -/
+/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
+`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
+that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
+highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
+has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
+def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
+  let (step, ok) := stepAt t place
+  if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
+  else
+    let (run, ran) := entryRun s.runs t.id place step.role
+    ran && run.given &&
+      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
+
+/-- Go's `rerunEntryRaised` (`core/workflow/approval.go:365-375` at 08819779): `run`, the run of the highest entry at
+`place`, is the entry of `t`'s rerun there, as `rerunDelivered` reads a held start and a later owe: no start of the place
+waits for its agent, which raises no entry until the agent is free, and no owe of the place names a later entry than
+`run`'s, whose run is not raised yet. An owe of `run`'s own entry is that entry's start not yet told delivered; its entry
+is raised, so it stands here, though `rerunDelivered` owes it again. `reviewOn` reads it at the reviewer's rerun. -/
+def rerunEntryRaised (s : State) (t : Task) (place : Int64) (run : Run) : Bool :=
+  !s.agentWaiters.any (fun w => w.task == t.id && w.place == place) &&
+    !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == run.role && decide (run.entry < o.entry))
+
+/-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
+(`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the
+task's own (`rerunWaits`), through the withdrawal a task's held starts take (`withdrawAgentWaits`). A run already
+delivered is not withdrawn here: at the first place of the joined reruns `rerunAgain` decides whether it stands, and a
+report of one at a later place is judged by the existing rules (not current: rule 10, spent, moving no decision; Main's
+ruling of 2026-12-20 07:2xZ). -/
+def supersedeReruns (st : Stepping) (t : Task) : Stepping := Id.run do
+  let mut st := st
+  for place in t.reruns do
+    let (step, ok) := stepAt t place
+    if ok then
+      st := mootOwed st (fun o => o.task == t.id && o.place == place && o.role == step.role) Core.EntrySuperseded
+  return withdrawAgentWaits st (fun w => w.task == t.id && t.reruns.contains w.place && w.place != t.«at»)
+    Core.EntrySuperseded
+
+/-- Go's `bindReruns` (`core/workflow/approval.go:267-284` at 08819779), `rerunAgain`'s body before 08819779: the steps
+of `stale` join the reruns of the task at `ti`, in line order, owed for `why` (`Task.rerunWhy`; none, and no reason,
+where the join is empty: `withoutReruns`); the reruns' starts that have not run are withdrawn (`supersedeReruns`), and
+the first of the joined reruns runs again in place where the task stands at its merge, whether or not that first place
+moved. A run's report counts only for the commit that run reviewed (LEGION 2026-12-20 07:20:53Z): on a new commit
+(`newCommit`) a run already delivered at the first place reviewed an older commit, so the start owed there supersedes it
+(rule 7a, refused unspent); with no new commit such a run reviewed the commit that stands and is that place's one
+start, so nothing more is owed. Whether that run was delivered is read before the withdrawal: read after it, a start
+owed or held and then withdrawn reads as delivered, and nothing runs at the first place. -/
+def bindReruns (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
+  let before := st.s.tasks.getD ti default
+  let joined := joinReruns before stale
+  let delivered := match joined.head? with
+    | none => false
+    | some first => before.reruns.contains first && rerunDelivered st.s before first
+  let st := supersedeReruns st before
+  let t := withoutReruns before
+  let t := if joined.isEmpty then t else { t with reruns := joined, rerunWhy := why }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  if newCommit || !delivered then oweRerun st ti else st
+
+/-- Go's `rerunAgain` (`core/workflow/approval.go:259-265` at 08819779): the task at `ti` is bound to its own pull
+request at its merge where it is bound to none (`bindMergePull`), `stale` joins its reruns, owed for `why`
+(`bindReruns`), and the merger is told (A8). -/
+def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
+  tellMerger (bindReruns (bindMergePull st ti) ti why stale newCommit) ti
+
+/-- Go's `afterEntry` (`core/workflow/approval.go:187-206` at a0b5c07f): after a task's entry at `step`, a task that
+reaches its merge with steps whose pass went stale on the way runs the first of them again in place there, and its merger
+holds (INFRA-3570 R24: "once the last step of the task passed"; R13; A8). Since a0b5c07f (commit 250e434d) a reset
+recorded before the merge (an approval that reads no with its reason, `resetOn`) runs its stale steps again here too,
+as a reset at the merge does (`rerunAgain`), testing ones included, since the core keeps no cause of an earlier reset;
+else the merger would hold with nothing to lift it, as no round stands at the merge to set the approval yes again. -/
 def afterEntry (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
-  if step.phase == Merging && !t.reruns.isEmpty then
+  if step.phase != Merging then st
+  else
     let ti := (taskIndex st.s.tasks t.id).1
-    tellMerger (oweRerun st ti) ti
-  else st
+    if t.reruns.isEmpty then
+      let pr := st.s.pullRequest
+      if rolePlace t Reviewer == 0 || pr.state != PullRequestOpen || pr.approval.yes || pr.resetWhy == "" then st
+      else rerunAgain st ti pr.resetWhy (stalePlaces st.s t true) true
+    else tellMerger (oweRerun st ti) ti
 
 /-- Go's `enter` (`core/workflow/step.go:417-456` at 08819779): `t`'s step starts at the place it stands at, where the
 move holds no start there (`holdsStart`). Since 08819779 a task that enters its merge is bound to its own open pull
@@ -1128,70 +1199,6 @@ engine's `answerSkew`), in runner milliseconds. -/
 def answerSkew : Int64 := 10000
 
 def HeadChecksConcluded : String := "concluded"
-
-/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
-`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
-that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
-highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
-has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
-def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
-  let (step, ok) := stepAt t place
-  if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
-  else
-    let (run, ran) := entryRun s.runs t.id place step.role
-    ran && run.given &&
-      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
-
-/-- Go's `rerunEntryRaised` (`core/workflow/approval.go:365-375` at 08819779): `run`, the run of the highest entry at
-`place`, is the entry of `t`'s rerun there, as `rerunDelivered` reads a held start and a later owe: no start of the place
-waits for its agent, which raises no entry until the agent is free, and no owe of the place names a later entry than
-`run`'s, whose run is not raised yet. An owe of `run`'s own entry is that entry's start not yet told delivered; its entry
-is raised, so it stands here, though `rerunDelivered` owes it again. `reviewOn` reads it at the reviewer's rerun. -/
-def rerunEntryRaised (s : State) (t : Task) (place : Int64) (run : Run) : Bool :=
-  !s.agentWaiters.any (fun w => w.task == t.id && w.place == place) &&
-    !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == run.role && decide (run.entry < o.entry))
-
-/-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
-(`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the
-task's own (`rerunWaits`), through the withdrawal a task's held starts take (`withdrawAgentWaits`). A run already
-delivered is not withdrawn here: at the first place of the joined reruns `rerunAgain` decides whether it stands, and a
-report of one at a later place is judged by the existing rules (not current: rule 10, spent, moving no decision; Main's
-ruling of 2026-12-20 07:2xZ). -/
-def supersedeReruns (st : Stepping) (t : Task) : Stepping := Id.run do
-  let mut st := st
-  for place in t.reruns do
-    let (step, ok) := stepAt t place
-    if ok then
-      st := mootOwed st (fun o => o.task == t.id && o.place == place && o.role == step.role) Core.EntrySuperseded
-  return withdrawAgentWaits st (fun w => w.task == t.id && t.reruns.contains w.place && w.place != t.«at»)
-    Core.EntrySuperseded
-
-/-- Go's `bindReruns` (`core/workflow/approval.go:267-284` at 08819779), `rerunAgain`'s body before 08819779: the steps
-of `stale` join the reruns of the task at `ti`, in line order, owed for `why` (`Task.rerunWhy`; none, and no reason,
-where the join is empty: `withoutReruns`); the reruns' starts that have not run are withdrawn (`supersedeReruns`), and
-the first of the joined reruns runs again in place where the task stands at its merge, whether or not that first place
-moved. A run's report counts only for the commit that run reviewed (LEGION 2026-12-20 07:20:53Z): on a new commit
-(`newCommit`) a run already delivered at the first place reviewed an older commit, so the start owed there supersedes it
-(rule 7a, refused unspent); with no new commit such a run reviewed the commit that stands and is that place's one
-start, so nothing more is owed. Whether that run was delivered is read before the withdrawal: read after it, a start
-owed or held and then withdrawn reads as delivered, and nothing runs at the first place. -/
-def bindReruns (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
-  let before := st.s.tasks.getD ti default
-  let joined := joinReruns before stale
-  let delivered := match joined.head? with
-    | none => false
-    | some first => before.reruns.contains first && rerunDelivered st.s before first
-  let st := supersedeReruns st before
-  let t := withoutReruns before
-  let t := if joined.isEmpty then t else { t with reruns := joined, rerunWhy := why }
-  let st := { st with s.tasks := putTask st.s.tasks ti t }
-  if newCommit || !delivered then oweRerun st ti else st
-
-/-- Go's `rerunAgain` (`core/workflow/approval.go:259-265` at 08819779): the task at `ti` is bound to its own pull
-request at its merge where it is bound to none (`bindMergePull`), `stale` joins its reruns, owed for `why`
-(`bindReruns`), and the merger is told (A8). -/
-def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
-  tellMerger (bindReruns (bindMergePull st ti) ti why stale newCommit) ti
 
 /-- A decision taken back: its review is no decision any more; its told marks stay. -/
 def takenBack (d : ReviewDecision) : ReviewDecision :=
