@@ -1320,6 +1320,60 @@ func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 	})
 }
 
+// The round obligation's runs of TestWorkflowRoundObligation (workflow_round_test.go at c2101c3a), compared with the
+// copy event by event: since c2101c3a the core opens, closes and moots the round, and the route gives the table each
+// in the order the core emitted them, so at the reviewer's next report the next round's Open reaches the table before
+// the prior episode's answered Close ("the next round opens before the prior outage ends"). Its control: the Go route
+// that drops the core's round Close (wfRoundDropped) differs from the copy at that report.
+func TestWorkflowRoundAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	wfRequireLean(t)
+	l := daemon.DefaultLimits()
+	start := daemon.WorkflowState{Issues: []workflow.State{wfRoundIssue()}}
+	s, ref, err := wfRoundOpened(l, daemon.StepWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := wfFind(s.Table, ref)
+	point := func(at core.Time, p daemon.Point) daemon.WorkflowEvent {
+		return daemon.WorkflowTableEvent(daemon.PointEvent(at, ref, p))
+	}
+	completed := wfReviewed(200, "reviewer-1")
+	answered := []daemon.WorkflowEvent{completed, wfReviewed(300, "reviewer-2"), point(entry.WorkPoint, daemon.PointWork)}
+	for _, c := range []struct {
+		name string
+		evs  []daemon.WorkflowEvent
+	}{
+		{"the reviewer gone", []daemon.WorkflowEvent{completed, point(entry.WorkPoint, daemon.PointWork),
+			point(entry.AlertPoint, daemon.PointAlert), point(entry.OutagePoint, daemon.PointOutage)}},
+		{"the reviewer's next report", answered},
+		{"the next round opens before the prior outage ends", []daemon.WorkflowEvent{completed,
+			point(entry.OutagePoint, daemon.PointOutage), wfReviewed(entry.OutagePoint+1, "reviewer-2")}},
+		{"an approval at the head", []daemon.WorkflowEvent{completed, wfApproved(300), point(entry.WorkPoint, daemon.PointWork)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, c.evs, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatalf("the routed step and the copy differ: %v", d)
+			}
+		})
+	}
+	t.Run("a dropped round close differs at the next report", func(t *testing.T) {
+		t.Parallel()
+		d, err := wfCompare(leancopy.Workflow, wfRoundDropped(workflow.EffectClose), l, start, answered, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d == nil || d.event != 1 {
+			t.Fatalf("the comparison answered %v; want a disagreement at the reviewer's next report, events[1]", d)
+		}
+	})
+}
+
 // Each value of the routed step's types that the fixed seeds reach crosses to the copy and back marked
 // as Cores/Codec.lean marks it, so the Go encoding and the copy's agree field by field.
 func TestWorkflowCodecRoundTrip(t *testing.T) {

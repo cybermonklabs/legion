@@ -64,13 +64,16 @@ def endsPassed (s : State) (e : Event) : State × List Effect :=
 theorem endsPassed_at : endsPassed passedCase event = refusedOut := by
   simp only [endsPassed, and_self, ↓reduceIte]
 
-/-- The facts the refutations read: the event is own at `passedCase` and names task `a`, at index 0, whose steps
-passed, so it is not judged held by its step's row, the implementer's (`PullRequestRules.Judged` leaves out a passed
-task), and whose work is not on main; the tree does not linger; the pull request is closed, and settled against `a1`,
-the row's commit, which is where f38f8114 ended the hold; and f38f8114's answer leaves `a` passed with its
-implementer's start owed, which is neither the rule's answer there nor Guarantee 1's shape. -/
+/-- The facts the refutations read: the event is the implementing gate's own (no cause, so no review), own at
+`passedCase` and names task `a`, at index 0, which stands at implementing and whose steps passed, so it is not judged
+held by its step's row, the implementer's (`PullRequestRules.Judged` leaves out a passed task), and whose work is not on
+main; the tree does not linger; the pull request is closed, and settled against `a1`, the row's commit, which is where
+f38f8114 ended the hold; and f38f8114's answer leaves `a` passed with its implementer's start owed, which is neither the
+rule's answer there nor Guarantee 1's shape. -/
 theorem facts :
-    PullRequestRules.Own passedCase event.pullRequest ∧ PullRequestRules.namedTask passedCase event.pullRequest = some 0 ∧
+    event.pullRequest.cause = "" ∧ PullRequestRules.Own passedCase event.pullRequest ∧
+      PullRequestRules.namedTask passedCase event.pullRequest = some 0 ∧
+      standing (passedCase.tasks.getD 0 default) = Implementing ∧
       stepsPassed (passedCase.tasks.getD 0 default) = true ∧ onMain (passedCase.tasks.getD 0 default) = false ∧
       ¬ PullRequestRules.Judged (passedCase.tasks.getD 0 default)
         (stepRow passedCase (passedCase.tasks.getD 0 default)) ∧
@@ -87,18 +90,20 @@ theorem facts :
 /-- The plant ends the hold of a passed task, which holds no completion. -/
 theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
   intro h
-  obtain ⟨ho, hn, hp, -, -, -, -, -, -, -, hne⟩ := facts
-  have h1 := h passedCase 5 event.pullRequest 0 ho hn hp
+  obtain ⟨hc, ho, hn, hI, hp, -, -, -, -, -, -, -, hne⟩ := facts
+  have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
+  have h1 := h passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hI hp
   rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at] at h1
   exact hne h1
 
 /-- The plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
-  obtain ⟨ho, hn, hp, -, -, -, -, -, -, -, hne⟩ := facts
-  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hn hp
-  have h1 := h passedCase event rfl
-  rw [← pull_request_event_rule passedCase event rfl, endsPassed_at] at h1
+  obtain ⟨hc, ho, hn, hI, hp, -, -, -, -, -, -, -, hne⟩ := facts
+  have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
+  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hI hp
+  have h1 := h passedCase event rfl hc
+  rw [← pull_request_event_rule passedCase event rfl hc, endsPassed_at] at h1
   exact hne (h1.trans hs)
 
 /-- The controls: the copy answers `passedCase` with the pull request recorded and nothing more, owing no start and

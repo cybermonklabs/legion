@@ -163,16 +163,19 @@ func (g *codecGen) restingRoot() workflow.RestingRoot {
 		Phase: workflow.Phase(g.text())}
 }
 
+// task draws every field of a Task, S3's f1 fields (RerunWhy, MergePull, MergePullHead; core/workflow/types.go:195-213
+// at 08819779) among them.
 func (g *codecGen) task() workflow.Task {
 	return workflow.Task{ID: g.text(), Line: codecList(g, (*codecGen).lineStep), At: g.num(),
 		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
-		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num), Round: g.num(),
-		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
-		Forward: g.forward()}
+		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), JoinUnqueued: g.flag(), PullState: g.text(),
+		PullHead: g.text(), PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
+		AgentHeldByChildren: g.flag(), PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num),
+		RerunWhy: g.text(), MergePull: g.num(), MergePullHead: g.text(), Round: g.num(),
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(), PullRepo: g.text(),
+		PullNumber: g.num(), Forward: g.forward()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -517,5 +520,41 @@ func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {
 	values := []workflow.AgentWaitIdentity{{Generation: 3, Since: 200, Agent: "planned", ClaimAgent: "actual"}}
 	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAgentWaitIdentity, values, put, get, leancopy.MarkAgentWaitIdentity); err == nil {
 		t.Fatal("the round trip accepted a writer and reader that swap agent identities")
+	}
+}
+
+// A Go writer and reader of Task that agree with each other and swap S3's f1 fields, RerunWhy with MergePullHead and
+// MergePull with Round: only the copy's marks (Codec.lean's Mark Task, +23 to +26) tell them from the copy, and the
+// round trip names the first value. The codec itself carries the same task.
+func TestTaskCodecRejectsSwappedMergeFields(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	put := func(w *leancodec.Writer, k workflow.Task) {
+		k.RerunWhy, k.MergePullHead = k.MergePullHead, k.RerunWhy
+		k.MergePull, k.Round = k.Round, k.MergePull
+		leancopy.PutTask(w, k)
+	}
+	get := func(r *leancodec.Reader) workflow.Task {
+		k := leancopy.GetTask(r)
+		k.RerunWhy, k.MergePullHead = k.MergePullHead, k.RerunWhy
+		k.MergePull, k.Round = k.Round, k.MergePull
+		return k
+	}
+	tasks := []workflow.Task{{ID: "a", Reruns: []int64{2}, RerunWhy: "approval reset", MergePull: 42,
+		MergePullHead: "h2", Round: 7, PullRepo: "o/r", PullNumber: 43}}
+	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, tasks, leancopy.PutTask, leancopy.GetTask,
+		leancopy.MarkTask); err != nil {
+		t.Fatalf("the round trip failed the codec's own writer and reader: %v", err)
+	}
+	err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, tasks, put, get, leancopy.MarkTask)
+	if err == nil {
+		t.Fatal("the round trip passed a Task writer and reader that swap RerunWhy with MergePullHead and MergePull with Round")
+	}
+	// The round trip marks at place 1, so the copy marks what it read in the swapped slots as rerunWhy #24, mergePull
+	// +25, mergePullHead #26 and round +27: the swap back reads RerunWhy "approval reset#26" and MergePull 42+27.
+	for _, want := range []string{"value 0 of type 2", "RerunWhy:approval reset#26", "MergePull:69 MergePullHead:h2#24"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the round trip failed as %q, want it to name %q", err, want)
+		}
 	}
 }

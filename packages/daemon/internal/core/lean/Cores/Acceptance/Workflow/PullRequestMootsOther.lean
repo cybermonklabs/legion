@@ -70,32 +70,48 @@ theorem planted : broken s0 e0 = ({ s0 with owed := [] }, [moot, join]) := by
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
 
-/-- The event is not task `a`'s own, so it enters no task at any place. -/
+/-- The event is not task `a`'s own and has no cause, and task `a` owes no step a run again at a merge (its line has
+no merge), so it enters no task at any place. -/
 theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent s0 e0 task place := by
-  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  have hrr : ∀ t ∈ s0.tasks, t.reruns = [] ∧ stalePlaces s0 t true = [] := by decide +kernel
+  have hre : ¬ C5Frames.RerunEntry s0 task place := by
+    rintro ⟨t, ht, -, hp⟩
+    rw [(hrr t ht).1, (hrr t ht).2] at hp
+    simp at hp
+  rintro (⟨hk, -⟩ | ⟨-, hpc | hpc | ⟨hc, -⟩ | hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · unfold C5Frames.PullRequestPlaceCandidate at hpc
     exact absurd hpc.1 (by decide)
+  · unfold C5Frames.RoundEntry at hpc
+    exact hpc.1 rfl
+  · exact hc rfl
+  · exact hre hpc
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
-/-- The moot is no `MootOK` at the planted input: no owe, held start or merge of `a` answers for it, and a pull request
-event rejoins nothing. -/
+/-- The moot is no `MootOK` at the planted input: no owe, held start or merge of `a` answers for it, a pull request
+event rejoins nothing, and it is no round's moot (its kind is the step obligation's). Restated when the forward-merge
+comparison was deleted (INFRA-3570 spec v117, R13, with the owner's answer to D7: `MootOK` lost its comparison arm) and
+again when INFRA-6532 spec R7, revised 2026-12-19, gave `MootOK` its round arm (`RoundMootOK`). -/
 theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
-  rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
+  rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
-      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
+      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩ | hrs⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)
     · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
     · exact not_entered _ _ (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
+    · obtain ⟨-, t, ht, -, hp, -⟩ := hrs
+      rw [(by decide +kernel : ∀ u ∈ s0.tasks, u.reruns = []) t ht] at hp
+      exact absurd hp (by simp)
     · exact absurd h1 (by decide)
     · exact absurd h1 (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
 /-- `broken` does not meet `MootOnlyAtWithdrawal`: its moot at `e0` is no `MootOK`. -/
@@ -107,7 +123,7 @@ theorem refutes_moot : ¬ MootOnlyAtWithdrawal broken := fun h => by
 
 theorem paired : Paired s0 [moot, join] := by
   simp only [Paired, show expects s0 moot = none by decide]
-  exact ⟨by decide, by decide, by decide⟩
+  exact ⟨by decide, by decide, by decide, by decide, by decide⟩
 
 /--
 info: 'AccCoreWf.PullRequestMootsOther.moot_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -129,9 +145,12 @@ theorem differs :
   decide +kernel
 
 /-- `broken` does not meet doc.go "Rules of Step", A PullRequest event (`PullRequestEventRule`): `e0` is not task `a`'s
-own, so the rule asks that it change nothing, and `broken` emits a moot and a join at it. -/
+own and has no cause, so the rule asks that it change nothing, and `broken` emits a moot and a join at it. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h => by
-  have h1 : broken s0 e0 = (s0, []) := h s0 e0 rfl
+  have hn : ¬ PullRequestRules.Own s0 e0.pullRequest := by decide
+  have h1 : broken s0 e0 = (s0, []) := (h s0 e0 rfl rfl).trans (by
+    unfold PullRequestRules.outcome
+    simp only [hn, not_false_eq_true, ↓reduceIte])
   rw [planted] at h1
   exact List.cons_ne_nil _ _ (congrArg Prod.snd h1)
 

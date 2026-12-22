@@ -266,6 +266,10 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.attests = next.attests :=
     fun ho => by rw [ho.1]
+  have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
+      {at' : Core.Time} {step : LineStep} {suf : List Effect},
+      AfterOutput next last ra pre at' T' step suf s' effs → s'.attests = next.attests :=
+    fun ho => by rw [ho.1]; exact afterEntry_attests _ _ _
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -280,7 +284,7 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
         refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
+        exact SettleAttest.by_bool j6 j7 (fun ho => (hafter ho).trans rfl) (fun ho => (hafter ho).trans rfl)
     · exact (hout (h2 hh hc)).trans rfl
   · exact (hout (h1 hh)).trans rfl
 

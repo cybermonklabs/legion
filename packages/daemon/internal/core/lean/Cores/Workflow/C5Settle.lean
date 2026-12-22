@@ -394,13 +394,13 @@ theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroH
   ok_unfold [Workflow.holdRetro]
   repeat' adds_step
 
-theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n) := by
+theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' adds_step
 
-theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n) := by
+theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c reason n) := by
   show AddsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' adds_step
@@ -425,6 +425,35 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
     subst hpre
     repeat' adds_step
   clear hpre
+  repeat' adds_step
+
+/-- S3: telling the merger emits a role message, no run-end effect, and owes nothing. -/
+theorem AddsOwes.tellMerger {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (tellMerger x ti) := by
+  ok_unfold [Workflow.tellMerger]
+  repeat' adds_step
+
+/-- S3 (point 3): a stale step's held start withdraws its owed start as superseded and waits. -/
+theorem AddsOwes.holdRerun {a x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
+    (h : AddsOwes a x) : AddsOwes a (holdRerun x view step claim reason) := by
+  ok_unfold [Workflow.holdRerun]
+  repeat' adds_step
+
+/-- S3 (points 1-3): a stale step's start owes it by an owe, or holds it. -/
+theorem AddsOwes.rerunStart {a x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
+    (h : AddsOwes a x) : AddsOwes a (rerunStart x view step claim reason) := by
+  ok_unfold [Workflow.rerunStart]
+  repeat' adds_step
+
+/-- S3 (points 1-3): the first stale step runs again in place; the tasks are kept. -/
+theorem AddsOwes.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : AddsOwes a x) :
+    AddsOwes a (oweRerun x ti why) := by
+  ok_unfold [Workflow.oweRerun]
+  repeat' adds_step
+
+/-- S3: after an entry at a merging step, the first stale step runs again and the merger is told. -/
+theorem AddsOwes.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : AddsOwes a x) :
+    AddsOwes a (afterEntry x t step) := by
+  ok_unfold [Workflow.afterEntry]
   repeat' adds_step
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
@@ -653,8 +682,9 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   generalize settleAttestations (releaseVerifying { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
-  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
+  have hF := AddsOwes.returnLacking (Rows.oweCarriedReruns_induct _
+    (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))) (fun _ _ _ hx => AddsOwes.oweRerun hx))
+  generalize returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro mid))) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
   obtain ⟨l2, e2, n2, o2⟩ := hF

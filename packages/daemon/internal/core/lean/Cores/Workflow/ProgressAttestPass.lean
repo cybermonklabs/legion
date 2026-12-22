@@ -32,7 +32,23 @@ theorem move_guard {st w : String} {c ok : Bool}
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true] at h
   exact ⟨h.1.1.1, h.1.1.2, by simpa using h.2⟩
 
-/-- One pass of the settle (`settlePass`) keeps every property of a stepping that its moves keep. -/
+/-- The pass's guard at a merge (`Step.lean:787-791`: a task does not leave its merge while a stale step still has to
+pass again): where it moves a running task at a step on, the task owes no rerun at its merge. -/
+theorem reruns_of_guard {t : Task} (hr : t.state = TaskRunning) (hok : (stepAt t t.«at»).2 = true)
+    (hg : ¬ ((stepAt t t.«at»).1.phase == Merging && !t.reruns.isEmpty) = true) :
+    standing t = Merging → t.reruns = [] := by
+  intro hm
+  rw [ProgressEntry.rerun_standing hr hok] at hm
+  cases h : t.reruns with
+  | nil => rfl
+  | cons p rest =>
+    exfalso
+    apply hg
+    rw [hm, h, beq_self_eq_true]
+    all_goals rfl
+
+/-- One pass of the settle (`settlePass`) keeps every property of a stepping that its moves keep. A task it moves on
+at its merge owes no rerun there (`reruns_of_guard`). -/
 theorem pass_keeps_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti c, K st → ti < st.s.tasks.length → K (rejoinAttester st ti c))
@@ -40,6 +56,7 @@ theorem pass_keeps_of (K : Stepping → Prop)
       (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
       K (moveOn st ti c n w))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settlePass st) := by
   unfold settlePass
@@ -80,7 +97,8 @@ theorem pass_keeps_of (K : Stepping → Prop)
       | with_reducible exact ⟨hx.skip, hK⟩
       | with_reducible exact ⟨rejoin_step hx (fun _ _ _ _ => hS n), hRej x n _ hK hxl⟩
       | exact ⟨move_step hx hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
-          hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw) (by rw [hT]; exact hok)⟩
+          hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw) (by rw [hT]; exact hok)
+            (by rw [hT]; exact reruns_of_guard hr hok ‹_›)⟩
 
 /-- One pass of the settle (`settlePass`) keeps every property of a stepping that `finishAttested`, `rejoinAttester`
 and `moveOn` keep at any index: the grown effects, or a wrapped counter (`ProgressEntry.Bad`). -/
@@ -102,7 +120,8 @@ theorem pass_preserves (K : Stepping → Prop) (hFin : ∀ st, K st → K (finis
       | exact hMove _ _ _ _ _ hb
 
 /-- **The settle of the attestations keeps every property of a stepping that its moves keep**: each pass keeps it and
-the task ids (`SettleFrame.settled_pass`). -/
+the task ids (`SettleFrame.settled_pass`). A task a pass moves on at its merge owes no rerun there, which the pass's
+own guard gives (`reruns_of_guard`). -/
 theorem settle_keeps_of (K : Stepping → Prop)
     (hFin : ∀ st, K st → K (finishAttested st))
     (hRej : ∀ st ti c, K st → ti < st.s.tasks.length → K (rejoinAttester st ti c))
@@ -110,6 +129,7 @@ theorem settle_keeps_of (K : Stepping → Prop)
       (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
       K (moveOn st ti c n w))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settleAttestations st) :=
   (SettleRepeat.settle_inv (fun x => (x.s.tasks.map (·.id)).Nodup ∧ K x)
@@ -142,6 +162,7 @@ theorem settleAttestations_keeps_of {P : List (String × Int64)}
       (st.s.tasks.map (·.id)).Nodup → (st.s.tasks.getD ti default).state = TaskRunning →
       (st.s.tasks.getD ti default).wait = WaitAttestation →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
+      (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
       ProgressEntry.Keeps P (moveOn st ti c n w))
     (hMoveG : ∀ st ti c n w, ProgressEntry.Grows st (moveOn st ti c n w))
     (st : Stepping) (h : ProgressEntry.Keeps P st) : ProgressEntry.Keeps P (settleAttestations st) := by
@@ -164,7 +185,8 @@ theorem settleAttestations_keeps {P : List (String × Int64)} (st : Stepping) (h
     ProgressEntry.Keeps P (settleAttestations st) :=
   settleAttestations_keeps_of (fun _ h => ProgressEntry.finishAttested_keeps h) ProgressEntry.grows_finishAttested
     (fun _ ti _ h _ => ProgressEntry.rejoinAttester_keeps h ti) ProgressEntry.grows_rejoinAttester
-    (fun _ _ c n w h hi _ hr _ hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
+    (fun _ _ c n w h hi _ hr _ hok hmr =>
+      ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) hmr (fun _ hx _ => hx) c n w)
     ProgressEntry.grows_moveOn st h
 
 /-- The settle of the attestations only adds effects, keeping their ids. -/

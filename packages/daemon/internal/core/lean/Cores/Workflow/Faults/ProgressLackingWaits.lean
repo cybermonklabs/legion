@@ -9,16 +9,16 @@ returned, and the read of the same head cannot change: it waited forever (`Fault
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass waitsPass`.
+called only in `settle`, `Step.lean:1810`), and the plant `stepWith` is `stepPass waitsPass`.
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known, which the loader's
 contract asks): `c` implements, needs `a`, passed at `head-c`, its pull request open at `head-c`, its run at place 1
 standing and no read of `head-c`, so its read is due (M4, `before_read`); `c`'s join took `a` at `head-a`, and `a` has
 since passed again and is done at `head-a2`. The fact's one act is the engine's write of that read's answer (main's rule
-E1, `EngineWrite.readAnswer`, `Fact.lean:262-264`): `head-c` holds its own head and not `a` at `head-a2`, an answer the
+E1, `EngineWrite.readAnswer`, `Fact.lean:485-487`): `head-c` holds its own head and not `a` at `head-a2`, an answer the
 engine's guard takes (`ReadAnswerOK`), written in place of `c`'s joined inputs with the digest of the inputs the read
-compared (`answeredTask`, `Fact.lean:213-215`), so the read stands (`readStands`, `Attest.lean:797-798`) and lacks `a`
-at `head-a2` (`readLacksInput`, `Attest.lean:818-820`); then its close (`Settle`, `AgentAvailable`).
+compared (`answeredTask`, `Fact.lean:391-393`), so the read stands (`readStands`, `Attest.lean:785-786`) and lacks `a`
+at `head-a2` (`readLacksInput`, `Attest.lean:806-808`); then its close (`Settle`, `AgentAvailable`).
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact meets `FactActs` and leaves `c` open with no next move (`stuck`): passed, its head's read standing, nothing
@@ -35,19 +35,19 @@ open Workflow Workflow.Progress
 /-- The settle's last pass before LEGION's decision of 2026-12-16 22:36Z: none (`Faults/LackingWaits.lean:20`). -/
 def waitsPass (st : Stepping) : Stepping := st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1808-1811`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1819-1830`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
     let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
     (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
+  else if e.kind == EventPullRequest then pullRequestStep s e.«at» e.pullRequest
   else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
   else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settlePass pass s e.«at»
@@ -69,8 +69,22 @@ instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
   decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
     ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
 
+instance (s : State) (t : Task) (p : Int64) : Decidable (∃ i, MergeRerunHeld s t p i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ MergeRerunHeld s t p i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunCarried s t p) := by
+  unfold MergeRerunCarried; infer_instance
+
+/-- `MergeRerunAt t p` names the first of `t`'s reruns, so `CarriedEx`'s merge-rerun clause reads that one place. -/
+instance (P : List (String × Int64)) (s : State) (t : Task) :
+    Decidable (∀ p, MergeRerunAt t p → (t.id, p) ∉ P → MergeRerunCarried s t p) :=
+  decidable_of_iff (∀ p ∈ t.reruns.head?.toList, MergeRerunAt t p → (t.id, p) ∉ P → MergeRerunCarried s t p)
+    ⟨fun h p hra => h p (by rw [hra.2.2]; exact List.mem_singleton_self p) hra, fun h p _ => h p⟩
+
 set_option synthInstance.maxSize 1024 in
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried IdleCarried; infer_instance
+instance (P : List (String × Int64)) (s : State) (t : Task) : Decidable (CarriedEx P s t) := by
+  unfold CarriedEx IdleCarried; infer_instance
 
 /-- Decides a part of `Inv` of a concrete state: unfolds the parts that carry no `Decidable` instance. -/
 local macro "inv_decide" : tactic => `(tactic| (

@@ -120,7 +120,11 @@ structure StuckTold where
   hold : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.ReviewDecision` (`review.go`). -/
+/-- `workflow.ReviewDecision` (`review.go`). The fields after `told` are S3's (INFRA-6532): the core writes a decision
+from the review event that gave it (LEGION's Q5, dispatch://INFRA-3570/comment/c09f8419-5c62-4204-981c-4a1ccdb21606),
+so it names that review (`review`), the entry of the review run it was given in (`entry`) and the base it was given on
+(`base`). `stuck` is the told mark of every stuck cause but the merge state's, one `<cause>@<head>` word each (N2,
+INFRA-3570 spec v109, R27: "Legion tells the owner once for each head and cause"). -/
 structure ReviewDecision where
   state : String
   head : String
@@ -131,8 +135,26 @@ structure ReviewDecision where
   toldHead : String
   toldState : String
   told : List StuckTold
+  review : Int64 := 0
+  entry : Int64 := 0
+  base : String := ""
+  stuck : List String := []
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Approval` (Go `core/workflow/review.go:38-43` at c2101c3a): whether the task's own pull request is
+approved, and the commit the review approved (`head`). A review that approves the head of the task's pull request sets
+`yes` and `head` to that head (`startApproval`); a forward merge leaves `head` unchanged; each reset event (`resetBy`)
+clears both fields (`Approval{}`). The merger reads it when it merges a head. -/
+structure Approval where
+  yes : Bool
+  head : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.PullRequest`. The fields after `decision` are S3's: the base branch (A5(b)), the newest deciding review
+the round consumed, by GitHub's order (`seenAt`, then `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide
+one run, the later one decides"), the own pull request's approval (`Approval`), and since spec v117 why the approval
+last reset and the merger's mark (R13). The last, `commentReviews`, is main's (#9843), after S3's as Go's
+`workflow.PullRequest` holds it. -/
 structure PullRequest where
   state : String
   head : String
@@ -159,8 +181,20 @@ structure PullRequest where
   conflictRead : String
   conflictingHead : String
   decision : ReviewDecision
-  /-- `workflow.PullRequest.CommentReviews`: the project's `review_on_github: comment`, which the loader gives every pull
-  request, so a round stuck on it names the reviewer's verdict at its completion as what ends it. -/
+  base : String := ""
+  seenAt : Core.Time := 0
+  seenId : Int64 := 0
+  approval : Approval := default
+  /-- Why the approval last reset (`resetBy`): told to the merger and to each stale step that runs again. -/
+  resetWhy : String := ""
+  /-- The merger's mark, `<status>@<head>` (A8): the merger is told once for each head and status. -/
+  mergerTold : String := ""
+  /-- The project's `review_on_github: comment` (Go `PullRequest.CommentReviews`, `core/workflow/types.go` at
+  CoreDeletions-2's 3b21d9cd; the engine's `Config.CommentReviews`), which the loader gives every pull request: no review
+  of the review App decides its round, the reviewer's own included, so the reviewer's verdict at its completion decides
+  it (#9843's rule, moved from the engine's `DecidesRound` and `RefusesRound` into the core), and a round stuck on it
+  names that verdict as what ends it. The codec reads it after `mergerTold`, mark `+31`, in the order of S3's Go
+  `leancopy/codec.go` at 44f01db7. -/
   commentReviews : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -241,6 +275,33 @@ structure Task where
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- S3: the places of the task's steps whose pass went stale with its approval, in line order, each to run again in
+  place while the task stands at its merge (INFRA-3570 R13; R24: "in order, so that no step starts before the steps
+  before it passed again"; LEGION's Q2, Q3, Q9 and points 1-4 of 2026-12-17 23:31Z). The first runs. -/
+  reruns : List Int64 := []
+  /-- Why `reruns` are owed, which the start of each stale step is told (`rerunWords`): the reason the approval of the
+  task's own pull request last reset, or that a replacement pull request holds no approval of its own (`replacedWhy`).
+  It is set with `reruns` (`bindReruns`) and cleared with them (`withoutReruns`): `""` where `reruns` is empty (Go
+  `Task.RerunWhy`, `core/workflow/types.go:195-199` at 08819779). -/
+  rerunWhy : String := ""
+  /-- The number of the task's own pull request its merge stands on, whose approval the merge reads: bound where the
+  task enters its merge or its approval resets there and it is bound to none (`bindMergePull`), and moved to a
+  replacement (`resetForReplacement`). 0 for none, as for a task that stood at its merge before the upgrade; the record
+  clears it on each move out of the merge (`record.Store.MoveTask`, `StopTask`), and the core reads it only at the merge
+  (`ReplacedAtMerge`). The loader reads the binding the core decides: while the bound pull request stands open or merged
+  as the issue's own it is the task's own (`pullNumber`; the record's `mergeStandsOn`), so a task's own pull request
+  that is another one replaced it (`ReplacedAtMerge`) (Go `Task.MergePull`, `core/workflow/types.go:200-208` at
+  08819779). -/
+  mergePull : Int64 := 0
+  /-- The head of the pull request `mergePull` names, as the record holds its row (the loader's read, like `pullHead` of
+  the task's own): `""` where the record holds no such row, as after a re-admission's clear deleted it. A replacement at
+  that head carries the same code (`resetForReplacement`); at any other head, or with no row, nothing proves its head
+  was tested (Go `Task.MergePullHead`, `core/workflow/types.go:209-213` at 08819779). -/
+  mergePullHead : String := ""
+  /-- The episode of the task's open round obligation, the id of the `EffectOpen` of kind `round` the core emitted
+  (`openRound`, Go `core/workflow/review.go:546-549` at c2101c3a); 0 where none is open (INFRA-6532 spec R7, revised
+  2026-12-19: the round's obligation is open only while the round runs unanswered). -/
+  round : Int64 := 0
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
   read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the heads at which its inputs were attested,
@@ -253,9 +314,13 @@ structure Task where
   readCompared : List Input := []
   /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
   readComparedKnown : Bool := false
-  /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`): the
-  pull request a merge of this task takes, and whose close holds are told (LEGION's decision of 2026-12-18 01:51Z: the
-  move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
+  /-- The repository and number of the task's own pull request, as the record reads it (the record's row of it,
+  `PullRequestRowOfTask`): at a merge bound to a pull request (`mergePull`) the bound one while it stands open or merged
+  as the issue's own (the record's `mergeStandsOn`), else the one the record ranks first. It is the merge its move into
+  merging and the last pass of its stale steps take (`takeMerge`) and the one whose close's holds that move tells
+  (`EffectTellCloseHolds`; Go `Task.PullRepo`, `PullNumber`, `core/workflow/types.go:233-239` at 08819779). LEGION's
+  decision of 2026-12-18 01:51Z: the move into a merge decides from, and names, the moving task's own pull request,
+  never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
   /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
@@ -276,6 +341,13 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  /-- S3: when the run's entry was raised, runner time; 0 where the record holds none. A person's review submitted
+  more than ten seconds before it is of an earlier run (INFRA-3570 spec v109, R27, "A review of an earlier run"). -/
+  raisedAt : Core.Time := 0
+  /-- The number of the pull request the run names, or zero when it names no pull request (Go
+  `core/workflow/types.go:249-250` at c2101c3a; the loader's `runOf`, `corerun/workflowcore/load.go` at c2101c3a, loads
+  it from the recorded run). -/
+  pullRequest : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -401,7 +473,11 @@ structure AgentWaitIdentity where
   claimAgent : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.OpenRun` (`settle.go`). -/
+/-- `workflow.OpenRun` (`settle.go`). `retroOpen` marks a run beside the merge that no settle ends while its task
+waits at its merge: only a retro whose generation's retro of no phase is open (Go
+`corerun/workflowcore/settle_inputs.go:52-58` at c2101c3a, whose `rerunOpen` is deleted). The run of an ordinary step
+that runs again in place at the merge is no longer marked: the core's `runOver` keeps it itself, under its standing and
+linger checks. The loader sets it. -/
 structure OpenRun where
   generation : Int64
   task : String
@@ -480,7 +556,8 @@ structure StartPlace where
   role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.AttestationRead` (`attest.go`). -/
+/-- `workflow.AttestationRead` (`attest.go`). `entry` is the entry of the run the completion is of, as the route read
+it, not the entry the claim serves (`Report.entry`; Go cf729ac2, INFRA-9239). -/
 structure AttestationRead where
   task : String
   position : Int64
@@ -530,13 +607,42 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Review` (S3): one review event of a pull request, as the engine decodes it and decides nothing of it
+(LEGION's Q5): the pull request, GitHub's review id, its state (`approved`, `changes_requested`, `commented` or
+`dismissed`), the head it was given at (the head the daemon posted it at for the review App, GitHub's `commit_id` for a
+person), the base, its author, whether that author has write access, whether the review App wrote it, the claim and
+entry the daemon's submission record names (none for a person's), GitHub's submission time and its body. -/
+structure Review where
+  repo : String
+  number : Int64
+  id : Int64
+  state : String
+  head : String
+  base : String
+  author : String
+  canWrite : Bool
+  byApp : Bool
+  claim : String
+  entry : Int64
+  submitted : Core.Time
+  body : String
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.PullRequestEvent`: an opened, a reopen, a synchronize, a merge or a close of a pull request. Whether the
 pull request is the task's own is the core's judgement, from `State.PullRequest` (`State.ownsPullRequest`, `Held.lean`;
-Go's `State.OwnsPullRequest`). -/
+Go's `State.OwnsPullRequest`). S3 widens it to "a pull request of task T changed as the round
+reads it": `cause` names the fact ("" for the implementing gate's own event, as before; `review` carries `review`; any
+other word is a change of the pull request the event carries, which names the notice it causes). `newWork` (INFRA-3570
+spec v117, R13; the owner's answer to D7): the head the event carries holds a new commit that is no merge of main (a
+rebase and a force-push with new commits are such commits); a merge commit with main among its parents is a merge of
+main, extra edits included, and the engine reads which from the commits' parents, with no comparison. -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
   tells : Bool
+  cause : String := ""
+  review : Review := default
+  newWork : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where
@@ -617,10 +723,10 @@ def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
-nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
-the architect told at its deadline. -/
-def EffectRound : EffectKind := "round"
+/-- Go `EffectBindApproval` (`core/workflow/types.go:521` at c2101c3a): the move on from a review step on an approval
+(`moveOnWithApproval`) names the task, the approved head, the review run's entry and the pull request it approved
+(`Effect.bind`), and the runner binds the issue's slot to that approval (`corerun/workflowcore/carry.go`'s carrier). -/
+def EffectBindApproval : EffectKind := "bind_approval"
 
 structure PullRequestKey where
   repo : String
@@ -724,6 +830,15 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.ApprovalBinding` (Go `core/workflow/types.go:578-584` at c2101c3a): the pull request and review entry
+that let a task move on. -/
+structure ApprovalBinding where
+  task : String
+  head : String
+  entry : Int64
+  pullRequest : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -742,10 +857,16 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  /-- Go `Effect.Bind` (`core/workflow/types.go:575` at c2101c3a): the approval an `EffectBindApproval` binds. -/
+  bind : ApprovalBinding := default
   forward : ReadForward := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
+/-- Go `ObligationRound` (`core/workflow/types.go:679-680` at c2101c3a): the table kind of an unanswered review
+round, which the core opens itself (`openRound`) and closes `answered` at the reviewer's accepted report (`report`).
+Go's `OpenedKinds` (`types.go:682-683`) lists it beside `step` and `start`. -/
+def ObligationRound : String := "round"
 /-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop (`cc1283c4`), and `core/daemon` with
 LEGION's no-stop daemon side (`7f107042`). The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
 def ObligationNotice : String := "notice"

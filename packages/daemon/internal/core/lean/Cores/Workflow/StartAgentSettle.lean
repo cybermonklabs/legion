@@ -227,7 +227,6 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     rw [hq'] at ho
     exact ho
 
-
 /-- The end of the waits for a verifying starts nothing: each task keeps its state, its hold and every start owed to
 it, and a released task that is a live start runs, so it waits for its attestation again, which is no empty wait. -/
 theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s := by
@@ -262,7 +261,8 @@ theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s :
         exact absurd hw' (by show WaitAttestation ≠ ""; decide)
       · exact Or.inr ⟨o, ho, h4, h5, h6⟩
 
-/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
+/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. Its open
+round, if any, is mooted (an effect only). While a task verifies it is held instead (`waitVerifying_calm`). -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) {c : Bool} : Calm x.s (rejoinAttester x ti c).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
@@ -270,12 +270,14 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) {c : Bool} : Calm x.s (rejoinAttes
   · exact Calm.refl _
   split
   · exact waitVerifying_calm x ti
-  · rw [clearRejoinedRound_eq, mootOwed_eq]
-    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
-    · exact absurd hw waitJoin_ne
-    · have hf := (List.mem_filter.1 ho).2
-      simp [hot] at hf
+  · split
+    all_goals
+      simp only [clearRejoinedRound_eq, mootOwed_eq, emit_eq]
+      refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
+      rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+      · exact absurd hw waitJoin_ne
+      · have hf := (List.mem_filter.1 ho).2
+        simp [hot] at hf
 
 /-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
 theorem settlePass_keeps_of
@@ -360,15 +362,18 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
         · exact hq
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+release of held retros, the join of the carried joins, the start of the carried reruns (ee7c1f79) and the return pass,
+in that order. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
-    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))
+  show AgentInv (returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns
+    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none))))).s
+  exact returnLacking_keeps _ (Rows.oweCarriedReruns_induct (P := fun x => AgentInv x.s) _
+    (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
+      (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))
+    (fun x ti why hx => oweRerun_keeps x ti why hx))
 
 end StartAgentSettle
 
