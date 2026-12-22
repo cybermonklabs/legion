@@ -58,6 +58,9 @@ type routeTour struct {
 	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
 	// ask as it stands and defines `tour`.
 	rewriteModel *modeltest.Model
+	// statements is every statement the tour's server sends, for a test that counts what one
+	// request reads (TestTheMountedServerHoldsAHiddenViewerOnEveryRow).
+	statements *statementCounter
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
@@ -85,6 +88,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
+	statements := &statementCounter{}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
@@ -102,6 +106,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
 	})
 	// The database exists once the server does, and no request has been sent yet.
@@ -120,6 +125,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
+		statements:     statements,
 	}
 }
 
