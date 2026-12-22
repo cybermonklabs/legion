@@ -11,11 +11,11 @@ namespace Daemon.Faults
 
 open Daemon.WorkflowWitness
 
-def coreEffectStartBound (l : Limits) (issue owner : String) (at_ : Core.Time) (st : WorkflowRouting)
-    (f : Workflow.Effect) : WorkflowRouting :=
+def coreEffectStartBound (l : Limits) (issue : String) (at_ : Core.Time) (st : WorkflowRouting) (f : Workflow.Effect) :
+    WorkflowRouting :=
   if f.kind = Workflow.EffectOpen ∧ f.open.kind = Workflow.ObligationStep then
     give l st (openEvent at_ { f.open with workLimit := Core.StartBound })
-  else coreEffect l issue owner at_ st f
+  else coreEffect l issue at_ st f
 
 def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
   if e.part = partWorkflow then
@@ -23,12 +23,9 @@ def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : Workfl
     let (i, found) := issueIndex st.s.issues e.issue
     if !found then (s, [])
     else
-      let si := st.s.issues.getD i default
-      let r := Workflow.step si e.workflow
-      let st := r.2.foldl (coreEffectStartBound l e.issue si.owner e.workflow.«at»)
+      let r := Workflow.step (st.s.issues.getD i default) e.workflow
+      let st := r.2.foldl (coreEffectStartBound l e.issue e.workflow.«at»)
         { st with s := { st.s with issues := st.s.issues.set i r.1 } }
-      let st := if e.workflow.kind = Workflow.EventReport then
-        si.tasks.foldl (answerRound l e.issue e.workflow.«at» r.1) st else st
       (st.s, st.effects)
   else stepWorkflow l s e
 
@@ -36,7 +33,7 @@ theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated step
   intro h
   obtain ⟨-, -, hmade, -, -⟩ := h defaultLimits opening passed
   have hw : (stepStartBound defaultLimits opening passed).1.table.entries.map (fun x => (x.id.kind, x.workPoint)) =
-      [("step", 900200)] := by decide
+      [("step", 900200)] := by decide +kernel
   cases hent : (stepStartBound defaultLimits opening passed).1.table.entries with
   | nil => rw [hent] at hw; simp at hw
   | cons x rest =>
@@ -46,9 +43,8 @@ theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated step
     have hfind : find? x.id (stepStartBound defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
     obtain ⟨⟨-, -, -, hk, -⟩, -⟩ := hmade inv_empty x.id x hfind (by simp [opening, Table.empty, find?])
-    rcases hk with ⟨-, hwp'⟩ | ⟨hkind', -⟩ | ⟨hkind', -⟩
+    rcases hk with ⟨-, hwp'⟩ | ⟨hkind', -⟩
     · rw [hwp] at hwp'; exact absurd hwp' (by decide)
-    · rw [hkind] at hkind'; exact absurd hkind' (by decide)
     · rw [hkind] at hkind'; exact absurd hkind' (by decide)
 
 /--

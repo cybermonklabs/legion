@@ -322,247 +322,237 @@ func (r *ownerStepsRig) startsQueued(key string) int {
 	return count
 }
 
-// A merger reports after the last step passed, before the merge, and the owner stops the task. Both
-// selections of stopsEnded restart the fixing work, a changed task keeping its ID or a new task
-// replacing it, directly or held for an open Dispatch child, and the restart carries the report and
-// names it, and neither unrelated open reason, in the held task and in the start task. Where the
-// owner stops the restarted task again, before its implementer takes that start or after, and a later
-// version restarts it (the retained task changed again, the replacement replaced by a third ID), the
-// second restart's start task names the report the same way, as does its held task where a second
-// open child holds it. The merge marks the report merged, and the next change carries only the
-// unrelated reasons.
+// A merger reports after the last step passed, before the merge, and the owner stops the task. A
+// version that changes the task, which keeps its ID, restarts the fixing work, directly or held for
+// an open Dispatch child, and the restart carries the report and names it, and neither unrelated
+// open reason, in the held task and in the start task. Where the owner stops the restarted task
+// again, before its implementer takes that start or after, and a later version changes it again,
+// the second restart's start task names the report the same way, as does its held task where a
+// second open child holds it. The merge marks the report merged, and the next change carries only
+// the unrelated reasons. The task holds implementation work, so no version can replace it.
 func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 	t.Parallel()
-	for _, selection := range []struct {
-		name, task, again string
-		pass, againPass   int
+	for _, row := range []struct {
+		name               string
+		held, stops, taken bool
 	}{
-		{name: "retained task", task: "a", pass: 1, again: "a", againPass: 2},
-		{name: "replacement task", task: "b", again: "c"},
+		{name: "direct restart"},
+		{name: "awaiting children", held: true},
+		{name: "direct restart stopped again before the start is taken", stops: true},
+		{name: "direct restart stopped again after the start is taken", stops: true, taken: true},
+		{name: "awaiting children stopped again before the start is taken", held: true, stops: true},
 	} {
-		t.Run(selection.name, func(t *testing.T) {
-			for _, row := range []struct {
-				name               string
-				held, stops, taken bool
-			}{
-				{name: "direct restart"},
-				{name: "awaiting children", held: true},
-				{name: "direct restart stopped again before the start is taken", stops: true},
-				{name: "direct restart stopped again after the start is taken", stops: true, taken: true},
-				{name: "awaiting children stopped again before the start is taken", held: true, stops: true},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					t.Parallel()
-					natsURL := workflowNATS(t)
-					r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
-					artifact := r.givePlan("implementer", "tester")
-					r.openGate(phase.Implementing)
-					r.runStep("implementer", answerPass, phase.Testing)
-					r.runStep("tester", answerPass, phase.Merging)
-					r.retro()
-					merger := r.worker(claim.RoleMerger)
-					merger.take()
-					const text = "The retry still runs after its budget expires."
-					status, body := r.d.request(http.MethodPost, "/legion/v1/defects/report", api.DefectReportRequest{
-						GrantID: merger.grant(), Issue: r.key, Defect: text, Head: stepRecordsHead}, false)
-					var reported api.DefectReportResponse
-					if status != http.StatusOK || json.Unmarshal(body, &reported) != nil || reported.State != "recorded" {
-						t.Fatalf("the merger's report after the last step = %d %s, want 200 recorded", status, body)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			natsURL := workflowNATS(t)
+			r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
+			artifact := r.givePlan("implementer", "tester")
+			r.openGate(phase.Implementing)
+			r.runStep("implementer", answerPass, phase.Testing)
+			r.runStep("tester", answerPass, phase.Merging)
+			r.retro()
+			merger := r.worker(claim.RoleMerger)
+			merger.take()
+			const text = "The retry still runs after its budget expires."
+			status, body := r.d.request(http.MethodPost, "/legion/v1/defects/report", api.DefectReportRequest{
+				GrantID: merger.grant(), Issue: r.key, Defect: text, Head: stepRecordsHead}, false)
+			var reported api.DefectReportResponse
+			if status != http.StatusOK || json.Unmarshal(body, &reported) != nil || reported.State != "recorded" {
+				t.Fatalf("the merger's report after the last step = %d %s, want 200 recorded", status, body)
+			}
+			id, err := strconv.ParseInt(reported.Defect, 10, 64)
+			if err != nil || id == 0 {
+				t.Fatalf("the merger's reported defect ID = %q, %v", reported.Defect, err)
+			}
+			before := r.restartStateOf(r.key)
+			if before.issue.Phase != phase.Merging || before.issue.Generation != 1 || len(before.plan.Tasks) != 1 ||
+				before.plan.Tasks[0].Task != "a" || before.plan.Tasks[0].Counts.Pass != 0 ||
+				len(before.defects) != 1 || before.defects[0].CarriedBy != 0 || before.issue.NextChange != 0 {
+				t.Fatalf("before the stop = %+v, tasks %+v, defects %+v, report %+v; want generation 1, task a pass 0 and an uncarried report",
+					before.issue, before.plan.Tasks, before.defects, reported)
+			}
+			if before.retro == nil || before.retro.Open() || before.retro.Outcome != record.RetroOutcomePassed ||
+				before.retro.EndedBy != record.RetroEndReport {
+				t.Fatalf("the reported retro before the stop = %+v, want this generation's completed retro", before.retro)
+			}
+			// These open reasons test the generation and kind exclusions independently.
+			const earlierReport = "An earlier generation's unrelated report."
+			const separateRequest = "A separate request for later work."
+			var ineligible []int64
+			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for _, reason := range []record.Defect{
+					{Issue: r.key, Generation: 0, Kind: record.DefectKindDefect, Role: claim.RoleMerger, Head: stepRecordsHead,
+						Text: earlierReport, ReportedAt: time.Now().UTC()},
+					{Issue: r.key, Generation: 1, Kind: record.DefectKindRequest, Role: claim.RoleController,
+						Text: separateRequest, ReportedAt: time.Now().UTC()},
+				} {
+					id, err := r.records.PutDefect(ctx, tx, reason)
+					if err != nil {
+						return err
 					}
-					id, err := strconv.ParseInt(reported.Defect, 10, 64)
-					if err != nil || id == 0 {
-						t.Fatalf("the merger's reported defect ID = %q, %v", reported.Defect, err)
+					ineligible = append(ineligible, id)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("seed the ineligible reasons: %v", err)
+			}
+			stopTask := func(task string) {
+				t.Helper()
+				status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{
+					"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "task": task}, false)
+				if status != http.StatusOK {
+					t.Fatalf("stop task %s = %d %s, want 200", task, status, body)
+				}
+			}
+			suspended := func(worker *stepClaimant) {
+				t.Helper()
+				worker.endTurn()
+				testwait.Eventually(t, "the stopped "+string(worker.role)+" to be suspended by the daemon", func() bool {
+					got := r.d.claim(worker.token)
+					return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByDaemon)
+				})
+				r.holds(r.key, record.HoldTaskStopped)
+			}
+			stopTask("a")
+			suspended(merger)
+			mergerLaunches := len(r.launchesOfRole(claim.RoleMerger))
+			// A report's line names its id beside its kind and text (workflow's reasonLines); the id
+			// alone, here a single digit, would match the task's other numbers.
+			reportLine := reported.Defect + " (defect) " + text
+			discloses := func(what, task string) {
+				t.Helper()
+				if !strings.Contains(task, reportLine) || strings.Contains(task, earlierReport) || strings.Contains(task, separateRequest) {
+					t.Fatalf("%s's disclosure = %q, want only report line %q", what, task, reportLine)
+				}
+			}
+			restart := func(what string, version int, markdown, task string, pass int) {
+				t.Helper()
+				var child string
+				if row.held {
+					child = r.restartChild("An open child holding the " + what)
+				}
+				revised := r.upload("plan.md", markdown, r.live(artifact).Token)
+				if revised.id != artifact || revised.version != version {
+					t.Fatalf("the plan of the %s = %+v, want version %d of %s", what, revised, version, artifact)
+				}
+				if status, body := r.registerPlan(artifact, version); status != http.StatusOK {
+					t.Fatalf("register the plan of the %s = %d %s, want 200", what, status, body)
+				}
+				after := r.restartStateOf(r.key)
+				// Responsibility already belongs to the restart before any wait for its start or merge.
+				if fixed := after.defect(id); fixed.CarriedBy != before.issue.Generation || !fixed.Open() {
+					t.Fatalf("before-merge responsibility after the %s: defect %d = %+v, want the fixing generation %d to carry it",
+						what, id, fixed, before.issue.Generation)
+				}
+				for _, other := range ineligible {
+					if got := after.defect(other); got.ID != other || got.CarriedBy != 0 || !got.Open() {
+						t.Fatalf("ineligible-report preservation after the %s: reason %d = %+v, want open and uncarried", what, other, got)
 					}
-					before := r.restartStateOf(r.key)
-					if before.issue.Phase != phase.Merging || before.issue.Generation != 1 || len(before.plan.Tasks) != 1 ||
-						before.plan.Tasks[0].Task != "a" || before.plan.Tasks[0].Counts.Pass != 0 ||
-						len(before.defects) != 1 || before.defects[0].CarriedBy != 0 || before.issue.NextChange != 0 {
-						t.Fatalf("before the stop = %+v, tasks %+v, defects %+v, report %+v; want generation 1, task a pass 0 and an uncarried report",
-							before.issue, before.plan.Tasks, before.defects, reported)
+				}
+				if after.issue.Generation != before.issue.Generation || after.issue.NextChange != 0 || len(after.plan.Tasks) != 1 ||
+					after.plan.Tasks[0].Task != task || after.plan.Tasks[0].Counts.Pass != pass {
+					t.Fatalf("the issue after the %s = %+v with tasks %+v, want generation %d unchanged, task %s pass %d",
+						what, after.issue, after.plan.Tasks, before.issue.Generation, task, pass)
+				}
+				if row.held {
+					if after.issue.Phase != phase.AwaitingChildren || after.issue.ChildrenWait == nil ||
+						after.issue.ChildrenWait.Start != phase.Implementing || r.startsQueued(r.key) != 0 {
+						t.Fatalf("the %s held for %s = %+v, want awaiting_children holding implementing with no worker start queued", what, child, after.issue)
 					}
-					if before.retro == nil || before.retro.Open() || before.retro.Outcome != record.RetroOutcomePassed ||
-						before.retro.EndedBy != record.RetroEndReport {
-						t.Fatalf("the reported retro before the stop = %+v, want this generation's completed retro", before.retro)
-					}
-					// These open reasons test the generation and kind exclusions independently.
-					const earlierReport = "An earlier generation's unrelated report."
-					const separateRequest = "A separate request for later work."
-					var ineligible []int64
-					if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-						for _, reason := range []record.Defect{
-							{Issue: r.key, Generation: 0, Kind: record.DefectKindDefect, Role: claim.RoleMerger, Head: stepRecordsHead,
-								Text: earlierReport, ReportedAt: time.Now().UTC()},
-							{Issue: r.key, Generation: 1, Kind: record.DefectKindRequest, Role: claim.RoleController,
-								Text: separateRequest, ReportedAt: time.Now().UTC()},
-						} {
-							id, err := r.records.PutDefect(ctx, tx, reason)
-							if err != nil {
-								return err
-							}
-							ineligible = append(ineligible, id)
-						}
-						return nil
-					}); err != nil {
-						t.Fatalf("seed the ineligible reasons: %v", err)
-					}
-					stopTask := func(task string) {
-						t.Helper()
-						status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{
-							"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "task": task}, false)
-						if status != http.StatusOK {
-							t.Fatalf("stop task %s = %d %s, want 200", task, status, body)
-						}
-					}
-					suspended := func(worker *stepClaimant) {
-						t.Helper()
-						worker.endTurn()
-						testwait.Eventually(t, "the stopped "+string(worker.role)+" to be suspended by the daemon", func() bool {
-							got := r.d.claim(worker.token)
-							return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByDaemon)
-						})
-						r.holds(r.key, record.HoldTaskStopped)
+					discloses("the "+what+"'s held task", after.issue.ChildrenWait.Task)
+					r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
+				}
+				r.waitPhase(phase.Implementing)
+			}
+			if row.stops && !row.taken {
+				// The issue's supervise rows wait until the second stop is recorded, so that stop
+				// finds the first restart's start queued and untaken.
+				r.heldOutbox.hold(r.key, record.OutboxKindSupervise)
+			}
+			// A reviewer attests the restarted task's work.
+			restart("first restart", 2, planOf("implementer", "reviewer"), "a", 1)
+			implementer := r.worker(claim.RoleImplementer)
+			take := func(what string) {
+				t.Helper()
+				prompt, told := implementer.receiveWithin(stepRecordsWait, (*stepClaimant).relaunched)
+				if !told {
+					got := r.d.claim(implementer.token)
+					t.Fatalf("the implementer received no task of the %s within %s: claim %s at generation %d",
+						what, stepRecordsWait, got.State, got.Generation)
+				}
+				implementer.answer()
+				implementer.startTurn(prompt)
+				discloses("the "+what+"'s start task", prompt.Message)
+			}
+			implementerStarts := func() int {
+				t.Helper()
+				var queued int
+				if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
+							and payload->>'op' = 'start' and payload->>'role' = $2`, r.key, string(claim.RoleImplementer)).Scan(&queued); err != nil {
+					t.Fatalf("count the implementer's starts queued for %s: %v", r.key, err)
+				}
+				return queued
+			}
+			if row.stops {
+				if row.taken {
+					take("first restart")
+					stopTask("a")
+				} else {
+					if queued := implementerStarts(); queued != 1 {
+						t.Fatalf("the implementer's starts queued before the second stop = %d, want the first restart's one", queued)
 					}
 					stopTask("a")
-					suspended(merger)
-					mergerLaunches := len(r.launchesOfRole(claim.RoleMerger))
-					// A report's line names its id beside its kind and text (workflow's reasonLines); the id
-					// alone, here a single digit, would match the task's other numbers.
-					reportLine := reported.Defect + " (defect) " + text
-					discloses := func(what, task string) {
-						t.Helper()
-						if !strings.Contains(task, reportLine) || strings.Contains(task, earlierReport) || strings.Contains(task, separateRequest) {
-							t.Fatalf("%s's disclosure = %q, want only report line %q", what, task, reportLine)
-						}
-					}
-					restart := func(what string, version int, markdown, task string, pass int) {
-						t.Helper()
-						var child string
-						if row.held {
-							child = r.restartChild("An open child holding the " + what)
-						}
-						revised := r.upload("plan.md", markdown, r.live(artifact).Token)
-						if revised.id != artifact || revised.version != version {
-							t.Fatalf("the plan of the %s = %+v, want version %d of %s", what, revised, version, artifact)
-						}
-						if status, body := r.registerPlan(artifact, version); status != http.StatusOK {
-							t.Fatalf("register the plan of the %s = %d %s, want 200", what, status, body)
-						}
-						after := r.restartStateOf(r.key)
-						// Responsibility already belongs to the restart before any wait for its start or merge.
-						if fixed := after.defect(id); fixed.CarriedBy != before.issue.Generation || !fixed.Open() {
-							t.Fatalf("before-merge responsibility after the %s: defect %d = %+v, want the fixing generation %d to carry it",
-								what, id, fixed, before.issue.Generation)
-						}
-						for _, other := range ineligible {
-							if got := after.defect(other); got.ID != other || got.CarriedBy != 0 || !got.Open() {
-								t.Fatalf("ineligible-report preservation after the %s: reason %d = %+v, want open and uncarried", what, other, got)
-							}
-						}
-						if after.issue.Generation != before.issue.Generation || after.issue.NextChange != 0 || len(after.plan.Tasks) != 1 ||
-							after.plan.Tasks[0].Task != task || after.plan.Tasks[0].Counts.Pass != pass {
-							t.Fatalf("the issue after the %s = %+v with tasks %+v, want generation %d unchanged, task %s pass %d",
-								what, after.issue, after.plan.Tasks, before.issue.Generation, task, pass)
-						}
-						if row.held {
-							if after.issue.Phase != phase.AwaitingChildren || after.issue.ChildrenWait == nil ||
-								after.issue.ChildrenWait.Start != phase.Implementing || r.startsQueued(r.key) != 0 {
-								t.Fatalf("the %s held for %s = %+v, want awaiting_children holding implementing with no worker start queued", what, child, after.issue)
-							}
-							discloses("the "+what+"'s held task", after.issue.ChildrenWait.Task)
-							r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "done"}, http.StatusOK, nil)
-						}
-						r.waitPhase(phase.Implementing)
-					}
-					if row.stops && !row.taken {
-						// The issue's supervise rows wait until the second stop is recorded, so that stop
-						// finds the first restart's start queued and untaken.
-						r.heldOutbox.hold(r.key, record.OutboxKindSupervise)
-					}
-					restart("first restart", 2, strings.Replace(planOf("implementer"), "#a ", "#"+selection.task+" ", 1), selection.task, selection.pass)
-					implementer := r.worker(claim.RoleImplementer)
-					take := func(what string) {
-						t.Helper()
-						prompt, told := implementer.receiveWithin(stepRecordsWait, (*stepClaimant).relaunched)
-						if !told {
-							got := r.d.claim(implementer.token)
-							t.Fatalf("the implementer received no task of the %s within %s: claim %s at generation %d",
-								what, stepRecordsWait, got.State, got.Generation)
-						}
-						implementer.answer()
-						implementer.startTurn(prompt)
-						discloses("the "+what+"'s start task", prompt.Message)
-					}
-					implementerStarts := func() int {
-						t.Helper()
-						var queued int
-						if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
-							and payload->>'op' = 'start' and payload->>'role' = $2`, r.key, string(claim.RoleImplementer)).Scan(&queued); err != nil {
-							t.Fatalf("count the implementer's starts queued for %s: %v", r.key, err)
-						}
-						return queued
-					}
-					if row.stops {
-						if row.taken {
-							take("first restart")
-							stopTask(selection.task)
-						} else {
-							if queued := implementerStarts(); queued != 1 {
-								t.Fatalf("the implementer's starts queued before the second stop = %d, want the first restart's one", queued)
-							}
-							stopTask(selection.task)
-							r.heldOutbox.releaseKind(r.key, record.OutboxKindSupervise)
-						}
-						suspended(implementer)
-						testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return implementerStarts() == 0 })
-						if !row.taken && len(implementer.prompts) != 0 {
-							t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
-						}
-						restart("second restart", 3, textPlan(selection.again, "implementer", "Make the change the issue asks for, within the retry's budget."),
-							selection.again, selection.againPass)
-						take("second restart")
-					} else {
-						take("first restart")
-					}
-					r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Merging)
-					// The restart keeps the issue generation, whose retro already reported.
-					if got := r.restartStateOf(r.key).retro; !reflect.DeepEqual(got, before.retro) {
-						t.Fatalf("the fixing work's retro = %+v, want the same completed retro %+v", got, before.retro)
-					}
-					testwait.Eventually(t, "the stopped merger's new launch for the fixing merge", func() bool {
-						return len(r.launchesOfRole(claim.RoleMerger)) > mergerLaunches
-					})
-					merger.relaunched()
-					fixingMerger := r.worker(claim.RoleMerger)
-					fixingMerger.take()
-					r.merge()
-					merged := r.restartStateOf(r.key)
-					if fixed := merged.defect(id); merged.issue.Generation != before.issue.Generation ||
-						fixed.MergedAt == nil || fixed.WithdrawnAt != nil || fixed.CarriedBy != before.issue.Generation {
-						t.Fatalf("after-merge resolution: defect %d = %+v, want merged by fixing generation %d", id, fixed, before.issue.Generation)
-					}
-					for _, other := range ineligible {
-						if got := merged.defect(other); got.ID != other || !got.Open() {
-							t.Fatalf("ineligible-report preservation after merge: reason %d = %+v, want still open", other, got)
-						}
-					}
-					// The merger's completion permits the unrelated open reasons to start later work.
-					if status, body := r.complete(fixingMerger, api.HandoffCompleteRequest{Summary: "merged the fixing work", Commit: stepRecordsHead}); status != http.StatusOK {
-						t.Fatalf("complete the fixing merger = %d %s, want 200", status, body)
-					}
-					fixingMerger.endTurn()
-					testwait.Eventually(t, "only the unrelated reasons to enter the next change", func() bool {
-						return readIssue(t, r.st.Pool(), r.key).NextChange > before.issue.Generation
-					})
-					later := r.restartStateOf(r.key)
-					if fixed := later.defect(id); fixed.Open() || fixed.CarriedBy != before.issue.Generation {
-						t.Fatalf("a later change carries the fixed report: %+v at generation %d", fixed, later.issue.Generation)
-					}
-					for _, other := range ineligible {
-						if got := later.defect(other); !got.Open() || got.CarriedBy != later.issue.NextChange {
-							t.Fatalf("the later change's unrelated reason %d = %+v, want open and carried by %d", other, got, later.issue.NextChange)
-						}
-					}
-				})
+					r.heldOutbox.releaseKind(r.key, record.OutboxKindSupervise)
+				}
+				suspended(implementer)
+				testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return implementerStarts() == 0 })
+				if !row.taken && len(implementer.prompts) != 0 {
+					t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
+				}
+				restart("second restart", 3, textPlan("a", "implementer reviewer", "Make the change the issue asks for, within the retry's budget."), "a", 2)
+				take("second restart")
+			} else {
+				take("first restart")
+			}
+			r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Reviewing)
+			r.runStep("reviewer", answerPass, phase.Merging)
+			// The restart keeps the issue generation, whose retro already reported.
+			if got := r.restartStateOf(r.key).retro; !reflect.DeepEqual(got, before.retro) {
+				t.Fatalf("the fixing work's retro = %+v, want the same completed retro %+v", got, before.retro)
+			}
+			testwait.Eventually(t, "the stopped merger's new launch for the fixing merge", func() bool {
+				return len(r.launchesOfRole(claim.RoleMerger)) > mergerLaunches
+			})
+			merger.relaunched()
+			fixingMerger := r.worker(claim.RoleMerger)
+			fixingMerger.take()
+			r.merge()
+			merged := r.restartStateOf(r.key)
+			if fixed := merged.defect(id); merged.issue.Generation != before.issue.Generation ||
+				fixed.MergedAt == nil || fixed.WithdrawnAt != nil || fixed.CarriedBy != before.issue.Generation {
+				t.Fatalf("after-merge resolution: defect %d = %+v, want merged by fixing generation %d", id, fixed, before.issue.Generation)
+			}
+			for _, other := range ineligible {
+				if got := merged.defect(other); got.ID != other || !got.Open() {
+					t.Fatalf("ineligible-report preservation after merge: reason %d = %+v, want still open", other, got)
+				}
+			}
+			// The merger's completion permits the unrelated open reasons to start later work.
+			if status, body := r.complete(fixingMerger, api.HandoffCompleteRequest{Summary: "merged the fixing work", Commit: stepRecordsHead}); status != http.StatusOK {
+				t.Fatalf("complete the fixing merger = %d %s, want 200", status, body)
+			}
+			fixingMerger.endTurn()
+			testwait.Eventually(t, "only the unrelated reasons to enter the next change", func() bool {
+				return readIssue(t, r.st.Pool(), r.key).NextChange > before.issue.Generation
+			})
+			later := r.restartStateOf(r.key)
+			if fixed := later.defect(id); fixed.Open() || fixed.CarriedBy != before.issue.Generation {
+				t.Fatalf("a later change carries the fixed report: %+v at generation %d", fixed, later.issue.Generation)
+			}
+			for _, other := range ineligible {
+				if got := later.defect(other); !got.Open() || got.CarriedBy != later.issue.NextChange {
+					t.Fatalf("the later change's unrelated reason %d = %+v, want open and carried by %d", other, got, later.issue.NextChange)
+				}
 			}
 		})
 	}
@@ -1155,6 +1145,7 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true, MergerCompletionOwed: false,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now}}
+		issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 		var err error
 		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
 			record.PlanVersion{Issue: child.Key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
@@ -1201,6 +1192,7 @@ func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 			Rank: child.Rank, LastDispatchSeq: child.LastSeq, HandedOver: true,
 			Merge: record.Merge{Repo: liveRepo, Number: r.number + 1, Base: "main", Head: stepRecordsHead,
 				SHA: strings.Repeat("6", 40), MergedAt: now.Add(-time.Hour)}}
+		issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 		var err error
 		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
 			record.PlanVersion{Issue: child.Key, Generation: 2, Version: 1, ArtifactID: artifact,

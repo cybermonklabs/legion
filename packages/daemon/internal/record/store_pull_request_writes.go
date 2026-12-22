@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -271,17 +272,6 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 	return nil
 }
 
-// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-// state and repository, through the one writer of a clear's clocks (clearPullRequests): the merge
-// task's merged row is saved as the issue's snapshot first (clearedMerge), and every deleted row's
-// clock is kept, so a late opened of one of its pull requests brings no row back. It is the
-// removal of the pull requests of a task a later version of the plan removed (workflow's
-// closeRemovedPullRequests), where DeletePullRequest deletes one pull request and keeps no clock.
-func (s *Postgres) DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error {
-	noteIssueWrite(ctx, issue)
-	return s.clearPullRequests(ctx, tx, "issue = $1 and branch = $2", fmt.Sprintf("delete the pull requests of %s on %s", issue, branch), "", 0, issue, branch)
-}
-
 // PutConflictNotice is Store.PutConflictNotice.
 func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error {
 	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and repo = $3 and number = $4 and head_sha = $5`,
@@ -293,4 +283,64 @@ func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo
 		return fmt.Errorf("put the conflict notice of %s's pull request %s#%d: head %s is no longer recorded", issue, repo, number, notice.Head)
 	}
 	return nil
+}
+
+// MarkPullRequestEndedWhileLeft is Store.MarkPullRequestEndedWhileLeft: it marks the row of repo's
+// pull request number as ended by a close or a merge the workflow wrote on the row alone while the
+// row's issue worked on another repository.
+func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	tag, err := tx.Exec(ctx, `update pull_requests set ended_while_left = true where lower(repo) = lower($1) and number = $2`, repo, number)
+	if err != nil {
+		return fmt.Errorf("mark pull request %s#%d as ended while its issue worked on another repository: %w", repo, number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// ReopenPullRequestsEndedWhileLeft is Store.ReopenPullRequestsEndedWhileLeft: each row of issue's
+// pull requests in repo that the issue does not link and that carries the mark
+// (MarkPullRequestEndedWhileLeft) stands open again, its merge taken back and its mark cleared, and
+// their numbers are answered in order (reopened), with the numbers of every row of issue's pull
+// requests in repo that the issue does not link and that stands open after it (open).
+func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error) {
+	describe := fmt.Sprintf("set open again the pull requests of %s on %s that ended while it worked on another repository", issue, repo)
+	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false
+		where issue = $1 and lower(repo) = lower($2) and ended_while_left and not `+pullRequestLinked+`
+		returning number`, issue, repo, PullRequestOpen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	if reopened, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRowsWritten(ctx, rows.CommandTag())
+	slices.Sort(reopened)
+	rows, err = tx.Query(ctx, `select number from pull_requests
+		where issue = $1 and lower(repo) = lower($2) and state = $3 and not `+pullRequestLinked+` order by number`, issue, repo, PullRequestOpen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
+	}
+	if open, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
+	}
+	return reopened, open, nil
+}
+
+// ReopenPullRequestEndedWhileLeft is Store.ReopenPullRequestEndedWhileLeft: the row of repo's pull
+// request number stands open again, its merge taken back and its mark cleared, where it carries the
+// mark, and it answers whether it did. A reopen GitHub made at reopenedAt (not nil) reopens only a
+// row whose clock is no later than reopenedAt, and moves the clock there: a reopen older than the
+// close the row holds is a late redelivery. Its caller reopens only a closed row (workflow's
+// reopenLeftRow), since GitHub never reopens a merge.
+func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
+		head_updated_at = greatest(head_updated_at, $4)
+		where lower(repo) = lower($1) and number = $2 and ended_while_left
+		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4)`,
+		repo, number, PullRequestOpen, reopenedAt)
+	if err != nil {
+		return false, fmt.Errorf("set open again pull request %s#%d, which ended while its issue worked on another repository: %w", repo, number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() > 0, nil
 }

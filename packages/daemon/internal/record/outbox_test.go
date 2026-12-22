@@ -195,9 +195,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
-		// The merge's close of the other tasks' pull requests, and the close of the pull request of a
-		// task a later version removed (workflow's closeOtherTaskPullRequests and
-		// closeRemovedPullRequests).
+		// The merge's close of the other tasks' pull requests (workflow's closeOtherTaskPullRequests),
+		// and the close of a removed task's pull request and the removal of its working copy, which
+		// the workflow no longer queues and the outbox still runs.
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
@@ -524,16 +524,17 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
-	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
+	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindConflictConfirm, OutboxKindMergeForward,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass}
+		OutboxKindCorePoint, OutboxKindGatewayClass)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -555,6 +556,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 	if len(lanes) != len(every) {
 		t.Errorf("the lanes list %d kinds, want the %d the outbox stores", len(lanes), len(every))
+	}
+	if got := LaneKinds(LaneRecord); !slices.Equal(got, records) {
+		t.Errorf("LaneKinds(%s) = %v, want %v", LaneRecord, got, records)
 	}
 	// A retro's bound ends a retro in order with the starts and stops of its issue, as a production
 	// check's rows do, so it runs on the lifecycle lane.
@@ -662,6 +666,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A plan record writes Dispatch the plan one run of an issue carries out (main's plan
 		// ratings, contract 168) and starts no turn, so the pause lets it run as a step record.
 		OutboxKindPlanRecord: "",
+		// An attestation record writes Dispatch the verdict a step gave on a task's work and starts
+		// no turn, so the pause lets it run as a step record.
+		OutboxKindAttestationRecord: "",
 		// The reconcile of a tree's news of its approved design reads Dispatch and writes the news
 		// record, and starts no turn: the news reaches a role only through a news-only start, a
 		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
@@ -1028,6 +1035,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a claim change naming no role", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldClaim, Old: json.RawMessage(`null`), New: json.RawMessage(`"launching"`)}), reason: `the role "", which is no role of a claim`},
 		{name: "a claim change of the controller", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldClaim, Role: claim.RoleController, Old: json.RawMessage(`null`), New: json.RawMessage(`"launching"`)}), reason: `the role "controller", which is no role of a claim`},
 		{name: "a phase change naming a role", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldPhase, Role: claim.RoleTester, Old: json.RawMessage(`null`), New: json.RawMessage(`"testing"`)}), reason: "only a claim change names one"},
+		{name: "a designGate change naming no step", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldDesignGate, Old: json.RawMessage(`null`), New: json.RawMessage(`"closed"`)}), reason: "names no step of the design gate"},
+		{name: "a phase change naming a step", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldPhase, Step: string(DesignStepSpec), Old: json.RawMessage(`null`), New: json.RawMessage(`"testing"`)}), reason: "only a designGate change names one"},
 		{name: "a change with no old value", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, New: json.RawMessage(`"LEGION-200"`)}), reason: "write null as null"},
 		{name: "a change whose new value is no JSON", payload: stateChange("LEGION", "run", StateFieldChange{Field: StateFieldTree, Old: json.RawMessage(`null`), New: json.RawMessage(`LEGION-200`)}), reason: "write null as null"},
 		{name: "a state admission of no project", payload: StateAdmission{Run: "run", Admission: json.RawMessage(`{}`)}, reason: "which is no bare Dispatch project key"},
@@ -1997,6 +2006,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
+		{Kind: "worker-restarts-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+			Reason: "the tester's session of task a of LEGION-208, the claim legion-legion-legion-208-tester at run 1 of the step at place 3, ended at least 3 times, so the workflow starts it no more. Find what ends it, then escalate (the legion tool's escalate) to ask the controller to retry the claim legion-legion-legion-208-tester (legion claims retry) once that is fixed."},
 		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
 		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
 		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
@@ -2347,8 +2358,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 //     and pushing nothing more, because the role it was asked of may be merging in the workspace
 //     they share, and putting what it found on the Dispatch issue.
 //
-// The same words are asserted by internal/admit's and internal/daemon's
-// TestParentWaitsHoldsEveryPhaseStart.
+// The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")

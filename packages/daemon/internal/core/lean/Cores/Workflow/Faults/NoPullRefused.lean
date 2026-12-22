@@ -68,7 +68,7 @@ def todayAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Rep
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
   for «in» in expected do
@@ -121,7 +121,7 @@ theorem refutes_attestation : ¬ SettledRefusalRule todayAttestationOf := by
 theorem refutes_held : ¬ HeldRule todayStep := by
   intro h
   obtain ⟨hv, hI, hm, ho, ha, -, hrows, -⟩ := facts
-  have hP := (h noPullCase 200 implementer hv hI hm ho).1 ha
+  have hP := (h noPullCase 200 implementer hv hI hm ho).1 ha (by decide +kernel) (by decide +kernel)
   rw [today_at] at hP
   exact hrows hP.2.2.2.1
 
@@ -130,7 +130,7 @@ theorem refutes_report : ¬ ValidReportAdvances todayStep := by
   intro h
   obtain ⟨hv, -, -, -, ha, hS, hrows, -⟩ := facts
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ := h.at noPullCase 200 implementer
-  have hP := (h16 hv hS).1 ha
+  have hP := (h16 hv hS).1 ha (by decide +kernel) (by decide +kernel)
   rw [today_at] at hP
   exact hrows hP.2.2.2.1
 

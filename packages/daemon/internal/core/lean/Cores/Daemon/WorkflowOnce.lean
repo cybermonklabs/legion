@@ -195,28 +195,26 @@ theorem give_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (e : Table
   simp only [give, tableIds_append, tableIds_ofTable, nextIds_append, h, Option.bind_some]
   exact stepTable_chain l st.s.table e
 
-theorem coreEffect_chain (l : Limits) (L : EffectID) (issue owner : String) (at_ : Time) (st : WorkflowRouting)
-    (f : Workflow.Effect) (h : RChain L st) : RChain L (coreEffect l issue owner at_ st f) := by
-  rw [coreEffect_eq]
-  cases c5Event at_ (takeEffect issue owner f) with
-  | some ev => exact give_chain l L st ev h
-  | none =>
-    unfold RChain at h ⊢
-    simp only [tableIds_append]
-    rw [show tableIds [forwarded issue f] = [] by simp [tableIds, forwarded, partWorkflow, partTable],
-      List.append_nil]
-    exact h
+theorem coreEffect_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Time) (st : WorkflowRouting)
+    (f : Workflow.Effect) (h : RChain L st) : RChain L (coreEffect l issue at_ st f) := by
+  unfold coreEffect
+  split
+  · exact give_chain l L st _ h
+  · split
+    · exact give_chain l L st _ h
+    · split
+      · exact give_chain l L st _ h
+      · unfold RChain at h ⊢
+        simp only [tableIds_append]
+        rw [show tableIds [{ part := partWorkflow, issue, workflow := f, table := default }] = [] by
+          simp [tableIds, partWorkflow, partTable], List.append_nil]
+        exact h
 
-theorem fold_chain (l : Limits) (L : EffectID) (issue owner : String) (at_ : Time) :
+theorem fold_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Time) :
     ∀ (fs : List Workflow.Effect) (st : WorkflowRouting), RChain L st →
-      RChain L (fs.foldl (coreEffect l issue owner at_) st)
+      RChain L (fs.foldl (coreEffect l issue at_) st)
   | [], _, h => h
-  | f :: fs, st, h => fold_chain l L issue owner at_ fs _ (coreEffect_chain l L issue owner at_ st f h)
-
-theorem fold_give_chain (l : Limits) (L : EffectID) :
-    ∀ (evs : List TableEvent) (st : WorkflowRouting), RChain L st → RChain L (evs.foldl (give l) st)
-  | [], _, h => h
-  | ev :: evs, st, h => fold_give_chain l L evs _ (give_chain l L st ev h)
+  | f :: fs, st, h => fold_chain l L issue at_ fs _ (coreEffect_chain l L issue at_ st f h)
 
 theorem core_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (issue : String)
     (ev : Workflow.Event) (h : RChain L st) : RChain L (core l st issue ev) := by
@@ -224,11 +222,7 @@ theorem core_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (issue : S
   split
   split
   · exact h
-  · dsimp only
-    split
-    · rw [fold_answerRound]
-      exact fold_give_chain l L _ _ (fold_chain l L issue _ _ _ _ h)
-    · exact fold_chain l L issue _ _ _ _ h
+  · exact fold_chain l L issue _ _ _ h
 
 theorem pointRoute_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (at_ : Time) (ref : ID)
     (h : RChain L st) : RChain L (pointRoute l st at_ ref) := by
@@ -472,7 +466,7 @@ theorem route_act_marks (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f 
   rcases hT.2.2.1 f hf with h | h | ⟨-, k, ev, hk', ha⟩
   · simp at h
   · rw [h] at hp; exact absurd hp.symm partTable_ne
-  · have hinvk := run_inv l ((pre ++ (taken s e).filterMap (c5Event (answerAt e)) ++ post).take k) _ hinv
+  · have hinvk := run_inv l ((pre ++ (answer s e).filterMap (c5Event (answerAt e)) ++ post).take k) _ hinv
     obtain ⟨x, x', hx, hx', hnd, hd⟩ := act_step l _ ev f.table ha hk
     refine ⟨?_, fun hbefore => ?_⟩
     · have ht := hT.1
@@ -587,7 +581,7 @@ theorem workflow_effect_ids_coverage :
     (stepWorkflow defaultLimits delivering workDue).1.table.lastEffect = 5 ∧
     wfTableIds stepWorkflow defaultLimits opening latestDelays = [1, 2, 3, 5, 6, 7] ∧
     wfMinted stepWorkflow defaultLimits opening latestDelays = 7 := by
-  decide
+  decide +kernel
 
 /-- The planner's pass, then the runner's point event of each of the implementer's three points
 twice, the second 100 ms after the first. -/
@@ -608,7 +602,7 @@ theorem workflow_acts_once_coverage :
       [[("ask_point", passedRef), ("ask_point", passedRef), ("ask_point", passedRef)],
        [("owner_notice", passedRef)], [], [("issue_alert", passedRef)], [],
        [("outage_join", passedRef)], []] := by
-  decide
+  decide +kernel
 
 end WorkflowWitness
 

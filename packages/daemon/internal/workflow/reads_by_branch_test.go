@@ -3,7 +3,6 @@ package workflow
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -39,35 +38,9 @@ func assertStoredBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[i
 }
 
 // Every read of the workflow that has only a branch takes each open pull request on it
-// (dispatch://INFRA-5910/spec#b-d1, rows b1 to b4).
+// (dispatch://INFRA-5910/spec#b-d1, rows b3 and b4; pull_request_key_test.go holds b1 and b2).
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	t.Parallel()
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-
-	t.Run("b1 the synchronize of one of them", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedTestingRoot(t, pool)
-		seedTwoOnTheBranch(t, pool, headOne, nil)
-		mustSpend(t, "the synchronize of #42", applyFacts(t, pool, stepEngine(nil))("synchronize-42", intake.PullRequestSynchronized{
-			Repo: "sjawhar/legion", Number: 42, Branch: sharedBranch, Base: "main", Before: headOne, HeadSHA: headTwo, Sender: "a-writer", UpdatedAt: at}))
-		assertRowsStand(t, pool, "the synchronize of #42", map[int]rowStands{
-			42: {state: record.PullRequestOpen, base: "main", head: headTwo},
-			43: {state: record.PullRequestOpen, base: secondBase, head: headOne},
-		})
-	})
-
-	t.Run("b2 a push of the branch", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedTestingRoot(t, pool)
-		seedTwoOnTheBranch(t, pool, headOne, nil)
-		mustSpend(t, "the push of the branch", applyFacts(t, pool, stepEngine(nil))("push", intake.Push{
-			Repo: "sjawhar/legion", Branch: sharedBranch, Before: headOne, After: headTwo, Pusher: "a-writer", Sender: "a-writer"}))
-		assertPushReached(t, pool, "the push of the branch", headOne, headTwo, 42, 43)
-		assertRowsStand(t, pool, "the push of the branch", map[int]rowStands{
-			42: {state: record.PullRequestOpen, base: "main", head: headOne},
-			43: {state: record.PullRequestOpen, base: secondBase, head: headOne},
-		})
-	})
 
 	t.Run("b3 the merge-state reads a fact of the branch asks for", func(t *testing.T) {
 		rig := func(t *testing.T) (*pgxpool.Pool, *Engine, *[]string) {
@@ -86,15 +59,22 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		}
 
 		pool, engine, asked := rig(t)
-		mustSpend(t, "the synchronize of #42", applyFacts(t, pool, engine)("synchronize-42", intake.PullRequestSynchronized{
-			Repo: "sjawhar/legion", Number: 42, Branch: sharedBranch, Before: headEarlier, HeadSHA: headOne, Sender: "a-writer"}))
+		apply := applyFacts(t, pool, engine)
+		sync := intake.PullRequestSynchronized{
+			Repo: "sjawhar/legion", Number: 42, Branch: sharedBranch, Before: headOne, HeadSHA: headTwo, Sender: "a-writer"}
+		mustSpend(t, "the synchronize of #42", apply("synchronize-42", sync))
 		if want := []string{"sjawhar/legion#42"}; !slices.Equal(*asked, want) {
 			t.Errorf("the synchronize of #42 asked the merge-state reads %v; want %v, the read of #42 alone: the fact names its pull request's number", *asked, want)
 		}
+		*asked = nil
+		mustSpend(t, "the redelivery of #42", apply("synchronize-redelivered", sync))
+		if len(*asked) != 0 {
+			t.Errorf("the unchanged head of #42 asked the merge-state reads %v; want none", *asked)
+		}
 
 		// The push reaches both pull requests (b2), and asks a read for each the workflow core's
-		// round owes one for (RoundReadOwed): #42, the task's own, whose approval stands. #43 is
-		// another open pull request on the task's branch that the issue does not link: no round
+		// round owes one for (ReadPullRequestMergeState): #42, the task's own, whose approval
+		// stands. #43 is another open pull request on the task's branch that the issue does not link: no round
 		// reviews it (the core's round holds the task's own pull request and its links), so GitHub's
 		// answer about it can end no round, and no read of it is owed.
 		pool, engine, asked = rig(t)

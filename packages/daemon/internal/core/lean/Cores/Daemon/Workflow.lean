@@ -57,57 +57,25 @@ def give (l : Limits) (st : WorkflowRouting) (e : TableEvent) : WorkflowRouting 
   let r := stepTable l st.s.table e
   { s := { st.s with table := r.1 }, effects := st.effects ++ r.2.map ofTable }
 
-/-- `roundOpen`: the Open of the round obligation that the round effect `f` of the core of `issue`, whose owner is
-`owner`, asks for (LEGION 2026-12-19 07:21:25Z; INFRA-6532 spec R7's row "A reviewer's completion leaves a review round
-that answers nothing"): kind `round`, subject `<issue>/<task>/reviewer/round` (`Workflow.roundSubject`), episode the
-effect's id, which the task keeps as its `round`, owed by the issue's owner, its architect, with the start limit. -/
-def roundOpen (issue owner : String) (f : Workflow.Effect) : Core.Open :=
-  { kind := "round", subject := Workflow.roundSubject issue f.owe.task, episode := f.id, owner,
-    workLimit := StartBound, «until» := 0 }
-
-/-- `roundClose`: the Close, `answered`, of task `t`'s round obligation of `issue`, the episode the task held. -/
-def roundClose (issue : String) (t : Workflow.Task) : Core.Close :=
-  { kind := "round", subject := Workflow.roundSubject issue t.id, episode := t.round, outcome := Answered }
-
-/-- `cleared`: task `t` held an open round episode, and the core's step, which left `next`, ended it: `next` holds no
-task of `t`'s id, or that task holds another episode or none. -/
-def cleared (next : Workflow.State) (t : Workflow.Task) : Bool :=
-  t.round != 0 && (next.tasks.find? (·.id == t.id)).all (·.round != t.round)
-
-/-- `coreEffect`. Each Open, Close and Moot goes to the table, a Moot of kind `round` (the core's end of a round
-obligation: `Workflow.endRound`, `Workflow.rejoinAttester`) among them; a round effect goes to the table as the Open of
-its round obligation (`roundOpen`, the issue's owner `owner`). Every other effect is an effect of the step. -/
-def coreEffect (l : Limits) (issue owner : String) (at_ : Time) (st : WorkflowRouting) (f : Workflow.Effect) :
+/-- `coreEffect`. -/
+def coreEffect (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting) (f : Workflow.Effect) :
     WorkflowRouting :=
   if f.kind = Workflow.EffectOpen then give l st (openEvent at_ f.open)
   else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
   else if f.kind = Workflow.EffectMoot then give l st (mootEvent at_ f.moot)
-  else if f.kind = Workflow.EffectRound then give l st (openEvent at_ (roundOpen issue owner f))
   else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }
-
-/-- `answerRound`: at a report the route takes, the table closes `answered` the round obligation of task `t` (of the
-issue state before the core's step) whose episode the core's step cleared (`cleared`): the reviewer's completion clears
-it (`Workflow.clearRound`) before its round settles. An episode the same step mooted is gone by then, and the close is
-late. -/
-def answerRound (l : Limits) (issue : String) (at_ : Time) (next : Workflow.State) (st : WorkflowRouting)
-    (t : Workflow.Task) : WorkflowRouting :=
-  if cleared next t then give l st (closeEvent at_ (roundClose issue t)) else st
 
 /-- Go's `slices.BinarySearchFunc` of the issues for the key `issue`. -/
 def issueIndex (issues : List Workflow.State) (issue : String) : Nat × Bool :=
   Workflow.binarySearchFunc issues issue fun s issue => compare s.issue issue
 
-/-- `core`. The core's effects go to `coreEffect` in order; then, at a report, each task of the issue state before the
-step goes to `answerRound`. -/
+/-- `core`. -/
 def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event) : WorkflowRouting :=
   let (i, found) := issueIndex st.s.issues issue
   if !found then st
   else
-    let si := st.s.issues.getD i default
-    let r := Workflow.step si e
-    let st := r.2.foldl (coreEffect l issue si.owner e.«at»)
-      { st with s := { st.s with issues := st.s.issues.set i r.1 } }
-    if e.kind = Workflow.EventReport then si.tasks.foldl (answerRound l issue e.«at» r.1) st else st
+    let r := Workflow.step (st.s.issues.getD i default) e
+    r.2.foldl (coreEffect l issue e.«at») { st with s := { st.s with issues := st.s.issues.set i r.1 } }
 
 /-- Go's `strings.Cut(s, "/")`: the text before the first `/`, and whether there is one. -/
 def cut (s : String) : String × Bool :=

@@ -81,11 +81,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if clause != "" then
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  -- S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place while its task stands
-  -- at its merge is taken at its own place.
-  let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
-    entry.given
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role) || rerun
+  if reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -117,6 +115,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
+  let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
@@ -155,33 +154,27 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
         step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
+          task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
+          record := row.record } }).2
     return Workflow.report.settleStep st
-  let phase := if rerun then (stepAt t place).1.phase else stands
-  let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
+  let (ended, worked) := endingOf s t stands row entry
   let pr := s.pullRequest
-  if phase == Planning || phase == Retro then
+  if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if phase == Implementing then
+  else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
-  else if phase == Testing || phase == StepPhase then
-    if phase == StepPhase then
+  else if stands == Testing || stands == StepPhase then
+    if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if r.verdict == VerdictPass then
-      st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
+      st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      if rerun then
-        -- A fail of a step that runs again at the merge returns the task as R24 says (point 2); the return leaves the
-        -- merge (Q2), and the approval stays ended.
-        st := clearReruns st ti
       st := returnWork st ti r.returnTo carried "" ended worked
-  else if phase == Reviewing then
-    st := settleRound st ti row byCompletion «at» carried ended worked
-    st := endRound st ti
+  else if stands == Reviewing then
+    st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -189,9 +182,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
   if deferred then
-    st := (emit st { (default : Effect) with
-      kind := EffectReadMergeState
-      read := { repo := pr.repo, number := pr.number } }).2
+    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
   return Workflow.report.settleStep st
 
 /-- The copy's `step` over the faulted `report`. -/

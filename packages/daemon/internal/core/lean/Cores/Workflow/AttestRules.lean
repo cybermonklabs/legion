@@ -40,9 +40,8 @@ def FailedHolds (inputs : List String) (row : Row) (r : Report) : Prop :=
 instance (inputs : List String) (row : Row) (r : Report) : Decidable (FailedHolds inputs row r) := by
   unfold FailedHolds; infer_instance
 
-/-- doc.go lines 552-556, ATTESTATION_STALE_READ: `r.Read` read a head, and of another task, place, entry of the run
-(`entry`'s), attempt, head or inputs. The read's entry is the entry of the run the completion is of, not the entry the
-claim serves (`r.entry`; Go cf729ac2, INFRA-9239). Restated for Go cf729ac2 (old form: also `r.read.entry ≠ r.entry`). -/
+/-- doc.go lines 552-556, ATTESTATION_STALE_READ: `r.Read` read a head, and of another task, place, entry (`entry`'s,
+the run's), attempt, head or inputs. -/
 def StaleRead (t : Task) (entry : Run) (r : Report) (expected : List Input) : Prop :=
   r.read.head ≠ "" ∧
     (r.read.task ≠ t.id ∨ r.read.position ≠ t.«at» ∨ r.read.entry ≠ entry.entry ∨

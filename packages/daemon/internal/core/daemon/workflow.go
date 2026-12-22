@@ -59,10 +59,9 @@ type WorkflowEffect struct {
 //   - The runner gives the table only point events: an obligation is opened, closed or withdrawn
 //     only by its core's effect, and its owner is checked only after its core's step. Every effect
 //     of the table is an effect of the step, but AtWorkPoint.
-//   - At the work point of a step or held start the workflow core opened, the core of that issue
-//     gets workflow.NewWorkPoint first, and its Open, Close and Moot go to the table; then the table
-//     gets the owner check, so a wait the core ends at its work point tells no one.
-//     The owner check follows every work point, of every kind.
+//   - At the work point of a step, held start or technical read, the workflow core of its issue
+//     gets workflow.NewWorkPoint first. A technical read the workflow keeps open gets another work
+//     point, not an owner check; for other kinds the check follows the core's effects.
 //
 // StepWorkflow returns nil for no effects.
 func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []WorkflowEffect) {
@@ -141,10 +140,14 @@ func (st *workflowRouting) tableEffect(at core.Time, f TableEffect) {
 }
 
 func (st *workflowRouting) workPoint(at core.Time, ref ID) {
-	if ref.Kind == workflow.ObligationStep || ref.Kind == "start" {
+	if ref.Kind == workflow.ObligationStep || ref.Kind == "start" || ref.Kind == workflow.ObligationTechnicalRead {
 		if issue, _, cut := strings.Cut(ref.Subject, "/"); cut {
 			st.core(issue, workflow.NewWorkPoint(at, ref.Kind, ref.Subject, ref.Episode))
 		}
+	}
+	if ref.Kind == workflow.ObligationTechnicalRead {
+		st.give(TableEvent{Kind: tableRetryWork, At: at, Ref: ref})
+		return
 	}
 	st.give(OwnerCheckEvent(at, ref))
 }

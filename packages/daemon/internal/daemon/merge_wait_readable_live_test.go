@@ -145,10 +145,9 @@ type mergeWaitReviewer struct {
 // moves nothing but the stamp, a read that changes the answer, a push that moves the head and the
 // approval that follows it, the two issues the same state carries no wait for at all, and the
 // answer that ends the wait.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newMergeWaitReadableLive(t)
 	r.step("merge-wait-appears", r.mergeWaitAppears)
 	r.step("a-confirming-read-moves-the-stamp", r.aConfirmingReadMovesTheStamp)
@@ -338,8 +337,7 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 // Step 2. A read that confirms what is recorded moves the stamp and nothing else. Nothing has
 // asked the daemon to read since step 1, so the stamp stands where that step left it; a
 // settlement of the same head — its two checks re-run and concluded the same way — asks for a
-// read of the round again (workflow's askMergeState, which Apply calls after every such fact,
-// whatever the handler recorded), GitHub answers the same `draft` about the same head, and the
+// read of the round again, GitHub answers the same `draft` about the same head, and the
 // only thing the record takes from that answer is when it was read.
 //
 // This is the sentence the proof exists for, and the read is driven by a fact that moves nothing
@@ -765,9 +763,7 @@ func (r *mergeWaitReadableLive) publishSynchronize(number int, issue, head strin
 
 // publishBasePush publishes somebody else's push onto the base branch, as Envoy relays a GitHub
 // push to a branch Legion holds no pull request on (intake's decodePush makes it an intake.BasePush).
-// Its handler walks the open pull requests recorded on that base and asks for a read of each whose
-// round waits on GitHub (workflow's basePush, mergeStateOwed), which is how a step asks the
-// daemon to read GitHub again without changing anything the round is judged by.
+// The core decides a read for each active issue's open pull request in the base's batch.
 func (r *mergeWaitReadableLive) publishBasePush() {
 	r.t.Helper()
 	r.seq++

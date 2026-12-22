@@ -179,26 +179,6 @@ theorem taskIndex_getD_self (l : List Task) (id : String) :
     | nil => simp [taskIndex_eq, firstIndex]
     | cons a as => simp [taskIndex_eq, firstIndex]
 
-/-- The id of a task of the list finds a task of the list with that id. -/
-theorem taskIndex_found_id {l : List Task} {i : Nat} (hi : i < l.length) :
-    (taskIndex l (l.getD i default).id).1 < l.length ∧
-      (l.getD (taskIndex l (l.getD i default).id).1 default).id = (l.getD i default).id := by
-  have hget : l.getD i default = l[i] := by simp [List.getD_eq_getElem?_getD, hi]
-  have hmem : (l.getD i default).id ∈ l.map (·.id) :=
-    List.mem_map.mpr ⟨_, by rw [hget]; exact List.getElem_mem hi, rfl⟩
-  cases hf : firstIndex (l.getD i default).id (l.map (·.id)) with
-  | none => exact absurd hmem (firstIndex_none hf)
-  | some k =>
-    have hk : (taskIndex l (l.getD i default).id).1 = k := by rw [taskIndex_eq, hf]; rfl
-    rw [hk]
-    have hg := firstIndex_some_get hf
-    simp only [List.getElem?_map, Option.map_eq_some_iff] at hg
-    obtain ⟨u, hu, hid⟩ := hg
-    have hkl : k < l.length := (List.getElem?_eq_some_iff.mp hu).1
-    refine ⟨hkl, ?_⟩
-    rw [List.getD_eq_getElem?_getD, hu, Option.getD_some]
-    exact hid
-
 /-! ## The frame -/
 
 /-- What `enter` keeps of each task: its id, place, count of returns and line. -/
@@ -274,22 +254,6 @@ theorem forgetRunningAgent_tasks (st : Stepping) (task : String) :
   · dsimp only
     split <;> rfl
 
-theorem forgetRunningAgent_effects (st : Stepping) (task : String) :
-    (forgetRunningAgent st task).effects = st.effects := by
-  unfold forgetRunningAgent
-  split
-  · rfl
-  · dsimp only
-    split <;> rfl
-
-theorem forgetRunningAgent_pullRequest (st : Stepping) (task : String) :
-    (forgetRunningAgent st task).s.pullRequest = st.s.pullRequest := by
-  unfold forgetRunningAgent
-  split
-  · rfl
-  · dsimp only
-    split <;> rfl
-
 theorem rememberRunningAgent_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks := by
   unfold rememberRunningAgent
@@ -320,9 +284,9 @@ theorem closeOwed_tasks (st : Stepping) (m : Owed → Bool) (outcome : Core.Outc
     exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => p.1.s.tasks = st.s.tasks) rfl
       (fun o p hp => by split <;> exact hp)
 
-theorem withdrawAgentWaits_tasks (st : Stepping) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
-    (withdrawAgentWaits st which by_).s.tasks = st.s.tasks := by
-  unfold withdrawAgentWaits
+theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask st task by_).s.tasks = st.s.tasks := by
+  unfold mootAgentTask
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => p.1.s.tasks = st.s.tasks) rfl ?_
   intro _ p hp
@@ -331,10 +295,6 @@ theorem withdrawAgentWaits_tasks (st : Stepping) (which : AgentWaiter → Bool) 
   · split
     · exact hp
     · exact hp
-
-theorem mootAgentTask_tasks (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
-    (mootAgentTask st task by_).s.tasks = st.s.tasks :=
-  withdrawAgentWaits_tasks st _ by_
 
 /-! ## The functions that write the task they enter -/
 
@@ -356,117 +316,26 @@ theorem holdRetro_tasks (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
       rfl, by tasks_kept⟩
   · exact ⟨{ t with state := TaskHeldForChildren }, rfl, by tasks_kept⟩
 
-theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice) :
-    ∃ u, key u = key t ∧ (awaitChildren st ti t mb c reason ended).s.tasks = putTask st.s.tasks ti u := by
+theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    {reason : String} :
+    ∃ u, key u = key t ∧ (awaitChildren st ti t mb c ended reason).s.tasks = putTask st.s.tasks ti u := by
   refine ⟨{ t with state := TaskAwaitingChildren }, rfl, ?_⟩
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   tasks_kept
 
-/-- S3: telling the merger writes no task. -/
-theorem tellMerger_tasks (st : Stepping) (ti : Nat) : (tellMerger st ti).s.tasks = st.s.tasks := by
-  unfold tellMerger
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  repeat' split
-  all_goals rfl
-
-/-- S3: the rerun of a stale step keeps every task as it stood. -/
-theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) : (oweRerun st ti why).s.tasks = st.s.tasks := by
-  unfold oweRerun
-  dsimp only
-  split
-  · rfl
-  · split <;> rfl
-
-/-- S3: what follows an entry writes no task. -/
-theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
-    (afterEntry st t step).s.tasks = st.s.tasks := by
-  unfold afterEntry
-  split
-  · rw [tellMerger_tasks, oweRerun_tasks]
-  · rfl
-
-/-- S3: the withdrawal of a reset's unrun rerun starts writes no task. -/
-theorem supersedeReruns_tasks (st : Stepping) (t : Task) : (supersedeReruns st t).s.tasks = st.s.tasks := by
-  unfold supersedeReruns
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  show (withdrawAgentWaits _ _ _).s.tasks = _
-  rw [withdrawAgentWaits_tasks]
-  refine forIn_inv (β := Stepping) _ _ _ (fun p => p.s.tasks = st.s.tasks) rfl ?_
-  intro _ p hp
-  repeat' split
-  all_goals first | exact (mootOwed_tasks _ _ _).trans hp | exact hp
-
-/-- S3: a reset's rerun writes the reruns of the task at `ti` alone. -/
-theorem rerunAgain_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
-    (rerunAgain st ti why stale newCommit).s.tasks =
-      putTask st.s.tasks ti { st.s.tasks.getD ti default with
-        reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
-  unfold rerunAgain
-  simp only [tellMerger_tasks, ite_s_tasks, oweRerun_tasks, ite_self]
-  exact congrArg (putTask · ti _) (supersedeReruns_tasks _ _)
-
-/-- S3: a reset writes the reruns of the task at `ti` alone, where the approval read yes and the task stood at its merge
-(Go 095e77b9); anywhere else it writes no task. -/
-theorem resetApproval_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
-    (resetApproval st ti why stale newCommit).s.tasks = st.s.tasks ∨
-      (resetApproval st ti why stale newCommit).s.tasks =
-        putTask st.s.tasks ti { st.s.tasks.getD ti default with
-          reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
-  unfold resetApproval
-  split
-  · exact Or.inl rfl
-  · dsimp only
-    split
-    · exact Or.inr (rerunAgain_tasks _ _ _ _ _)
-    · exact Or.inl rfl
-
-/-- S3 (Go 095e77b9): where the approval reads yes and the task at `ti` stands at its merge, a reset writes the approval
-and runs the stale steps again (`rerunAgain`). -/
-theorem resetApproval_merging {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hyes : st.s.pullRequest.approval.yes = true) (hstand : standing (st.s.tasks.getD ti default) = Merging) :
-    resetApproval st ti why stale newCommit =
-      rerunAgain { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale
-        newCommit := by
-  have hc : (standing (st.s.tasks.getD ti default) == Merging) = true := beq_iff_eq.mpr hstand
-  unfold resetApproval
-  simp only [hyes, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-
-/-- S3 (Go 095e77b9): where the task at `ti` does not stand at its merge, a reset writes the approval and why it reset
-alone: it joins no reruns and owes nothing. -/
-theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hstand : standing (st.s.tasks.getD ti default) ≠ Merging) :
-    resetApproval st ti why stale newCommit = st ∨
-      resetApproval st ti why stale newCommit =
-        { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } := by
-  have hc : (standing (st.s.tasks.getD ti default) == Merging) = false := by simpa using hstand
-  cases hy : st.s.pullRequest.approval.yes
-  · left
-    unfold resetApproval
-    simp only [hy, Bool.not_false, ↓reduceIte]
-  · right
-    unfold resetApproval
-    simp only [hy, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-
-/-- S3: what follows an entry at a step that is no merge changes nothing. -/
-theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :
-    afterEntry st t step = st := by
-  have h' : (step.phase == Merging) = false := by simpa using h
-  simp only [afterEntry, h', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-
 /-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
-theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String}
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
-    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (holdsStart st t mb c reason ended).2.s.tasks := by
+    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (holdsStart st t mb c ended reason).2.s.tasks := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 t _ ended
+  · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended
     rw [h]
     exact Frame.put (hu.trans hk)
   · split
-    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c reason ended
+    · obtain ⟨u, hu, h⟩ := awaitChildren_tasks st (taskIndex st.s.tasks t.id).1 t mb c ended (reason := reason)
       rw [h]
       exact Frame.put (hu.trans hk)
     · split
@@ -485,151 +354,6 @@ theorem takeMerge_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : St
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks, tellEnded_tasks]
 
-/-! ### A stale step's pass at the merge (`rerunPassed`), by its three exits (CoreDeletions-2's bc1627a4) -/
-
-/-- The task a stale step's pass at the merge writes at `ti`: its reruns but the first. -/
-def passedRerun (st : Stepping) (ti : Nat) : Task :=
-  { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 }
-
-/-- The stepping a stale step's pass leaves before its last line: the task written (`passedRerun`), its running agent
-forgotten, its run ended passed. -/
-def rerunEnded (st : Stepping) (ti : Nat) (w : StepRecord) : Stepping :=
-  (emit (forgetRunningAgent { st with s.tasks := putTask st.s.tasks ti (passedRerun st ti) } (passedRerun st ti).id)
-    { (default : Effect) with kind := EffectEndStep, step := { w with result := ResultPassed } }).2
-
-/-- The pass takes the merge already made (bc1627a4): the task's place is a step of its line and `takesMergeNow` (its own
-pull request merged to main, no close held, no rerun left). -/
-def rerunTakes (st : Stepping) (ti : Nat) (w : StepRecord) : Bool :=
-  (stepAt (passedRerun st ti) (passedRerun st ti).«at»).2 && takesMergeNow (rerunEnded st ti w).s (passedRerun st ti)
-
-theorem rerunPassed_eq (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
-    rerunPassed st ti place w =
-      if ((st.s.tasks.getD ti default).reruns.head? != some place) = true then st
-      else if rerunTakes st ti w = true then
-        takeMerge (rerunEnded st ti w) (passedRerun st ti) (stepAt (passedRerun st ti) (passedRerun st ti).«at»).1
-          (claimOf (rerunEnded st ti w).s (passedRerun st ti) (passedRerun st ti).«at») default
-      else tellMerger (oweRerun (rerunEnded st ti w) ti (rerunEnded st ti w).s.pullRequest.resetWhy) ti := by
-  unfold rerunPassed rerunTakes rerunEnded passedRerun
-  rfl
-
-theorem rerunEnded_tasks (st : Stepping) (ti : Nat) (w : StepRecord) :
-    (rerunEnded st ti w).s.tasks = putTask st.s.tasks ti (passedRerun st ti) := by
-  unfold rerunEnded
-  simp only [emit_tasks, forgetRunningAgent_tasks]
-
-theorem rerunTakes_reruns {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true) :
-    (passedRerun st ti).reruns = [] := by
-  unfold rerunTakes takesMergeNow at h
-  simp only [Bool.and_eq_true, List.isEmpty_iff] at h
-  exact h.2.2
-
-theorem rerunTakes_onMain {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true) :
-    onMainByOwnPullRequest (passedRerun st ti) = true := by
-  unfold rerunTakes takesMergeNow takesMergeAtMove at h
-  simp only [Bool.and_eq_true] at h
-  exact h.2.1.1
-
-/-- A stale step that passes is the first of the reruns of a task of the list. -/
-theorem rerunPassed_lt {st : Stepping} {ti : Nat} {place : Int64}
-    (h : ¬ ((st.s.tasks.getD ti default).reruns.head? != some place) = true) : ti < st.s.tasks.length := by
-  refine Classical.byContradiction fun hge => h ?_
-  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
-  rfl
-
-/-- What a stale step's pass writes of the tasks: nothing, its task's reruns, or, where it takes the merge already made
-(`rerunTakes`), its task's reruns and then that task, verifying, at its id's index. -/
-theorem rerunPassed_tasks (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecord) :
-    (rerunPassed st ti place w).s.tasks = st.s.tasks ∨
-      (rerunPassed st ti place w).s.tasks = putTask st.s.tasks ti (passedRerun st ti) ∨
-      (rerunTakes st ti w = true ∧ ti < st.s.tasks.length ∧
-        (rerunPassed st ti place w).s.tasks = putTask (putTask st.s.tasks ti (passedRerun st ti))
-          (taskIndex (putTask st.s.tasks ti (passedRerun st ti)) (passedRerun st ti).id).1
-          { passedRerun st ti with state := TaskVerifying }) := by
-  rw [rerunPassed_eq]
-  split
-  · exact Or.inl rfl
-  · rename_i hh
-    split
-    · rename_i ht
-      refine Or.inr (Or.inr ⟨ht, rerunPassed_lt hh, ?_⟩)
-      rw [takeMerge_tasks, rerunEnded_tasks]
-    · refine Or.inr (Or.inl ?_)
-      rw [tellMerger_tasks, oweRerun_tasks, rerunEnded_tasks]
-
-/-- Where the pass takes the merge, the task at `ti` afterwards owes no rerun, whichever index the take wrote. -/
-theorem reruns_take {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true)
-    (hlt : ti < st.s.tasks.length) (k : Nat) :
-    ((putTask (putTask st.s.tasks ti (passedRerun st ti)) k
-      { passedRerun st ti with state := TaskVerifying }).getD ti default).reruns = [] := by
-  have hr := rerunTakes_reruns h
-  have hl : ti < (putTask st.s.tasks ti (passedRerun st ti)).length := by
-    simp only [putTask, List.length_set]; exact hlt
-  by_cases hk : k = ti
-  · subst hk
-    have hU : ((st.s.tasks.set k (passedRerun st k)).set k { passedRerun st k with state := TaskVerifying }).getD k
-        default = { passedRerun st k with state := TaskVerifying } := by
-      rw [List.set_set]
-      simp [List.getD_eq_getElem?_getD, hlt]
-    simp only [putTask]
-    rw [hU]
-    exact hr
-  · have hP : (putTask st.s.tasks ti (passedRerun st ti)).getD ti default = passedRerun st ti := by
-      simp only [putTask] at hl ⊢
-      simp [List.getD_eq_getElem?_getD, hlt]
-    rw [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne hk, ← List.getD_eq_getElem?_getD, hP]
-    exact hr
-
-/-! ### The start of the carried reruns (`oweCarriedReruns`, ee7c1f79) -/
-
-/-- What every start of a stale step at the merge keeps (`oweRerun`), the settle's pass of the carried reruns keeps. -/
-theorem oweCarriedReruns_induct {P : Stepping → Prop} (st : Stepping) (h : P st)
-    (hstep : ∀ x ti why, P x → P (oweRerun x ti why)) : P (oweCarriedReruns st) := by
-  unfold oweCarriedReruns
-  generalize List.range st.s.tasks.length = l
-  induction l generalizing st with
-  | nil => exact h
-  | cons ti l ih =>
-    refine ih _ ?_
-    unfold oweCarriedRerun
-    dsimp only
-    split
-    · exact h
-    · split
-      · exact h
-      · exact hstep _ _ _ h
-
-theorem oweCarriedReruns_tasks (st : Stepping) : (oweCarriedReruns st).s.tasks = st.s.tasks :=
-  oweCarriedReruns_induct (P := fun x => x.s.tasks = st.s.tasks) st rfl
-    (fun x ti why hx => (oweRerun_tasks x ti why).trans hx)
-
-/-- Where no task stands at its merge with reruns, the start of the carried reruns changes nothing. -/
-theorem oweCarriedReruns_of_none (st : Stepping)
-    (h : ∀ t ∈ st.s.tasks, t.reruns = [] ∨ standing t ≠ Merging) : oweCarriedReruns st = st := by
-  have hg : ∀ ti, (st.s.tasks.getD ti default).reruns = [] ∨ standing (st.s.tasks.getD ti default) ≠ Merging := by
-    intro ti
-    by_cases hti : ti < st.s.tasks.length
-    · exact h _ (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti]; exact List.getElem_mem hti)
-    · left
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]
-      rfl
-  have hstep : ∀ ti, oweCarriedRerun st ti = st := by
-    intro ti
-    unfold oweCarriedRerun
-    dsimp only
-    rcases hg ti with hr | hs
-    · rw [hr]
-      rfl
-    · split
-      · rfl
-      · rw [if_pos (by rw [Bool.or_eq_true, bne_iff_ne]; exact Or.inl hs)]
-  unfold oweCarriedReruns
-  generalize List.range st.s.tasks.length = l
-  induction l with
-  | nil => rfl
-  | cons ti l ih =>
-    rw [List.foldl_cons, hstep ti]
-    exact ih
-
 /-- `enterReady` writes at most the task at its id's index, keeping its key. -/
 theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
@@ -645,12 +369,12 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
     Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (enter st t mb c reason ended).s.tasks := by
-  have h1 := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at h1
+  have h1 := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
+  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id
@@ -676,6 +400,6 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
             (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
           mb c reason ended false default (by rw [hself])
         rw [hself] at this
-        rw [afterEntry_tasks]; exact this
+        exact this
 
 end Workflow.Rows

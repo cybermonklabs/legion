@@ -233,10 +233,18 @@ func TestSettleEndsOrdinaryRerunWhenMergeCannotLand(t *testing.T) {
 			result := r.apply("settle-reviewer-rerun", event)
 			after := r.load(event)
 			var ended []workflow.StepRecord
+			var owed []workflow.Owe
 			for _, effect := range workflowEffects(result.Effects) {
-				if effect.Kind == workflow.EffectEndStep {
+				switch effect.Kind {
+				case workflow.EffectEndStep:
 					ended = append(ended, effect.Step)
+				case workflow.EffectOweTask:
+					owed = append(owed, effect.Owe)
 				}
+			}
+			// A lingering tree starts no rerun (oweCarriedReruns): the run's end owes no new start.
+			if len(owed) != 0 {
+				t.Fatalf("settle owed %+v, want no start owed while the tree lingers", owed)
 			}
 			if tc.cannotLand {
 				wantEnd := workflow.StepRecord{Task: wantRun.Task, Place: wantRun.Place, Role: wantRun.Role, Claim: wantRun.Claim,

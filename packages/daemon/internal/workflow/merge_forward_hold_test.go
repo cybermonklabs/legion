@@ -238,13 +238,10 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 	}
 }
 
-// On the default steps a worker starts while the implementer's ask of the head is open in three
-// ways. The tester's completion at that head starts the reviewer, and the reviewer's own move back
-// starts the tester: each move enters a round of the tester or the reviewer, which withdraws the
-// ask, tells the implementer so once, and holds nobody. The tester's move back into planning, which
-// on the default steps stands before the implementer, starts the planner, which is held while the
-// ask stays owed. These cases start with an earlier ask already on record.
-// An active round does not make a new ask before its handoff.
+// On the default steps a worker starts while the implementer's ask of the head is open in two
+// ways. The tester's completion starts the reviewer, and the reviewer's move back starts the
+// tester: each enters a round, withdraws the ask, tells the implementer once, and holds nobody.
+// These cases start with an earlier ask already on record.
 func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -263,9 +260,6 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 		{name: "the reviewer's move back into testing withdraws the ask", from: phase.Reviewing,
 			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "the work needs another look"},
 			to:    phase.Testing, started: withdrawnIn(phase.Testing, why)},
-		{name: "the tester's move back into planning holds the planner", from: phase.Testing,
-			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Planning, Reason: "the work needs another look"},
-			to:    phase.Planning, started: heldIn(claim.RolePlanner, phase.Planning, why)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.from, PhaseStatus(tc.from), settledGreen("lint"))
@@ -284,31 +278,36 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 }
 
 // A worker that starts again while another role's merge forward of the head is open is held as a
-// worker that a move starts is: the architect's retry of a held phase and the operator's restart of
-// a phase's worker each start the worker of the phase again (retryPhase), and the hold the ask
-// sent earlier may never have reached it - a hold to a claim that failed ends undelivered - or may
-// be in a session the restart does not keep. On the default steps, a daemon before this one asked
-// the implementer in testing and held the tester (legacyRoundAsk); the tester's claim fails, which
-// holds the issue; the retry, or the restart, starts the tester again, and it is held again: the
-// issue goes back to the phase its hold is from, which is no move into the round, so nothing
-// withdraws the ask.
+// worker that a move starts is: the architect's retry of a held phase (retryPhase) and the
+// operator's retry of a phase's worker (the workflow core's retry, which re-sends the entry its
+// step stands on, Engine.SendOwedEntryOfStep) each start the worker of the phase again, and the
+// hold sent with the ask may not have reached it, or may have reached a session the retry does not
+// keep. The fixture's stored ask in testing holds the tester for the implementer's merge
+// (legacyRoundAsk). The architect's retry restores testing from a stored failed-claim hold
+// (heldByFailure) without entering a new round, so nothing withdraws the ask. The operator's
+// retry starts the tester again while the issue stays in testing. Both retries hold the tester for
+// the open merge.
 func TestAWorkerStartedAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
 		name  string
+		held  bool
 		start intake.Fact
 	}{
-		{name: "the architect's retry of the held phase", start: intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"}},
-		{name: "the operator's restart of the phase's worker", start: intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleTester}},
+		{name: "the architect's retry of the held phase", held: true,
+			start: intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"}},
+		{name: "the operator's retry of the phase's worker", start: intake.RestartPhase{Issue: "LEGION-208", Role: claim.RoleTester}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 			confirmsConflict(t, pool, requiresCurrent)
 			legacyRoundAsk(t, pool, conflictConfirmWait, why)
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleTester})
-			if got := issuePhase(t, pool); got != phase.Held {
-				t.Fatalf("after the tester's claim failed the issue is in %s, want held", got)
+			if tc.held {
+				heldByFailure(t, pool, readsAfter(2*time.Minute), "LEGION-208", claim.RoleTester, "")
+				if got := issuePhase(t, pool); got != phase.Held {
+					t.Fatalf("premise: the stored failure holds the issue in %s, want held", got)
+				}
 			}
 			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), tc.start)
 			if got := issuePhase(t, pool); got != phase.Testing {

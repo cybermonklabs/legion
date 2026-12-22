@@ -583,8 +583,7 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
 // step at its place is role's (Walk.endingRole), first in task id order: a stopped task's step is no
-// running step, so a fact of role reaches it here (scopeOfRole, completionScope). ok is false
-// where no such task stands.
+// running step, so scopeOfRole finds it here. ok is false where no such task stands.
 func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool) {
 	for _, s := range scopesOn(issue, stored) {
 		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(s.standsAt()) == role {
@@ -654,51 +653,6 @@ func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	return run, true, nil
 }
 
-// completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
-// route named (fact.Task); for a fact that names none, the task of the run the claim runs
-// (claimRunTask: its open run at the issue's generation, else its latest run there, a completion of
-// a run that ended), else the held or stopped task whose step at its place is the role's
-// (heldOrStoppedOf: the report of the run a stop ended), the claim read as factClaim reads it. A
-// completion of the role's own claim (claim.NewToken) that none of them reaches is of the plan's
-// merging task: the claim of a row raised before the plan, or of a step a later version took off
-// the task's line. A keyed agent's claim that none of them reaches runs no step of the plan, and ok
-// is false: the completion is of no step, and moves no task. A run with no plan rows is its issue.
-// A record key that is no issue key names no claim and keeps no run (recordsSteps, factClaim's ""),
-// so a completion there that names no task is of the running step its role works (Issue.Running).
-func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil, err
-	}
-	task := fact.Task
-	token := factClaim(issue, fact.Role, fact.Claim)
-	if task == "" {
-		if task, _, err = claimRunTask(ctx, e.store, tx, issue, token); err != nil {
-			return TaskScope{}, false, err
-		}
-	}
-	if task == "" && token == "" {
-		if step, ok := openStepIn(issue.Running, fact.Role); ok {
-			task = step.Task
-		}
-	}
-	if task == "" && token != "" {
-		if s, ok := heldOrStoppedOf(issue, stored, fact.Role); ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, err == nil, err
-		}
-		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
-			task, _ = stored.MergingTask()
-		}
-	}
-	s, ok := scopeOn(issue, stored, task)
-	if !ok {
-		return s, false, nil
-	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
-	return s, err == nil, err
-}
-
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
 // architect's move back, at accepting): the task the call names, or, where it names none, the one
 // task that stands at at (TaskScope.at). A named task that does not stand at at is refused
@@ -706,12 +660,10 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 // (intake.TaskRequired). With none there ok is false: the issue stands at another act, and each
 // call refuses it with the issue's own phase. A run with no plan rows is its issue, which holds no
 // task: a call that names one is refused (intake.TaskOfNoPlan), and one that names none stands at
-// at only where the issue's own states put it there.
-func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+// at only where the issue's own states put it there. stored is the plan of issue's run at its
+// generation, as the caller read it.
+func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
 	switch {
-	case err != nil:
-		return TaskScope{}, false, nil, err
 	case stored == nil && task != "":
 		return TaskScope{}, false, intake.TaskOfNoPlan(issue.Key, task), nil
 	case stored == nil:
@@ -722,7 +674,7 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, ta
 	if refusal != nil || !ok {
 		return s, ok, refusal, nil
 	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
+	s, err := scopeWithRun(ctx, e.store, tx, s)
 	return s, ok, nil, err
 }
 
@@ -753,56 +705,6 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 		return standing[0], true, nil
 	}
 	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
-}
-
-// backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
-// it names or the one task there (actScopeWith); a phase worker's on the task its route names
-// (intake.BackwardMove.Task), else the task of the run its claim runs (claimRunTask), else the
-// plan's task that merges. The owner's
-// move that names no task while none stands at accepting is read on the task that merges, whose
-// phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
-// issue, which holds no task, so a move that names one, the owner's or a phase worker's, is refused
-// (intake.TaskOfNoPlan).
-func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	switch {
-	case err != nil:
-		return TaskScope{}, nil, err
-	case stored == nil && fact.Task != "":
-		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
-	case stored == nil:
-		return noPlanScope(issue), nil, nil
-	}
-	if fact.Requester == claim.RoleArchitect {
-		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
-		if refusal != nil {
-			return s, refusal, nil
-		}
-		if ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-		s, err = mergingScopeOn(issue, stored)
-		s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-		return s, nil, err
-	}
-	task := fact.Task
-	if task == "" {
-		// The task of the run the mover's claim runs, its open run else its latest at the issue's
-		// generation (claimRunTask); a claim that runs none is read on the task that merges.
-		if task, _, err = claimRunTask(ctx, e.store, tx, issue, fact.By); err != nil {
-			return TaskScope{}, nil, err
-		}
-	}
-	if task != "" {
-		if s, ok := scopeOn(issue, stored, task); ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-	}
-	s, err := mergingScopeOn(issue, stored)
-	s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-	return s, nil, err
 }
 
 // heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
@@ -897,17 +799,19 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 // run, and at the merge of a task bound to a pull request, whose runs decide nothing
 // (record.PlanTask.MergeBound), the stored task's own (record.Store.PullRequestOfTask), which at a
 // bound merge is the one the merge stands on; and for a scope with no task row, the issue's merge
-// pull request.
+// pull request. A run that began before a correction moved the issue can name a pull request of
+// the repository the issue left, which is none of the issue's (issuesOwn).
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	switch {
 	case s.run != (record.StepRef{}):
-		return e.store.PullRequestOfRun(ctx, tx, s.run)
+		pr, err := e.store.PullRequestOfRun(ctx, tx, s.run)
+		return e.issuesOwn(s, pr), err
 	case s.taskID == (record.TaskID{}):
 		return e.store.MergePullRequest(ctx, tx, s.issue.Key)
 	}
 	pr, ran, err := e.store.PullRequestOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
 	if err != nil || ran {
-		return pr, err
+		return e.issuesOwn(s, pr), err
 	}
 	return e.store.PullRequestOfTask(ctx, tx, s.taskID)
 }
@@ -915,11 +819,9 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // scopePullRequestRow reads what scopePullRequest reads, by the same rule, run first
 // (runPullRequestRow), as its row alone: none of what it remembers of its settled heads, and a
 // record PutPullRequest refuses. It is the read of a handler that writes the record back nowhere
-// and reads neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the
-// sign_off route's judgement, SignOffRefusal, and the merge-state read after a reviewer's
-// completion, askMergeState).
+// and reads neither its SettledHeads nor its head run's Settled (handoff, backward and sign-off).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	pr, ran, err := e.runPullRequestRow(ctx, tx, s)
 	switch {
 	case err != nil || ran:
 		return pr, err
@@ -933,19 +835,33 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 // such a run: the run s holds (record.Store.PullRequestRowOfRun), else the latest run of s's task
 // at its place, open or ended, of its generation (record.Store.PullRequestRowOfLatestRun). A run
 // that names no pull request is still the applicable run, true with no row, whose readers never
-// rank the task's branch again. A scope with no task row, a place with no run of that generation
+// rank the task's branch again, and so is a run that names a pull request its issue left behind on
+// another repository (issuesOwn). A scope with no task row, a place with no run of that generation
 // yet, and the merge of a task bound to a pull request (record.PlanTask.MergeBound), whose runs
 // decide nothing, answer false, where a caller keeps the lookup it makes before the task's first
 // run: the task's own, the one a bound merge stands on.
-func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
+func (e *Engine) runPullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
 	switch {
 	case s.run != (record.StepRef{}):
-		pr, err := store.PullRequestRowOfRun(ctx, tx, s.run)
-		return pr, true, err
+		pr, err := e.store.PullRequestRowOfRun(ctx, tx, s.run)
+		return e.issuesOwn(s, pr), true, err
 	case s.taskID == (record.TaskID{}):
 		return nil, false, nil
 	}
-	return store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+	pr, ran, err := e.store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+	return e.issuesOwn(s, pr), ran, err
+}
+
+// issuesOwn is pr, the pull request a run of s's task names, where it is the issue's, and nil
+// where the issue left it behind on another repository (LeftBehind): a run that began before a
+// correction moved the issue names the pull request of the repository it left, whose close or
+// merge the workflow writes on its row alone and which no reader of the issue's work takes as the
+// issue's.
+func (e *Engine) issuesOwn(s TaskScope, pr *record.PullRequest) *record.PullRequest {
+	if pr != nil && e.LeftBehind(&s.issue, pr) {
+		return nil
+	}
+	return pr
 }
 
 // ownAmong is the pull request among prs, the rows of the issue's tasks
@@ -953,7 +869,7 @@ func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s Tas
 // (runPullRequestRow), nil where the run names none or prs holds none of it; where s has no run,
 // the first row of s's task (pullRequestOfTaskIn).
 func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []record.PullRequest) (*record.PullRequest, error) {
-	own, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	own, ran, err := e.runPullRequestRow(ctx, tx, s)
 	switch {
 	case err != nil:
 		return nil, err
@@ -1035,31 +951,60 @@ func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 // s's task sets that state on s's walk before it calls, and every writer of an own state of the
 // issue sets it on s's issue (moveTask), so the derivation reads what the caller wrote.
 func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
+	return e.putScopeWithFinish(ctx, tx, s, false)
+}
+
+// putScopeWithFinish carries the caller's finish signal through the standing read. The stored plan
+// cannot supply that signal: later writes see the same passed state.
+func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope, taskFinished bool) (record.Issue, error) {
 	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
 		return record.Issue{}, err
 	}
-	return e.putScopeAt(ctx, tx, s, at, hold, stored)
+	return e.putScopeAt(ctx, tx, s, at, hold, stored, nil, taskFinished)
 }
 
 // putScopeAt is putScope's write of the issue once its standing is read (tasksStanding): at and
-// hold where its tasks and its own states put it, and stored the plan they were read from. Where
-// that phase is not the one the record's copy names, the issue takes the Dispatch status of that
-// phase where it has one and the issue shows another, and the run's mark (record.Issue.TakenBack)
-// where that phase carries a run; the copy is then written by the one writer (putStanding). s then
-// holds the issue as written and the plan read. A caller that writes a status of its own from that
-// standing before the write (arrive) reads it once and hands it here, so the write reads the plan
-// no second time.
-func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
+// hold where its tasks and its own states put it, and stored the plan they were read from. Before
+// writing done it asks the open-change judge if a change is open, or starts verification if the
+// current generation merged. Where the phase is not the one the record's copy names, the issue
+// takes the Dispatch status of that phase where it has one and the issue shows another, and the
+// run's mark (record.Issue.TakenBack) where that phase carries a run. The copy is written by the
+// one writer (putStanding), and s holds the issue as written and the plan read. A caller that has
+// a move reason (arrive) passes it for the status write, even if the phase does not change.
+// taskFinished belongs to the move that passed the task's last step, not to every write while the
+// task stands passed. The open-change judge uses it to ask for more work only on that move.
+func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
 	issue := s.issue
-	if at != s.issue.Phase {
-		if status := PhaseStatus(at); status != "" && status != issue.Status {
-			if err := e.status(ctx, tx, issue, status, ""); err != nil {
+	enterWait, judgeChange := false, false
+	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
+		if worksOpenChange(issue) {
+			issue.OwnState, issue.Running = record.IssueStateNone, nil
+			at, hold, judgeChange = issue.Phase, issue.Hold, true
+		} else {
+			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
+			if err != nil {
 				return record.Issue{}, err
 			}
+			if merged {
+				issue.OwnState = record.IssueVerifying
+				at, enterWait = phase.Verifying, true
+			}
+		}
+	}
+	if at != issue.Phase || moveReason != nil || judgeChange {
+		reason := ""
+		if moveReason != nil {
+			reason = *moveReason
+		}
+		status := PhaseStatus(at)
+		if err := e.status(ctx, tx, issue, status, reason); err != nil {
+			return record.Issue{}, err
+		}
+		if status != "" {
 			issue.Status = status
 		}
-		if carriesRun(at) {
+		if at != issue.Phase && carriesRun(at) {
 			issue.TakenBack = true
 		}
 	}
@@ -1068,6 +1013,25 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		return record.Issue{}, err
 	}
 	s.issue, s.plan = written, stored
+	if judgeChange {
+		if err := e.judgeOpenChange(ctx, tx, written, nil, taskFinished); err != nil {
+			return record.Issue{}, err
+		}
+		fresh, err := e.scopeAgain(ctx, tx, *s)
+		*s = fresh
+		return fresh.issue, err
+	}
+	if enterWait {
+		old, err := storedWaitOf(written)
+		if err != nil {
+			return record.Issue{}, err
+		}
+		entered, view, err := e.storeEnteredWait(ctx, tx, s, old.Ended, e.now())
+		if err != nil {
+			return record.Issue{}, err
+		}
+		return entered, e.waitEntered(ctx, tx, entered, view, nil)
+	}
 	var taskID record.TaskID
 	if stored != nil {
 		if row, ok := stored.TaskOf(s.walk.Task); ok {
@@ -1092,12 +1056,26 @@ func carriesRun(p phase.Phase) bool {
 // answers the issue as written, its copy at at and hold. Every write of an issue goes through it:
 // a step handler's (putScope) and the aggregate write of the workflow and of admission
 // (WriteIssue). No caller hands it a phase of its own: each moves a task or sets the issue's own
-// states, and the function reads those.
+// states, and the function reads those. A write that puts an issue into the hold of its plan's
+// unrecorded needs (record.HoldPlanSinks) out of a copy not so held begins that hold
+// (sinksHoldBegan), whichever writer first derives it: a load, the boot, a first step, a carry, or
+// the move of a task that leaves its plan with no one task that merges.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) (record.Issue, error) {
+	// A write of the wait must keep the change in its current phase, so the next read goes
+	// to the open-change judge even when no tasks remain. An explicit leave still ends it.
+	if at == phase.Done && issue.OwnState != record.IssueDone && worksOpenChange(issue) {
+		at, hold = issue.Phase, issue.Hold
+	}
 	if err := e.store.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold}); err != nil {
 		return record.Issue{}, err
 	}
+	prior := issue
 	issue.Phase, issue.Hold = at, hold
+	if record.HeldFor(issue, record.HoldPlanSinks) && !record.HeldFor(prior, record.HoldPlanSinks) {
+		if err := e.sinksHoldBegan(ctx, tx, prior, issue); err != nil {
+			return record.Issue{}, err
+		}
+	}
 	return issue, nil
 }
 
@@ -1133,11 +1111,44 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // where its other tasks' work puts it while one of them runs, and in awaiting_children once none
 // runs. The owner counts as unfinished work: no move of another task, its last among them, puts the
 // issue in done, verifying or admitted while the owner waits, and a running task of the same phase
-// as the start the wait holds is no owner and stands where its own work stands. It never reads the
-// copy the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold), so a generation with
-// no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
-// the next write. The one writer writes what it answers (putStanding).
+// as the start the wait holds is no owner and stands where its own work stands. It reads the copy
+// the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold) for one thing alone, below;
+// so a generation with no plan rows and no state of its own stands at admitted, and a copy left
+// stale is written over at the next write. The one writer writes what it answers (putStanding).
+//
+// While the issue's own state is verifying, a running task whose step waits for that verifying
+// (record.StepWaitVerifying: the guard of the settle held its rejoin or its return, core's
+// waitVerifying) runs no step and waits on no prerequisite, as a passed task does
+// (heldForVerifying): the verifying it waits for is the issue's own, so the issue stands in
+// verifying, where its close, its next change and the owner's tell reach it, and either close, of a
+// tree that lingers or not (closeLingeringMember, leave), ends the wait by moving every task
+// (endTasks). Read as running, it would keep the issue at its own phase,
+// where nothing ends the verifying that holds it (LEGION's (B'): no state with no move).
+//
+// Over every one of those, an issue whose change has not merged and whose plan is two or more
+// tasks with no needs among them, with no one task that merges, stands held for it
+// (record.HoldPlanSinks, sinksHeld), at merging included: no task of such a plan merges, and the
+// workflow core steps none of its work. The hold ends with the version that records the needs of
+// its tasks, as every version intake takes does. Whether the change merged is the issue's record,
+// never where its tasks put it (record.ChangeMerged: its copy in verifying or done, or its own state
+// verifying or done): tasks that each stand done or passed derive done with no merge of the issue
+// taken, as a person's merge of one held task's pull request leaves them (takeHeldTaskMerge), and
+// such an issue stays held, its hold never lost to a write between. An issue whose record shows its
+// change merged, or its close, stands where its tasks put it.
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
+	at, hold := tasksStandingOf(issue, tasks)
+	if record.ChangeMerged(issue) || !sinksHeld(tasks) {
+		return at, hold
+	}
+	return phase.Held, &record.Hold{From: sinksHoldFrom(issue, at, hold), Reason: record.HoldPlanSinks}
+}
+
+// tasksStandingOf is derivedStanding before the hold of a plan's unrecorded needs: where
+// issue's tasks and its own states put it.
+func tasksStandingOf(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
+	if issue.OwnState == record.IssueVerifying {
+		tasks = heldForVerifyingAsPassed(tasks)
+	}
 	if owner := waitingOwner(issue, tasks); owner >= 0 {
 		if at, _, runs := tasksPhaseBesides(tasks, owner); runs {
 			return at, nil
@@ -1154,6 +1165,47 @@ func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hol
 		return phase.Done, nil
 	}
 	return at, hold
+}
+
+// sinksHeld says whether tasks, the walk of each task of an issue's run, are of a plan of two or
+// more tasks with no needs among them and no one task that merges, the hold of its plan's
+// unrecorded needs (record.SinksHold): two or more walks, none with needs
+// (record.NeedsUnrecorded), and no walk merges, as walksOf marks the one task that merges
+// (Walk.Merges, record.MergingTaskOf: one at its merge with every other done). Never for a run
+// with no plan rows, whose one walk merges, nor for a plan whose needs are recorded, whatever
+// number of its tasks no task needs.
+func sinksHeld(tasks []Walk) bool {
+	if len(tasks) == 0 || !tasks[0].Stored || !record.NeedsUnrecorded(tasks, func(w Walk) []string { return w.Needs }) {
+		return false
+	}
+	return !slices.ContainsFunc(tasks, func(w Walk) bool { return w.Merges })
+}
+
+// sinksHoldFrom is the phase the hold of a plan's unrecorded needs is from, where issue's
+// tasks and own states put it at at with hold (tasksStandingOf), its change not merged: the origin
+// of the hold it stood in (none where the record knows none), and else a phase a hold is from
+// (issues_held_from_check) for each wait of the issue's own: no act (admitted) for a root that waits
+// on a person before its first step, and the start the wait on its open children holds. Tasks that
+// each stand done or passed with no merge of the issue taken put it at done (or verifying): what it
+// lacks is its merge, so its hold is from merging.
+func sinksHoldFrom(issue record.Issue, at phase.Phase, hold *record.Hold) phase.Phase {
+	switch at {
+	case phase.Held:
+		if hold == nil {
+			return ""
+		}
+		return hold.From
+	case phase.AwaitingPerson:
+		return phase.Admitted
+	case phase.AwaitingChildren:
+		if issue.ChildrenWait != nil {
+			return issue.ChildrenWait.Start
+		}
+		return phase.Admitted
+	case phase.Done, phase.Verifying:
+		return phase.Merging
+	}
+	return at
 }
 
 // waitingOwner is the index in tasks of the task whose start issue's wait on its open Dispatch

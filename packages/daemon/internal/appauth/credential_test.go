@@ -1240,41 +1240,6 @@ func TestADirectoryLeftOutIsSaidOnceAndRecorded(t *testing.T) {
 	}
 }
 
-// One ask decides a directory. The bundle asks the owner's lease once and a refusal leaves the
-// directory out, so a refused owner costs one exchange, and the next bundle inside the window
-// costs none: the Manager answers it from the refusal it remembers (narrowingRefusalWindow).
-// An ask per repository would cost one for each, and a rate limit on those asks would fail
-// every bundle of the project.
-func TestOneRefusedAskDecidesADirectoryAndGitHubIsAskedNoMore(t *testing.T) {
-	now := time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
-	var stderr bytes.Buffer
-	github := &keyModeGitHub{owners: []string{"pairlabs", "sjawhar"}, slug: "legion-implementer"}
-	github.refuses = func(owner string) bool { return owner == "pairlabs" }
-	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
-	}
-	tokens := keyModeManager(t, github, &now, &stderr)
-	served := servesOneOf("pairlabs/gadgets", "pairlabs/widgets", "sjawhar/legion")
-	credential := GitHubCredential(tokens, served, ghrepo.Renames{}, NewInstalled(), NewLeftOut(), RoleApps{}, quietBundleLog())
-
-	bundle, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
-	if err != nil {
-		t.Fatalf("the implementer's bundle against an installation that refuses an owner: %v", err)
-	}
-	if want := []string{"sjawhar"}; !slices.Equal(bundle.DirNames(), want) {
-		t.Errorf("the bundle holds %q, want %q: the refused owner's directory is left out", bundle.DirNames(), want)
-	}
-	if asked := github.exchanges(); len(asked) != 2 {
-		t.Fatalf("%d exchanges, want the one refused owner's lease and the issue owner's", len(asked))
-	}
-	if _, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse("sjawhar/legion")); err != nil {
-		t.Fatalf("the second bundle: %v", err)
-	}
-	if asked := github.exchanges(); len(asked) != 2 {
-		t.Errorf("%d exchanges over two bundles, want none added: the refusal and the issue owner's lease are both served from the Manager", len(asked))
-	}
-}
-
 // troubledTokens answers every mint with GitHub's trouble that also reads as a narrowing
 // refusal, which a rate-limited 422 is: the lease a caller is refused that way says nothing
 // about what the account grants the App's installation.

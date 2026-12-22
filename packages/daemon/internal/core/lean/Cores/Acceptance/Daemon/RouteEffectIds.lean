@@ -193,7 +193,7 @@ theorem zeroIds_control :
     ((zeroIds defaultLimits opening passed).2.filter (·.part == partTable)).map
         (fun f => (f.table.kind, f.table.id)) =
       [("ask_point", 0), ("ask_point", 0), ("ask_point", 0)] := by
-  decide
+  decide +kernel
 
 open WorkflowWitness in
 /-- `WorkflowEffectIds` refuses `zeroIds`: on the planner's pass from the empty table its three
@@ -202,7 +202,7 @@ theorem zeroIds_rejected : ¬ WorkflowEffectIds zeroIds := by
   intro h
   have := h.1 defaultLimits opening passed
   revert this
-  decide
+  decide +kernel
 
 /-- info: 'AcceptDaemon.RouteEffectIds.zeroIds_created' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms zeroIds_created

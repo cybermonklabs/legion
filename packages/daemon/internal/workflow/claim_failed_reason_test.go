@@ -117,10 +117,9 @@ func TestATreeArchitectsFailedClaimNamesTheSentenceWithNoPodEnd(t *testing.T) {
 	}
 }
 
-// The held path is the other one that said nothing: the role that works the issue's phase died,
-// the phase is held for its architect to decide, and the worker-died beside that hold now names
-// what ended the worker. The negative control is the same code at the merge base.
-func TestAHeldPhasesWorkerDiedNamesWhatEndedIt(t *testing.T) {
+// When a phase worker fails, worker_lost leaves the phase unheld. The architect's worker-died
+// notice names both the failure reason and how the pod ended.
+func TestAPhaseWorkersWorkerDiedNamesWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -131,30 +130,29 @@ func TestAHeldPhasesWorkerDiedNamesWhatEndedIt(t *testing.T) {
 		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the implementer's failed claim: %v", err)
 	}
-	var held phase.Phase
-	if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-208'").Scan(&held); err != nil {
+	var at phase.Phase
+	if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-208'").Scan(&at); err != nil {
 		t.Fatalf("read the root: %v", err)
 	}
-	if held != phase.Held {
-		t.Fatalf("the issue stands at %s, want it held for its architect to decide", held)
+	if at != phase.Implementing {
+		t.Fatalf("the issue stands at %s, want implementing: a failed worker holds nothing", at)
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
 	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d worker-died notices, want one beside the hold", len(notices))
+		t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
 	}
 	for _, want := range []string{budgetRanOut, evictedPodEnd} {
 		if !strings.Contains(notices[0].Reason, want) {
-			t.Errorf("the held phase's worker-died does not name %q: %q", want, notices[0].Reason)
+			t.Errorf("the phase worker's worker-died does not name %q: %q", want, notices[0].Reason)
 		}
 	}
 }
 
-// The held path keeps from repeating the sentence its failure record already carries: with a
-// cause and no pod end, the worker-died's failure record names the sentence in its detail and
-// the reason is empty. A held phase whose fact names no cause — a failure recorded before the
-// daemon kept one, replayed at a boot — carries no failure record at all, so its reason is the
-// sentence, quoted, as the tree architect's is.
-func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
+// A phase worker's worker-died keeps from repeating the sentence its failure record already
+// carries: with a cause and no pod end, the worker-died's failure record names the sentence in its
+// detail and the reason is empty. A failure fact with no cause carries no failure record,
+// so its reason is the sentence, quoted, as the tree architect's is.
+func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -176,29 +174,29 @@ func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithNoPodEnd(t *testing.T) {
 			}
 			notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
 			if len(notices) != 1 {
-				t.Fatalf("the outbox holds %d worker-died notices, want one beside the hold", len(notices))
+				t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
 			}
 			if notices[0].Reason != tc.wantReason {
-				t.Errorf("the held phase's worker-died reads %q, want %q", notices[0].Reason, tc.wantReason)
+				t.Errorf("the phase worker's worker-died reads %q, want %q", notices[0].Reason, tc.wantReason)
 			}
 			detail := ""
 			if notices[0].Failure != nil {
 				detail = notices[0].Failure.Detail
 			}
 			if said := strings.Count(notices[0].Reason+"\n"+detail, budgetRanOut); said != 1 {
-				t.Errorf("the held phase's worker-died names the sentence %d times across its reason %q and its failure detail %q, want once",
+				t.Errorf("the phase worker's worker-died names the sentence %d times across its reason %q and its failure detail %q, want once",
 					said, notices[0].Reason, detail)
 			}
 		})
 	}
 }
 
-// A held phase whose fact names a cause and a pod end still names the sentence once: the failure
-// record's detail carries it, so the reason carries only the pod end, which the record has no
-// field for. The runtime's account of the death is the record's own `death`, so the reason does
-// not repeat that either. The negative control is deathReason putting the sentence before the
+// A phase worker's failure whose fact names a cause and a pod end still names the sentence once:
+// the failure record's detail carries it, so the reason carries only the pod end, which the record
+// has no field for. The runtime's account of the death is the record's own `death`, so the reason
+// does not repeat that either. The negative control is deathReason putting the sentence before the
 // pod end whatever the notice carried beside it, which named the sentence twice.
-func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
+func TestAPhaseWorkersWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -213,21 +211,21 @@ func TestAHeldPhasesWorkerDiedNamesTheSentenceOnceWithAPodEnd(t *testing.T) {
 	}
 	notices := noticesOfKind(t, pool, "LEGION-208", "worker-died")
 	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d worker-died notices, want one beside the hold", len(notices))
+		t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
 	}
 	failure := notices[0].Failure
 	if failure == nil {
-		t.Fatalf("the held phase's worker-died carries no failure record, want one: its fact names a cause")
+		t.Fatalf("the phase worker's worker-died carries no failure record, want one: its fact names a cause")
 	}
 	if !strings.Contains(notices[0].Reason, evictedPodEnd) {
-		t.Errorf("the held phase's worker-died reads %q, want the pod end the failure record has no field for", notices[0].Reason)
+		t.Errorf("the phase worker's worker-died reads %q, want the pod end the failure record has no field for", notices[0].Reason)
 	}
 	if said := strings.Count(notices[0].Reason+"\n"+failure.Detail, budgetRanOut); said != 1 {
-		t.Errorf("the held phase's worker-died names the sentence %d times across its reason %q and its failure detail %q, want once",
+		t.Errorf("the phase worker's worker-died names the sentence %d times across its reason %q and its failure detail %q, want once",
 			said, notices[0].Reason, failure.Detail)
 	}
 	if said := strings.Count(notices[0].Reason+"\n"+failure.Death, death); said != 1 {
-		t.Errorf("the held phase's worker-died names the death %d times across its reason %q and its failure death %q, want once",
+		t.Errorf("the phase worker's worker-died names the death %d times across its reason %q and its failure death %q, want once",
 			said, notices[0].Reason, failure.Death)
 	}
 }

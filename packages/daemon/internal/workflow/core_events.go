@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -16,15 +17,13 @@ import (
 // Events): each event of the core is applied to its issue's state in the transaction of the
 // engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
-	// PullRequest applies the core's pull_request event under key to issue: the pull request pr
-	// names, opened, reopened, moved, merged or closed, wherever task stands, as the record holds it
-	// after the handler's write; the core alone judges where it stands and whether it is the task's
-	// own pull request. tells says that a head other than the commit of the implementer's held
-	// completion is told to the architect. before is the head the record held for pr before the fact
-	// moved it ("" where the fact moved no head): the core's state reads pr at it, as the state stood
-	// before the event, so the core sees the move. cause names the observation; use
-	// the core's Cause constants where it reads the cause by name. at is the source time.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, before string, newWork bool, cause string, at time.Time) error
+	// PullRequest applies the observation after its record writes. Before is the snapshot read
+	// under the same fact lock. SettledHead is the head CI actually settled, which may differ
+	// from the recorded head. Use the core's Cause constants where it reads the cause by name.
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool,
+		before coreworkflow.PullRequestSnapshot, newWork bool, cause, settledHead string, at time.Time) error
+	// StartupPullRead asks the same question as a settlement at the recorded head without applying a fact.
+	StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
 	// Review applies the core's widened pull_request event of a review of pr (cause review, INFRA-3570
 	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it
 	// (LEGION's Q5). The core alone judges who decides, of which run, and what.
@@ -37,11 +36,6 @@ type CoreEvents interface {
 	// it, the task's own or one it links, on one load of the issue's state as the record holds it now
 	// (workflow.RoundWaitsOnMergeState): the waits the state's mergeWait serves. It applies no event.
 	RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error)
-	// RoundReadOwed says whether the core's review round of task of issue stands on an approval of
-	// pr that GitHub's next answer about its head can end, whatever merge state the record holds
-	// (workflow.RoundReadOwed): the read the engine asks for the round (mergeStateOwed). It applies
-	// no event.
-	RoundReadOwed(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.
@@ -66,6 +60,19 @@ type CoreEvents interface {
 	// the outbox row carrying the start effect id owed (workflow.NewDelivered): the start is no
 	// longer live (OwedStartFinished).
 	Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error
+	// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key
+	// (the core's sign_off event): its refusal, or else the acceptance's sign-off written and the
+	// task moved where the core's sign-off pass moves it, in the fact's transaction.
+	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
+	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
+	// never written: its refusal, nil where none refuses it, and the task it judged: the task it
+	// accepts, or the task whose wait for the join of its needs refuses it; "" for any other refusal.
+	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
+	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
+	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the
+	// core's refusal is the fact's answer, a repeat of a spent key answers Duplicate and changes
+	// nothing, and otherwise what it moved is carried as every core move is.
+	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
 	// own obligation: a start whose role or model the deployment defines or lists now starts, once,

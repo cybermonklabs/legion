@@ -71,7 +71,7 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
--- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It touches
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md). It touches
 -- only these seven columns, the key `readmission` of each queued supervise row, the keys
 -- paced_due, paced_passed_by, paced_left_ahead and paced_late of each queued notice and this
 -- migration's schema_version row, which no other way back reads or writes (each that strips a key

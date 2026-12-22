@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -178,12 +177,8 @@ func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.
 	}
 }
 
-// The expiry of a deferred review on task b's reviewer step tells the architect of b's stuck round
-// while task a, behind it, implements and keeps the issue in implementing: the due rows are read
-// of every issue of the project, and each row's task is judged where it stands. The fault: the
-// due rows were read only of issues whose phase is reviewing, so b's stuck review was not read
-// until a reached its review too (its control: dueReviewRows keeping `member.phase =
-// 'reviewing'`).
+// Task b's point must expire at its own review even while task a's implementation
+// keeps the issue's derived phase at implementing.
 func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -197,29 +192,21 @@ func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 		t.Fatalf("UNKNOWN: LEGION-208 stands in %s once a is back at its implementer, want implementing: the case's premise", issue.Phase)
 	}
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agentClaim(t, "LEGION-208", "rev-b"),
-		StepTask: "b", StepPlace: 3, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+		StepTask: "b", StepPlace: 3, Entry: 1, CompletedAt: engine.now().Add(-30 * time.Minute),
 		HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1, Decision: &record.ReviewDecision{
 			DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1}}})
-	// The expiry runs as the entry sweep's fact runs it (factTx): it hands the core its event in the
-	// fact's transaction (corerun.Runner.ApplyIn), which needs its commit scope.
-	factTx(t, pool, engine, engine.expireDeferredReviews)
+	migrateLegacyTechnicalReads(t, pool)
+	if applied := heldReleaseDuePoints(t, pool, engine, "LEGION-208"); len(applied) != 1 ||
+		applied[0] != "technical_read LEGION-208/b/3/technical-read work" {
+		t.Fatalf("points applied = %q, want task b's work point", applied)
+	}
 	if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
 		t.Fatalf("the review-stuck notices = %+v, want one of b's stuck round", notices)
 	}
 }
 
-// The wait of a deferred review outlives a hold of its task from reviewing, on a plan of two tasks
-// (b held while a still reviews) and on a plan of one: while the task is held the entry sweep's
-// gate reads no due review, so the hold runs no sweep each period, the expiry sends no notice and
-// the wait stands; once the task's release puts it back at its review, the gate reads it due again
-// and the next expiry tells the architect of the stuck round. A row that names no task is read on
-// the task where the issue stands (standingScopeOn), which no row of the plan names for the gate,
-// so the gate reads it due through the hold, and the expiry still keeps its wait. The fault: the
-// expiry cleared the wait of every row whose task stood outside reviewing, a held task's at held
-// among them, so the release found no wait and the round's review-stuck notice was lost (its
-// controls: dueReviewRows reading the row of a held task, and expireDeferredReviews clearing a row
-// whose task's standing is held); and the gate read a held task's row due, which kept the sweep
-// running for the whole hold.
+// The work point keeps a held review's wait alive and sends no notice. The next
+// point once the review resumes tells the architect, including for an old taskless row.
 func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 	t.Parallel()
 	oneTask := func(t *testing.T, pool *pgxpool.Pool) (*Engine, func()) {
@@ -272,30 +259,13 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 			pool := migratedPool(t)
 			engine, release := tc.seed(t, pool)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleReviewer),
-				StepTask: tc.task, StepPlace: tc.place, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+				StepTask: tc.task, StepPlace: tc.place, Entry: 1, CompletedAt: engine.now().Add(-30 * time.Minute),
 				HandoffCommit: tc.head, HandoffRecord: "review-held", HandoffVersion: 1, Decision: &record.ReviewDecision{
 					DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: tc.number, Head: tc.head, HandoffRecord: "review-held", HandoffVersion: 1}}})
-			// Each expiry runs as the entry sweep's fact runs it (factTx): it hands the core its event
-			// in the fact's transaction (corerun.Runner.ApplyIn), which needs its commit scope.
-			expire := func() {
-				t.Helper()
-				factTx(t, pool, engine, engine.expireDeferredReviews)
+			migrateLegacyTechnicalReads(t, pool)
+			if applied := heldReleaseDuePoints(t, pool, engine, "LEGION-208"); len(applied) != 1 {
+				t.Fatalf("points while the review is held = %q, want delivery of the review's work point", applied)
 			}
-			due := func() bool {
-				t.Helper()
-				var owed bool
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					var err error
-					owed, err = HasDeferredReviewDue(t.Context(), tx, record.NewStore(), engine.cfg.Project, engine.now())
-					return err
-				})
-				return owed
-			}
-
-			if tc.task != "" && due() {
-				t.Fatalf("the entry sweep's gate reads a due review while %s is held, want none", tc.task)
-			}
-			expire()
 			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 0 {
 				t.Fatalf("the review-stuck notices while the task is held = %+v, want none", notices)
 			}
@@ -314,10 +284,11 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 			}
 
 			release()
-			if tc.task != "" && !due() {
-				t.Fatalf("the entry sweep's gate reads no due review once %s's hold is released, want its stuck round", tc.task)
+			now := engine.now().Add(time.Minute)
+			engine.cfg.Clock = func() time.Time { return now }
+			if applied := heldReleaseDuePoints(t, pool, engine, "LEGION-208"); len(applied) != 1 {
+				t.Fatalf("points after release = %q, want delivery of the review's deferred work point", applied)
 			}
-			expire()
 			if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
 				t.Fatalf("the review-stuck notices once the task's hold is released = %+v, want one of its stuck round", notices)
 			}

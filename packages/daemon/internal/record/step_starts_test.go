@@ -17,6 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
+func TestRunPullRequestOfUsesTheSavedSelectionWithoutAnOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	run := Run{Mark: RunEnded, Entry: RunEntry{GivenPull: PullRequestSnapshot{Known: true, Repo: "acme/widgets", Number: 42}}}
+	want := StepPullRequest{Repo: "acme/widgets", Number: 42}
+	if got := RunPullRequestOf(run); got == nil || *got != want {
+		t.Fatalf("the saved selection is %+v, want %+v", got, want)
+	}
+	run.Entry.GivenPull.Known = false
+	if got := RunPullRequestOf(run); got != nil {
+		t.Fatalf("an unknown selection gives %+v, want no pull request", got)
+	}
+}
+
 // runStart is the start of a run of place by agent at at, raising no entry, whose record names
 // the run's count of starts as its id.
 func runStart(place StepPlace, agent claim.Token, at time.Time) RunStart {
@@ -601,6 +614,65 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 			t.Fatalf("the run of %s at generation 1 beside its runs of generation 2 = %+v, %t; want its open run of generation 1 %+v", keyed, run.Ref, ran, stale.Ref)
 		}
 	})
+}
+
+// Entries count separately for each role. Once both runs end, a shared claim's
+// latest run is the one that started last, even if its entry is lower.
+func TestAClaimsLatestEndedRunUsesStartTimeAcrossRoles(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-1"
+	const keyed claim.Token = "legion-legion-legion-1-tester"
+	early := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	late := early.Add(time.Hour)
+	for _, tc := range []struct {
+		name               string
+		testedAt, reviewed time.Time
+		want               string
+	}{
+		{"reviewer_started_last", early, late, "b"},
+		{"tester_started_last", late, early, "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, records := t.Context(), NewStore()
+			inTx(t, migratedStore(t), func(tx pgx.Tx) {
+				v := PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "doc", Source: PlanSourceOwner,
+					GivenBy: "legion-legion-legion-1-architect", GivenAt: early}
+				tasks := []PlanTask{
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Test task a.", State: TaskWaiting},
+					{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Review task b.", State: TaskWaiting},
+				}
+				steps := []PlanStep{
+					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "tester", Type: "testing", AgentKey: "k", Agent: "tester"},
+					{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "reviewer", Type: "review", AgentKey: "k", Agent: "tester"},
+				}
+				must(t, records.PutPlan(ctx, tx, v, tasks, steps))
+				for _, row := range []struct {
+					task  string
+					role  claim.Role
+					entry int64
+					at    time.Time
+				}{
+					{"a", claim.RoleTester, 4, tc.testedAt},
+					{"b", claim.RoleReviewer, 1, tc.reviewed},
+				} {
+					place := StepPlace{Task: row.task, Kind: PlaceStep, Place: 1}
+					start := runStart(place, keyed, row.at)
+					start.Entry = RunEntry{Entry: row.entry}
+					run, err := records.StartRun(ctx, tx, runTask(t, tx, key, 1, row.task), place.TaskPlace(), start)
+					must(t, err)
+					ended := end(t, tx, run.Ref)
+					if ended.Mark != RunEnded || ended.Role != row.role || ended.Entry.Entry != row.entry || !ended.StartedAt.Equal(row.at) {
+						t.Fatalf("fixture run of task %s = %+v, want ended %s entry %d started at %v", row.task, ended, row.role, row.entry, row.at)
+					}
+				}
+				run, found, err := records.RunOfClaim(ctx, tx, key, 1, keyed)
+				if err != nil || !found || run.Ref.Task().String() != tc.want {
+					t.Fatalf("RunOfClaim = task %q, found %t, %v; want the last-started task %q", run.Ref.Task().String(), found, err, tc.want)
+				}
+			})
+		})
+	}
 }
 
 // A claim's run is a run that stores that claim (Run.Claim), never a run of a step whose plan step

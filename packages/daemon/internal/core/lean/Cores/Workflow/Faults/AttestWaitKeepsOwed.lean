@@ -134,11 +134,7 @@ def passOld (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -180,22 +176,16 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- The copy's `pullRequestEvent` with `moveOnOld`: the pull request the gate keeps (`gatePull`), the merger told off
-implementing (`tellMerger`), a passed task on main moved by nothing. -/
+/-- The copy's `pullRequestEvent` with `moveOnOld`. -/
 def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := gatePull s.pullRequest p }
+  st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found then
+  if !found || standing (s.tasks.getD ti default) != Implementing then
     return (st.s, [])
-  if standing (s.tasks.getD ti default) != Implementing then
-    st := tellMerger st ti
-    return (st.s, st.effects)
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])

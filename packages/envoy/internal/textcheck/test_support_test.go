@@ -91,7 +91,12 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/dispatch/text/fencecases",
-		reason: "The fence table's row schema and decoder that the tests of every fence reader share; no production code imports it.",
+		reason: "The fence table's row schema and decoder that the tests of text, pmdoc and refs share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/model/answercases",
+		reason: "The answer table's row schema and decoder that the tests of model and of every reader of an answer's line share; no production code imports it.",
 	},
 	{
 		kind:   entryTestSupport,
@@ -220,6 +225,12 @@ var envoySupportList = []supportListEntry{
 		reason: "The merge bot runner's check inventory and its comparison of a group run with ci-ok, whose program comes in its own change.",
 	},
 	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/rerank",
+		until:  "INFRA-5540's integrate-selected change (the reranker step in runSearch) links it",
+		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -243,6 +254,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/model/answercases",
 }
 
 // testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.

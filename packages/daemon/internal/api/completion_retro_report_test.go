@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -236,8 +235,10 @@ func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	worker, run := newRetroBesideMergeClaim(t, h)
-	// The claim worked task a, which a later plan version removed. Its stored run, not a
-	// phases row or the remaining merge task, keeps that completion outside the current plan.
+	// The claim worked task a, which a later plan version removed while its retro stayed open.
+	// writeVersion never leaves that state, since it ends the retro of a task a version removes,
+	// so the test writes it by hand. Its stored run, not a phases row or the remaining merge
+	// task, keeps that completion outside the current plan.
 	ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -295,14 +296,13 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			name = "held from merging"
 		}
 		t.Run(name, func(t *testing.T) {
-			h, engine, _ := newEntryHarness(t)
+			h, _, _ := newEntryHarness(t)
 			worker, run := newRetroBesideMergeClaim(t, h)
 			ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 			stands, completionPhase := phase.Merging, "implementing"
 			if held {
-				applyEntryFact(t, h, engine, "merger-failed", intake.ClaimFailed{
-					Issue: worker.issue, Role: claim.RoleMerger, Reason: "the merger's process died",
-				})
+				// Seed a stored failure hold so the retro report is read while merging is held.
+				heldByFailure(t, h, worker.issue, phase.Merging)
 				issue := readIssue(t, h, worker.issue)
 				if issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
 					t.Fatalf("issue after the merger's claim failed = %+v, want held from merging", issue)

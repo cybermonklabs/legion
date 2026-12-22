@@ -44,7 +44,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 
-- `internal/claim` imports no Legion package but `fault`, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
+- `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` is the one rule that turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
 - `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
 
@@ -70,7 +70,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
-- A Dispatch status write by a tree session, or by any other session on a running root, is set back, apart from an owning architect's narrow exceptions on its own children (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`); a person's write and the daemon's own take effect.
+- The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+  A controller may park merged verification and resume it without dropping checks.
+  Neither a session nor a controller can close it with a status write.
+  A person's manual close does not record a check pass.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
 
@@ -90,14 +93,22 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
   A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
+  The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
-  GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.
-  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch, and it goes on with the same pull request.
+  GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
+  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+
+- A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
+  The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
+  The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
+  Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
+  Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
@@ -149,8 +160,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
-  Each adoption provisions the task's working copy again, so a checkout an interruption cut short finishes before the step runs.
-  A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not wait for another's.
+  The daemon's delivery of a task changes no working copy.
+  The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
+  Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
+  A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
@@ -206,7 +219,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.
 `docker/worker.Dockerfile` builds the worker image, `ghcr.io/cybermonklabs/legion-worker` (`.github/workflows/worker-image.yaml`).
-Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes.md`).
+Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start
 

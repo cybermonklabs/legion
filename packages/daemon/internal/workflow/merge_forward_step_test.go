@@ -36,20 +36,21 @@ import (
 
 // An ask of the agent of a task's implementation step belongs to that agent while the plan in force
 // gives its role a step of the type implementation. Version 1 of the owner's plan is
-// `coder prober implementer`, coder of the type implementation, and a confirmed conflict at the
-// prober's step asks the coder, the agent of the implementation step before it. The owner stops
-// the task and gives version 2, `builder coder implementer`, which gives the coder the type testing
-// and builder the type implementation; the version restarts the stopped task at the builder's
-// step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and then drops
-// the record's ask, since at the builder's own step the merge is the builder's work. The coder is
-// told that the merge is no longer its work, and the withdrawal is delivered (MergeForwardAt
-// gives no reason to end it) though the record holds no ask by then: the coder, which is not the
-// agent of the step the issue stands at, stops merging in the workspace the builder works. It is
-// delivered still once the task moves on to the coder's own step, of the type testing, which is no
-// implementation step (withdrawalLeft); a withdrawal to the builder at its own step ends, since the
-// merge is its own work there. Without the withdrawal the coder is told nothing; with it, but
-// delivered only while the record holds an ask, the row ends undelivered, and so it does at the
-// coder's step under a rule that ends a withdrawal to the role of the step the issue stands at.
+// `coder prober implementer tester`, coder of the type implementation, and a confirmed conflict at
+// the prober's step asks the coder, the agent of the implementation step before it. The owner stops
+// the task and gives version 2, `builder coder implementer tester`, which gives the coder the type
+// testing and builder the type implementation; the version restarts the stopped task at the
+// builder's step (startAtFirstStep), whose entry withdraws the coder's ask (withdrawStaleAsk) and
+// then drops the record's ask, since at the builder's own step the merge is the builder's work. The
+// coder is told that the merge is no longer its work, and the withdrawal is delivered
+// (MergeForwardAt gives no reason to end it) though the record holds no ask by then: the coder,
+// which is not the agent of the step the issue stands at, stops merging in the workspace the
+// builder works. It is delivered still once the task moves on to the coder's own step, of the type
+// testing, which is no implementation step (withdrawalLeft); a withdrawal to the builder at its own
+// step ends, since the merge is its own work there. Without the withdrawal the coder is told
+// nothing; with it, but delivered only while the record holds an ask, the row ends undelivered, and
+// so it does at the coder's step under a rule that ends a withdrawal to the role of the step the
+// issue stands at.
 func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsItsAsk(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -62,7 +63,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 		given.Plan.Roles = roles
 		mustTake(t, fmt.Sprintf("version %d of the plan", version), apply(planID(key, generation, version), given))
 	}
-	give(1, []string{"coder", "prober", "implementer"},
+	give(1, []string{"coder", "prober", "implementer", "tester"},
 		plan.PlanRole{Name: "coder", Type: plan.TypeImplementation, Prompt: "Write the change."},
 		plan.PlanRole{Name: "prober", Type: plan.TypeTesting, Prompt: "Probe the change."})
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -82,7 +83,7 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 	before := len(mergeForwardMessages(t, pool))
 
 	mustTake(t, "the owner's stop of task a", apply("stop", ownersStop(t, root, "a")))
-	give(2, []string{"builder", "coder", "implementer"},
+	give(2, []string{"builder", "coder", "implementer", "tester"},
 		plan.PlanRole{Name: "builder", Type: plan.TypeImplementation, Prompt: "Write the change."},
 		plan.PlanRole{Name: "coder", Type: plan.TypeTesting, Prompt: "Check the change."})
 
@@ -186,10 +187,8 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 // apart (classify.MergeForwardStands, which the workflow hands that place). At the checker's place
 // 1 a confirmed conflict asks nothing and tells nobody; at the linter's place 3 the conflict asks
 // the implementer and tells the linter to hold, the role of the running step (mergeForwardWorker).
-// A push to the head or to the base asks the read of GitHub's merge state at either place, as it
-// does for every issue in the workflow (mergeStateOwed). A rule that reads where the issue stands
-// from its phase finds a step after the implementer on that line at either place, and fails place
-// 1; a worker read that names only Legion's own workers tells the linter nothing, and fails place 3.
+// A new head or base push asks for a read at either place. Looking up the place by phase alone
+// would find the linter's step for both and ask for a merge forward before the implementer.
 func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -215,8 +214,7 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 			seedStandingEntry(t, pool, "LEGION-208", tc.role, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			return pool
 		}
-		// Every push of an issue in the workflow asks the read of its pull request (mergeStateOwed),
-		// named by its repository and number, at either place.
+		// A head or base move asks one read for that pull request at either place.
 		reads := []string{"sjawhar/legion#42"}
 
 		t.Run(tc.name+", a confirmed conflict", func(t *testing.T) {

@@ -4,9 +4,9 @@ import Cores.Acceptance.Workflow.Transport
 /-!
 # Acceptance: an entry that forgets another task's held start is refused
 
-doc.go:109-110: "The runner keeps a core-owned await_agent until its Close or Moot". An entry withdraws the held starts
-of the task that enters, and only those; `EntryOutput` states the output's state whole, its agent waits the entry's
-own, the input's less that task's.
+doc.go "State", AgentWaiters: "The runner keeps a core-owned await_agent until its Close or Moot". An entry withdraws
+the held starts of the task that enters, and only those; `EntryOutput` states the output's state whole, its agent waits
+the entry's own, the input's less that task's.
 
 `s0`: task `a` waits at reviewing for its reviewer, whom task `b` holds, under a held start (`a`'s tester passed in
 `busyReview2`), and `b`'s reviewer's row approves the pull request's head. `broken` is `Workflow.step` except on one
@@ -57,7 +57,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, c13, -⟩ := hc
-  obtain ⟨-, hA⟩ := (c13 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
+  obtain ⟨-, hA⟩ := (c13 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
   unfold Advances AdvancesFrom MovesOnFrom EntersFrom Entry at hA
   dsimp only at hA
   have hE := (hA.2 (by decide +kernel)).2.2.2.2.2.2

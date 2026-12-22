@@ -81,11 +81,34 @@ type ExchangeSession struct {
 	// token and is not stored.
 	Instance string `json:"-"`
 
+	// IssueCreateEligible marks the pod whose signed name gives it a claim to issue-create.
+	// The provider grants the scope only if the trade proves the live registration's key.
+	// It is not stored.
+	IssueCreateEligible bool `json:"-"`
+
 	// Registrar is the registrar whose registration of the pod the exchange proved
 	// (oauth.Provider.registeredPodSession), empty for a trade no registration gates. The name's
 	// claim reads it to match a declared handover. Like Instance it is no claim of the token and
 	// is not stored.
 	Registrar string `json:"-"`
+
+	// ActorPrincipal is the principal of the machine a person's sign-in acted through, which the
+	// provider writes only where that machine's own trade under the session's name would be
+	// granted now (oauth.Provider.actingMachine), and is empty for every other trade. The name's
+	// claim is then admitted under a live name that principal holds, which it keeps
+	// (Store.BindExchangeSession). Like Registrar it is no claim of the token and is not stored.
+	ActorPrincipal string `json:"-"`
+
+	// AdmittedUntil is the latest anything minted under the session's name where ActorPrincipal
+	// admits the claim may end (oauth.Provider.actingMachine): the access token, an approve grant
+	// and the tokens minted for that grant. The machine's authorization is read at the trade alone,
+	// so this is the earlier of a few minutes after that read and the deadline Dispatch serves the
+	// machine's entry person until. It is an absolute time, which no later start of the exchange
+	// moves, and SetExpiresAt holds an access token to it beside AccessDeadline. It does not bound
+	// the person's own launcher credential, which is theirs whatever name they trade under and
+	// enrols nothing under the machine's name (BindSession takes no actor). The zero time is none.
+	// Like ActorPrincipal it is no claim of the token and is not stored.
+	AdmittedUntil time.Time `json:"-"`
 
 	// DelegatingSession is set only by the checked registered-session trade. The library builds
 	// act from the account principal, but this profile attributes the act to the daemon session.
@@ -150,12 +173,13 @@ func (s *ExchangeSession) StartAccessLifetime(checked time.Time) {
 }
 
 // SetExpiresAt sets the expiry of the token of kind key, as the embedded session does, except that
-// an access token's is held to AccessDeadline when the expiry asked for is later: the library asks
-// for its own lifetime, and a shorter one the exchange decided wins. It never lengthens an expiry,
-// so a token's lifetime is the lesser of the two. An exchange that decided a lifetime and never
-// started it (StartAccessLifetime) has no moment to count it from, so its token expires at once:
-// a trade that skipped the start mints a token that lives no time, which every caller and row
-// reading its expires_in sees, rather than one living the lifetime from its mint, past the bound.
+// an access token's is held to AccessDeadline and to AdmittedUntil when the expiry asked for is
+// later: the library asks for its own lifetime, and a shorter one the exchange decided wins. It
+// never lengthens an expiry, so a token's lifetime is the least of them. An exchange that decided
+// a lifetime and never started it (StartAccessLifetime) has no moment to count it from, so its
+// token expires at once: a trade that skipped the start mints a token that lives no time, which
+// every caller and row reading its expires_in sees, rather than one living the lifetime from its
+// mint, past the bound.
 func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
 	if s.DefaultSession == nil {
 		s.DefaultSession = &oauth2.DefaultSession{}
@@ -168,6 +192,9 @@ func (s *ExchangeSession) SetExpiresAt(key oauth2.TokenType, exp time.Time) {
 		if exp.After(latest) {
 			exp = latest
 		}
+	}
+	if key == oauth2.AccessToken && !s.AdmittedUntil.IsZero() && exp.After(s.AdmittedUntil) {
+		exp = s.AdmittedUntil
 	}
 	s.DefaultSession.SetExpiresAt(key, exp)
 }
@@ -219,18 +246,21 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		return nil
 	}
 	cloned := &ExchangeSession{
-		SubjectToken:      maps.Clone(s.SubjectToken),
-		ActorToken:        maps.Clone(s.ActorToken),
-		Principal:         s.Principal,
-		Instance:          s.Instance,
-		Registrar:         s.Registrar,
-		Fleet:             s.Fleet,
-		DelegatingSession: s.DelegatingSession,
-		VerifiedIssuer:    s.VerifiedIssuer,
-		AccessLifetime:    s.AccessLifetime,
-		AccessDeadline:    s.AccessDeadline,
-		SubjectSignature:  s.SubjectSignature,
-		SubjectExpiresAt:  s.SubjectExpiresAt,
+		SubjectToken:        maps.Clone(s.SubjectToken),
+		ActorToken:          maps.Clone(s.ActorToken),
+		Principal:           s.Principal,
+		Instance:            s.Instance,
+		IssueCreateEligible: s.IssueCreateEligible,
+		Registrar:           s.Registrar,
+		ActorPrincipal:      s.ActorPrincipal,
+		AdmittedUntil:       s.AdmittedUntil,
+		Fleet:               s.Fleet,
+		DelegatingSession:   s.DelegatingSession,
+		VerifiedIssuer:      s.VerifiedIssuer,
+		AccessLifetime:      s.AccessLifetime,
+		AccessDeadline:      s.AccessDeadline,
+		SubjectSignature:    s.SubjectSignature,
+		SubjectExpiresAt:    s.SubjectExpiresAt,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)
@@ -581,11 +611,11 @@ func (s *Store) lockPodSession(ctx context.Context, podUID, session string) (loc
 // that registrar released the live row; a *PodSessionNotThisRegistrarsError when the live row's
 // registrar is not the one the name is bound to, or the name is bound to none; a
 // *PodSessionBoundError naming the row's key when it names another; and the registrar for a row
-// that names no key or this one. An error always answers "". It reads through s.db(ctx), so the
-// exchange's own transaction asks it, and it asks the cluster nothing: a pod that no longer runs
-// goes on being registered until its row runs out, exactly as its own token goes on verifying
-// until its expiry.
-func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt string) (string, error) {
+// that names no key or this one. The second result reports whether the row names the proved key.
+// An error answers no registrar or key match. It reads through s.db(ctx) in the exchange's own
+// transaction. It asks the cluster nothing: a pod that no longer runs stays registered until its
+// row expires, and its token can still verify until the token expires.
+func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt string) (string, bool, error) {
 	var bound, registrar, holder string
 	var released bool
 	err := s.db(ctx).QueryRow(ctx, `select coalesce(p.jkt, ''), coalesce(p.registrar, ''), p.released_at is not null, coalesce(b.registrar, '')
@@ -593,19 +623,19 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 		where p.pod_uid = $1 and p.session = $2 and p.expires_at > now()`, podUID, session).Scan(&bound, &registrar, &released, &holder)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return "", nil
+		return "", false, nil
 	case err != nil:
-		return "", fmt.Errorf("read the pod's session registration: %w", err)
+		return "", false, fmt.Errorf("read the pod's session registration: %w", err)
 	case registrar == "":
-		return "", nil
+		return "", false, nil
 	case released:
-		return "", &PodSessionReleasedError{Registrar: registrar}
+		return "", false, &PodSessionReleasedError{Registrar: registrar}
 	case registrar != holder:
-		return "", &PodSessionNotThisRegistrarsError{Session: session, Registrar: registrar, Holder: holder}
+		return "", false, &PodSessionNotThisRegistrarsError{Session: session, Registrar: registrar, Holder: holder}
 	case bound != "" && bound != jkt:
-		return "", &PodSessionBoundError{Bound: bound}
+		return "", false, &PodSessionBoundError{Bound: bound}
 	}
-	return registrar, nil
+	return registrar, bound != "", nil
 }
 
 // CredentialAccount is what a token minted from a credential records about it: the Google account

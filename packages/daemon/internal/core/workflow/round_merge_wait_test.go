@@ -6,10 +6,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// RoundWaitsOnMergeState and RoundReadOwed are the core's two answers over one rule of a review
-// round that GitHub's answer about merging a pull request's head can end: the state serves a
-// mergeWait where the round waits (projection's mergeWaitView), and the engine asks a read wherever
-// the round stands on an approval that answer can end (its mergeStateOwed), the rounds that wait
+// RoundWaitsOnMergeState and ReadPullRequestMergeState are the core's two answers over one rule of a
+// review round that GitHub's answer about merging a pull request's head can end: the state serves a
+// mergeWait where the round waits (projection's mergeWaitView), and the core asks a read wherever
+// the round stands on an approval that answer can end (approvalReads), the rounds that wait
 // and also those whose recorded state would end them, which no event has moved yet: a CI settlement
 // that concludes the head's last check under a recorded `blocked` moves no round, and GitHub's next
 // answer is the fact that ends it (deep review of c9979fe5). Every way they answer is here, since a
@@ -149,8 +149,59 @@ func TestARoundWaitsOnTheMergeStateWhereAnApprovalOfItsPullRequestStands(t *test
 			if got := RoundWaitsOnMergeState(tc.s, task, tc.pr); got != tc.want {
 				t.Errorf("RoundWaitsOnMergeState of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, tc.want, tc.name)
 			}
-			if got, want := RoundReadOwed(tc.s, task, tc.pr), tc.want || tc.ends; got != want {
-				t.Errorf("RoundReadOwed of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, got, want, tc.name)
+			// A push moves no head and settles no conflict, so its read is the round's alone.
+			read := ReadPullRequestMergeState(tc.s, PullRequestEvent{Task: task, Cause: CausePush,
+				PullRequest: PullRequest{Repo: tc.pr.Repo, Number: tc.pr.Number}})
+			if want := tc.want || tc.ends; read != want {
+				t.Errorf("ReadPullRequestMergeState of a push of task %s and %s#%d = %v, want %v: %s", task, tc.pr.Repo, tc.pr.Number, read, want, tc.name)
+			}
+		})
+	}
+}
+
+// A passed task that does not merge keeps its last review place while a dependent attests it, so
+// its round still stands there (roundStands reads a passed task's place as a running one's), but it
+// runs no review: GitHub's answer about its own pull request ends nothing, and neither a push nor a
+// CI settlement of the recorded head asks a read of it (ReadPullRequestMergeState's TaskRunning
+// guard; 2da69f2c guarded the reviewer's report the same way, readAfterReviewReport). Task a's line
+// ends at its review in both cases, as a task that does not merge: the loader refuses a passed task
+// whose line holds the merge (workflowcore's mergeContract). The control is the same task running at
+// its review, whose standing approval of a behind head owes the read.
+func TestAPassedTaskAtItsReviewPlaceAsksNoRoundRead(t *testing.T) {
+	t.Parallel()
+	behind := pull(func(pr *PullRequest) {
+		pr.MergeState, pr.Mergeability = "behind", MergeabilityMergeable
+		pr.ReviewRequestsRead, pr.HeadChecks, pr.Checks = true, HeadChecksConcluded, "unit success"
+		pr.StateReadAt, pr.EvidenceReadAt = 100, 100
+	})
+	for _, tc := range []struct {
+		name   string
+		passed bool
+	}{
+		{name: "control: the task runs at its review"},
+		{name: "the task passed and still stands at its review place", passed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := with(reviewing(approved("h2"), behind), func(s *State) {
+				s.Tasks[0].Line = s.Tasks[0].Line[:4]
+				if tc.passed {
+					s.Tasks[0].State = TaskPassed
+				}
+			})
+			if a := s.Tasks[0]; !roundStands(a) || Merges(a) || a.Line[a.At-1].Phase != Reviewing {
+				t.Fatalf("UNKNOWN: task a stands at %d of %+v (merges %v, round stands %v), want its last step, a review, and its round standing: the case's premise",
+					a.At, a.Line, Merges(a), roundStands(a))
+			}
+			for _, cause := range []string{CausePush, CauseChecks} {
+				p := PullRequestEvent{Task: "a", Cause: cause, PullRequest: PullRequest{Repo: "o/r", Number: 7}}
+				if cause == CauseChecks {
+					p.PullRequest.Head = s.PullRequest.Head
+					s.PullRequestBefore = PullRequestSnapshot{Head: s.PullRequest.Head, State: s.PullRequest.State}
+				}
+				if got, want := ReadPullRequestMergeState(s, p), !tc.passed; got != want {
+					t.Errorf("ReadPullRequestMergeState of a %s of task a's own pull request = %v, want %v", cause, got, want)
+				}
 			}
 		})
 	}

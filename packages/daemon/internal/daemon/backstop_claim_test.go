@@ -92,7 +92,7 @@ func TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop(t *testing.
 			worker := other
 			worker.Token = mustClaimToken(t, key, claim.RoleTester)
 			worker.Session = "ses-worker"
-			if _, _, err := sup.Create(ctx, worker, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, ctx, worker, ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.PutClaim(ctx, worker); err != nil {

@@ -22,13 +22,13 @@ def step (s : State) (e : Event) : State × List Effect :=
 def otherPoint : Event := NewWorkPoint 300 "start" (startSubject "L-7" "c" 2 Implementer) 7
 
 theorem unchanged : Workflow.step freed otherPoint = (freed, []) := by
-  decide
+  decide +kernel
 
 theorem refutes : ¬ WorkPointClosesNothing step := by
   intro h
-  have hm : (step freed otherPoint).2.getD 0 default ∈ (step freed otherPoint).2 := by decide
-  obtain ⟨-, hep, -, -⟩ := (h freed otherPoint rfl).2 _ hm (by decide)
-  exact absurd hep (by decide)
+  have hm : (step freed otherPoint).2.getD 0 default ∈ (step freed otherPoint).2 := by decide +kernel
+  obtain ⟨-, hep, -, -⟩ := (h freed otherPoint rfl).2 _ hm (by decide +kernel)
+  exact absurd hep (by decide +kernel)
 
 /-- info: 'Workflow.Faults.StartPointClosesOther.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unchanged

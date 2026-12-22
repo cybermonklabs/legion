@@ -60,17 +60,19 @@ theorem Fr.attestKR {a b : Stepping} (h : Fr a b) : AttestKR a b := ⟨h.2, fun 
 /-- A done task that waits for nothing carries all `Carried` asks. -/
 theorem carried_doneTask (s : State) (u : Task) (hs : u.state = TaskDone) (hw : u.wait = "") : Carried s u := by
   refine ⟨Or.inr (Or.inr (Or.inr hs)), Or.inl hw, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_,
-    fun h => ?_, fun h => ?_, fun h => ?_, fun _ h => ?_⟩
+    fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
-  · rcases h with h | h
+  · rcases h with h | h | h
     · exact absurd (hs.symm.trans h) (by decide)
     · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hw.symm.trans h) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)
-  · exact absurd (hw.symm.trans h) (by decide)
+  · rcases h with h | ⟨h, -⟩
+    · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hs.symm.trans h) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)
-  · exact absurd (hs.symm.trans h.1.1) (by decide)
 
 /-- `finishAttested`'s write: the passed task at `i` made done, waiting for nothing. -/
 theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
@@ -80,7 +82,6 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
         s.tasks := putTask st.s.tasks i { st.s.tasks.getD i default with state := TaskDone, wait := "" } } := by
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
   refine putTask_keeps h hi _ rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
-    (hE := fun hI => Or.inr fun h => absurd ((invAt_iff.mp hI).1.contract.passed_reruns_nil hTm hp) h)
   · intro hI
     exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩
@@ -210,14 +211,13 @@ carries all `Carried` asks. -/
 theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
     (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : implements u = true → merges u = true) :
     Carried s u := by
-  refine ⟨Or.inl hs, Or.inr ⟨hs, Or.inr (Or.inr hw)⟩, fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
+  refine ⟨Or.inl hs, Or.inr (Or.inl ⟨hs, Or.inr (Or.inr hw)⟩), fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
     fun _ => hmer,
-    fun h => ?_, fun h => ?_, fun _ h => ?_, fun _ h => ?_⟩
+    fun h => ?_, fun h => ?_, fun _ h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h) (by decide)
-  · exact absurd (hw.symm.trans h.1.2) (by decide)
 
 theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
@@ -237,17 +237,12 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
     have h1 : Keeps ((T.id, T.«at») :: P)
         (mootOwed st (fun o => o.task == T.id && o.place == T.«at» && o.role == (stepAt T T.«at»).1.role)
           Core.EntrySuperseded) := by
-      refine mootOwed_keeps (Keeps.mono (Or.inr hI) fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_ ?_
-      · intro o _ hm t ht hid _ _
-        left
-        simp only [Bool.and_eq_true, beq_iff_eq] at hm
-        rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (hid.trans hm.1.1)]
-        exact List.mem_cons_self
-      · intro o _ hm t ht hid _
-        left
-        simp only [Bool.and_eq_true, beq_iff_eq] at hm
-        rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (hid.trans hm.1.1)]
-        exact List.mem_cons_self
+      refine mootOwed_keeps (Keeps.mono (Or.inr hI) fun x hx => List.mem_cons_of_mem _ hx) _ _ ?_
+      intro o _ hm t ht hid _ _
+      left
+      simp only [Bool.and_eq_true, beq_iff_eq] at hm
+      rw [C5Frames.eq_of_ids_nodup hc.contract.nodup ht hTm (hid.trans hm.1.1)]
+      exact List.mem_cons_self
     have h2 := forgetRunningAgent_keeps h1 T.id
     have hmt : (forgetRunningAgent (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded) T.id).s.tasks = st.s.tasks := by
@@ -265,8 +260,7 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
         (fun a b => a.task < b.task) := by
       rw [mootOwed_eq]; exact hc.occupants.1
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
-      ?_ ?_ (hE := fun _ => Or.inl ⟨by rw [hmt, hT], by rw [hmt, hT], by rw [hmt, hT]⟩)
-      (hpm := fun _ => Or.inl (by rw [hmt, hT]))
+      ?_ ?_
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
     · intro hs
@@ -287,21 +281,13 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
 
 /-! ## `passAttested` -/
 
-/-- A running task at a step stands at that step's phase. -/
-theorem rerun_standing {t : Task} (hrun : t.state = TaskRunning) (hstep : (stepAt t t.«at»).2 = true) :
-    standing t = (stepAt t t.«at»).1.phase := by
-  unfold standing
-  obtain ⟨sp, hsp⟩ : ∃ sp, stepAt t t.«at» = (sp, true) := ⟨(stepAt t t.«at»).1, by rw [← hstep]⟩
-  rw [hsp, hrun]
-  simp
-
 /-- `passAttested`'s first part writes only the task's heads, which the invariant does not read. -/
 theorem passRecorded_view (st : Stepping) (ti : Nat) :
     view (SettleFrame.passRecorded st ti).1 = view (st.s.tasks.getD ti default) := by
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- Where `passAttested`'s first part changed no wait, the task waited for nothing. -/
@@ -310,7 +296,7 @@ theorem passRecorded_wait (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
   · intro h
     simpa using h
 
@@ -345,17 +331,13 @@ theorem grows_passAttested (st : Stepping) (ti : Nat) : Grows st (passAttested s
     · exact grows_putTask _ _ _
     · exact Grows.refl _
 
-/-- `passAttested` keeps the invariant with the task exempt at its place, and where the gate holds it, without: the
-task, its wait cleared, stands where it stood, and at its merge it owes no rerun (`hmr`: a task moves on from its
-merge only so), so it is no task waiting for its join there while an occupant runs its first stale step. -/
 theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
       (st.s.tasks.getD ti default).state = TaskPassed ∧
         Int64.ofNat (st.s.tasks.getD ti default).line.length < (st.s.tasks.getD ti default).«at» + 1 ∧
-        0 < (st.s.tasks.getD ti default).line.length)
-    (hmr : standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) :
+        0 < (st.s.tasks.getD ti default).line.length) :
     Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P) (passAttested st ti).2 ∧
       ((passAttested st ti).1 = true → Keeps P (passAttested st ti).2) := by
   have hv := passRecorded_view st ti
@@ -380,26 +362,13 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
     exact this
   have hiM : ti < M.2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hi
-  generalize hT0 : st.s.tasks.getD ti default = T at hT hv hTm hmono hQ hmr ⊢
+  generalize hT0 : st.s.tasks.getD ti default = T at hT hv hTm hmono hQ ⊢
   obtain ⟨hid, hline, hneeds, hat, hst, -, -, hheld, -⟩ := view_eq hv
   split
   · -- the merge's gate is read: the task runs (a passed task stands past its line's end)
     rename_i hg
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
-    obtain ⟨⟨⟨hatt, hmer⟩, hls⟩, hlt⟩ := hg
-    -- the gate is read at the last step place before the merge (`lastStepOf`): a step place, so no merge
-    have hnm : phaseAt T ≠ Merging := by
-      unfold SettleFrame.lastStepOf isStepPlace at hls
-      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hls
-      intro hm
-      unfold phaseAt at hm
-      have h1 := hls.1
-      revert h1 hm
-      generalize stepAt T T.«at» = p
-      obtain ⟨step, ok⟩ := p
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
-      intro hm h1
-      exact h1.2 hm
+    obtain ⟨⟨⟨hatt, hmer⟩, -⟩, hlt⟩ := hg
     have hrun : T.state = TaskRunning ∧ (stepAt T T.«at»).2 = true := by
       rcases hT with hT | ⟨-, hlt2, -⟩
       · exact hT
@@ -432,11 +401,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           exact absurd hs (by decide)
         · intro _ _ _ _
           have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hrun.2
-          have hph : phaseAt { t with wait := "" } ≠ Merging := by
-            unfold phaseAt
-            rw [Rows.stepAt_congr (show ({ t with wait := "" } : Task).line = T.line from hline), hat]; exact hnm
-          exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs,
-            fun w _ hc => noRerun (Or.inl hph) hc.1⟩
+          exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs⟩
         · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
       · exact ⟨hKM _ hQ, fun hb => Bool.noConfusion hb⟩
   · split
@@ -444,10 +409,6 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       refine ⟨?_, fun hb => Bool.noConfusion hb⟩
       refine putTask_keeps hQ hi { t with wait := "" } (by rw [hT0]; exact hid) (by rw [hT0]; exact hline)
         (by rw [hT0]; exact hneeds) ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
-        (Or.inl (by obtain ⟨-, -, -, -, -, -, -, -, -, -, hr⟩ := view_eq hv; rw [hT0]; exact hr))
-        (hE := fun _ => Or.inl ⟨by obtain ⟨-, -, -, -, -, -, -, -, -, -, hr⟩ := view_eq hv; rw [hT0]; exact hr,
-          by rw [hT0]; exact hst, by rw [hT0]; exact hat⟩)
-        (hpm := fun _ => Or.inl (by rw [hT0]; exact hst))
       · intro hI
         have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm
         dsimp only
@@ -461,45 +422,20 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
         · rw [hline, hat]
           exact hT.2
       · intro hI o ho hoid
-        have hc := (invAt_iff.mp hI).1
-        obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho
-        have he : u = T := C5Frames.eq_of_ids_nodup hc.contract.nodup hum hTm (huid.trans (hoid.trans hid))
-        rw [he] at hui
-        have hr : T.state = TaskRunning := by
-          rcases hui with hui | hui
-          · exact hui.1.1
-          · exact hui.1
-        have hs : (stepAt t t.«at»).2 = true := by
+        by_cases hr : T.state = TaskRunning
+        · refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, ?_⟩
           rcases hT with hT | hT
-          · rw [Rows.stepAt_congr hline, hat]; exact hT.2
+          · have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hT.2
+            exact hs
           · exact absurd (hT.1.symm.trans hr) (by decide)
-        obtain ⟨-, -, -, -, -, hwv, -, -, -, -, hrrv⟩ := view_eq hv
-        -- the cleared task stands where `T` stands and owes `T`'s reruns
-        have hph : phaseAt { t with wait := "" } = phaseAt T := by
-          unfold phaseAt
-          rw [Rows.stepAt_congr (show ({ t with wait := "" } : Task).line = T.line from hline), hat]
-        refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, hs, fun w hw hcl => ?_⟩
-        obtain ⟨⟨-, hm, hh⟩, hW⟩ := hcl
-        rcases hui with ⟨hidle, -, hn⟩ | -
-        · -- `T` was idle: the cleared task is `T`'s view, so the held start was valid for `T`
-          have htw : t.wait = "" := hwv.trans hidle.2
-          have hteq : ({ t with wait := "" } : Task) = t := by rw [← htw]
-          rw [hteq] at hm hh hW
-          obtain ⟨e1, e2, e3, e4, e5, e6⟩ := hW
-          refine hn w hw ⟨⟨hidle, by rw [← hph, hteq]; exact hm, by rw [← hrrv]; exact hh⟩,
-            e1.trans hid, e2, e3, e4, ?_, e6⟩
-          rw [← e5]
-          exact (invalidAgentWait_view (a := st.s) (b := { st.s with tasks := putTask st.s.tasks ti t }) rfl rfl
-            (map_view_set (by rw [hT0]; exact hv)) w).symm
-        · -- `T` waited for its join: at its merge it owes no rerun (`hmr`)
-          have hokT : (stepAt T T.«at»).2 = true := by
-            rcases hT with hT | hT
-            · exact hT.2
-            · exact absurd (hT.1.symm.trans hr) (by decide)
-          have hrr : T.reruns = [] :=
-            hmr (by rw [rerun_standing hr hokT]; exact (hph ▸ hm : phaseAt T = Merging))
-          rw [show ({ t with wait := "" } : Task).reruns = T.reruns from hrrv, hrr] at hh
-          exact absurd hh (by simp)
+        · exfalso
+          have hc := (invAt_iff.mp hI).1
+          obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho
+          have he : u = T := C5Frames.eq_of_ids_nodup hc.contract.nodup hum hTm (huid.trans (hoid.trans hid))
+          rw [he] at hui
+          rcases hui with hui | hui
+          · exact hr hui.1.1
+          · exact hr hui.1
       · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
     · exact ⟨hQ, fun hb => Bool.noConfusion hb⟩
 
@@ -516,8 +452,7 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
           T'.needs = (st.s.tasks.getD ti default).needs ∧ T'.«at» = (st.s.tasks.getD ti default).«at» ∧
           T'.state = (st.s.tasks.getD ti default).state ∧
           T'.ownersRetro = (st.s.tasks.getD ti default).ownersRetro ∧
-          T'.agentHeldByChildren = (st.s.tasks.getD ti default).agentHeldByChildren ∧
-          T'.reruns = (st.s.tasks.getD ti default).reruns) := by
+          T'.agentHeldByChildren = (st.s.tasks.getD ti default).agentHeldByChildren) := by
   refine ⟨(SettleFrame.passAttested_frame st ti).1.1.length, ?_⟩
   have hv := passRecorded_view st ti
   have hw0 := passRecorded_wait st ti
@@ -537,7 +472,7 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
   have hiM : ti < M.2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hi
   generalize hT0 : st.s.tasks.getD ti default = T at hT hv hw0 ⊢
-  obtain ⟨hid, hline, hneeds, hat, hst, -, hretro, hheld, -, -, hrr⟩ := view_eq hv
+  obtain ⟨hid, hline, hneeds, hat, hst, -, hretro, hheld, -⟩ := view_eq hv
   split
   · rename_i hg
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
@@ -557,23 +492,23 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
       · intro _
         dsimp only
         rw [getD_putTask_self hiM, hMt]
-        exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld, hrr⟩
+        exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld⟩
       · rename_i hw
         intro _
         dsimp only
         rw [hMt] at hw ⊢
         simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hw
-        exact ⟨hw, hid, hline, hneeds, hat, hst, hretro, hheld, hrr⟩
+        exact ⟨hw, hid, hline, hneeds, hat, hst, hretro, hheld⟩
   · split
     · intro _
       dsimp only
       rw [getD_putTask_self hi]
-      exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld, hrr⟩
+      exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld⟩
     · rename_i hch
       intro _
       dsimp only
       rw [hT0]
-      exact ⟨hw0 (by simpa using hch), rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨hw0 (by simpa using hch), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## The axioms check -/
 
@@ -597,8 +532,6 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
 #guard_msgs in #print axioms waitAttestation_keeps
 /-- info: 'Workflow.ProgressEntry.grows_passAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_passAttested
-/-- info: 'Workflow.ProgressEntry.rerun_standing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerun_standing
 /-- info: 'Workflow.ProgressEntry.passAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms passAttested_keeps
 /-- info: 'Workflow.ProgressEntry.passAttested_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/

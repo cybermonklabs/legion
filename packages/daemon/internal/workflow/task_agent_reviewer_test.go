@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // Expiry tells task b's reviewer topic, not task a's newer role row. An approval
@@ -57,36 +58,55 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{
 				Issue: key, Role: claim.RoleReviewer, Claim: revB,
 				StepTask: "b", StepPlace: 3, Entry: 1,
-				CompletedAt:   engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+				CompletedAt:   engine.now().Add(-30 * time.Minute),
 				HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1,
 				Decision: decision,
 			})
 
-			before := tasksOf(t, pool, engine, key)["b"]
-			// Each sweep runs as the entry sweep's fact runs it (factTx): the expiry hands the core its
-			// event in the fact's transaction (corerun.Runner.ApplyIn), which needs its commit scope.
-			for range 2 {
-				factTx(t, pool, engine, engine.expireDeferredReviews)
+			before, found := tasksOf(t, pool, engine, key)["b"]
+			if !found {
+				t.Fatal("the fixture has no task b to expire")
 			}
-			if deferredReviewDue(t, pool, engine.store, engine.cfg.Project, engine.now()) {
-				t.Fatal("the expired wait is still due")
+			migrateLegacyTechnicalReads(t, pool)
+			if applied := heldReleaseDuePoints(t, pool, engine, key); len(applied) != 1 ||
+				applied[0] != "technical_read LEGION-208/b/3/technical-read work" {
+				t.Fatalf("points applied = %q, want task b's work point", applied)
+			}
+			if again := heldReleaseDuePoints(t, pool, engine, key); len(again) != 0 {
+				t.Fatalf("points applied again = %q, want none", again)
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				rows, err := engine.store.Phases(t.Context(), tx, key)
+				for _, row := range rows {
+					if row.Role == claim.RoleReviewer && row.StepTask == "b" && row.StepPlace == 3 {
+						if row.Decision != nil && row.Decision.DeferredStuck != nil {
+							t.Errorf("task b's expired wait is still recorded: %+v", row.Decision.DeferredStuck)
+						}
+						return err
+					}
+				}
+				t.Error("task b's reviewer row is missing after expiry")
+				return err
+			})
+			after := tasksOf(t, pool, engine, key)["b"]
+			if after.Generation != before.Generation {
+				t.Errorf("expiry changed task b's generation from %d to %d", before.Generation, after.Generation)
 			}
 			notices := reviewStuckNotices(t, pool)
+			if messages := stuckRoleMessages(t, pool); len(messages) != 0 {
+				t.Errorf("expiry sent separate reviewer messages %q, want none", messages)
+			}
 			if tc.wantReason == "" {
 				if len(notices) != 0 {
 					t.Fatalf("expiry on a clean head sent %+v, want no stuck notice", notices)
 				}
-				after := tasksOf(t, pool, engine, key)["b"]
 				if after.Place != before.Place || after.State != before.State || after.Counts.Pass != before.Counts.Pass {
 					t.Errorf("expiry on a clean head moved task b from %v to %v", before.Place, after.Place)
 				}
 				return
 			}
 			if len(notices) != 1 {
-				t.Fatalf("two expiry sweeps sent %+v, want one stuck notice", notices)
-			}
-			if messages := stuckRoleMessages(t, pool); len(messages) != 0 {
-				t.Errorf("expiry sent separate reviewer messages %q, want only the architect's notice", messages)
+				t.Fatalf("two drains of the due points sent %+v, want one stuck notice", notices)
 			}
 			got := notices[0]
 			if !strings.Contains(got.Reason, tc.wantReason) || !strings.Contains(got.Reason, "sjawhar/legion#45") ||
@@ -99,4 +119,23 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// migrateLegacyTechnicalReads backfills the old-format rows seeded after the test database was
+// cloned from its already upgraded template.
+func migrateLegacyTechnicalReads(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range all {
+		if strings.HasSuffix(migration.Name, "_legacy_technical_reads.up.sql") {
+			if _, err := pool.Exec(t.Context(), migration.SQL, pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatal("legacy technical read migration not found")
 }

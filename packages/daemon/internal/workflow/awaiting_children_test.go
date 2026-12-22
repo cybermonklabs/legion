@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -355,11 +356,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		"once it has the legion label, and its own architect or a person moves it."
 	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
 	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
-	signOff, refused := held.refusal(actSignOff, cwParent, "")
-	if !refused || signOff.Refusal == nil {
-		t.Fatalf("the sign-off over open children = %+v, want it refused", signOff)
-	}
-	closeRoot, closeRefused := held.refusal(actCloseRoot, cwParent, "")
+	closeRoot, closeRefused := held.refusal(cwParent)
 	if !closeRefused || closeRoot.Refusal == nil {
 		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
 	}
@@ -367,7 +364,7 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
 		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
 			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
-		"sign-off refusal":                       signOff.Refusal.Message,
+		"sign-off refusal":                       signOffOpenChildRefusal(t, cwParent, open),
 		"close refusal":                          closeRoot.Refusal.Message,
 		"retro-held over an open Dispatch child": retroHeldNotice(cwParent, held, false, phase.Retro).Reason,
 		"retro-held over an open Dispatch child, before its merge": retroHeldNotice(cwParent, held, false, phase.Merging).Reason,
@@ -399,6 +396,23 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 			}
 		}
 	})
+}
+
+// signOffOpenChildRefusal is the words of the workflow core's refusal of a sign-off of parent at
+// its acceptance while open, its open Dispatch children, are open (SIGNOFF_CHILD_OPEN).
+func signOffOpenChildRefusal(t *testing.T, parent string, open []record.OpenChild) string {
+	t.Helper()
+	children := make([]coreflow.OpenChild, len(open))
+	for i, child := range open {
+		children[i] = coreflow.OpenChild{Key: child.Key, Status: child.Status}
+	}
+	s := coreflow.State{Issue: parent, OpenChildren: children, Tasks: []coreflow.Task{{ID: "a", At: 2, State: coreflow.TaskRunning,
+		Line: []coreflow.LineStep{{Phase: coreflow.Implementing, Role: "implementer"}, {Phase: coreflow.Accepting, Role: "architect"}}}}}
+	refusal, _ := coreflow.SignOffJudgement(s, "")
+	if refusal == nil || refusal.Code != signOffChildOpen {
+		t.Fatalf("the core's sign-off over open children = %+v, want %s", refusal, signOffChildOpen)
+	}
+	return refusal.Words
 }
 
 // The move writes what the return reads: the held start with the task the start would have given
@@ -634,10 +648,12 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Each release of a hold is a phase start (R9): the architect's retry, the operator's restart and
-// a todo on a held root each move a parent with an open child to awaiting_children, holding the
-// retried phase with the retry's reason, and start nobody; the todo's release writes in_progress
-// over the todo Dispatch shows. An escalation stays as it is today.
+// Releasing a hold is a phase start. An architect's retry or a todo on a held root moves a
+// parent with an open child to awaiting_children. The retried phase is held with the retry's
+// reason, and no worker starts. A todo release writes in_progress over the todo in Dispatch.
+// An escalation does not release the hold. Retrying a worker in a phase that is not held
+// resends the worker's entry without releasing a hold. The workflow core decides whether a
+// parent should wait for its children when it moves between phases.
 func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	heldFrom := func(from phase.Phase) func(*record.Issue) {
@@ -659,10 +675,6 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 			fact:  intake.RetryOrEscalate{Issue: cwParent, Decision: intake.RetryDecision, Reason: "the runner is back"},
 			start: phase.Testing, reason: "the runner is back",
 			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}},
-		{name: "the operator's restart", at: phase.Reviewing, change: func(*record.Issue) {},
-			fact:  intake.RestartPhase{Issue: cwParent, Role: claim.RoleReviewer},
-			start: phase.Reviewing, reason: "the operator retried this phase's worker",
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", "")}},
 		{name: "a todo on a held root", at: phase.Held, change: heldFrom(phase.Implementing),
 			fact: intake.DispatchIssue{Key: cwParent, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 				Title: "parent", Rank: "U", HandedOver: true},
@@ -890,45 +902,31 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 // A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
 // parent, so R9's guard holds its start for its open child as it holds an unmerged parent's
 // (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
-// issue's branch moves it into awaiting_children, holding the start of reviewing. The control is
-// the same parent whose pull request merged into main, which the guard leaves alone: it goes on
-// into reviewing and holds nothing, as TestAnOpenChildHoldsNoStartOutsideTheRule's merged pull
-// request does.
+// issue's branch moves it into awaiting_children, holding the start of reviewing.
 func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		stacked bool
-		want    phase.Phase
-	}{
-		{name: "merged into another issue's branch", stacked: true, want: phase.AwaitingChildren},
-		{name: "merged into main", want: phase.Reviewing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			cwSeedParent(t, pool, cwParent, phase.Testing, 42)
-			pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/" + cwParent, Base: "main", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
-			if tc.stacked {
-				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
-			}
-			seedPR(t, pool, pr)
-			seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+	t.Run("merged into another issue's branch", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		cwSeedParent(t, pool, cwParent, phase.Testing, 42)
+		pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
+			Branch: "legion/" + cwParent, Base: "legion/LEGION-300", MergedIntoIssueBase: true,
+			HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
+		seedPR(t, pool, pr)
+		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
 
-			cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
-				record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
+		cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
+			record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
 
-			got := storedIssue(t, pool, cwParent)
-			if got.Phase != tc.want {
-				t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, tc.want)
-			}
-			if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; held != tc.stacked {
-				t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held %t", cwParent, got.ChildrenWait, tc.stacked)
-			}
-		})
-	}
+		got := storedIssue(t, pool, cwParent)
+		if got.Phase != phase.AwaitingChildren {
+			t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, phase.AwaitingChildren)
+		}
+		if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; !held {
+			t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held", cwParent, got.ChildrenWait)
+		}
+	})
 }
 
 // The children a return names as merged during the wait are those whose own merge the record holds

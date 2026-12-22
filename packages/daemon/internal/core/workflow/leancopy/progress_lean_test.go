@@ -96,19 +96,28 @@ func TestLean_Faults_ProgressUnreadWaits_control(t *testing.T) {
 	progressModFaultsProgressUnreadWaits.Check(t, "Workflow.Faults.ProgressUnreadWaits.control")
 }
 
+var progressModSignOffRest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRest",
+	"Workflow.SignOffRest.settleAttestations_of")
+
+func TestLean_SignOffRest_settleAttestations_of(t *testing.T) {
+	progressModSignOffRest.Check(t, "Workflow.SignOffRest.settleAttestations_of")
+}
+
 var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAttestPass",
-	"Workflow.ProgressReport.settle_keeps_of",
 	"Workflow.ProgressReport.settle_preserves",
+	"Workflow.ProgressReport.settle_keeps_of",
 	"Workflow.ProgressReport.settleAttestations_keeps_of",
 	"Workflow.ProgressReport.settleAttestations_grows_of",
-	"Workflow.ProgressReport.settleAttestations_keeps")
-
-func TestLean_ProgressReport_settle_keeps_of(t *testing.T) {
-	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_keeps_of")
-}
+	"Workflow.ProgressReport.settleAttestations_keeps",
+	"Workflow.ProgressReport.grows_acceptedMove",
+	"Workflow.ProgressReport.acceptedMove_keeps")
 
 func TestLean_ProgressReport_settle_preserves(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_preserves")
+}
+
+func TestLean_ProgressReport_settle_keeps_of(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_keeps_of")
 }
 
 func TestLean_ProgressReport_settleAttestations_keeps_of(t *testing.T) {
@@ -121,6 +130,14 @@ func TestLean_ProgressReport_settleAttestations_grows_of(t *testing.T) {
 
 func TestLean_ProgressReport_settleAttestations_keeps(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settleAttestations_keeps")
+}
+
+func TestLean_ProgressReport_grows_acceptedMove(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.grows_acceptedMove")
+}
+
+func TestLean_ProgressReport_acceptedMove_keeps(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.acceptedMove_keeps")
 }
 
 var progressModProgressAvailable = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAvailable",
@@ -275,7 +292,7 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.closeCx_static",
 	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
-	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+	"Workflow.Progress.Close.Cx.pullMoved_answer_taken",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.gate_cycle",
@@ -284,7 +301,9 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.read_after_return_control",
 	"Workflow.Progress.Close.Cx.unreadableGate_control",
 	"Workflow.Progress.Close.Cx.cx_workNotStandingImpl",
-	"Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+	"Workflow.Progress.Close.Cx.cx_workNotStandingMain",
+	"Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins",
+	"Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
 
 func TestLean_Progress_Close_Cx_closeCx_static(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.closeCx_static")
@@ -298,8 +317,8 @@ func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.factKeepsProgress_false")
 }
 
-func TestLean_Progress_Close_Cx_pullMoved_answer_refused(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_refused")
+func TestLean_Progress_Close_Cx_pullMoved_answer_taken(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_taken")
 }
 
 func TestLean_Progress_Close_Cx_cx_finishedAttesterOnMain(t *testing.T) {
@@ -336,6 +355,14 @@ func TestLean_Progress_Close_Cx_cx_workNotStandingImpl(t *testing.T) {
 
 func TestLean_Progress_Close_Cx_cx_workNotStandingMain(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+}
+
+func TestLean_Progress_Close_Cx_cx_mainUnjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins")
+}
+
+func TestLean_Progress_Close_Cx_workNotStanding_unjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
 }
 
 var progressModProgressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
@@ -1187,7 +1214,10 @@ var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.mergeQueued_releases",
 	"Workflow.Progress.startReady_releases",
 	"Workflow.Progress.startReadyJoin_releases",
-	"Workflow.Progress.engineMove_releases")
+	"Workflow.Progress.engineMove_releases",
+	"Workflow.Progress.heldByVerifying_releases",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
 
 func TestLean_Progress_headOf_putInput_unsorted(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.headOf_putInput_unsorted")
@@ -1265,6 +1295,18 @@ func TestLean_Progress_engineMove_releases(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.engineMove_releases")
 }
 
+func TestLean_Progress_heldByVerifying_releases(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.heldByVerifying_releases")
+}
+
+func TestLean_Progress_gitHubMerge_keepsNoConflict(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict")
+}
+
+func TestLean_Progress_gitHubMerge_keepsNoConflict_witness(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
+}
+
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
 	"Workflow.Progress.held_releases",
 	"Workflow.Progress.held_moves",
@@ -1340,6 +1382,38 @@ var progressModProgressReportTaken = leanlink.NewTheorems("../../lean", "Cores.W
 
 func TestLean_ProgressReport_taken_keeps_of(t *testing.T) {
 	progressModProgressReportTaken.Check(t, "Workflow.ProgressReport.taken_keeps_of")
+}
+
+var progressModProgressRequests = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRequests",
+	"Workflow.ProgressRequests.moveBack_keeps",
+	"Workflow.ProgressRequests.waitAgent_unwaited",
+	"Workflow.ProgressRequests.restartOut_keeps",
+	"Workflow.ProgressRequests.eventKeeps_backward",
+	"Workflow.ProgressRequests.eventKeeps_retry",
+	"Workflow.ProgressRequests.eventKeeps_workerLost")
+
+func TestLean_ProgressRequests_moveBack_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.moveBack_keeps")
+}
+
+func TestLean_ProgressRequests_waitAgent_unwaited(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.waitAgent_unwaited")
+}
+
+func TestLean_ProgressRequests_restartOut_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.restartOut_keeps")
+}
+
+func TestLean_ProgressRequests_eventKeeps_backward(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_backward")
+}
+
+func TestLean_ProgressRequests_eventKeeps_retry(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_retry")
+}
+
+func TestLean_ProgressRequests_eventKeeps_workerLost(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_workerLost")
 }
 
 var progressModProgressRoundEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRoundEvent",
@@ -1503,6 +1577,28 @@ func TestLean_ProgressSettle_SettleStartExemptCx_exempt_control(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.SettleStartExemptCx.exempt_control")
 }
 
+var progressModProgressSignOff = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSignOff",
+	"Workflow.ProgressSignOff.settleSignOffs_of",
+	"Workflow.ProgressSignOff.settleSignOffs_keeps",
+	"Workflow.ProgressSignOff.signOff_cases",
+	"Workflow.ProgressSignOff.eventKeeps_signOff")
+
+func TestLean_ProgressSignOff_settleSignOffs_of(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_of")
+}
+
+func TestLean_ProgressSignOff_settleSignOffs_keeps(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_keeps")
+}
+
+func TestLean_ProgressSignOff_signOff_cases(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.signOff_cases")
+}
+
+func TestLean_ProgressSignOff_eventKeeps_signOff(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.eventKeeps_signOff")
+}
+
 var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",
 	"Workflow.Progress.Stalls.Stalls.refutes",
 	"Workflow.Progress.Stalls.mergeAtClosedPull_stalls",
@@ -1606,7 +1702,10 @@ var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.actsL_of_actsOK",
 	"Workflow.Progress.factActs_of_L",
 	"Workflow.Progress.factActsL_of",
-	"Workflow.Progress.factsOKL_of")
+	"Workflow.Progress.factsOKL_of",
+	"Workflow.Progress.oneSink_refutes_two_sinks",
+	"Workflow.Progress.oneSink_one_sink",
+	"Workflow.Progress.oneSink_two_sinks_at_merge")
 
 func TestLean_Progress_contract_of_L(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.contract_of_L")
@@ -1642,6 +1741,18 @@ func TestLean_Progress_factActsL_of(t *testing.T) {
 
 func TestLean_Progress_factsOKL_of(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.factsOKL_of")
+}
+
+func TestLean_Progress_oneSink_refutes_two_sinks(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_refutes_two_sinks")
+}
+
+func TestLean_Progress_oneSink_one_sink(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_one_sink")
+}
+
+func TestLean_Progress_oneSink_two_sinks_at_merge(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_two_sinks_at_merge")
 }
 
 var progressModProgressWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressWhole",
@@ -1790,4 +1901,65 @@ func TestLean_Witnesses_ReachMergeMissing_answer_closes(t *testing.T) {
 
 func TestLean_Witnesses_ReachMergeMissing_control_own_head_only(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.control_own_head_only")
+}
+
+var progressModWitnessesRoundQuietVerifying = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Witnesses.RoundQuietVerifying",
+	"Workflow.Witnesses.RoundQuietVerifying.roundQuietTwo_holds",
+	"Workflow.Witnesses.RoundQuietVerifying.waits_rise",
+	"Workflow.Witnesses.RoundQuietVerifying.round_moves",
+	"Workflow.Witnesses.RoundQuietVerifying.roundQuiet_rejects")
+
+func TestLean_Witnesses_RoundQuietVerifying_roundQuietTwo_holds(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.roundQuietTwo_holds")
+}
+
+func TestLean_Witnesses_RoundQuietVerifying_waits_rise(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.waits_rise")
+}
+
+func TestLean_Witnesses_RoundQuietVerifying_round_moves(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.round_moves")
+}
+
+func TestLean_Witnesses_RoundQuietVerifying_roundQuiet_rejects(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.roundQuiet_rejects")
+}
+
+var progressModWitnessesSignOffSettleUnfixed = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+	"Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations",
+	"Workflow.Witnesses.SignOffSettleUnfixed.readings_agree",
+	"Workflow.Witnesses.SignOffSettleUnfixed.differs",
+	"Workflow.Witnesses.SignOffSettleUnfixed.refutes",
+	"Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
+	"Workflow.Witnesses.SignOffSettleUnfixed.control",
+	"Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
+
+func TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_readings_agree(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.readings_agree")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_differs(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.differs")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_refutes(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.refutes")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_copy_meets(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_control(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.control")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_close_premises(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
 }

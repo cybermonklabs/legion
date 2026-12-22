@@ -42,16 +42,16 @@ theorem later_route_breaks_workflow_deadline_met : ¬ WorkflowDeadlineMet laterR
   intro h
   have ha : ∃ a ∈ wfEffectsAt laterRoute defaultLimits opening lateRun 1,
       a.part = partTable ∧ a.table.kind = "ask_point" ∧ a.table.point = pointOutage ∧
-      a.table.ref = passedRef ∧ a.table.at_ = 2010205 := by decide
+      a.table.ref = passedRef ∧ a.table.at_ = 2010205 := by decide +kernel
   obtain ⟨a, ha, hp, hk, hpt, hr, hat⟩ := ha
   rcases h defaultLimits opening lateRun 1 2 a lateOutage rfl ha hp hk hpt (by decide) rfl rfl rfl
       (by rw [hr]; rfl) rfl (by rw [hat]; decide) (by rw [hat]; decide) with hgone | ⟨x, hx, hle, -⟩
   · have hn := hgone 2 (by decide)
     rw [hr] at hn
-    exact absurd hn (by decide)
+    exact absurd hn (by decide +kernel)
   · rw [hr] at hx
     have hd : (find? passedRef (wfStateAt laterRoute defaultLimits opening lateRun 2).table.entries).map
-        (·.deadline) = some 2020200 := by decide
+        (·.deadline) = some 2020200 := by decide +kernel
     rw [hx] at hd
     have hdl : x.deadline = 2020200 := Option.some.inj hd
     rw [hdl] at hle
@@ -61,7 +61,7 @@ theorem later_route_breaks_workflow_obligation_created : ¬ WorkflowCreated late
   intro h
   obtain ⟨-, -, hmade, -, -⟩ := h defaultLimits opening passed
   cases hent : (laterRoute defaultLimits opening passed).1.table.entries with
-  | nil => exact absurd hent (by decide)
+  | nil => exact absurd hent (by decide +kernel)
   | cons x rest =>
     have hfind : find? x.id (laterRoute defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
@@ -69,7 +69,7 @@ theorem later_route_breaks_workflow_obligation_created : ¬ WorkflowCreated late
       (by simp [opening, Table.empty, find?])).2 _
       (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))
     have hnone : (laterRoute defaultLimits opening passed).2.all (fun f => !isOutageAsk f) = true := by
-      decide
+      decide +kernel
     have := List.all_eq_true.mp hnone f hf
     simp [isOutageAsk, hp, hk, hpt] at this
 
@@ -83,7 +83,7 @@ theorem later_route_control :
     (wfEffectsAt stepWorkflow defaultLimits opening lateRun 1).filter isOutageAsk = [] ∧
     ((wfEffectsAt laterRoute defaultLimits opening lateRun 1).filter isOutageAsk).map
         (·.table.at_) = [2010205] := by
-  decide
+  decide +kernel
 
 /--
 info: 'Daemon.Faults.RouteLater.later_route_breaks_workflow_deadline_met' depends on axioms: [propext,

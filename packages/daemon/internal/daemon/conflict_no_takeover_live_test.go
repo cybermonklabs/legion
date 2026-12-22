@@ -98,10 +98,9 @@ type conflictNoTakeoverLive struct {
 // nothing, the second read a minute on that tells the tester once and asks nobody to merge on a
 // base that requires a current head, and last the tester's completion at the head it tested moving
 // the issue to reviewing with nothing asked.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newConflictNoTakeoverLive(t)
 	r.step("step1-the-tester-works-the-assignment-its-phase-handed-it", r.testerWorksItsAssignment)
 	r.step("step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing", r.firstReadSendsNothing)
@@ -175,7 +174,7 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 
 // Step 2. Another pull request lands on the base and GitHub answers the issue's head conflicting
 // with it, while the tester's turn runs. The push onto the base asks the daemon to read every open
-// pull request on that base (workflow's basePush, mergeStateOwed: the issue stands in testing),
+// pull request on that base whose issue is still in the workflow,
 // and this read of the issue's head is its first conflicting one: the daemon records it, queues its
 // second read a minute on (record.ConflictConfirm), logs it and acts on nothing. No role of the
 // issue is sent anything on its role topic, the architect's included, taken or refused, and

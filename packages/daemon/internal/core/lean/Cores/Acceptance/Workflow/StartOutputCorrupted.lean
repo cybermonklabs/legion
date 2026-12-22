@@ -12,11 +12,10 @@ and `StartFrom` states its running agents: the started step's occupant put in wh
 `corruptAux` (C5Starts' reader, `HeldStartsReaderAdversarial.lean`, copied byte for byte) is `Workflow.step` except in
 `C5Witness.freed` at task `a`'s start's work point and at an agent-available fact of the state's generation: there it
 answers the copy's output with `lastEffect := 0` and an invented running agent. Before `StartOutput` pinned both, it met
-`start_point`'s and `agent_available`'s clauses. `refutes` shows that its output at each of the two inputs is not the
-passes those clauses require (`startPasses`, LEGION's ruling of 2026-12-19 11:23:24Z): the first pass starts `a`'s held
-start (`startPass_spec`, `StartFrom`) and frees no agent, so it is the last (`StartPasses.startPasses_once`); at the
-work point its counter, and at the agent-available fact its running agents, differ from what that start leaves.
-`corruptAux_is_wrong` is the control: the copy's counter is not 0 and its running agents are not the invented ones.
+`start_point`'s and `agent_available`'s clauses. `refutes` shows that its output at each of the two inputs meets no
+starting pass those clauses require: at the work point its counter, and at the agent-available fact its running agents,
+differ from what the start of `a`'s held start leaves. `corruptAux_is_wrong` is the control: the copy's counter is not
+0 and its running agents are not the invented ones.
 -/
 
 namespace AccWf.StartOutputCorrupted
@@ -39,72 +38,48 @@ theorem corruptAux_is_wrong :
     (step C5Witness.freed available).1.runningAgents ≠ inventedOccupants := by
   decide +kernel
 
-/-- The work point of `a`'s held start, from `freed` as it is. -/
-def atPoint : Stepping := { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» }
-
-/-- The output `corruptAux` gives at each input is neither clause's: not the passes `start_point` requires at the work
-point of `a`'s held start, and not the ones `agent_available` requires at the agent-available fact. -/
+/-- The output `corruptAux` gives at each input meets neither clause: not the starting pass `start_point` requires
+at the work point of `a`'s held start, and not the one `agent_available` requires at the agent-available fact. -/
 theorem refutes :
-    corruptAux C5Witness.freed C5Witness.startPoint ≠
-      ((startPasses C5Witness.freed.generation (some C5Witness.startPoint.point)
-          (C5Witness.freed.agentWaiters.length + 1) atPoint).s,
-        (startPasses C5Witness.freed.generation (some C5Witness.startPoint.point)
-          (C5Witness.freed.agentWaiters.length + 1) atPoint).effects) ∧
-    corruptAux C5Witness.freed available ≠
-      ((startPasses available.agentGeneration none
-          ((reconciled C5Witness.freed available.«at»).s.agentWaiters.length + 1)
-          (reconciled C5Witness.freed available.«at»)).s,
-        (startPasses available.agentGeneration none
-          ((reconciled C5Witness.freed available.«at»).s.agentWaiters.length + 1)
-          (reconciled C5Witness.freed available.«at»)).effects) := by
+    ¬ StartPass (some C5Witness.startPoint.point) C5Witness.freed.agentWaiters.length 0
+        { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» }
+        { s := (corruptAux C5Witness.freed C5Witness.startPoint).1,
+          effects := (corruptAux C5Witness.freed C5Witness.startPoint).2, «at» := C5Witness.startPoint.«at» } ∧
+    ¬ StartPass none (reconciled C5Witness.freed available.«at»).s.agentWaiters.length 0
+        (reconciled C5Witness.freed available.«at»)
+        { s := (corruptAux C5Witness.freed available).1, effects := (corruptAux C5Witness.freed available).2,
+          «at» := available.«at» } := by
+  have hl : C5Witness.freed.agentWaiters.length = 1 := by decide +kernel
+  have hl' : (reconciled C5Witness.freed available.«at»).s.agentWaiters.length = 1 := by decide +kernel
+  rw [hl, hl']
   refine ⟨fun h => ?_, fun h => ?_⟩
-  · have hpass := startPass_spec atPoint C5Witness.freed.generation (some C5Witness.startPoint.point) rfl
-    have hl : atPoint.s.agentWaiters.length = 1 := by decide +kernel
-    rw [hl] at hpass
-    unfold StartPass at hpass
+  · unfold StartPass at h
     have hready : StartReady C5Witness.freed 0 := by decide +kernel
     have hnames : Names (some C5Witness.startPoint.point) C5Witness.freed 0 := by
       intro p hp
       cases hp
       exact ⟨by decide +kernel, by decide +kernel⟩
-    obtain ⟨s', effs, hF, hP⟩ := hpass.1 ⟨hready, hnames⟩
+    obtain ⟨s', effs, hF, hP⟩ := h.1 ⟨hready, hnames⟩
     unfold StartPass at hP
-    have hs : (startPass atPoint C5Witness.freed.generation (some C5Witness.startPoint.point)).s = s' :=
-      congrArg Stepping.s hP
-    have hfree : freesAgent atPoint.s
-        (startPass atPoint C5Witness.freed.generation (some C5Witness.startPoint.point)).s = false := by
-      decide +kernel
-    rw [StartPasses.startPasses_once _ _ _ _ hfree] at h
-    have hc := congrArg (fun r : State × List Effect => r.1.lastEffect) h
-    dsimp only at hc
-    rw [hs] at hc
+    have hs := congrArg (fun R : Stepping => R.s.lastEffect) hP
+    dsimp only at hs
     unfold StartFrom at hF
     dsimp only at hF
-    have hout := (hF.2.2.2.1 (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
-    rw [hout] at hc
-    exact absurd hc (by decide +kernel)
-  · have hpass := startPass_spec (reconciled C5Witness.freed available.«at») available.agentGeneration none rfl
-    have hl : (reconciled C5Witness.freed available.«at»).s.agentWaiters.length = 1 := by decide +kernel
-    rw [hl] at hpass
-    unfold StartPass at hpass
+    have hout := (hF.2.2.2 (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
+    rw [hout] at hs
+    exact absurd hs (by decide +kernel)
+  · unfold StartPass at h
     have hready : StartReady (reconciled C5Witness.freed available.«at»).s 0 := by decide +kernel
     have hnames : Names none (reconciled C5Witness.freed available.«at»).s 0 := fun p hp => by cases hp
-    obtain ⟨s', effs, hF, hP⟩ := hpass.1 ⟨hready, hnames⟩
+    obtain ⟨s', effs, hF, hP⟩ := h.1 ⟨hready, hnames⟩
     unfold StartPass at hP
-    have hs : (startPass (reconciled C5Witness.freed available.«at») available.agentGeneration none).s = s' :=
-      congrArg Stepping.s hP
-    have hfree : freesAgent (reconciled C5Witness.freed available.«at»).s
-        (startPass (reconciled C5Witness.freed available.«at») available.agentGeneration none).s = false := by
-      decide +kernel
-    rw [StartPasses.startPasses_once _ _ _ _ hfree] at h
-    have hc := congrArg (fun r : State × List Effect => r.1.runningAgents) h
-    dsimp only at hc
-    rw [hs] at hc
+    have hs := congrArg (fun R : Stepping => R.s.runningAgents) hP
+    dsimp only at hs
     unfold StartFrom at hF
     dsimp only at hF
-    have hout := (hF.2.2.2.1 (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
-    rw [hout] at hc
-    exact absurd hc (by decide +kernel)
+    have hout := (hF.2.2.2 (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
+    rw [hout] at hs
+    exact absurd hs (by decide +kernel)
 
 /-! ## The axioms check -/
 

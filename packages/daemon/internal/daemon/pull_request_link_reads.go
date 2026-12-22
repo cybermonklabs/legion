@@ -50,9 +50,10 @@ type linkRead struct {
 //     reads in the notice's sentence ("Legion does not serve <repo>: <detail>.").
 //
 // An error is any other failure of the read, which the caller reads again: the outbox row on its
-// backoff, the boot at the next boot and at each change of the issue's links. The link names the
-// repository lowercased; where the pull request's head, in the repository itself, spells it
-// otherwise, GitHub intake hears that spelling too, since the subjects Envoy publishes carry
+// backoff, the boot at the next boot. A change of the issue's links reads only a new link and one
+// refused as unserved or unreadable (workflow's takeLinks), and a failed read refuses nothing. The
+// link names the repository lowercased; where the pull request's head, in the repository itself,
+// spells it otherwise, GitHub intake hears that spelling too, since the subjects Envoy publishes carry
 // GitHub's own and NATS matches them case-sensitively. Where GitHub answers the pull request, its
 // head in the repository it merges into, in a repository the link names by another name, one
 // GitHub renamed with no configured rename, GitHub intake hears that repository too, since GitHub

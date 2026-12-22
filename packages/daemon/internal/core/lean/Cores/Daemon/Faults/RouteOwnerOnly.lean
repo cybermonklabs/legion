@@ -21,14 +21,14 @@ theorem owner_only_breaks_workflow_obligation_created : ¬ WorkflowCreated owner
   intro h
   obtain ⟨-, -, hmade, -, -⟩ := h defaultLimits opening passed
   cases hent : (ownerOnly defaultLimits opening passed).1.table.entries with
-  | nil => exact absurd hent (by decide)
+  | nil => exact absurd hent (by decide +kernel)
   | cons x rest =>
     have hfind : find? x.id (ownerOnly defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
     obtain ⟨f, hf, hp, -⟩ := (hmade inv_empty x.id x hfind
       (by simp [opening, Table.empty, find?])).2 _ List.mem_cons_self
     have hnone : (ownerOnly defaultLimits opening passed).2.all (fun f => f.part != partTable) = true := by
-      decide
+      decide +kernel
     have := List.all_eq_true.mp hnone f hf
     rw [hp] at this
     exact absurd this (by decide)
@@ -38,7 +38,7 @@ theorem owner_only_control :
     ((stepWorkflow defaultLimits opening passed).2.filter (·.part == partTable)).map (·.table.kind) =
       ["ask_point", "ask_point", "ask_point"] ∧
     (ownerOnly defaultLimits opening passed).2.filter (·.part == partTable) = [] := by
-  decide
+  decide +kernel
 
 /--
 info: 'Daemon.Faults.RouteOwnerOnly.owner_only_breaks_workflow_obligation_created' depends on axioms: [propext,

@@ -206,6 +206,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
+	held := false
 	for _, id := range failedOrder {
 		report := failed[id]
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
@@ -218,7 +219,19 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
-			// Another attester already returned this input. Never start it twice.
+			// Another attester already returned this input, or it is done. Never start it twice.
+			continue
+		}
+		// While the issue's merged work verifies, a failed passed input stays passed and waits
+		// for that verifying. The settle clears the wait when no task verifies (releaseVerifying).
+		if current.OwnState == record.IssueVerifying {
+			if input.StepWait != record.StepWaitVerifying {
+				since := e.now()
+				if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, id, record.StepWaitVerifying, &since); err != nil {
+					return err
+				}
+			}
+			held = true
 			continue
 		}
 		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
@@ -256,7 +269,26 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 			return err
 		}
 	}
-	return nil
+	if !held {
+		return nil
+	}
+	// Its inputs stay where they stand until the verifying ends, so the attester waits for that
+	// verifying rather than for its attestation, as the core's attester does (rejoinAttester's
+	// hold): once no task verifies, releaseVerifying restores its attestation wait and the
+	// attestation pass can rejoin it. A hold moves no task, so the issue, after the tells above, is
+	// then written where its tasks put it now (putScope), as the core's save writes it on a wait
+	// into the verifying (saveTasks).
+	since := e.now()
+	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitVerifying, &since); err != nil {
+		return err
+	}
+	current, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err != nil {
+		return err
+	}
+	s.issue = *current
+	_, err = e.putScope(ctx, tx, &s)
+	return err
 }
 
 func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
@@ -446,17 +478,11 @@ func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.
 		}
 	}
 	s, _ := scopeOn(issue, stored, task.Task)
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if pr != nil && pr.HeadSHA != fact.Head {
-		return intake.Result{Refusal: refused("ATTESTATION_STALE_READ", "the pull request moved during the ancestry read").Refusal, Unspent: true}, nil
-	}
-	// The read compared every input with this head, so its answer replaces what a pass carried, and
-	// it names the inputs it compared, the ones it answers for: their digest (record.StoredPlan.ReadStands,
-	// the outbox's key of the next read) and the inputs themselves beside it, which the core's loader
-	// names as ReadCompared whatever the inputs are when it loads (record.ReadCompared).
+	// The read is of the joined head, a commit that does not change, so where the task's pull request
+	// stands now does not fence it: whether a pass at the joined head stands at the pull request's
+	// head is the workflow core's to read (its carriedTo and passedHeadCurrent). The read compared
+	// every input with this head, so its answer replaces what a pass carried, and names the inputs
+	// it compared: their digest and the inputs themselves beside it (record.ReadCompared).
 	covered := record.ReadAnswered(fact.Inputs, task.Task, expected)
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.Task, task.JoinedHead, covered); err != nil {
 		return intake.Result{}, err

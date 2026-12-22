@@ -27,15 +27,17 @@ func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 }
 
 // composedCore adapts the owner's composed workflow step. Its project state is locked and stored
-// once per project, not once per issue. step is that composed step (stepWorkflow); its output's
-// owed identities are bound (bindOwedIdentities) whatever step produced it.
+// once per project, not once per issue. step is that composed step (stepWorkflow, or RunnerUnder's
+// under its limits); its output's owed identities are bound (bindOwedIdentities) whatever step
+// produced it.
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
 }
 
-// stepWorkflow is the composed step of every production runner: the owner's workflow core and
-// obligation table under the default limits.
+// stepWorkflow is Runner's composed step: the owner's workflow core and obligation table under
+// the default limits. The daemon's own runner (RunnerUnder) steps the same composed.StepWorkflow
+// under the limits it is given, the default ones in production.
 func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }
@@ -129,12 +131,29 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	var workflowEvent workflow.Event
 	if event.Part == composed.PartWorkflow {
 		workflowEvent = event.Workflow
+	} else if e := event.Table; e.Kind == composed.TablePoint && e.Point == composed.PointWork && e.Ref.Kind == workflow.ObligationTechnicalRead {
+		workflowEvent = workflow.NewWorkPoint(e.At, e.Ref.Kind, e.Ref.Subject, e.Ref.Episode)
 	}
 	issueState, err := c.Core.Load(ctx, tx, subject, workflowEvent, workflowKept)
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
 	issueState.Tasks = withRounds(subject, issueState.Tasks, state.Table)
+	for _, entry := range state.Table.Entries {
+		if entry.ID.Kind == workflow.ObligationTechnicalRead && strings.HasPrefix(entry.ID.Subject, subject+"/") {
+			issueState.TechnicalReads = append(issueState.TechnicalReads, workflow.WorkPoint(entry.ID))
+		}
+	}
+	// A legacy role row can appear on several tasks. Only the review place named by the
+	// table can carry its episode; a row with no live entry is no longer a technical wait.
+	for i, row := range issueState.Rows {
+		if episode := row.Decision.Deferred.Episode; episode != 0 {
+			ref := workflow.WorkPoint{Kind: workflow.ObligationTechnicalRead, Subject: workflow.TechnicalReadSubject(subject, row.Task, row.Place), Episode: episode}
+			if !slices.Contains(issueState.TechnicalReads, ref) {
+				issueState.Rows[i].Decision.Deferred = workflow.DeferredStuck{}
+			}
+		}
+	}
 	state.Issues = []workflow.State{issueState}
 	return state, nil
 }
@@ -188,6 +207,9 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
+		return composed.WorkflowState{}, nil, err
+	}
+	if err := c.keepAcceptedRows(ctx, tx, subject, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
 	}
 	return next, effects, nil
@@ -423,7 +445,8 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 // readProject is the composed state of project, its obligation table. A project no apply has locked
 // yet holds no table (LockComposition creates it), and reads as the table that lock would create
 // (freshTableState): a read of the state that applies nothing (corerun.Runner.StateIn, which the
-// engine's retry of a stuck round reads its reason through) takes no lock and writes nothing.
+// engine's retry of a stuck round reads its reason through, or a debt query) takes no lock and
+// writes nothing, and can run before the project's first composed apply.
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
 	var body []byte
 	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)

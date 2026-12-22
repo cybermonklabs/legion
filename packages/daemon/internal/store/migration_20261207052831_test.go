@@ -31,19 +31,25 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
-// applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
+// notOnMainVersions lists the migrations of the historical step-run upgrade and rollback, in
+// upgrade order: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
-// adds a column to step_sign_offs, a table this one makes; and 20261217084908_no_round_count, which
+// adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either. A test of main's order migrates every other embedded migration first, and the upgrade
-// then applies these, as the daemon that merges them does.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion}
+// either; and 20261221115720_experiment_owner_plan_selections, which reads each run's generation
+// and plan version, columns this one adds to step_starts, so it cannot apply before this one
+// either.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion}
 
-// notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
+// The later technical-read backfill also needs step_starts.entry from the step-run migration.
+func isLegacyTechnicalReadsMigration(migration migrations.Migration) bool {
+	return strings.HasSuffix(migration.Name, "_legacy_technical_reads.up.sql")
+}
+
+// notOnMain leaves both the step-run upgrade and the later backfill pending in the historical fixture.
 func notOnMain(migration migrations.Migration) bool {
-	return slices.Contains(notOnMainVersions, migration.Version)
+	return slices.Contains(notOnMainVersions, migration.Version) || isLegacyTechnicalReadsMigration(migration)
 }
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.
@@ -431,8 +437,8 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 // 20261207052831 names on each run of the issue's current generation the own pull request of its
 // task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
 // fresh database applies it, by its stamp before the step commits, and in the order main's database
-// does, every migration main ran recorded first and then this one with the migrations above it that
-// main never ran either (notOnMainVersions). Of the pull requests of
+// does, every migration main ran recorded first, then the step-run upgrade and the dependent
+// technical-read backfill. Of the pull requests of
 // stepRunsPullRequestsBefore, every run of the acme/widgets issue names acme/widgets#44, the lowest of its
 // repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
 // repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
@@ -470,11 +476,9 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
 			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 			if _, err := store.migrate(ctx, mains); err != nil {
-				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
+				t.Fatalf("migrate as main did before the step-run upgrade and the technical-read backfill: %v", err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, and the generation bounds,
-			// which replace its check (notOnMainVersions).
-			return len(notOnMainVersions)
+			return len(notOnMainVersions) + 1 // the historical upgrade and the technical-read backfill
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {

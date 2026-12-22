@@ -62,9 +62,17 @@ func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 			otherProjectChild + " A child that runs as a tree of its own is moved by its own architect or a person.", true
 }
 
-func retroHeldWords(parent string, hold retroHold) string {
+// retroHeldWords is the engine's retroHeldNotice (workflow/retro_hold.go:56-68): the move that
+// entered the hold, the pass of the task's last step or, where movedBack, a move back out of
+// merging; what the hold holds the parent before, the issues of the hold, what to do about them,
+// and what starts the retro.
+func retroHeldWords(parent string, hold retroHold, movedBack bool) string {
 	holding, retro, childRules := retroHoldTexts(hold.code)
-	words := fmt.Sprintf("%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
+	entered := "%[1]s passed its last step"
+	if movedBack {
+		entered = "%[1]s moved back from merging"
+	}
+	words := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
 		parent, holding+": "+hold.names, heldParentRetroStarts, hold.before)
 	if childRules {
 		words += " " + endChildWords
@@ -116,11 +124,16 @@ func childCycleSentences(open []OpenChild) string {
 	return sentences.String()
 }
 
-// heldCause is what the start a wait holds was for: the review that moved the task, with its
-// request's words (reason) where it asked for changes, as the engine's move on a rejected round
-// named it (main's awaiting_children.go, causeOf), or else the completion of the step it left.
-func heldCause(from Phase, ended string, movedBack bool, reason string) string {
+// heldCause is what the start a wait holds was for: the reason of the notice the move would have
+// told of the step it ended (replaced: a move back's "moved back to … by the …: …"), as main's
+// engine read it first (awaiting_children.go heldCause, replaced.Reason); else the review that
+// moved the task, with its request's words (reason) where it asked for changes, as the engine's move
+// on a rejected round named it (main's awaiting_children.go, causeOf), or else the completion of the
+// step it left.
+func heldCause(from Phase, ended string, movedBack bool, replaced, reason string) string {
 	switch {
+	case replaced != "":
+		return replaced
 	case from == Reviewing && movedBack && reason != "":
 		return "a review asked for changes: " + reason
 	case from == Reviewing && movedBack:

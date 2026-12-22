@@ -63,53 +63,6 @@ instance (t : Task) : Decidable (Idle t) := by unfold Idle; infer_instance
 /-- The phase of the step a task stands at. -/
 def phaseAt (t : Task) : Phase := (stepAt t t.«at»).1.phase
 
-/-- The task stands idle at its merge, and the first of its stale steps, at place `p`, runs again in place there
-(INFRA-3570 R13, R24; LEGION 2026-12-17 23:31Z, points 1-3; `oweRerun`, `Step.lean`): the moves of that step stand at
-`p`, not at the task's place. -/
-def MergeRerunAt (t : Task) (p : Int64) : Prop := Idle t ∧ phaseAt t = Merging ∧ t.reruns.head? = some p
-
-instance (t : Task) (p : Int64) : Decidable (MergeRerunAt t p) := by unfold MergeRerunAt; infer_instance
-
-/-- M10's owed start: Legion owes the start of the stale step at `p` (`oweRerun`: `rerunStart`, then `enterReady`'s
-`owe_task`; Go `core/workflow/approval.go:131-145` at CoreDeletions' S3 51454527), which the delivery hands on as M1's
-(`daemon/outbox.go:5026-5038`; the run opens in its transaction, `corerun/workflowcore/carry.go:166-202`). -/
-def MergeRerunOwed (s : State) (t : Task) (p : Int64) : Prop := ∃ o ∈ s.owed, o.task = t.id ∧ o.place = p
-
-instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunOwed s t p) := by
-  unfold MergeRerunOwed; infer_instance
-
-/-- M10's held start: the core's own held start of the stale step at `p`, keyed to that place (`holdRerun`,
-`rerunWaits`), of the issue's generation, valid and not held by children. The start pass starts it at its own place
-(Go `core/workflow/agent_wait.go:245-270`), as M2's held start. -/
-def MergeRerunHeld (s : State) (t : Task) (p : Int64) (i : Nat) : Prop :=
-  i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
-    (s.agentWaiters.getD i default).place = p ∧ (s.agentWaiters.getD i default).generation = s.generation ∧
-    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧
-    (s.agentWaiters.getD i default).childrenHeld = false
-
-instance (s : State) (t : Task) (p : Int64) (i : Nat) : Decidable (MergeRerunHeld s t p i) := by
-  unfold MergeRerunHeld; infer_instance
-
-/-- Something starts or runs the stale step of `t` at `p` in the issue's generation: a start owed there, a start held
-there for its agent in the generation, an open run there of the generation, or a run raised there (Go `rerunStarted`,
-`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5). -/
-def RerunStarted (s : State) (t : Task) (p : Int64) : Prop :=
-  (∃ o ∈ s.owed, o.task = t.id ∧ o.place = p) ∨
-    (∃ w ∈ s.agentWaiters, w.generation = s.generation ∧ w.task = t.id ∧ w.place = p) ∨
-    (∃ r ∈ s.openRuns, r.generation = s.generation ∧ r.task = t.id ∧ r.place = p) ∨
-    ∃ r ∈ s.runs, r.task = t.id ∧ r.place = p
-
-instance (s : State) (t : Task) (p : Int64) : Decidable (RerunStarted s t p) := by unfold RerunStarted; infer_instance
-
-/-- What a task carries at its merge while its first stale step runs again at `p`: that step's start owed, its run
-open, its held start, or nothing that starts it, so the next settle starts it (`oweCarriedReruns`: Go
-`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5 owes, in place, the first stale step of each task standing at
-its merge that nothing starts; a re-admission carries the reruns into a new generation, `record/plan.go:1592-1616` at
-ee7c1f79, whose settle then starts them). -/
-def MergeRerunCarried (s : State) (t : Task) (p : Int64) : Prop :=
-  MergeRerunOwed s t p ∨ (∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation) ∨
-    (∃ i, MergeRerunHeld s t p i) ∨ ¬ RerunStarted s t p
-
 /-- R7 and INFRA-6532 R7's `step` row: the core owes the start of the task's step at its place (`owe`,
 `Stepping.lean:343-350`); the owe stays in `owed` until its delivery, the report of its run, or its withdrawal. -/
 def StartOwed (s : State) (t : Task) : Prop := ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at»
@@ -159,22 +112,21 @@ instance (s : State) (u : Task) : Decidable (NeedDone s u) := by unfold NeedDone
 def withTask (s : State) (i : Nat) (t : Task) : State := { s with tasks := s.tasks.set i t }
 
 /-- The run `r` is over for the engine to end: it is of another generation, or no task of its id stands idle at its
-place, or that task is owed a new start there (the core ended the step it ran: `end_step`, and the step runs again).
-Since S3 a run is never over while its task stands idle at its merge with `r`'s place the first of its stale steps
-(the engine's `rerunsAt`, `workflow/steps.go`, read by `runOverByStanding`, `workflow/run_end.go`, at
-CoreDeletions-2's fa84a527): that step runs again in place there. Restated for S3 (old form: the first two
-disjuncts' clause alone). -/
+place, or that task is owed a new start there (the core ended the step it ran: `end_step`, and the step runs again). -/
 def RunOver (s : State) (r : OpenRun) : Prop :=
-  r.generation ≠ s.generation ∨ ∀ t ∈ s.tasks, t.id = r.task →
-    (Idle t → t.«at» = r.place → StartOwed s t) ∧
-    ¬ (Idle t ∧ (stepAt t t.«at»).1.phase = Merging ∧ t.reruns.head? = some r.place)
+  r.generation ≠ s.generation ∨ ∀ t ∈ s.tasks, t.id = r.task → Idle t → t.«at» = r.place → StartOwed s t
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
-(into main or into another issue's branch) stays. Every other field of a row and a task is unchanged. -/
+(into main or into another issue's branch) stays. The write that makes the own pull request merged leaves no conflict of
+its head with its base on it, neither the confirmed one (`conflictingHead`) nor a first read waiting for its second
+(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`). Every other
+field of a row and a task is unchanged. -/
 def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
-  (s.pullRequest.state = PullRequestMerged →
-    pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  ((s.pullRequest.state = PullRequestMerged →
+      pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+    (s.pullRequest.state ≠ PullRequestMerged → pr.state = PullRequestMerged →
+      pr.conflictingHead = "" ∧ pr.conflictRead = "")) ∧
   rows.length = s.rows.length ∧
     (∀ k, k < rows.length → rows.getD k default = { s.rows.getD k default with decision := (rows.getD k default).decision }) ∧
   tasks.length = s.tasks.length ∧
@@ -189,16 +141,11 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
       (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed →
         t'.pullState = PullRequestOpen ∨ t'.pullState = PullRequestClosed ∨ t'.pullState = PullRequestMerged))
 
-/-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`), and since S3's A2
-the running rerun of a task waiting at its merge for its join, at the rerun's place (`load.go:136-165` at c0164aad,
-`rerunAt`): one occupant per task, in task order, each of a task that runs at a step and waits for nothing, or waits
-at its merge for its join with its first stale step at the occupant's place. -/
+/-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
+task, in task order, each of a task that runs at a step and waits for nothing. -/
 def SnapshotOf (s : State) (ra : List AgentOccupant) : Prop :=
   ra.Pairwise (fun a b => a.task < b.task) ∧
-    ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧
-      (Idle t ∧ (stepAt t t.«at»).2 = true ∨
-        t.state = TaskRunning ∧ t.wait = WaitJoin ∧ (stepAt t t.«at»).1.phase = Merging ∧
-          t.reruns.head? = some a.place ∧ (stepAt t a.place).2 = true)
+    ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧ Idle t ∧ (stepAt t t.«at»).2 = true
 
 /-- The starts a write leaves the fact to hand the core where it keeps the issue in the workflow (`wanted` with `out`
 false): each task of `s` that runs at a step and waits for nothing or for its agent (R36: "Returning the issue to
@@ -375,21 +322,20 @@ def readKey (t : Task) : String := "read:" ++ t.id
 def readComparedKey (t : Task) : String := "read:" ++ t.id ++ ".compared"
 
 /-- The engine's guard on the answer `inputs` of the read of the head of the task at `i` (`attestationJoined`,
-`workflow/attestation.go:634-690` at #10082's head 0d2156a2). The engine records nothing for an answer outside it:
-- the read is of the task's joined head, which is not empty (`:636`, `:647-649`, `ATTESTATION_STALE_READ`);
-- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:654-657`; the copy's `readInputs`);
+`workflow/attestation.go:614-666`). The engine records nothing for an answer outside it:
+- the read is of the task's joined head, which is not empty (`:615-616`, `:627-629`, `ATTESTATION_STALE_READ`);
+- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:634-637`; the copy's `readInputs`);
 - each input of the answer is the task's own head at its joined head (`record.HeadReadKey`), or the head the read
-  expects under its key (`:661-668`); `:658-660` compares the source heads the read was asked with, which the copy's
-  read does not carry, so that check is the read being asked of the inputs the task needs now;
-- where the task has a pull request (the loader reads `pullState` and `pullHead` from one row), it stands at the read's
-  head (`:669-676`). The copy reads a pull request as present where its state is not empty, as `passedHeadCurrent` does.
-`:635-646` (the plan attests, the join attempt, branch and needs, the task passed or waiting for its attestation, the
-run the read names) are the read being due and asked. -/
+  expects under its key (`:641-648`); `:638-640` compares the source heads the read was asked with, which the copy's
+  read does not carry, so that check is the read being asked of the inputs the task needs now.
+The read is of the joined head, a commit that does not change, so the head the task's pull request stands at does not
+fence it: whether a pass at the joined head stands at the pull request's head is the core's to read (`carriedTo`,
+`passedHeadCurrent`). `:615-626` (the plan attests, the join attempt, branch and needs, the task passed or
+waiting for its attestation, the run the read names) are the read being due and asked. -/
 def ReadAnswerOK (s : State) (i : Nat) (inputs : List Input) : Prop :=
   let t := s.tasks.getD i default
   t.joinedHead ≠ "" ∧ (readInputs s t).2 = true ∧
-    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head) ∧
-    (t.pullState = "" ∨ t.pullHead = t.joinedHead)
+    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head)
 
 instance (s : State) (i : Nat) (inputs : List Input) : Decidable (ReadAnswerOK s i inputs) := by
   unfold ReadAnswerOK; infer_instance
@@ -411,11 +357,11 @@ def foundInputs (t : Task) : List Input :=
   t.joinedInputs.filter fun x => !("head:".isPrefixOf x.key || "read:".isPrefixOf x.key)
 
 /-- What the loader leaves of a task whose read holds its digest alone, as a daemon that reads only the digest writes
-it: the inputs the answer found (`foundInputs`), known, where their digest is the read's, which the loader tests and
-the copy holds opaque. A read whose found inputs have another digest keeps `readComparedKnown` false, and the loader
-reads it by its digest at load instead. -/
-def loadedDigestOnly (t : Task) : Task :=
-  { t with readCompared := foundInputs t, readComparedKnown := true }
+it (`record.ReadCompared`'s fallback). `digestMatch` is the loader's test that the digest of the inputs the answer
+found is the read's, which the copy holds opaque: where it holds, the found inputs (`foundInputs`), known; where it does
+not, the task as it was, its read unknown, which the loader reads by its digest at load instead. -/
+def loadedDigestOnly (t : Task) (digestMatch : Bool) : Task :=
+  if digestMatch then { t with readCompared := foundInputs t, readComparedKnown := true } else t
 
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=
@@ -449,13 +395,8 @@ def roundSettle (s : State) («at» : Core.Time) (task : String) (before : Round
   | some st => (st.s, st.effects)
   | none => (s, [])
 
-/-- Every effect a step mints has an id above 0 (the store's `check (id > 0)` on the effects the runner keeps), and
-every task's start it owes (`owe_task`) is owed at an entry above 0. Each is the wrap of an `Int64`: of the effect
-counter, and of a minted entry, which the core raises one above its role's highest (`enterReady`; Go
-`core/workflow/step.go:472, 477` at S3's head c4ff4dda), so it leaves 0 behind only past Int64's largest. Both are
-unreachable in practice, each 2^63 mints away, and Main's yes of 2026-12-21 names the entry's wrap the same exception
-as the counter's: the progress proof refutes both at an event's end from this premise (`ProgressEntry.Keeps.invAt`). -/
-def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id ∧ (f.kind = EffectOweTask → 0 < f.owe.entry)
+/-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
+def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
 
 /-- The task a ready task's start leaves waiting for the join of its needs: at its first step (place 1), running, its
 step waiting for its join at its next attempt, whose `task_branch` row the start queued (`EngineWrite.readyJoin`). -/
@@ -554,17 +495,12 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`corerun/workflowcore/carry.go:166-202`), after a `SettleStart` (`workflow/steps.go:344-369`), and at a join's start
   (`taskJoined`'s `startWaited`). It gives the start of that task and place, where the task stands at that place
   running at that step, waiting for nothing (the engine starts the step its task stands at, `workflow/steps.go:319-369`
-  `standingStep`). Since S3 a task it starts at its merge while the first of its stale steps runs again at `p` carries
-  that rerun (`MergeRerunCarried`): the core owes the merge's start and the first rerun's start in the same output, its
-  `enter` then `afterEntry` (Go `core/workflow/approval.go:204-211` at CoreDeletions-2's 095e77b9; the test
-  `TestAMergeEntryOwesTheFirstRerunInTheSameOutput`, `approval_entry_rerun_test.go` on `infra-6532/s3-on-main-go`
-  7019b295, fails with `afterEntry` broken). A premise of the P1-P3 class, LEGION's yes of 2026-12-20 17:22Z. -/
+  `standingStep`). -/
   | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
       (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
         t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
           (phaseAt t = Merging → t.pullState = PullRequestMerged →
-            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
-          (∀ p, MergeRerunAt t p → MergeRerunCarried s t p)) →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
       EngineWrite s { s with openRuns := s.openRuns ++ [r] } [] [(r.task, r.place)]
   /-- The end of a run that is over (`RunOver`): the engine ends a run only when the core's `end_step` names it or the
   run is of another generation (`record.EndRun`, called by `workflow/steps.go:432-460` from

@@ -38,8 +38,7 @@ func (e *Engine) oweSlot(ctx context.Context, tx pgx.Tx, issue *record.Issue, bi
 // transitionSnapshot is the snapshot a transition of a task standing at at (TaskScope.at) looks
 // its walk's row up with, pr that task's pull-request row: the one builder transition and
 // signOffAccepts share, so the judgement of whether a sign-off accepts reads the row the
-// transition takes. transition adds to it whether the close waits (Snapshot.CloseWaits) for a
-// merge alone, which no sign-off's row reads.
+// transition takes.
 func transitionSnapshot(at phase.Phase, pr *record.PullRequest) Snapshot {
 	return Snapshot{Phase: at, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 }
@@ -58,16 +57,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// another task's step at the same phase.
 	ended := w.endingRole(at)
 	snapshot := transitionSnapshot(at, pr)
-	// The merge's two rows are chosen by whether the close waits (closeWait): the predicate is read
-	// as at an entry into verifying now, so no read made before the merge counts, and a merge alone
-	// closes nothing (D4, "A merge is not sufficient by itself").
-	if trigger == TriggerPullRequestMerged {
-		view, err := e.closeWaitFrom(ctx, tx, issue, e.now())
-		if err != nil {
-			return err
-		}
-		snapshot.CloseWaits = !view.wait.Done()
-	}
 	row, ok := w.row(at, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work
@@ -97,10 +86,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
+	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
 		}
 	}
@@ -123,10 +112,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
+			task, _ := s.plan.TaskOf(w.Task)
 			head := handoff.HandoffCommit
-			// Final acceptance carries the reviewer's report, but accepts its approved work.
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
+			// A review's approval passes the head it approved.
+			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {
@@ -137,7 +126,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 					return err
 				}
 			}
-			task, _ := s.plan.TaskOf(w.Task)
 			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
 				return err
 			}
@@ -230,9 +218,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
 	}
-	// A merge whose close waits stands the issue in verifying, where no role works and nothing
-	// starts (enterVerifying). Only the task that merges walks the merge (plan.Line), so s is that
-	// task, done at its merge, the row's own place (Row.ToPlace).
+	// A taken merge enters verifying without starting another role.
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}
@@ -246,7 +232,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// The node, the move's write and the start each read w, the walk this transition read once, of
 	// a run with no plan rows (gateOpened), whose node holds that walk's one task.
 	if trigger == TriggerGateOpened {
-		if err := e.writePlanOn(ctx, tx, issue, []Walk{w}); err != nil {
+		if err := e.writePlanOnWalks(ctx, tx, issue, []Walk{w}, s.plan); err != nil {
 			return err
 		}
 	}
@@ -307,16 +293,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		notice: notice}); err != nil {
 		return err
 	}
-	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
-	// one task of an issue to done, and of the last task of a plan of several, whose others are
-	// each done. A task that does not merge is done at its last step while another task waits or
-	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
-	// is the first: the task that merges is the last task of its plan to be done. A merge already
-	// made enters merging, never done, so the move that takes it (startMove, closeMerged) is the end
-	// of its move.
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done", "Legion (at its merge)")
+		return e.leave(ctx, tx, written, "done", "Legion (its tasks finished)")
 	}
 	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
@@ -328,7 +306,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // transaction, and answers the phase the task moved from (TaskScope.at before the move) and the
 // issue as written: the end of the step the task stood in (nameMoveEnd, on the task as it stood:
 // before the move, and before the start that follows ends that run and begins its own), the task's
-// move (moveTask, to the place the caller names), the Dispatch status (Engine.status, with reason,
+// move (moveTask, to the place the caller names), the Dispatch status (putScopeAt, with reason,
 // the move's own, where moveReason posts one), and the issue's write and its mark of movement. A
 // hold, where one is given, is the hold of the task at its new place for the hold's reason
 // (holdTask), from the phase that place derives, which the issue's derivation reads, for every run
@@ -341,19 +319,15 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // task's move to done does while another task stands stopped. holdBegan reads the phase the
 // issue's record stood in before the write, read from the record, since s's task stood where it
 // stood and not where the issue did, so an issue that stood held already keeps the moment its hold
-// began. s is left standing where its task now stands. The status written is the one of the phase
-// the issue's write puts it in, read once on the issue and the tasks as the move leaves them
-// (tasksStanding), carrying the move's reason, in one row, whatever the plan's count of tasks; the
-// write (putScopeAt) then writes none of its own. So a move of one task of a parent that waits on
-// its children over another task's held start writes no status: the issue stays in
-// awaiting_children. For a plan of one task that phase is to, or held where a hold is given. A
-// move to verifying puts the issue there over its done tasks (derivedStanding), with verifying's
-// status.
+// began. s is left standing where its task now stands. putScopeAt writes the issue's standing,
+// carrying the move's reason in its status row, and resolves any close the task move proposes.
+// A move of one task of a parent that waits on its children over another task's held start
+// writes no status: the issue stays in awaiting_children. A move to verifying puts the issue
+// there over its done tasks (derivedStanding), with verifying's status.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
-	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
-	// verifying for its close.
+	// A merged task ends at its merge even when another task still runs.
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
@@ -366,9 +340,11 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}
+	passedBefore := w.State.StepsPassed()
 	if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
 		return "", record.Issue{}, err
 	}
+	taskFinished := !passedBefore && w.State.StepsPassed()
 	if hold != nil {
 		if err := e.holdTask(ctx, tx, s, hold.Reason); err != nil {
 			return "", record.Issue{}, err
@@ -399,13 +375,6 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err != nil {
 		return "", record.Issue{}, err
 	}
-	status := PhaseStatus(at)
-	if err := e.status(ctx, tx, *issue, status, said); err != nil {
-		return "", record.Issue{}, err
-	}
-	if status != "" {
-		issue.Status = status
-	}
 	// left is the phase the issue's record stood in before this write, which holdBegan reads where
 	// the tasks put the issue in held: s's task stood where that task stood, not where the issue
 	// did, and an issue already held for another task stays held, its hold keeping the moment it
@@ -421,7 +390,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		}
 		left = stood.Phase
 	}
-	written, err := e.putScopeAt(ctx, tx, s, at, held, stored)
+	written, err := e.putScopeAt(ctx, tx, s, at, held, stored, &said, taskFinished)
 	if err != nil {
 		return "", record.Issue{}, err
 	}

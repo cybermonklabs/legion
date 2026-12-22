@@ -68,26 +68,40 @@ func TestStep(t *testing.T) {
 	}
 }
 
-// Every close or moot must name an episode opened in the events being replayed or already
-// held in the starting state.
+// Every open must name a new episode, and every close and moot an open one: one opened by an
+// earlier effect or already live in the starting state, not ended since. The starting state lists
+// each live episode once. A deferred review's row alone is no evidence of a live obligation: the
+// loader takes a technical read's identity from the composed table (TechnicalReads) and clears a
+// row's deferral that the table does not list (workflowcore's composed load), so a fixture whose row
+// names a live episode lists it in TechnicalReads too. A technical read closes only as answered and
+// is withdrawn only as no longer wanted.
 func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	t.Parallel()
 	for _, c := range allSequences() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			opened := map[string]bool{}
+			initiallyOpen := func(named string) {
+				if opened[named] {
+					t.Errorf("the initial state lists %s twice", named)
+				}
+				opened[named] = true
+			}
 			for _, o := range c.start.Owed {
-				opened[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
+				initiallyOpen(episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect)))
 			}
 			for _, w := range c.start.AgentWaiters {
 				if w.Episode != 0 {
-					opened[episodeOf("start", fmt.Sprintf("%s/%s/%d/%s/agent-wait", c.start.Issue, w.Task, w.Place, w.Role), int64(w.Episode))] = true
+					initiallyOpen(episodeOf("start", fmt.Sprintf("%s/%s/%d/%s/agent-wait", c.start.Issue, w.Task, w.Place, w.Role), int64(w.Episode)))
 				}
 			}
 			for _, task := range c.start.Tasks {
 				if task.Round != 0 {
-					opened[episodeOf(ObligationRound, RoundSubject(c.start.Issue, task.ID), task.Round)] = true
+					initiallyOpen(episodeOf(ObligationRound, RoundSubject(c.start.Issue, task.ID), task.Round))
 				}
+			}
+			for _, ref := range c.start.TechnicalReads {
+				initiallyOpen(episodeOf(ref.Kind, ref.Subject, ref.Episode))
 			}
 			s := c.start
 			for i, st := range c.steps {
@@ -95,16 +109,33 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 				for _, e := range effects {
 					switch e.Kind {
 					case EffectOpen:
-						opened[episodeOf(e.Open.Kind, e.Open.Subject, e.Open.Episode)] = true
+						named := episodeOf(e.Open.Kind, e.Open.Subject, e.Open.Episode)
+						if _, seen := opened[named]; seen {
+							t.Errorf("event %d (%s) opened %s twice", i+1, st.event.Kind, named)
+						} else {
+							opened[named] = true
+						}
 					case EffectClose:
-						if named := episodeOf(e.Close.Kind, e.Close.Subject, e.Close.Episode); !opened[named] {
-							t.Errorf("event %d (%s) closed %s as %s, and no open of this sequence names it",
+						named := episodeOf(e.Close.Kind, e.Close.Subject, e.Close.Episode)
+						if !opened[named] {
+							t.Errorf("event %d (%s) closed %s as %s, but it was never opened or already ended",
 								i+1, st.event.Kind, named, e.Close.Outcome)
+						} else {
+							opened[named] = false
+						}
+						if e.Close.Kind == ObligationTechnicalRead && e.Close.Outcome != core.Answered {
+							t.Errorf("event %d (%s) closed %s as %s, want %s", i+1, st.event.Kind, named, e.Close.Outcome, core.Answered)
 						}
 					case EffectMoot:
-						if named := episodeOf(e.Moot.Kind, e.Moot.Subject, e.Moot.Episode); !opened[named] {
-							t.Errorf("event %d (%s) withdrew %s by %s, and no open of this sequence names it",
+						named := episodeOf(e.Moot.Kind, e.Moot.Subject, e.Moot.Episode)
+						if !opened[named] {
+							t.Errorf("event %d (%s) withdrew %s by %s, but it was never opened or already ended",
 								i+1, st.event.Kind, named, e.Moot.By)
+						} else {
+							opened[named] = false
+						}
+						if e.Moot.Kind == ObligationTechnicalRead && e.Moot.By != core.NoLongerWanted {
+							t.Errorf("event %d (%s) withdrew %s by %s, want %s", i+1, st.event.Kind, named, e.Moot.By, core.NoLongerWanted)
 						}
 					}
 				}
@@ -118,7 +149,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 func allSequences() []sequence {
 	var all []sequence
 	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
-		reviewSequences(), attestSequences(), settleSequences(), awaitAgentSequences(), noDeadEndSequences()} {
+		reviewSequences(), attestSequences(), settleSequences(), signOffSequences(), awaitAgentSequences(), noDeadEndSequences()} {
 		all = append(all, table...)
 	}
 	return all
@@ -933,12 +964,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move enters the next step of its line: the core reads no step as lost, since the daemon boots with no deployment that loses a plan's role",
-			control: "a move reads a lost step and stops its task where it stands",
-			start:   atTesting(),
-			steps:   []step{{NewReport(200, testerPass()), afterTesterPass(), reviewerOwed(1)}},
-		},
-		{
 			name:    "a return enters the step it names: the core reads no step as lost",
 			control: "a return reads a lost step and stops its task where it stands",
 			start:   atTesting(),
@@ -1230,17 +1255,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a tester's fail returns the work to the implementer, moved back, carrying the report",
-			control: "a return enters its place with MovedBack false",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, fail), with(atTesting(), func(s *State) { sentBack(s, 200) }), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{
-					Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing, Entry: 2, MovedBack: true,
-					Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
-					finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
-			},
-		},
-		{
 			name:    "a place entered again withdraws its older entry's task still owed, as superseded",
 			control: "enter keeps the older entry's owed task (no moot)",
 			start:   leftOwed,
@@ -1268,17 +1282,6 @@ func sequences() []sequence {
 					r.Key, r.Verdict, r.Summary, r.Body, r.ReturnTo = "tester-back", VerdictFail, "tests fail", failBody, -1
 				})), refused(atTesting(), 1), []Effect{refuse(1, 400, "INVALID_RETURN_TO",
 					"returnTo is -1, and it names a step of the task by its place, 1 for its first; nothing was recorded")}},
-			},
-		},
-		{
-			name:    "a fail naming returnTo 0 names no step and returns to the first earlier step that implements",
-			control: "the returnTo guard refuses 0, or 0 is read as a place to return to",
-			start:   atTesting(),
-			steps: []step{
-				{NewReport(200, func() Report { r := fail; r.ReturnTo = 0; return r }()), with(atTesting(), func(s *State) { sentBack(s, 200) }),
-					[]Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-						Entry: 2, MovedBack: true, Report: testHandoff(VerdictFail, "tests fail", failBody)}}, openStep(2, "LEG-7/a/2/implementer/2", 1),
-						finished(3, "a", 3, Tester, Testing, "tests fail", VerdictFail), testerEnd(4, 1, ResultFailed, 2)}},
 			},
 		},
 		{

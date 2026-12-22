@@ -103,14 +103,9 @@ func OpenChildHolds(p phase.Phase) bool {
 // one read of the daemon's own record of every child, whatever the number of parents: the
 // children-first waits of the issues whose first phase has not started (ChildrenFirstCandidates,
 // childWaits), the open children of every started parent (StartedParents), and the open children
-// of every parent held before its retro, held (RetroHeldParents, LineFacts.RetroHolds), the
-// last two with the one child withoutHeldUnderAccepted leaves out. childWaits judges each parent
-// on its own, from that parent's rows and its children's records alone, so one read split by
-// parent gives each judgement exactly what a read of its own parents would; an issue in more than
-// one set — one at admitted that owes a start — is judged in each. A parent with none has no entry
-// in any of the three maps. facts are the pass's own, which carry the gates each candidate is read
-// against and the starts the project owes (LineFacts.Owed), and pass the pass's own records
-// (passChain.issues) with the pass's one chain (passChain).
+// of every parent held before its retro (RetroHeldParents, LineFacts.RetroHolds). A parent with
+// no wait has no entry. facts carry the gates each candidate is read against and the starts the
+// project owes (LineFacts.Owed).
 //
 // It is two queries whatever the number of parents, and none where no issue can wait on its
 // children (Store.DispatchChildren reads nothing for no parents, judgeChildren nothing for no
@@ -121,7 +116,7 @@ func OpenChildHolds(p phase.Phase) bool {
 //
 // Nothing here is stored, and nothing here moves an issue: the admission pass moves a started
 // parent with an open child into awaiting_children and takes one whose last open child has gone
-// back to the step ReturnStep gives its held start (admit's childrenWaits), and the held list
+// back to the step workflow's Walk.returnPlace gives its held start (admit's childrenWaits), and the held list
 // names the children of a parent in awaiting_children and of one held before its retro
 // (HeldReasonOf), each from this one read of the pass.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
@@ -135,12 +130,11 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	waits, records, err := judgeChildren(ctx, tx, store, project, pass, children)
+	waits, err := judgeChildren(ctx, tx, store, project, pass, children)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return waitsOf(waits, candidates), withoutHeldUnderAccepted(waitsOf(waits, parents), records, pass),
-		withoutHeldUnderAccepted(waitsOf(waits, held), records, pass), nil
+	return waitsOf(waits, candidates), waitsOf(waits, parents), waitsOf(waits, held), nil
 }
 
 // RetroHeldParents is every issue of issues in the workflow held before its retro
@@ -171,8 +165,7 @@ func waitsOf(waits map[string]ChildWait, parents []string) map[string]ChildWait 
 
 // OpenChildWaits is the open Dispatch children that hold the phase starts of each parent of
 // children, the mirror's rows under each (Store.DispatchChildren), by parent key: each child
-// judged by the daemon's own record of it (judgeChildren), and one child left out
-// (withoutHeldUnderAccepted). It is the engine's judgement of one parent's open children
+// judged by the daemon's own record of it (judgeChildren). It is the engine's judgement of one parent's open children
 // (workflow's childrenOpen: the guard on every phase start, the sign-off's hold and the refusal of
 // a parent in awaiting_children), the same judgement the admission pass makes of every started
 // parent (readChildWaits). A parent with none has no entry. issues are the records the parents are
@@ -182,43 +175,7 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	above map[string]Issue,
 ) (map[string]ChildWait, error) {
 	pass := &passChain{issues: issues, above: above}
-	waits, records, err := judgeChildren(ctx, tx, store, project, pass, children)
-	if err != nil {
-		return nil, err
-	}
-	return withoutHeldUnderAccepted(waits, records, pass), nil
-}
-
-// withoutHeldUnderAccepted is waits, the open children of started parents, with one child left
-// out of each, and a parent left with none dropped: a child of the parent's own tree that the
-// daemon holds at admitted under an accepted ancestor (HeldUnderAccepted). That child starts
-// nothing while the ancestor stands in retro or merging (AcceptedPhase), so a parent held on it
-// would wait on the daemon's own hold and not on work; the sign-off of a parent in accepting
-// leaves it out for the same reason (WorkBeneath, through OpenBeneath). records are the children's
-// records the waits were judged by (judgeChildren), and pass the chain of the pass (passChain):
-// the records the parents are read in and the records above them that the cycle walk crosses. It
-// changes waits in place and returns it.
-func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Issue, pass *passChain) map[string]ChildWait {
-	if len(waits) == 0 {
-		return waits
-	}
-	parents, chain := pass.own(), pass.chain()
-	for key, wait := range waits {
-		tree := parents[key].Tree
-		open := make([]OpenChild, 0, len(wait.Open))
-		for _, child := range wait.Open {
-			if found, recorded := records[child.Key]; recorded && found.Tree == tree && HeldUnderAccepted(found, chain) {
-				continue
-			}
-			open = append(open, child)
-		}
-		if len(open) == 0 {
-			delete(waits, key)
-			continue
-		}
-		waits[key] = ChildWait{Parent: key, Open: open}
-	}
-	return waits
+	return judgeChildren(ctx, tx, store, project, pass, children)
 }
 
 // ChildOpen says whether one Dispatch child of a parent still holds that parent's phase starts:
@@ -384,7 +341,7 @@ func ClosedMemberTodo(recorded Issue, status string, seq int64) bool {
 // over them that the pass leaves out (LineFacts.Parents), so that the cycle's own walk of the
 // parent chain crosses an ancestor already done, read here exactly as the line reads it.
 func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records map[string]Issue) map[string]ChildWait {
-	own, chain := pass.own(), pass.chain()
+	own := pass.own()
 	waits := make(map[string]ChildWait, len(children))
 	for key, rows := range children {
 		parent, recorded := own[key]
@@ -402,8 +359,11 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child),
-				Cycle: cycleAncestor(row, parent, chain)})
+			var cycle string
+			if len(row.Blockers) > 0 {
+				cycle = cycleAncestor(row, parent, pass.chain())
+			}
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child), Cycle: cycle})
 		}
 		if len(open) > 0 {
 			waits[key] = ChildWait{Parent: key, Open: open}
@@ -415,9 +375,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 // cycleAncestor is the issue a Dispatch blocked_by link of child names that stands above child
 // on its own parent chain — its parent itself, or one above that, up to the tree's own root —
 // and is not finished, and "" when no link does. Such a link is a cycle: the child waits for an
-// issue that is waiting for the child, and neither can ever start. The chain is the one every
-// rule that reads "above" walks (Ancestors), over the records the pass already holds, so a gap
-// in it is crossed here exactly as AcceptedAncestor crosses one.
+// issue that is waiting for the child, and neither can ever start.
 //
 // A link to an ancestor already done holds nothing — a blocker is a wait until that issue is
 // done (blockers.Unfinished), and this one is — so it is no cycle and is not named: the child
@@ -456,15 +414,10 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 	return facts.childrenFirst
 }
 
-// judgeChildren is the second read both judgements of a parent's children make — the daemon's
-// own record of each child the mirror shows under a parent of children (Store.IssuesOf), one
-// query whatever the number of children — and the judgement over them (childWaits), with the
-// records each child was judged by, by key, which withoutHeldUnderAccepted reads again for the
-// one child it leaves out. No child is no read at all, and no walk of pass, the chain of the pass
-// (passChain): the records the parents are read in and the records the cycle walk crosses.
+// judgeChildren reads the daemon's records of the listed children in one query for childWaits.
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
 	children map[string][]DispatchIssueRow,
-) (map[string]ChildWait, map[string]Issue, error) {
+) (map[string]ChildWait, error) {
 	keys := make([]string, 0, len(children))
 	for _, rows := range children {
 		for _, row := range rows {
@@ -472,7 +425,7 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	if len(keys) == 0 {
-		return map[string]ChildWait{}, nil, nil
+		return map[string]ChildWait{}, nil
 	}
 	slices.Sort(keys)
 	// The daemon's own record of each child is read by key rather than taken from issues, the
@@ -482,20 +435,20 @@ func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	// released yet (ChildOpen). One query, whatever the number of children.
 	rows, err := store.IssuesOf(ctx, tx, project, slices.Compact(keys))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	records := byKey(rows)
-	return childWaits(pass, children, records), records, nil
+	return childWaits(pass, children, byKey(rows)), nil
 }
 
 // ChildWaitRows is the children-first waits as the rows the state's `blocked` and a tick
 // controller notice carry. Each waiting parent gives one row naming the open children under it,
 // and each cycle among them gives a second row, naming the child and the ancestor its own
-// blocked_by link holds it under: the link is a fact about the child, not about the parent, and
-// a reader that saw only the parent's row would have no way to tell a child nobody has released
-// from one that can never be released at all. The architect's notice says the same two things in
-// words (ChildCycleReason). They are built from the judgement the line is held by, so what a
-// reader sees is what the decider decided.
+// blocked_by link holds it under, with that ancestor named as the cycle (BlockedIssue.Cycle): the
+// link is a fact about the child, not about the parent, and a reader that saw only the parent's
+// row, or a child's row that names its blocker alone, would have no way to tell a child nobody has
+// released, or one that waits on an issue that will finish, from one that can never be released at
+// all. The architect's notice says the same two things in words (ChildCycleReason). They are built
+// from the judgement the line is held by, so what a reader sees is what the decider decided.
 func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 	rows := make([]BlockedIssue, 0, len(waits))
 	for parent, wait := range waits {
@@ -503,7 +456,7 @@ func ChildWaitRows(waits map[string]ChildWait) []BlockedIssue {
 		for _, child := range wait.Open {
 			by = append(by, child.Key)
 			if child.Cycle != "" {
-				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}})
+				rows = append(rows, BlockedIssue{Issue: child.Key, BlockedBy: []string{child.Cycle}, Cycle: child.Cycle})
 			}
 		}
 		rows = append(rows, BlockedIssue{Issue: parent, BlockedBy: by})

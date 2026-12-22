@@ -195,12 +195,14 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	all, err := migrations.All()
+	history, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
-	if len(mains) != len(all)-len(notOnMainVersions) {
+	// Keep the later backfill pending while reproducing the historical upgrades and rollbacks.
+	history = slices.DeleteFunc(history, isLegacyTechnicalReadsMigration)
+	mains := slices.DeleteFunc(slices.Clone(history), notOnMain)
+	if len(mains) != len(history)-len(notOnMainVersions) {
 		t.Fatalf("the embedded migrations hold not every one of %v", notOnMainVersions)
 	}
 	store := emptyStore(t)
@@ -241,7 +243,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		values ('LEGION-208', 'sjawhar/legion', 41, 'legion/LEGION-208', 'h4', now(), '[]', '[]', 0, 0, '[]',
 		1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE', 'clean', 'main')`)
 
-	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions) {
+	if applied, err := store.migrate(ctx, history); err != nil || applied != len(notOnMainVersions) {
 		t.Fatalf("the upgrade of main's database applied %d migrations, %v; want each of %v", applied, err, notOnMainVersions)
 	}
 	const runs = `select concat_ws(' ', place, starts, generation, claim, run, quote_literal(start_commit), quote_literal(end_commit),
@@ -269,7 +271,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+		execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
+			wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
 			t.Fatalf("the rows after step-run way back run %d = %q, want %q: each row keeps its commits", run, got, foldedRows)
@@ -278,7 +281,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("the version rows of the step runs after way back run %d = %d, want none", run, got)
 		}
 	}
-	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions) {
+	if applied, err := store.migrate(ctx, history); err != nil || applied != len(notOnMainVersions) {
 		t.Fatalf("the roll forward applied %d migrations, %v; want each of %v", applied, err, notOnMainVersions)
 	}
 	if got := rowsAsText(t, store, runs); !reflect.DeepEqual(got, upgraded) {
@@ -287,6 +290,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
@@ -298,7 +302,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 			t.Fatalf("step_starts.%s after the ways back is %q, want it dropped", column, shape)
 		}
 	}
-	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
+	if applied, err := store.migrate(ctx, history); err != nil || applied != len(notOnMainVersions)+1 {
 		t.Fatalf("the roll forward of the four applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
 	readsCommits("after the roll forward of the four", testing3, "", "")
@@ -308,5 +312,9 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	}
 	if got, want := storedStart(t, store, reviewing4), startWords(1, reviewer, started, record.RunOpen, false); got != want {
 		t.Fatalf("after the roll forward of the four the reviewer's run reads as %s, want %s", got, want)
+	}
+
+	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("upgrade to the current store applied %d migrations, %v; want only the deferred technical-read backfill", applied, err)
 	}
 }

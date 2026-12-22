@@ -41,16 +41,6 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
 // such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, "", payloads)
-}
-
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
-}
-
-func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
@@ -62,25 +52,17 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 		}
 		rows = append(rows, row)
 	}
-	written := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if eventID != "" {
-			fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
-			if err != nil || !fresh {
-				return err
-			}
-		}
 		for _, row := range rows {
 			if err := w.records.Enqueue(ctx, tx, row); err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
 		}
-		written = true
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	return written, nil
+	return true, nil
 }
 
 // newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow
@@ -93,6 +75,7 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
+	runner.closeReadClock = w.clockNow
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
 }

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `refillrig register`, the refill rig's registration step, no longer fails a run when the
+  refusals of several NATS stalls in one registration step add up past the registrations it keeps
+  in flight (`-concurrency`). A registration still refused at the end of its own 10 s window, and
+  any other refusal, still fail the run.
+time: 2026-12-20T15:18:29Z
+custom:
+    Issue: INFRA-9349

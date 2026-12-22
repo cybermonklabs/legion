@@ -15,25 +15,21 @@ namespace Daemon.Faults.RouteOpenNotice
 
 open Daemon Daemon.WorkflowWitness
 
-def coreEffect (l : Limits) (issue owner : String) (at_ : Core.Time) (st : WorkflowRouting) (f : Workflow.Effect) :
+def coreEffect (l : Limits) (issue : String) (at_ : Core.Time) (st : WorkflowRouting) (f : Workflow.Effect) :
     WorkflowRouting :=
   if f.kind = Workflow.EffectOpen then
     give l (give l st (openEvent at_ f.open))
       (openEvent at_ { f.open with kind := "notice" })
   else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
   else if f.kind = Workflow.EffectMoot then give l st (mootEvent at_ f.moot)
-  else if f.kind = Workflow.EffectRound then give l st (openEvent at_ (roundOpen issue owner f))
   else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }
 
 def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event) : WorkflowRouting :=
   let (i, found) := issueIndex st.s.issues issue
   if !found then st
   else
-    let si := st.s.issues.getD i default
-    let r := Workflow.step si e
-    let st := r.2.foldl (coreEffect l issue si.owner e.«at»)
-      { st with s := { st.s with issues := st.s.issues.set i r.1 } }
-    if e.kind = Workflow.EventReport then si.tasks.foldl (answerRound l issue e.«at» r.1) st else st
+    let r := Workflow.step (st.s.issues.getD i default) e
+    r.2.foldl (coreEffect l issue e.«at») { st with s := { st.s with issues := st.s.issues.set i r.1 } }
 
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Core.Time) (ref : ID) : WorkflowRouting :=
   let st :=
@@ -69,7 +65,7 @@ def passNotice : ID := ⟨"notice", passOpen.subject, passOpen.episode⟩
 
 theorem pass_notice_made :
     (find? passNotice (openNotice defaultLimits opening passed).1.table.entries).isSome = true := by
-  decide
+  decide +kernel
 
 theorem open_notice_breaks_workflow_opens_no_notice : ¬ WorkflowNoNotice openNotice := by
   intro h
@@ -82,7 +78,7 @@ theorem open_notice_breaks_workflow_obligation_created : ¬ WorkflowCreated open
   intro h
   obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp pass_notice_made
   obtain ⟨⟨-, -, -, hw, -⟩, -⟩ := (h defaultLimits opening passed).2.2.1 inv_empty passNotice x hx rfl
-  rcases hw with ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  rcases hw with ⟨hk, -⟩ | ⟨hk, -⟩ <;> exact absurd hk (by decide)
 
 /-- Control: on the planner's pass the copy makes the implementer's step entry alone, and
 `openNotice` makes it and the notice entry beside it. -/
@@ -90,7 +86,7 @@ theorem open_notice_control :
     (stepWorkflow defaultLimits opening passed).1.table.entries.map (·.id.kind) = ["step"] ∧
     (openNotice defaultLimits opening passed).1.table.entries.map (·.id) =
       [openID passOpen, passNotice] := by
-  decide
+  decide +kernel
 
 /-- info: 'Daemon.Faults.RouteOpenNotice.pass_notice_made' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pass_notice_made

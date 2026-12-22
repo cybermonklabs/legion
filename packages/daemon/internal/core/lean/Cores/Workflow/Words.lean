@@ -32,6 +32,17 @@ def notTheStepsWorkerWords (claim role issue worker : String) : String :=
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"
 
+/-- Go's `NotCurrentStepInstruction`: what a `HANDOFF_NOT_CURRENT_STEP` refusal tells the worker. -/
+def notCurrentStepInstruction : String := "end this turn without completing; the daemon sends you any next task itself"
+
+/-- Go's `notCurrentStepWords`: the place the task stands at, `at`, of phase `stands`, is its retro or its merge by that
+name, as `returnRefusal` names them, and any other place its step. -/
+def notCurrentStepWords (role task issue : String) («at» : Int64) (stands : Phase) : String :=
+  let of := if task == "" then issue else s!"task {task} of {issue}"
+  let place := if stands == Retro then "the retro" else if stands == Merging then "the merge" else s!"step {«at»}"
+  s!"the {role}'s completion is not of the run of {place} of {of}, where the task stands; this completion changed nothing: " ++
+    notCurrentStepInstruction
+
 def unraisedEntryWords (issue role : String) (p : Phase) (current serving : Int64) : String :=
   s!"this completion is of entry {serving} of phase {p} of {issue}, and the {role}'s phases row is on entry {current}: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect"
 
@@ -61,17 +72,31 @@ def behindClause (recordBacked : Bool) (commit head : String) (movedBack : Bool)
 def lingeringWords (tree role : String) (reported : Phase) (issue : String) : String :=
   s!"the tree {tree} is lingering after it left the workflow, so the {role}'s completion of phase {reported} of {issue} changed nothing"
 
+/-- The engine's `record.PlanStep.Role` of a step, the word a refusal names it by in "step N (word)" (`returnStep`,
+`backwardRefusal`, `backwardReturn`): the role the plan names it with. The line's role of the owner's acceptance is its
+architect (`record.PlaceRole`), and the plan names it acceptance, the one role the key owner goes with
+(`plan/validate_steps.go:79`); every other step's line role is its plan's. -/
+def stepWord (step : LineStep) : String := if step.owner then "acceptance" else step.role
+
+/-- The engine's `plan.Step.String` of a step, its word in a refusal's list of the task's steps (`plan.Words`): the
+step's word (`stepWord`), then `:` and its key where it has one, `role:key` (`plan/plan.go:58-63`), so the owner's
+acceptance is `acceptance:owner`. -/
+def stepListWord (step : LineStep) : String :=
+  if step.key == "" then stepWord step else stepWord step ++ ":" ++ step.key
+
 def returnNoPlanWords (n : Int64) (issue : String) : String :=
   s!"returnTo is {n}, and {issue} has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing"
 
-def returnNoStepWords (n : Int64) (task issue : String) (reported : Phase) (roles : String) : String :=
-  s!"returnTo is {n}, and task {task} of {issue} has no step that runs as {reported} now (its steps are {roles}), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing"
+/-- `steps` is each step of the task as its plan writes it (`stepListWord`), joined by spaces. -/
+def returnNoStepWords (n : Int64) (task issue : String) (reported : Phase) (steps : String) : String :=
+  s!"returnTo is {n}, and task {task} of {issue} has no step that runs as {reported} now (its steps are {steps}), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing"
 
 def returnPastWords (n : Int64) (task issue : String) (steps : Int64) (sent : String) : String :=
   s!"returnTo is {n}, and task {task} of {issue} has steps 1 to {steps}, so it names no step of the task whose {sent} failed; send the fail again naming an earlier step of that task, or without returnTo; this report moved nothing"
 
-def returnNotBeforeWords (n : Int64) (role task issue sent : String) : String :=
-  s!"returnTo is {n}, and step {n} ({role}) of task {task} of {issue} is not before {sent}, the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing"
+/-- The step `n` is named by its plan's word (`stepWord`), as is a step in `sent`. -/
+def returnNotBeforeWords (n : Int64) (word task issue sent : String) : String :=
+  s!"returnTo is {n}, and step {n} ({word}) of task {task} of {issue} is not before {sent}, the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing"
 
 def failedTasksUnexpectedWords : String := "this completion attests no current inputs; nothing was recorded"
 

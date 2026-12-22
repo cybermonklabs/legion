@@ -26,14 +26,17 @@ type OpenRun struct {
 }
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
-// (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
-// the release of its own retro held for its children, the join of its own tasks whose join wait a
-// re-admission carried, the start of each stale step a re-admission carried that nothing starts, or
-// the reset of a task whose merge a replacement pull request took (oweCarriedReruns), and the return
-// of each task whose own head's read lacks an input (returnLacking). The engine's settle of a fact
-// (SettleFact) reads the other issues of the tree too; what it decides of them stays the engine's.
+// (EventSettle), in order: where no task verifies, the end of each wait for a verifying
+// (releaseVerifying), the attestation settle, whose rounds begin with the owner's sign-offs
+// (settleAttestations), the end of the issue's own runs that are over, the release of its own retro
+// held for its children, the join of its own tasks whose join wait a re-admission carried, the start
+// of each stale step a re-admission carried that nothing starts, or the reset of a task whose merge a
+// replacement pull request took (oweCarriedReruns), and the return of each task whose own head's read
+// lacks an input (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues
+// of the tree too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	st.releaseVerifying()
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
@@ -48,17 +51,24 @@ func settle(s State, at core.Time) (State, []Effect) {
 // carries a task's reruns into a new generation, while the end of the old generation's runs and of
 // its held and owed starts (endOverRuns, the agent wait's withdrawal) leaves none of the rerun's own
 // starts standing, so without this the task stays idle at its merge with its merger told to hold
-// (CHECK's S3OnMain finding of 2026-12-20 18:16Z). It owes the start as the merge's entry does
-// (oweRerun), told why the task's reruns are owed (Task.RerunWhy). A task whose merge stood on a
-// pull request a replacement since took the place of (ReplacedAtMerge) owes what the replacement
-// owes instead (resetForReplacement), whether or not something starts its old first rerun.
+// (CHECK's S3OnMain finding of 2026-12-20 18:16Z); and in the issue's own generation a stale step
+// whose start nothing owes or holds, and whose run is not open, is started again the same way, as
+// the first rerun a reset bound while the task was held at its merge is at the first settle after its
+// release (resetOn). It owes the start as the merge's entry does (oweRerun), told why the task's
+// reruns are owed (Task.RerunWhy). A task whose merge stood on a pull request a replacement since
+// took the place of (ReplacedAtMerge) owes what the replacement owes instead (resetForReplacement),
+// whether or not something starts its old first rerun, where the settle loaded the replacement's
+// row; where it loaded another pull request (another task's, the settle's subject), that reset waits
+// for a fact that loads the replacement, and the task's carried first rerun is started as any other's.
+// A lingering tree starts no rerun, as it releases no held retro (releaseHeldRetro) and starts no
+// held start (agentAvailable): where its merge cannot land, the settle's run end (runOver) ends the
+// first rerun's run, and a start owed again would raise it anew at each fact.
 func (st *stepping) oweCarriedReruns() {
 	for ti, t := range st.s.Tasks {
-		if ReplacedAtMerge(t) {
-			st.resetForReplacement(ti)
+		if ReplacedAtMerge(t) && st.resetForReplacement(ti) {
 			continue
 		}
-		if standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
+		if st.s.Lingers || standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
 			continue
 		}
 		st.oweRerun(ti)
@@ -66,15 +76,15 @@ func (st *stepping) oweCarriedReruns() {
 }
 
 // rerunStarted says whether something starts or runs t's stale step at place in s's generation: a
-// start the core owes there, a start held there for its agent in the generation, an open run there
-// of the generation, or a run raised there.
+// start the core owes there, a start held there for its agent in the generation, or an open run
+// there of the generation. A run raised there that is no longer open runs nothing: the step's pass
+// before the merge, or a rerun's run a settle ended, as one of a task whose step waits (runOver).
 func rerunStarted(s State, t Task, place int64) bool {
 	return slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == place }) ||
 		slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool {
 			return w.Generation == s.Generation && w.Task == t.ID && w.Place == place
 		}) ||
-		slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool { return r.Generation == s.Generation && r.Task == t.ID && r.Place == place }) ||
-		slices.ContainsFunc(s.Runs, func(r Run) bool { return r.Task == t.ID && r.Place == place })
+		slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool { return r.Generation == s.Generation && r.Task == t.ID && r.Place == place })
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
@@ -83,33 +93,72 @@ func rerunStarted(s State, t Task, place int64) bool {
 // is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
 // input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable).
+// the current generation (unreadable); or it implements and its pass went stale (passMoved).
+// While a task verifies, the pass holds an eligible return instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
+		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && passMoved(s, t))
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
 // its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
 // stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable).
+// gate, implements nothing, and cannot be read (unreadable) or its pass went stale (passMoved).
+// While a task verifies, rejoinAttester holds an eligible rejoin instead.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && unreadable(s, t)
+		!implements(t) && (unreadable(s, t) || passMoved(s, t))
+}
+
+// passMoved says whether t's pass went stale: t passed or waits at its merge's gate
+// (WaitsAtMergeGate), a read of its own joined head, the head of its last own pass, stands
+// (readStands), and a commit that is no merge of main moved its own pull request off that head
+// (movedFrom), so no read of that head makes it current (passedHeadCurrent) and its steps run
+// again.
+func passMoved(s State, t Task) bool {
+	return (t.State == TaskPassed || WaitsAtMergeGate(t)) && readStands(s, t) && movedFrom(t, t.JoinedHead)
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
 // of its id. Where its head's read lacks inputs (readLacksInput), its joined head and each input that
-// head does not contain (lackingInputs), which the start names for its implementer to merge; else no
+// head does not contain (lackingInputs), which the start names for its implementer to merge; where its
+// pass went stale (passMoved), its joined head and the head its pull request moved to (Moved); else no
 // read can serve it (unreadable): its passed head, marked as having no run in this generation
 // (Unread).
 func lackingWhy(s State, t, u Task) FailedInput {
 	if readLacksInput(s, t) {
 		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Lacking: lackingInputs(s, t)}
 	}
+	if passMoved(s, t) {
+		return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.JoinedHead, Moved: t.PullHead}
+	}
 	return FailedInput{Task: t.ID, Place: t.At, Input: t.ID, Head: u.PassedHead, Unread: true}
+}
+
+// forwardWaits is the head at which a pass of t waits for the read of whether only merges of main lead
+// from it to the head t's open pull request holds (forwardDue), and whether one does: on a plan that
+// attests, in a tree that does not linger, of a task whose work is not on main, its joined head where
+// it passed or waits at its merge's gate (the gate reads it, passedHeadCurrent), and its review's
+// approved head where it waits for its attestation at a review (the settle reads it,
+// settleAttestations).
+func forwardWaits(s State, t Task) (string, bool) {
+	if !s.Attests || s.Lingers || onMain(t) {
+		return "", false
+	}
+	if t.State == TaskPassed || t.State == TaskRunning && WaitsAtMergeGate(t) {
+		return t.JoinedHead, forwardDue(t, t.JoinedHead)
+	}
+	step, ok := stepAt(t, t.At)
+	if t.State != TaskRunning || t.Wait != WaitAttestation || !ok || step.Phase != Reviewing {
+		return "", false
+	}
+	row := rowAt(s.Rows, t.ID, t.At, step.Role)
+	if !approvedOnReport(row) {
+		return "", false
+	}
+	return row.Decision.Head, forwardDue(t, row.Decision.Head)
 }
 
 // returnLacking is the settle's last pass: each task of the state the pass begins with that the pass
@@ -117,14 +166,21 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // Pass raised, and its start, the ordinary start of that step, is owed or held carrying its own head as
 // the one that failed, so its implementer brings the input in, or makes the head the current
 // generation can read; a task that merges reaches the merge's gate again only through a read of its
-// new head. Each task it rejoins (rejoinsUnread) goes back to its first attesting place through
+// new head. Each task it can rejoin (rejoinsUnread) goes back to its first attesting place through
 // rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
 // merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
-// gate.
+// gate. While a task of the state the pass begins with verifies (aTaskVerifies), returnInput holds
+// each eligible return and rejoinAttester holds each eligible rejoin, so each stays where it stands;
+// a passed task or one waiting for its attestation records the verifying it waits for
+// (waitVerifying). Once none verifies, releaseVerifying restores its wait, and the last pass returns
+// or rejoins it if it is still eligible. A task selected for neither return nor rejoin, including one
+// with no line to rejoin, whose pass waits for the read of whether only merges of main lead from its
+// head to its pull request's head (forwardWaits) has that read asked once per step (readForward).
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
-// supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing.
+// supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing; a read
+// or a wait for a verifying opens, closes and withdraws nothing.
 func (st *stepping) returnLacking() {
 	if !st.s.Attests || st.s.Lingers {
 		return
@@ -138,10 +194,84 @@ func (st *stepping) returnLacking() {
 		u := st.s.Tasks[ii]
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
 			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
-		} else if rejoinsUnread(s0, t) {
-			st.rejoinAttester(ii)
+		} else if rejoinsUnread(s0, t) && len(u.Line) > 0 {
+			st.rejoinAttester(ii, false)
+		} else if head, due := forwardWaits(s0, t); due {
+			st.readForward(t, head)
 		}
 	}
+}
+
+// settleSignOffs moves on each task the owner signed off at its acceptance (signedOff), in task
+// order, where the tree does not linger and none of the three holds on the acceptance holds it
+// (signOffHeld): the task moves as a pass of its acceptance moves it, carrying the report of the
+// step the owner accepted (acceptedReport), the acceptance's run ended passed, and tells the owner
+// nothing, since the owner signed off. On a plan that attests the move is moveOn's too: passAttested
+// writes the task's passed and joined heads and holds a task that merges at the merge's gate, where
+// it waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the
+// core takes the sign-off's move on every plan). A hold refuses every sign-off, and a task that
+// stands anywhere else is left. Each round of the attestation settle begins with this pass
+// (settleAttestations).
+//
+// Obligations (C5): those of the moves it makes: a move opens what the entry of the task's next
+// place opens (the step obligation of the task it owes there, or the start obligation of a busy
+// agent's held start) and withdraws what that entry supersedes; a move past the task's last place
+// opens, closes and withdraws none.
+func (st *stepping) settleSignOffs() {
+	if st.s.Lingers || signOffHeld(st.s) {
+		return
+	}
+	for ti := range st.s.Tasks {
+		t := st.s.Tasks[ti]
+		if !SignedOff(st.s, t) {
+			continue
+		}
+		step, _ := stepAt(t, t.At)
+		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+		_, worked := endingOf(st.s, t, Accepting, row, entry)
+		owed := len(st.effects)
+		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
+		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+// signOffHeld says whether one of the three holds on the issue's acceptance holds it
+// (acceptanceHoldOf, the one reader of the holds).
+func signOffHeld(s State) bool {
+	_, _, holds := acceptanceHoldOf(s)
+	return holds
+}
+
+// SignedOff says whether t stands signed off at its owner's acceptance: running there with no wait
+// and the acceptance's row completed, which is how the loader presents the owner's sign-off. A
+// sign-off is of one visit: the store clears a place's sign-off when that place's next run starts,
+// and the entry into the acceptance (enter) and a rejoin into it (rejoinedRow) clear its row's
+// completion, which the save then deletes from the store, so a completed row of the acceptance t
+// stands at is a sign-off of this visit. The settle's sign-off pass moves such a task, and the
+// loader reads its pull request for that move.
+func SignedOff(s State, t Task) bool {
+	step, ok := stepAt(t, t.At)
+	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting &&
+		rowAt(s.Rows, t.ID, t.At, step.Role).Completed != 0
+}
+
+// acceptedReport is the report the sign-off of t's acceptance hands on: the report of the step
+// before it, the step the owner accepted, read as lastReport reads a step's report; none where the
+// acceptance is t's first step, as on the line of a task that implements nothing whose one step is
+// the owner's acceptance (the engine's acceptedReport).
+func acceptedReport(s State, t Task) Handoff {
+	step, before := stepAt(t, t.At-1)
+	if !before {
+		return Handoff{}
+	}
+	row := rowAt(s.Rows, t.ID, t.At-1, step.Role)
+	word, writer := handoffOf(step.Phase)
+	if writer != step.Role {
+		word = ""
+	}
+	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
+		Summary: row.Summary, Body: row.Report}
 }
 
 // settleStart is the settle before a start of starting's task at its place (EventSettleStart, the
@@ -285,7 +415,7 @@ func (st *stepping) releaseHeldRetro() {
 			st.holdRetro(ti, t, hold, Notice{})
 			continue
 		}
-		t.State = TaskRunning
+		t.State, t.RetroHeldMovedBack = TaskRunning, false
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.s.MovedAt = st.at
 		st.enter(t, false, lastReport(st.s, t), "", Notice{})

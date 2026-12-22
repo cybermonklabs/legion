@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"reflect"
 	"slices"
 	"testing"
@@ -11,12 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
@@ -288,28 +285,33 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
 	engine := readsAfter(time.Minute)
 	engine.cfg.ReadMergeState = func(PullRequestKey) {}
+	reviewer := wakeTokenOf(t, key, claim.RoleReviewer)
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
-		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
+		Claim: reviewer, Summary: "technical review finished", Commit: conflictHead,
 		HandoffRecord: "review-1", HandoffVersion: 1})
-	bound := time.Minute + classify.NullMergeableTellAfter
-	applyRefusingNothing(t, pool, readsAfter(bound-time.Second), intake.EntrySweep{})
+	bound := 31 * time.Minute // The handoff at minute 1 gets 30 minutes.
+	if applied := heldReleaseDuePoints(t, pool, readsAfter(bound-time.Millisecond), key); len(applied) != 0 {
+		t.Fatalf("points applied before the bound = %q, want none", applied)
+	}
 	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
 		t.Fatalf("review-stuck notices before the bound = %d, want none", got)
 	}
-	for _, at := range []time.Duration{bound, bound + time.Minute} {
-		applyRefusingNothing(t, pool, readsAfter(at), intake.EntrySweep{})
-		if got := noticeCount(t, pool, "review-stuck"); got != 1 {
-			t.Fatalf("review-stuck notices after the sweep at %s = %d, want one", at, got)
-		}
+	if applied := heldReleaseDuePoints(t, pool, readsAfter(bound), key); len(applied) != 1 ||
+		applied[0] != "technical_read LEGION-208/default/4/technical-read work" {
+		t.Fatalf("points at the bound = %q, want the review's work point", applied)
 	}
-	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
-		t.Fatalf("review-stuck notices after two sweeps = %+v, want one at the deadline", got)
+	if applied := heldReleaseDuePoints(t, pool, readsAfter(bound+time.Minute), key); len(applied) != 0 {
+		t.Fatalf("points after the expiry = %q, want none", applied)
 	}
-	if got := reviewerDecision(t, pool); got != nil && (got.DeferredStuck != nil || got.State != "") {
-		t.Fatalf("the deadline left a decision = %+v, want no deferral or verdict", got)
+	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" ||
+		got[0].Role != claim.RoleReviewer || got[0].Phase != phase.Reviewing || got[0].Topic != "notifications.role."+string(reviewer) {
+		t.Fatalf("review-stuck notices after point delivery = %+v, want one expiry notice for %s in reviewing", got, reviewer)
 	}
-	// A fresh answer on the same head settles the round again. It removes the
-	// conflict, not the reason already told: the reviewer still gave no verdict.
+	want := &record.ReviewDecision{Stuck: []string{"undecided@" + conflictHead}}
+	if got := reviewerDecision(t, pool); !reflect.DeepEqual(got, want) {
+		t.Errorf("decision after expiry = %+v, want only the deduplication mark %+v and no remaining wait", got, want.Stuck)
+	}
+	// A later answer removes the conflict, not the fact that the same missing verdict was told.
 	after := bound + 2*time.Minute
 	readAt := firstConflictRead.Add(after)
 	applyRefusingNothing(t, pool, readsAfter(after), intake.PullRequestMergeability{
@@ -326,8 +328,8 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 
 // A merge forward owed for the head a deferred technical review waits on takes the place of the
 // review-stuck notice the wait's expiry would tell: the expiry ends the wait and tells nobody. The
-// engine hands the core the wait as the record holds it, and the core decides both (its stuckRound
-// reads the owed merge forward).
+// review's work point hands the core the wait and its pull request as the record holds them, and
+// the core decides both.
 func TestAnOwedMergeForwardTakesThePlaceOfAnExpiredTechnicalReviewsNotice(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -344,7 +346,11 @@ func TestAnOwedMergeForwardTakesThePlaceOfAnExpiredTechnicalReviewsNotice(t *tes
 	pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
 		Why: record.ConflictMergeNext, AskedAt: firstConflictRead}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPullRequest(t.Context(), tx, pr) })
-	applyRefusingNothing(t, pool, readsAfter(time.Minute+classify.NullMergeableTellAfter), intake.EntrySweep{})
+	bound := 31 * time.Minute // The handoff at minute 1 gets 30 minutes.
+	if applied := heldReleaseDuePoints(t, pool, readsAfter(bound), key); len(applied) != 1 ||
+		applied[0] != "technical_read LEGION-208/default/4/technical-read work" {
+		t.Fatalf("points at the bound = %q, want the review's work point", applied)
+	}
 	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
 		t.Fatalf("review-stuck notices after the expiry = %d, want none: the owed merge forward takes the notice's place", got)
 	}
@@ -353,15 +359,62 @@ func TestAnOwedMergeForwardTakesThePlaceOfAnExpiredTechnicalReviewsNotice(t *tes
 	}
 }
 
-func deferredReviewDue(t *testing.T, pool *pgxpool.Pool, records record.Store, project string, at time.Time) bool {
-	t.Helper()
-	due, err := store.ReadOnly(t.Context(), pool, "read whether a deferred review is due", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return HasDeferredReviewDue(ctx, tx, records, project, at)
-	})
-	if err != nil {
-		t.Fatal(err)
+// A deferred technical review's wait on a pull request of the repository the issue left, after a
+// correction moved the issue (record.LeftBehind), names no pull request of the issue's: its work
+// point ends the wait and tells nobody (workflowcore's technicalReadSubject loads no awaited pull
+// request). The control is the same wait with the issue still on the pull request's repository,
+// whose point tells the owner the round is stuck.
+func TestATechnicalReadOnAPullRequestTheIssueLeftEndsWithoutANotice(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name      string
+		corrected bool
+		notices   int
+	}{
+		{"the issue still on the pull request's repository", false, 1},
+		{"the issue corrected to another repository", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
+			engine := readsAfter(time.Minute)
+			engine.cfg.ReadMergeState = func(PullRequestKey) {}
+			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+				Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
+				HandoffRecord: "review-1", HandoffVersion: 1})
+			if got := reviewerDecision(t, pool); got == nil || got.DeferredStuck == nil {
+				t.Fatalf("UNKNOWN: the technical review's completion left the decision %+v, want its wait: the case's premise", got)
+			}
+			if tc.corrected {
+				var corrected bool
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					var err error
+					corrected, err = record.NewStore().CorrectIssueRepository(t.Context(), tx, key, "acme/elsewhere", "main",
+						"acme/elsewhere", firstConflictRead.Add(2*time.Minute))
+					return err
+				})
+				if !corrected {
+					t.Fatalf("UNKNOWN: the correction left %s on sjawhar/legion: the case's premise", key)
+				}
+				if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.State != record.PullRequestOpen ||
+					pr.Issue != key || pr.Linked || pr.HeadSHA != conflictHead {
+					t.Fatalf("UNKNOWN: sjawhar/legion#42 is %+v, want it open, %s's, not linked, at %s: the case's premise", pr, key, conflictHead)
+				}
+			}
+			bound := 31 * time.Minute // The handoff at minute 1 gets 30 minutes.
+			if applied := heldReleaseDuePoints(t, pool, readsAfter(bound), key); len(applied) != 1 ||
+				applied[0] != "technical_read LEGION-208/default/4/technical-read work" {
+				t.Fatalf("points at the bound = %q, want the review's work point", applied)
+			}
+			if got := noticeCount(t, pool, "review-stuck"); got != tc.notices {
+				t.Fatalf("review-stuck notices after the expiry = %d, want %d", got, tc.notices)
+			}
+			if got := reviewerDecision(t, pool); got != nil && got.DeferredStuck != nil {
+				t.Fatalf("the expiry left the decision %+v, want its wait ended", got)
+			}
+		})
 	}
-	return due
 }
 
 // standSerialReviewFixture moves the task, not the issue's derived phase copy, while preserving
@@ -379,8 +432,7 @@ func standSerialReviewFixture(t *testing.T, pool *pgxpool.Pool, issue record.Iss
 	standAsRows(t, pool, issue.Key)
 }
 
-// The SQL's testing prefilter also sees serial testing. That is not an open review, and must
-// neither send the review notice nor consume its wait before the serial review resumes.
+// A point in serial testing must leave the wait attached to the review it is for.
 func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -393,11 +445,10 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	before := reviewerDecision(t, pool)
 	issue := issueOf(t, pool, engine, key)
 	standSerialReviewFixture(t, pool, issue, phase.Testing)
-	bound := time.Minute + classify.NullMergeableTellAfter
-	if deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
-		t.Fatal("unrelated serial testing opened the deferred-review sweep gate")
+	bound := 31 * time.Minute
+	if applied := heldReleaseDuePoints(t, pool, readsAfter(bound), key); len(applied) != 1 {
+		t.Fatalf("points during unrelated testing = %q, want delivery of the review's work point", applied)
 	}
-	applyRefusingNothing(t, pool, readsAfter(bound), intake.EntrySweep{})
 	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
 		t.Fatalf("an unrelated testing phase got %d review-stuck notices, want none", got)
 	}
@@ -405,40 +456,15 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 		t.Fatalf("unrelated testing changed the review's wait from %+v to %+v", before, got)
 	}
 	standSerialReviewFixture(t, pool, issue, phase.Reviewing)
-	if !deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
-		t.Fatal("the resumed serial review did not open its deferred-review sweep gate")
-	}
-	applyRefusingNothing(t, pool, readsAfter(bound+time.Minute), intake.EntrySweep{})
+	heldReleaseDuePoints(t, pool, readsAfter(bound+time.Minute), key)
 	if got := noticeCount(t, pool, "review-stuck"); got != 1 {
 		t.Fatalf("the resumed serial review got %d deadline notices, want one", got)
 	}
 }
 
-// pullRequestReadCount is a store that counts its reads of a pull request's row by its number
-// (record.Store.PullRequestRowByNumber).
-type pullRequestReadCount struct {
-	record.Store
-	reads int
-}
-
-func (s *pullRequestReadCount) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
-	s.reads++
-	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
-}
-
-// The entry-sweep gate reads a due wait's pull request only where the sweep could leave the wait,
-// in a review that is not open. The sweep clears or expires a due wait of an open review whatever
-// its pull request holds, so the gate opens on it with no read of the pull request, and the sweep
-// it lets run reads it once. In serial testing the gate reads it: it stays shut on a wait that
-// still holds there, and opens on a dead one, which the sweep then clears with no notice, reading
-// its pull request once.
-//
-// The faults it catches are a gate that reads every due wait's pull request, as the sweep does
-// (its control: the gate as the sweep's whole read, which reads #42 once in the open review), a
-// gate that reads the pull request in serial testing but opens on no wait there (its control:
-// dueWait.acts answering false after heldOn), and a sweep that reads a wait's pull request twice
-// (its control: heldOn reading again when it has read).
-func TestTheDeferredReviewGateReadsAPullRequestOnlyWhereTheSweepCouldLeaveTheWait(t *testing.T) {
+// A wait for a head the pull request has left is dead even while serial testing holds a
+// live wait. Its point must clear the wait without telling the architect.
+func TestADeferredTechnicalReviewPointClearsADeadWaitInSerialTesting(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
@@ -448,35 +474,21 @@ func TestTheDeferredReviewGateReadsAPullRequestOnlyWhereTheSweepCouldLeaveTheWai
 		Claim: wakeTokenOf(t, key, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead,
 		HandoffRecord: "review-1", HandoffVersion: 1})
 	issue := issueOf(t, pool, engine, key)
-	at := firstConflictRead.Add(time.Minute + classify.NullMergeableTellAfter)
-	gate := func(name string, want bool, reads int) {
-		t.Helper()
-		counting := &pullRequestReadCount{Store: engine.store}
-		if got := deferredReviewDue(t, pool, counting, issue.Project, at); got != want || counting.reads != reads {
-			t.Fatalf("the gate on %s = %t after %d reads of the pull request, want %t after %d", name, got, counting.reads, want, reads)
-		}
-	}
-	gate("a due wait in the open review", true, 0)
-
+	at := readsAfter(31 * time.Minute)
 	standSerialReviewFixture(t, pool, issue, phase.Testing)
-	gate("a wait that still holds in serial testing", false, 1)
-
 	moved := recordedPR(t, pool, key)
 	moved.HeadSHA = forwardHead
 	seedPR(t, pool, moved)
-	gate("a dead wait in serial testing", true, 1)
-	sweep := readsAfter(time.Minute + classify.NullMergeableTellAfter)
-	sweeping := &pullRequestReadCount{Store: sweep.store}
-	sweep.store = sweeping
-	applyRefusingNothing(t, pool, sweep, intake.EntrySweep{})
-	if sweeping.reads != 1 {
-		t.Fatalf("the sweep of a dead wait in serial testing read its pull request %d times, want once", sweeping.reads)
+	if applied := heldReleaseDuePoints(t, pool, at, key); len(applied) != 1 {
+		t.Fatalf("points for the dead wait = %q, want delivery of the review's work point", applied)
 	}
 	if got := reviewerDecision(t, pool); got != nil && got.DeferredStuck != nil {
-		t.Fatalf("the sweep left the dead wait in serial testing: %+v", got)
+		t.Fatalf("the point left the dead wait in serial testing: %+v", got)
 	}
 	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
-		t.Fatalf("the sweep of a dead wait sent %d review-stuck notices, want none", got)
+		t.Fatalf("the point of a dead wait sent %d review-stuck notices, want none", got)
 	}
-	gate("no due wait", false, 0)
+	if applied := heldReleaseDuePoints(t, pool, readsAfter(32*time.Minute), key); len(applied) != 0 {
+		t.Fatalf("points after clearing the dead wait = %q, want none", applied)
+	}
 }

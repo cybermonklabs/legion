@@ -4,8 +4,8 @@ import Cores.Acceptance.Workflow.Transport
 /-!
 # Acceptance (R1): a report that left its phase and forgets another task's held start is refused
 
-doc.go:112-113: "The runner keeps a core-owned await_agent until its Close or Moot ... so withdrawal cannot orphan the
-wait." doc.go rule 17 (lines 525-529): a report that is not current writes its row and its run's step record, "nothing
+doc.go "State", AgentWaiters: "The runner keeps a core-owned await_agent until its Close or Moot ... so withdrawal
+cannot orphan the wait." doc.go rule 17: a report that is not current writes its row and its run's step record, "nothing
 moves". `LeftOutcome` (clauses 18 and 26) states the whole output state as rule 17's taken state (`TakenState`), so
 `agentWaiters` keeps its value; `MergerOutcome` states it as the taken state with MergerOwed cleared and the receipt
 kept. At 4426a10b6bae `LeftOutcome` named only `applied`, `movedAt`, `tasks`, `runs`, `rows`, `owed`, `mergerOwed`,
@@ -66,7 +66,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c18, -⟩ := hc
   obtain ⟨-, -, -, -, -, -, ⟨L, hs⟩, -⟩ :=
-    (c18 case_facts.1 case_facts.2.1 case_facts.2.2.1).1 case_facts.2.2.2.1
+    (c18 case_facts.1 case_facts.2.1 case_facts.2.2.1).1 case_facts.2.2.2.1 (by decide +kernel) (by decide +kernel)
   have hw : [] = busyHeld.agentWaiters := congrArg State.agentWaiters hs
   exact case_facts.2.2.2.2.2.1 hw.symm
 

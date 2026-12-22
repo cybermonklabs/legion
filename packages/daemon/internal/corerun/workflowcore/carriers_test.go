@@ -366,6 +366,45 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	}
 }
 
+func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	records := record.NewStore()
+	pull := record.StepPullRequest{Repo: "acme/widgets", Number: 42}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: "h1", PullRequest: &pull}})
+	})
+	read := func() *record.ReviewDecision {
+		var decision *record.ReviewDecision
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := records.Phases(ctx, tx, issueKey)
+			decision = record.RoleRowOfNoStep(rows, claim.RoleReviewer).Decision
+			return err
+		})
+		return decision
+	}
+	change := func(key string, update func(*workflow.ReviewDecision)) {
+		r.carry(key, func(state *workflow.State) {
+			for i := range state.Rows {
+				if state.Rows[i].Role == "reviewer" {
+					update(&state.Rows[i].Decision)
+					return
+				}
+			}
+			t.Fatal("the core did not load the reviewer's decision")
+		})
+	}
+	change("mark", func(decision *workflow.ReviewDecision) { decision.ToldHead = "h1" })
+	if got := read(); got == nil || got.ToldStuckHead != "h1" || got.PullRequest == nil || *got.PullRequest != pull {
+		t.Fatalf("the marked decision = %+v, want the mark and unchanged pull request %+v", got, pull)
+	}
+	change("clear", func(decision *workflow.ReviewDecision) { *decision = workflow.ReviewDecision{} })
+	if got := read(); got != nil {
+		t.Fatalf("the cleared decision = %+v, want none", got)
+	}
+}
+
 // The loader's contract of the core's readStands: where the task's joined inputs name, beside its
 // read's digest (read:<task>), the inputs that read compared with that digest
 // (read:<task>.compared), the task loads with ReadCompared those inputs and ReadComparedKnown,

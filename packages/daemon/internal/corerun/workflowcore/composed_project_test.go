@@ -3,6 +3,7 @@ package workflowcore_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -10,7 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -129,5 +132,60 @@ func TestConcurrentIssuesShareOneProjectOutageAcrossRestart(t *testing.T) {
 	}
 	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
 		t.Fatalf("second sweep = %d, %v; want no duplicate points", n, err)
+	}
+}
+
+// The composed loader (composedCore.Load) gives the issue's state only the issue's own
+// technical-read entries of the project table as TechnicalReads. The issue's ordinary obligations,
+// here its review round and an agent wait's start, have the same subject prefix but are not
+// technical reads, so they stay out; another issue's technical read stays out by its prefix. The
+// Lean normal-effects corollary takes this loader premise. The table is written directly and no
+// apply runs before the load, so the obligations stand whatever the loader gives the core.
+func TestTheComposedLoaderReadsOnlyTheIssuesTechnicalReadEntries(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Planning, nil)
+	wait := waitOpens(workflow.Owe{Task: "default", Place: 2, Role: "implementer"}).Open
+	ordinary := []composed.ID{
+		{Kind: workflow.ObligationRound, Subject: workflow.RoundSubject(issueKey, "default"), Episode: 1},
+		{Kind: wait.Kind, Subject: wait.Subject, Episode: 2},
+	}
+	own := composed.ID{Kind: workflow.ObligationTechnicalRead, Subject: workflow.TechnicalReadSubject(issueKey, "default", 4), Episode: 3}
+	other := composed.ID{Kind: workflow.ObligationTechnicalRead, Subject: workflow.TechnicalReadSubject("LEGION-209", "default", 4), Episode: 4}
+	var table composed.Table
+	for _, id := range append(slices.Clone(ordinary), own, other) {
+		table.Entries = append(table.Entries, composed.Entry{ID: id, Owner: issueKey + "/architect",
+			Created: workflowcore.TimeOf(epoch), WorkPoint: workflowcore.TimeOf(epoch.Add(30 * time.Minute))})
+		table.Highest = append(table.Highest, composed.Highest{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode})
+	}
+	body, err := json.Marshal(composed.WorkflowState{Table: table})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, 'LEGION', $2)`, workflowcore.Name, body)
+		return err
+	})
+
+	var loaded composed.WorkflowState
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		loaded, err = workflowcore.Composed(r.adapter()).Load(ctx, tx, issueKey, workflowcore.Event(issueKey, workflow.Event{}),
+			corerun.Kept[composed.WorkflowEffect]{})
+		return err
+	})
+	if len(loaded.Issues) != 1 || loaded.Issues[0].Issue != issueKey {
+		t.Fatalf("the composed load holds issues %+v, want %s alone", loaded.Issues, issueKey)
+	}
+	reads := loaded.Issues[0].TechnicalReads
+	for _, ref := range ordinary {
+		if slices.Contains(reads, workflow.WorkPoint(ref)) {
+			t.Errorf("the ordinary obligation %+v of %s loads as a technical read; TechnicalReads = %+v", ref, issueKey, reads)
+		}
+	}
+	if !slices.Contains(reads, workflow.WorkPoint(own)) {
+		t.Errorf("the issue's technical read %+v does not load; TechnicalReads = %+v", own, reads)
+	}
+	if slices.Contains(reads, workflow.WorkPoint(other)) {
+		t.Errorf("another issue's technical read %+v loads; TechnicalReads = %+v", other, reads)
 	}
 }

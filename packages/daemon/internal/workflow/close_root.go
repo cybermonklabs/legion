@@ -72,7 +72,8 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
-	if refusal, err := e.closeRootRefusal(ctx, tx, *root, fact.Held); err != nil || refusal != nil {
+	planOf := func() (*record.StoredPlan, error) { return e.store.Plan(ctx, tx, root.Key, root.Generation) }
+	if refusal, err := e.closeRootRefusal(ctx, tx, *root, planOf, fact.Held); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
@@ -87,9 +88,13 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 
 // CloseRootRefusal is the refusal the root architect's close_root fact meets as the daemon records
 // its root now, nil where the close is taken, and nil for an issue it does not record: the fences
-// every architect's request meets (requestRefusal), then every refusal of closeRoot, read and
-// never written, so the close_root route judges a close in a read-only transaction before it
-// writes anything in Dispatch, and the fact judges it again in its own.
+// every architect's request meets (requestRefusal), then the hold of a root for its plan's
+// unrecorded needs (sinksHeldCallOn, on the plan it reads once for the hold and the held root's
+// branches alike), as the fact meets them in the same order (Engine.Apply), then every refusal of
+// closeRoot, read and never written, so the close_root route judges a close in a read-only
+// transaction before it writes anything in Dispatch, and the fact judges it again in its own. So a
+// root so held is answered PLAN_SINKS_HELD before its branches are read (api's refusedBeforeRead)
+// and never a refusal of its open worker or pull request.
 func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error) {
 	root, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || root == nil {
@@ -98,12 +103,21 @@ func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.Cl
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return refusal, err
 	}
-	return e.closeRootRefusal(ctx, tx, *root, fact.Held)
+	stored, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
+	if err != nil {
+		return nil, err
+	}
+	if refusal := e.sinksHeldCallOn(ctx, fact, *root, stored); refusal != nil {
+		return refusal, nil
+	}
+	return e.closeRootRefusal(ctx, tx, *root, func() (*record.StoredPlan, error) { return stored, nil }, fact.Held)
 }
 
 // closeRootRefusal is CloseRootRefusal of root as the caller read it, branches being the route's
-// read of the branches of a root it found held (intake.CloseRoot.Held).
-func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, branches *intake.HeldRead) (*intake.Refusal, error) {
+// read of the branches of a root it found held (intake.CloseRoot.Held), and planOf the plan of
+// root's run at its generation, which only a held root's judgement reads (heldCloseRefusal): the
+// plan its caller read already, or a read of it.
+func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, planOf func() (*record.StoredPlan, error), branches *intake.HeldRead) (*intake.Refusal, error) {
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.EndChildRule).Refusal, nil
 	}
@@ -123,7 +137,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
 	var unread *intake.Refusal
 	if root.Phase == phase.Held && !leaving {
-		refusal, err := e.heldCloseRefusal(ctx, tx, root, branches)
+		refusal, err := e.heldCloseRefusal(ctx, tx, root, planOf, branches)
 		if err != nil {
 			return nil, err
 		}
@@ -140,14 +154,14 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
 		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
+		refusal, _ := hold.refusal(root.Key)
 		return refusal.Refusal, nil
 	}
 	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
+	if refusal, refuses := held.refusal(root.Key); refuses {
 		return refusal.Refusal, nil
 	}
 	return unread, nil
@@ -187,7 +201,7 @@ func closableAtPhase(p phase.Phase) bool {
 // to be held, or its plan gained a branch, after that read, and its architect closes again on a
 // fresh one. A commit pushed between the route's read and this fact goes unseen: a held root runs
 // no worker, so only a person pushes there.
-func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, held *intake.HeldRead) (*intake.Refusal, error) {
+func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, planOf func() (*record.StoredPlan, error), held *intake.HeldRead) (*intake.Refusal, error) {
 	from := "no phase"
 	if root.Hold != nil && root.Hold.From != "" {
 		from = string(root.Hold.From)
@@ -227,7 +241,7 @@ func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if len(open) > 0 {
 		return ran("pull request " + strings.Join(open, ", ") + " is open"), nil
 	}
-	plan, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
+	plan, err := planOf()
 	if err != nil {
 		return nil, err
 	}

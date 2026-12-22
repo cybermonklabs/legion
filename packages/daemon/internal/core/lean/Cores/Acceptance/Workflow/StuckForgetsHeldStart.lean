@@ -5,8 +5,8 @@ import Cores.Acceptance.Workflow.Transport
 # Acceptance: a valid report that forgets another task's held start is refused
 
 doc.go: a held start's wait ends only in a `close` (`started`) or a `moot`; "The runner keeps a core-owned await_agent
-until its Close or Moot" (doc.go:109-110). `StuckOutcome` (clause 19), `Stays` and `EntryOutput` now state the output's
-agent waits: the taken state's for a stuck or still report, the entry's own for an entry.
+until its Close or Moot" (doc.go "State", AgentWaiters). `StuckOutcome` (clause 19), `Stays` and `EntryOutput` now state
+the output's agent waits: the taken state's for a stuck or still report, the entry's own for an entry.
 
 `Witness.busyHeld` is a reachable state (`busyReview` after its tester's pass): task `a` waits at reviewing for its
 reviewer, whom task `b` holds, under a held start whose obligation is open. `broken` is `Workflow.step` except on one
@@ -44,7 +44,8 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   unfold ValidReportAdvancesAt at hc
   rw [hb] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c19, -⟩ := hc
-  obtain ⟨-, -, -, -, -, L, rows, linked, hs, -⟩ := (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1
+  obtain ⟨-, -, -, -, -, L, rows, linked, hs, -⟩ :=
+    (c19 case_facts.1 case_facts.2.1).1 case_facts.2.2.1 (by decide +kernel) (by decide +kernel)
   have hw : [] = busyHeld.agentWaiters := congrArg State.agentWaiters hs
   exact case_facts.2.2.2.2.1 hw.symm
 

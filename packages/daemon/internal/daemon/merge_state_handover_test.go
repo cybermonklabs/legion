@@ -178,7 +178,7 @@ func TestAClimbWhoseFirstReadFailsLeavesTheHeadWithItsBase(t *testing.T) {
 		defer rig.w.mergeStateMu.Unlock()
 		return rig.w.baseReadOf[ownWork("CAPTURE-1")] != ""
 	})
-	// The head's next CI settlement asks for a read of its own (workflow's askMergeState), and
+	// The head's next CI settlement asks for a read of its own, and
 	// GitHub refuses that climb's first read.
 	rig.refuseREST.Store(true)
 	later := settledChecksOnCode()

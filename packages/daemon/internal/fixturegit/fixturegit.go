@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -48,6 +49,34 @@ type Runner struct {
 // credential or session store but the test's own.
 func Isolated(tb testing.TB, home string) Runner {
 	return Runner{TB: tb, Env: fixtureenv.Isolated(home)}
+}
+
+// RemoteBranchFixture clones a local origin whose named branches each have a distinct commit.
+// When withTag is set, the same names also exist as tags on their common parent.
+func RemoteBranchFixture(t *testing.T, withTag bool, branches ...string) (run Runner, clone string, heads map[string]string, tag string) {
+	t.Helper()
+	root := t.TempDir()
+	run = Isolated(t, t.TempDir())
+	run.Ctx = t.Context()
+	origin, seed := filepath.Join(root, "origin.git"), filepath.Join(root, "seed")
+	run.Run(root, InitBare(origin, "main")...)
+	run.Run(root, InitWorkTree(seed, "main")...)
+	run.Run(seed, "git", "commit", "--quiet", "--allow-empty", "-m", "base")
+	tag = run.Run(seed, "git", "rev-parse", "HEAD")
+	tree := run.Run(seed, "git", "rev-parse", "HEAD^{tree}")
+	heads = make(map[string]string, len(branches))
+	for _, branch := range branches {
+		head := run.Run(seed, "git", "commit-tree", tree, "-p", tag, "-m", branch)
+		run.Run(seed, "git", "update-ref", "refs/heads/"+branch, head)
+		heads[branch] = head
+		if withTag {
+			run.Run(seed, "git", "tag", branch, tag)
+		}
+	}
+	run.Run(seed, "git", "push", "--quiet", origin, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
+	clone = filepath.Join(root, "working copy's folder")
+	run.Run(root, "jj", "git", "clone", "--colocate", origin, clone)
+	return run, clone, heads, tag
 }
 
 // CompiledGit is the first git on the test process's PATH that is a compiled program

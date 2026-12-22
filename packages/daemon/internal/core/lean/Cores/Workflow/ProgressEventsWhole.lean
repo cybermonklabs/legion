@@ -1,19 +1,19 @@
 import Cores.Workflow.ProgressAvailable
 import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.ProgressAttestPass
-import Cores.Workflow.ProgressRoundEvent
+import Cores.Workflow.ProgressSignOff
 
 /-!
 # An agent's hand-on, a work point and a hand-off keep the invariant within a fact
 
 INFRA-6532. The parts of `ProgressEvents.lean`, `ProgressSettle.lean` and `ProgressAvailable.lean`, each reduced to
 what a move keeps, instantiated with `ProgressEntry`'s move lemmas (and `ProgressReport`'s settle of the attestations):
-a pull request (`moveOn_keeps` at the implementing gate's own event, `ProgressRoundEvent.roundEvent_keeps` at S3's
-widened one), a `Settle` (`settleAttestations_keeps`, `returnInput_keeps`, `rejoinAttester_keeps`),
-an agent's hand-on and a work point (the released task's wait ends before its held start is withdrawn, then the
-release enters the start as the release of a wait enters it, `enterReady_agent_keeps`), and a hand-off (the free
-branch enters the start of a task waiting for nothing, `enterReady_agent_keeps`; or `waitAgent_keeps` after the
-withdrawal of the owes and of the occupant).
+a pull request (`moveOn_keeps`), a `Settle` (`settleAttestations_keeps`, through each round's sign-off pass and
+attestation pass; `returnInput_keeps`, `rejoinAttester_keeps`), an agent's hand-on and a work
+point (the released task's wait ends before its held start is withdrawn, then the release enters the start as the
+release of a wait enters it, `enterReady_agent_keeps`), and a hand-off (the free branch enters the start of a task
+waiting for nothing, `enterReady_agent_keeps`; or `waitAgent_keeps` after the withdrawal of the owes and of the
+occupant).
 -/
 
 namespace Workflow.ProgressEventsWhole
@@ -27,7 +27,7 @@ theorem releaseFree_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat}
     (_hh : (heldHold st i).1 = false) : ProgressEntry.Keeps P (releaseFree st i) := by
   rcases hb with hb | hi
   · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (ProgressEntry.grows_holdsStart _ _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
+    exact ((grows_released st i).trans (ProgressEntry.grows_holdsStart _ _ _ _ _)).trans (grows_enterReady_agent _ _ _ _ _ _ _ _ _)
   have hF := releaseFacts hi hval hready
   have K1 : ProgressEntry.Keeps (((heldT st i).id, (heldT st i).«at») :: P) _ :=
     (emit_keeps (ProgressEntry.Keeps.start hi) { (default : Effect) with
@@ -75,10 +75,7 @@ theorem filter_keeps {P : List (String × Int64)} {start : Owe} {t : Task} (hid 
     have : x.1 ≠ start.task := hid ▸ hne
     simp [this]
 
-/-- A hand-off keeps the invariant within a fact, given site D's named premise (`ProgressEvents.SiteD`: the refused
-hand-off of a rerun's owed start at a place its task does not stand at; pending LEGION, S3 one decider, Go test by
-CoreDeletions-2). -/
-theorem eventKeeps_awaitAgent (hD : SiteD) : EventKeeps step EventAwaitAgent := by
+theorem eventKeeps_awaitAgent : EventKeeps step EventAwaitAgent := by
   intro e s P hk h hok hid
   rw [step_awaitAgent_eq hk] at hid ⊢
   have hpend : pendAfter P e = P.filter fun p => !(p.1 == e.agentStart.task && p.2 == e.agentStart.place) := by
@@ -120,26 +117,21 @@ theorem eventKeeps_awaitAgent (hD : SiteD) : EventKeeps step EventAwaitAgent := 
         rw [hc, hat, hcl]
       · intro _ o ho
         exact forgetRunningAgent_gone _ _ (by rw [hkn]; exact h.1.2.1) (by rw [hra]; exact h.2.2.2.1) o ho)
-    (hD e s P hk h hok)
   rw [heq] at hid ⊢
   exact hK.invAt hid
 
 
 /-! ## A pull request -/
 
-/-- **A pull request keeps the invariant within a fact** (`pullRequestStep`): the implementing gate's own event moves a
-task that stands implementing on (`moveOn_keeps`, `ProgressRoundEvent.moveOn_implementing_keeps`), and S3's widened
-event (`roundEvent`) is `ProgressRoundEvent.roundEvent_keeps`. The hypotheses are that lemma's open sites, each a named
-statement of its goal: `SiteA` (a reset's rerun of a task at its merge that is not idle; LEGION's yes to A2, mirrored
-when its Go lands), `SiteBReturn` and `SiteBSettle` (a passed task whose round stands; LEGION's yes to B2, mirrored
-when its Go lands), `SiteC` (the delivered branch of a reset; closes with lane B's mirror of S3's Go c4ff4dda, C1 and
-C3), and `PassKeeps` (`ProgressReport.settleRound_keeps`'s `hPass`, the pass of a rerun, pending S3's Go 1d26d7c0
-mirror). `ProgressFinal` discharges each with its named `site_*` sorry. -/
-theorem eventKeeps_pullRequest (hA : ProgressRoundEvent.SiteA) (hC : ProgressRoundEvent.SiteC)
-    (hBr : ProgressRoundEvent.SiteBReturn) (hBs : ProgressRoundEvent.SiteBSettle)
-    (hPass : ProgressRoundEvent.PassKeeps) : EventKeeps step EventPullRequest :=
-  eventKeeps_pullRequest_of ProgressRoundEvent.moveOn_implementing_keeps
-    fun _ _ _ _ h hpr => ProgressRoundEvent.roundEvent_keeps hA hC hBr hBs hPass h hpr
+theorem eventKeeps_pullRequest : EventKeeps step EventPullRequest := by
+  refine eventKeeps_pullRequest_of fun P st ti c n w hK hlt hst => ?_
+  rcases hK with hb | hi
+  · exact Or.inl (hb.grows (ProgressEntry.grows_moveOn st ti c n w))
+  · obtain ⟨hs, hok⟩ := standing_implementing hst
+    refine moveOn_keeps (ProgressEntry.Keeps.start hi) hlt ?_ (fun x hx _ => hx) c n w
+    rcases hs with hs | hs
+    · exact Or.inl ⟨hs, hok⟩
+    · exact Or.inr ⟨hs, (hi.2.2.1 _ (getD_mem hlt)).1 hs⟩
 
 
 /-! ## `Settle` -/

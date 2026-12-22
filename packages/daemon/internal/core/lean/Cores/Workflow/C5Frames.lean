@@ -20,49 +20,35 @@ def RoleNamed (s : State) (task : String) (place : Int64) (role : String) : Prop
   TasksNamed s → ∀ T ∈ s.tasks, T.id = task → (stepAt T place).2 = true → (stepAt T place).1.role = role
 
 /-- The input rule that a task, a role and an entry above 0 name one run of the issue: entries are per role and
-never repeat on an issue across generations. LEGION mints a role's entry one above the highest of its runs and of
+never repeat on an issue across generations. The engine mints a role's entry one above the highest of its runs and of
 `Entries` (`step.go:475`); the runner loads `Entries` as each worker role's highest entry over its runs of every
-generation (`corerun/workflowcore/doc.go:46-47` on `infra-3570/co-b` `234f0bda`); and
+generation (`corerun/workflowcore/doc.go:46-47`); and
 `TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft` (`entries_test.go:20`) checks it. A run's end therefore
 withdraws, by its task, role and entry, the obligation of that run alone (`Workflow.RunEnded`). -/
 def RunEntryNamesRun (s : State) : Prop :=
   ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
     r₁.entry = r₂.entry → r₁ = r₂
 
-/-- S3: `p` is a step of an input task of id `id` whose pass an ended approval makes stale, with the testing steps
-(`stalePlaces`, read on the input state `s`: no step changes a plan's attests or its tasks before an approval ends). -/
-def StaleIn (s : State) (id : String) (p : Int64) : Prop :=
-  ∃ original ∈ s.tasks, original.id = id ∧ p ∈ stalePlaces s original true
-
-/-- S3: each rerun of `t` is one of `original`'s, or a stale step of an input task of its id (`StaleIn`): an ended
-approval adds the stale steps, a pass drops the first, a fail or a return clears them. -/
-def RerunsFrom (s : State) (original t : Task) : Prop :=
-  ∀ p ∈ t.reruns, p ∈ original.reruns ∨ StaleIn s original.id p
-
 /-- A task's identity, line and own pull request (`pullState`, `pullMergedIntoIssueBase`, which no step writes) come
 from the input, unless it is the empty task a lookup that finds nothing answers (`List.getD _ _ default`): empty line,
-empty id, and no round (INFRA-6532 spec R7 revised 2026-12-19; only `openRound` writes a round other than the task's
-own or 0, and only to a task whose round stands, so with a line). The own pull request is what the move into a merge
-reads (`takesMergeAtMove s t`, LEGION's decision of 2026-12-18 01:51Z). Since S3 its reruns come from the input task's
-too (`RerunsFrom`). -/
+empty id. The own pull request is what the move into a merge reads (`takesMergeAtMove s t`). -/
 def Linked (s : State) (t : Task) : Prop :=
-  t.line = [] ∧ t.id = "" ∧ t.round = 0 ∨
-    ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧ original.pullState = t.pullState ∧
-      original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase ∧ RerunsFrom s original t
+  t.line = [] ∧ t.id = "" ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line ∧
+    original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase
 
 def LinesFrom (s : State) (tasks : List Task) : Prop :=
   ∀ t ∈ tasks, Linked s t
 
 theorem lines_refl (s : State) : LinesFrom s s.tasks := by
   intro t ht
-  exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl, fun _ hp => Or.inl hp⟩
+  exact Or.inr ⟨t, ht, rfl, rfl, rfl, rfl⟩
 
 theorem linked_getD {s : State} {tasks : List Task} (h : LinesFrom s tasks) (i : Nat) :
     Linked s (tasks.getD i default) := by
   by_cases hi : i < tasks.length
   · simpa [List.getD_eq_getElem?_getD, hi] using h tasks[i] (List.getElem_mem hi)
   · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
-    exact Or.inl ⟨rfl, rfl, rfl⟩
+    exact Or.inl ⟨rfl, rfl⟩
 
 theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
     (h : LinesFrom s tasks) (ht : Linked s t) : LinesFrom s (putTask tasks i t) := by
@@ -72,101 +58,12 @@ theorem lines_putTask {s : State} {tasks : List Task} {i : Nat} {t : Task}
   · exact h x hx
   · exact ht
 
-/-- A place one selection takes is one a broader selection takes. -/
-theorem placesFrom_mono {k k' : LineStep → Bool} (hk : ∀ step, k step = true → k' step = true) :
-    ∀ (l : List LineStep) (p q : Int64), q ∈ placesFrom k l p → q ∈ placesFrom k' l p
-  | [], _, _, h => h
-  | step :: rest, p, q, h => by
-    unfold placesFrom at h ⊢
-    by_cases h1 : k step = true
-    · rw [ite_eq_left h1] at h
-      rw [ite_eq_left (hk step h1)]
-      rcases List.mem_cons.mp h with h | h
-      · exact List.mem_cons.mpr (Or.inl h)
-      · exact List.mem_cons_of_mem _ (placesFrom_mono hk rest (p + 1) q h)
-    · rw [ite_eq_right h1] at h
-      have h' := placesFrom_mono hk rest (p + 1) q h
-      split
-      · exact List.mem_cons_of_mem _ h'
-      · exact h'
-
-/-- The stale steps of a state read only its attests and its tasks. -/
-theorem stalePlaces_congr {x y : State} (ha : x.attests = y.attests) (ht : x.tasks = y.tasks) (t : Task)
-    (testing : Bool) : stalePlaces x t testing = stalePlaces y t testing := by
-  simp only [stalePlaces, gateStalePlaces, attestedInputs, ha, ht]
-
-/-- The task a lookup that finds nothing answers has no line, so no stale step. -/
-theorem stalePlaces_default (s : State) (testing : Bool) : stalePlaces s default testing = [] := by
-  unfold stalePlaces gateStalePlaces typedStalePlaces
-  split <;> rfl
-
-theorem stalePlaces_testing {s : State} {t : Task} {testing : Bool} {p : Int64} (h : p ∈ stalePlaces s t testing) :
-    p ∈ stalePlaces s t true := by
-  unfold stalePlaces at h ⊢
-  split
-  · rename_i ha
-    rw [ite_eq_left ha] at h
-    unfold gateStalePlaces at h ⊢
-    rw [List.mem_filter] at h ⊢
-    have key : ∀ a b c d e f : Bool,
-        (a && b && (c || d && e)) = true → (a && b && (c || d && (true || f))) = true := by
-      intro a b c d e f
-      cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> simp
-    exact ⟨h.1, key _ _ _ _ _ _ h.2⟩
-  · rename_i ha
-    rw [ite_eq_right ha] at h
-    unfold typedStalePlaces at h ⊢
-    simp only [List.mem_filter] at h ⊢
-    refine ⟨placesFrom_mono ?_ _ _ _ h.1, h.2⟩
-    intro step hs
-    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.true_and] at hs ⊢
-    obtain ⟨h1, h2⟩ := hs
-    refine ⟨h1, ?_⟩
-    rcases h2 with h2 | ⟨-, h3⟩
-    · exact Or.inl h2
-    · exact Or.inr h3
-
-/-- A stale step of the input task at `ti`, read on the input state, is a stale step of an input task of its id. -/
-theorem staleIn_getD {s : State} {ti : Nat} {p : Int64} (h : p ∈ stalePlaces s (s.tasks.getD ti default) true) :
-    StaleIn s (s.tasks.getD ti default).id p := by
-  by_cases hi : ti < s.tasks.length
-  · refine ⟨s.tasks.getD ti default, ?_, rfl, h⟩
-    simp [List.getD_eq_getElem?_getD, hi]
-  · have hd : s.tasks.getD ti default = default := by
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
-    rw [hd, stalePlaces_default] at h
-    exact absurd h List.not_mem_nil
-
-/-- A task written from a linked one, with its id, line and own pull request, its reruns among the linked one's or
-stale steps of an input task of its id, and its round as it was or cleared. -/
-theorem linked_reruns {s : State} {t u : Task} (h : Linked s t) (hid : u.id = t.id) (hline : u.line = t.line)
-    (hr : ∀ p ∈ u.reruns, p ∈ t.reruns ∨ StaleIn s t.id p)
-    (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl)
-    (hps : u.pullState = t.pullState := by rfl)
-    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u := by
-  rcases h with ⟨h, h', h''⟩ | ⟨original, hm, hi, hl, hp1, hp2, hrr⟩
-  · refine Or.inl ⟨hline.trans h, hid.trans h', ?_⟩
-    rcases hround with hround | hround
-    · exact hround.trans h''
-    · exact hround
-  · refine Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp1.trans hps.symm, hp2.trans hpm.symm,
-      fun p hp => ?_⟩
-    rcases hr p hp with hp | hp
-    · exact hrr p hp
-    · exact Or.inr (by rw [hi]; exact hp)
-
-/-- A task written from a linked one with its id and line, its reruns as they were or left behind (a return out of the
-merge, Q2). -/
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
-    (hid : u.id = t.id) (hline : u.line = t.line)
-    (hrr : u.reruns = t.reruns ∨ u.reruns = [] := by first | exact Or.inl rfl | exact Or.inr rfl)
-    (hround : u.round = t.round ∨ u.round = 0 := by first | exact Or.inl rfl | exact Or.inr rfl)
-    (hps : u.pullState = t.pullState := by rfl)
-    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u :=
-  linked_reruns h hid hline (fun p hp => by
-    rcases hrr with hrr | hrr
-    · exact Or.inl (hrr ▸ hp)
-    · rw [hrr] at hp; simp at hp) hround hps hpm
+    (hid : u.id = t.id) (hline : u.line = t.line) (hps : u.pullState = t.pullState := by rfl)
+    (hpm : u.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by rfl) : Linked s u := by
+  rcases h with ⟨h, h'⟩ | ⟨original, hm, hi, hl, hp1, hp2⟩
+  · exact Or.inl ⟨hline.trans h, hid.trans h'⟩
+  · exact Or.inr ⟨original, hm, hi.trans hid.symm, hl.trans hline.symm, hp1.trans hps.symm, hp2.trans hpm.symm⟩
 
 theorem linked_forIn {α : Type} {s : State} (xs : List α) (t : Task) (f : α → Task → Task)
     (h : Linked s t) (hf : ∀ a t, Linked s t → Linked s (f a t)) :
@@ -181,7 +78,7 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
     (hm : (stepAt t place).1.phase = Merging) :
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
-  rcases h with ⟨hl, -, -⟩ | ⟨original, ho, hi, hl, -, -, -⟩
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, -, -⟩
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
@@ -193,7 +90,7 @@ theorem linked_merging_pull {s : State} {t : Task} {place : Int64} (h : Linked s
     ∃ original ∈ s.tasks, original.id = t.id ∧
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role ∧
       original.pullState = t.pullState ∧ original.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase := by
-  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, hp1, hp2, -⟩
+  rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, hl, hp1, hp2⟩
   · unfold stepAt at hm
     split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
@@ -215,7 +112,7 @@ theorem eq_of_ids_nodup : ∀ {l : List Task} {a b : Task}, (l.map (·.id)).Nodu
 theorem role_named {s : State} {t : Task} (h : Linked s t) (place : Int64) :
     RoleNamed s t.id place (stepAt t place).1.role := by
   intro hn T hT hid _
-  rcases h with ⟨-, h0, -⟩ | ⟨original, ho, hi, hl, -, -, -⟩
+  rcases h with ⟨-, h0⟩ | ⟨original, ho, hi, hl, -, -⟩
   · exact absurd (hid.trans h0) (hn.2 T hT)
   · have hTo : T = original := eq_of_ids_nodup hn.1 hT ho (hid.trans hi.symm)
     subst hTo
@@ -246,7 +143,7 @@ def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (
     ∃ input ∈ s.tasks, input.id = task ∧ revocable input = true ∧ place = lastImplementation input
 
 /-- A pull request event can enter the task it names at the place after its own (a held completion's move), or, where
-the pull request is merged or closed, at its own place again (LEGION 2026-12-18 16:29Z and 17:48Z: a pull request
+the pull request is merged or closed, at its own place again (a pull request
 closed without merging, or merged at another head than the held completion's commit, ends the hold as a refusal and
 enters the place again). It reads no row, so it is exact only together with the pull request statement
 `PullRequestEventRule` (`PullRequestRules.lean`), which fixes the whole answer, and the added entry is pinned by
@@ -261,10 +158,12 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
     (place = source.«at» + 1 ∨
       (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 
+/-- A task that runs and waits for its attestation, or for a verifying whose end a `Settle` releases first
+(`releaseVerifying`, LEGION's ruling (a)), can move on to the place after its own. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
   s.attests = true ∧ s.lingers = false ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
-      target.wait = WaitAttestation ∧ place = target.«at» + 1
+      (target.wait = WaitAttestation ∨ target.wait = WaitVerifying) ∧ place = target.«at» + 1
 
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 
@@ -278,7 +177,7 @@ def ReportEntry (s : State) (r : Report) (task : String) (place : Int64) : Prop 
 
 /-- A failed attestation can return an input to its last implementation, and so can a `Settle` a passed task whose own
 head's read lacks an input, or that it cannot read, no run of it at its place standing in the current generation
-(`returnLacking`, LEGION's decisions of 2026-12-16 22:36Z and 2026-12-17 06:33Z): any task of the input there, where
+(`returnLacking`): any task of the input there, where
 the plan attests. It reads no failed attestation and no read, so it is exact only together with the report
 statement `ValidReportAdvancesRule` (`Proofs.lean`), which states which inputs a taken report returns, and at a
 `Settle` the settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes the whole answer. -/
@@ -306,78 +205,62 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
-/-- S3 (LEGION, 2026-12-17 23:31Z, points 1-3; INFRA-3570 R13): a stale step of a task runs again at its own place
-while the task stands at its merge: the first of the task's reruns, or of the steps an ended approval makes stale
-(`stalePlaces`, with the testing steps, read on the input state). The input task need not stand at its merge yet: the
-event may enter it there (`afterEntry`), and its reruns are the input's. -/
-def RerunEntry (s : State) (task : String) (place : Int64) : Prop :=
-  ∃ t ∈ s.tasks, t.id = task ∧ (place ∈ t.reruns ∨ place ∈ stalePlaces s t true)
+/-- A sign-off moves a task on from its owner's acceptance (`settleSignOffs`, which every round of the attestation
+settle runs first, `attestRound`; Go's `settleAttestations`, `core/workflow/attest.go:1053-1061`, calls `settleSignOffs`
+at the start of each round, and a taken report, a `Settle` and the sign-off event each end in that settle,
+`step.go:212, 227, 262`, `settle.go:37`, `signoff.go:31`): on a plan whose tree does not linger, the place after an
+acceptance on the line of a task of the input. Which tasks it moves, the sign-off rule fixes
+(`SignOffRules.SignOffsSettled`, read by the settle statement `SettlePassesAt` and the sign-off event's statement
+`SignOffEvent.SignOffApplied`). -/
+def SignOffEntry (s : State) (task : String) (place : Int64) : Prop :=
+  s.lingers = false ∧ ∃ t ∈ s.tasks, t.id = task ∧ (stepAt t (place - 1)).1.phase = Accepting
 
-/-- A task with no line stands in no step. -/
-theorem stepAt_nil {t : Task} {p : Int64} (h : t.line = []) : (stepAt t p).2 = false := by
-  unfold stepAt
-  rw [h]
-  split
-  · rfl
-  · rename_i hc
-    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, List.length_nil] at hc
-    exact absurd (Int64.le_trans (Int64.not_lt.mp hc.1) (Int64.not_lt.mp hc.2)) (by decide)
+/-- A move back enters a task of the input at an earlier place of its line: the place of the step `returnTo` names, or
+the one earlier place that runs as the phase it names. -/
+def BackwardEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧ 0 < place ∧ place < t.«at»
 
-/-- A rerun of a task the stepping holds, at a place of its line, is a rerun entry of its id. -/
-theorem rerunEntry_of_linked {s : State} {t : Task} {p : Int64} (h : Linked s t) (hs : (stepAt t p).2 = true)
-    (hp : p ∈ t.reruns ∨ StaleIn s t.id p) : RerunEntry s t.id p := by
-  rcases hp with hp | ⟨o, ho, hid, hp⟩
-  · rcases h with ⟨hl, -⟩ | ⟨original, ho, hi, -, -, -, hrr⟩
-    · rw [stepAt_nil hl] at hs
-      cases hs
-    · rcases hrr p hp with hp | ⟨o, ho', hid', hp⟩
-      · exact ⟨original, ho, hi, Or.inl hp⟩
-      · exact ⟨o, ho', hid'.trans hi, Or.inr hp⟩
-  · exact ⟨o, ho, hid, Or.inr hp⟩
-
-/-- S3 (INFRA-3570 spec v109, R27; the plan's 1.4 row 3; LEGION, 2026-12-17 23:31Z, points 1-3): the widened
-`pull_request` event (`cause` not `""`) settles the round of the task it names (`roundAfter`), after the review's own
-move (`reviewOn`'s return at the merge, which may return the task's failed inputs, the task among them), and the
-round's settle may move that task again from wherever the review put it: on, back to a return target, or its step
-again. So the event may enter the task it names at any place of its line. A moot still needs its cause in the step's
-own effects (an owe, an `await_agent` or a `take_merge` of that task, place and role, or the merge-base cause), and that
-per-effect cause is what keeps each moot tied to an entry this step made. The restatement INFRA-6532 S3's owner
-approved on 2026-12-18. -/
-def RoundEntry (s : State) (p : PullRequestEvent) (task : String) (_place : Int64) : Prop :=
-  let selected := taskIndex s.tasks p.task
-  let source := s.tasks.getD selected.1 default
-  p.cause ≠ "" ∧ selected.2 = true ∧ task = source.id
+/-- A retry enters a task of the input that runs at its place: a fresh retry holds again the start of the task that
+waits for its agent there, and a retry of a step no run of it has entered enters the task that waits for nothing
+there. -/
+def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
+  ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = "")
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
-report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches, or a merge's entry of it again at its place, and since S3 every place of the task
-whose round it settles (`RoundEntry`) with the inputs that round's return gives back (`InputReturnEntry`, as a
-report's); a held start started; the start an `AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for
-attestation, its releases of held tasks, and its returns of passed tasks whose own head's read lacks an input; and
-since S3, at a report, a pull request event or a `Settle`, a stale step's run again at its own place (`RerunEntry`).
-The S3 entries are the restatement INFRA-6532 S3's owner approved on 2026-12-18 (LEGION 2026-12-17 23:31Z points 1-3,
-R13; spec v109 R27). -/
+report's own moves and returns, its returned inputs, the tasks its settle moves on and the sign-offs that settle's
+rounds move (INFRA-6532 S4: a report's settle is the attestation settle, each of whose rounds runs the sign-off pass); a
+pull request event's move of the task it reaches, or a merge's entry of it again at its place; a held start started;
+the start an `AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for attestation, its releases of held
+tasks, its returns of passed tasks whose own head's read lacks an input, and its sign-offs; the sign-off event's
+sign-offs and the moves of the tasks waiting for attestation of the attestation settle it runs, whose every round runs
+the sign-off pass (`attestRound`, INFRA-6532 S4); a move back's return to an earlier place; and a retry's start held
+again or its step entered. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
-        WaitingAttestationPlaceCandidate s task place ∨ RerunEntry s task place) ∨
-    e.kind = EventPullRequest ∧ (PullRequestPlaceCandidate s e.pullRequest task place ∨
-      RoundEntry s e.pullRequest task place ∨ e.pullRequest.cause ≠ "" ∧ InputReturnEntry s task place ∨
-      RerunEntry s task place) ∨
+        WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place) ∨
+    e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
-      InputReturnEntry s task place ∨ RerunEntry s task place)
+      InputReturnEntry s task place ∨ SignOffEntry s task place) ∨
+    e.kind = EventSignOff ∧ (WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place) ∨
+    e.kind = EventBackward ∧ BackwardEntry s task place ∨
+    e.kind = EventRetry ∧ RetryEntry s task place
 
-/-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
-that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
-join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
-report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
-answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+/-- The event runs a settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
+`settlePass` and a `Settle`'s `returnLacking` call): a taken report, a `Settle`, or a sign-off (INFRA-6532 S4: the
+sign-off event runs the attestation settle, `settleAttestations`, whose every round runs the sign-off pass and the
+attestation pass), where the plan attests and does not linger, of a task that implements nothing, at its first
+attesting step. It reads none of the pass's guards (ready inputs, a current join, rejected work), so it is
+exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of a state whose
+task ids are distinct, where it fixes the whole answer, the sign-off event's statement
+`SignOffEvent.SignOffApplied`, and at a taken report the report statement `ValidReportAdvancesRule`, which states a
+taken report's cases (no theorem fixes a taken report's answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does
+for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) ∧
+    s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/

@@ -7,17 +7,19 @@ import Cores.Acceptance.Workflow.StillDropsMergerOwed
 
 W1 was closed by stating the whole output state of a report that moves nothing (`Stays`, `DeferOutcome`:
 `∃ L, s' = TakenState s t r L`) and of a stuck round (`StuckOutcome`), the `s.attests = false` halves of the clauses.
-The attesting halves now state the stepping `pre` before the settle whole as well: `StaysAttest`'s `AttestTakenR`
-(rule 17's taken state but for the evidence kept, `T`'s joined head and inputs, the last effect id and, at a reviewer's
-completion, `T`'s round, `RoundOn`, INFRA-6532 spec R7 revised 2026-12-19), and the same
+The attesting halves now state the stepping `pre` before the settle whole as well: `StaysAttest`'s `AttestTaken`
+(rule 17's taken state but for the evidence kept, `T`'s joined head and inputs and the last effect id), and the same
 for `StuckAttest`, `HeldAnyOutcome`, `GateHoldOutcome` and `LateReviewOutcome`. At 4426a10b6bae they pinned only
 `applied`, `movedAt`, `runs`, `owed`, the task places and the effects, and this planted step met them.
 
 `s1` is W1b's `twoTasks` (`Cores/Acceptance/Workflow/StillDropsMergerOwed.lean`) on a plan that attests: task `a`
 verifies, its merger owed; task `b`'s tester reports no verdict (valid, still). `broken` is `Workflow.step` with one
 change, W1b's: at that report it clears `mergerOwed`. `refutes` shows the registered `ValidReportAdvances` rejects it, by
-clause 28 (`StaysAttest`): its `pre` keeps `s1`'s MergerOwed, no task of `pre` waits for its attestation, so the copy's
-settle moves no task on and keeps MergerOwed (`settle_keeps_mergerOwed`), and the planted answer has it cleared.
+clause 28 (`StaysAttest`): its `pre` keeps `s1`'s MergerOwed, no task of `pre` waits for its attestation or stands at
+its owner's acceptance waiting for nothing, so the copy's settle moves no task on and keeps MergerOwed
+(`settle_keeps_mergerOwed`), and the planted answer has it cleared. The second premise is needed: each round of the
+settle begins with the owner's sign-off pass, whose move of a task signed off into a merge that takes the merge writes
+MergerOwed (`settle_drops_mergerOwed_of_signedOff`).
 `satisfies_c5`: the other step-function statements still hold. `merger_completion_lost`: the merger's completion of `a`
 then is refused, where after the copy it asks `judge_close`.
 -/
@@ -49,8 +51,9 @@ theorem planted : broken s1 (NewReport 200 stillB) = ({ (step s1 e1).1 with merg
 theorem pre_settles : Settles pre' ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) := by
   unfold Settles; decide +kernel
 
-/-! The copy's settle of the attestations writes MergerOwed only where it moves a task on, and it moves on only a task
-that waits for its attestation (`Step.lean`, `settleAttestations`). -/
+/-! The copy's settle of the attestations writes MergerOwed only where it moves a task on into a merge that takes the
+merge (`takeMerge`, `Step.lean:220-224`): the pass moves on only a task that waits for its attestation, and the
+owner's sign-off pass only a task signed off at its acceptance, which stands there waiting for nothing. -/
 
 theorem forIn_yields_mem {α β : Type} (I : β → Prop) (f : α → β → Id (ForInStep β)) :
     ∀ (xs : List α), (∀ a ∈ xs, ∀ x, I x → ∃ y, f a x = pure (ForInStep.yield y) ∧ I y) →
@@ -67,24 +70,33 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · rfl
+  split
+  -- while a task verifies the rejoin is the wait for that verifying, which writes one task's wait
+  · rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
   · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
-    split <;> rfl
 
-/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join. -/
+/-- A rejoin leaves no task waiting for its attestation where none did: the task it rejoins waits for its join, and the
+task it holds while a task verifies waits for that verifying. -/
 theorem rejoinAttester_no_wait (st : Stepping) (ti : Nat) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
     ∀ u ∈ (rejoinAttester st ti).s.tasks, u.wait ≠ WaitAttestation := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
   · exact h
-  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
-    -- S3's rejoin moots the round it held first (`t.round ≠ 0`); either way it writes the task at `ti` alone
-    split
-    all_goals
-      intro u hu
+  split
+  · intro u hu
+    rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] at hu
+    · exact h u hu
+    · simp only [putTask] at hu
       rcases List.mem_or_eq_of_mem_set hu with hu | rfl
       · exact h u hu
-      · simp [WaitJoin, WaitAttestation]
+      · show WaitVerifying ≠ WaitAttestation
+        decide
+  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
+    intro u hu
+    rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+    · exact h u hu
+    · simp [WaitJoin, WaitAttestation]
 
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
   obtain ⟨_, _, _, _, h⟩ := finishRounds_held (st.s.tasks.length + 1) st
@@ -103,9 +115,52 @@ theorem finish_no_wait (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ Wai
   have hi' : i < st.s.tasks.length := hlen ▸ hi
   have hmem : st.s.tasks.getD i default ∈ st.s.tasks := by
     simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
-  rcases hd i with e | e <;> rw [e]
+  rcases hd i with e | ⟨-, e⟩ <;> rw [e]
   · exact h _ hmem
   · simp [WaitAttestation]
+
+/-- The finish leaves no task at its owner's acceptance waiting for nothing where none stood there: it makes tasks
+done. -/
+theorem finish_off_acceptance (st : Stepping) (h : ∀ u ∈ st.s.tasks, ¬ SettleFrame.AtAcceptance u) :
+    ∀ u ∈ (finishAttested st).s.tasks, ¬ SettleFrame.AtAcceptance u := by
+  intro u hu
+  obtain ⟨hlen, -, hd⟩ := finishAttested_tasks st
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hu
+  have hg : (finishAttested st).s.tasks[i] = (finishAttested st).s.tasks.getD i default := by
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+  rw [hg]
+  have hi' : i < st.s.tasks.length := hlen ▸ hi
+  have hmem : st.s.tasks.getD i default ∈ st.s.tasks := by
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi']
+  rcases hd i with e | ⟨-, e⟩ <;> rw [e]
+  · exact h _ hmem
+  · rintro ⟨hr, -⟩
+    exact absurd hr (by dsimp only; decide)
+
+/-- A rejoin leaves no task at its owner's acceptance waiting for nothing where none stood there: the task it rejoins
+waits for its join, and the task it holds while a task verifies waits for that verifying. -/
+theorem rejoinAttester_off_acceptance (st : Stepping) (ti : Nat)
+    (h : ∀ u ∈ st.s.tasks, ¬ SettleFrame.AtAcceptance u) :
+    ∀ u ∈ (rejoinAttester st ti).s.tasks, ¬ SettleFrame.AtAcceptance u := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  split
+  · intro u hu
+    rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] at hu
+    · exact h u hu
+    · simp only [putTask] at hu
+      rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+      · exact h u hu
+      · rintro ⟨-, hw, -⟩
+        exact absurd hw (by dsimp only; decide)
+  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq, putTask]
+    intro u hu
+    rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+    · exact h u hu
+    · rintro ⟨-, hw, -⟩
+      simp [WaitJoin] at hw
 
 /-- Where no task waits for its attestation, one pass of the copy's settle moves no task on, so MergerOwed stays and
 still no task waits for its attestation. -/
@@ -126,38 +181,95 @@ theorem pass_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait 
       | exact ⟨_, rfl, (rejoinAttester_mergerOwed _ _).trans hx.1, rejoinAttester_no_wait _ _ hx.2⟩
       | (exfalso; simp_all)
 
-/-- Where no task waits for its attestation, the copy's settle, its pass repeated, moves no task on, so MergerOwed
-stays. -/
-theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation) :
-    (settleAttestations st).s.mergerOwed = st.s.mergerOwed :=
-  (SettleRepeat.settle_inv (fun x => x.s.mergerOwed = st.s.mergerOwed ∧ ∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation)
-    (fun x hx => ⟨(pass_keeps_mergerOwed x hx.2).1.trans hx.1, (pass_keeps_mergerOwed x hx.2).2⟩) st ⟨rfl, h⟩).1
+/-- Where no task waits for its attestation or stands at its owner's acceptance waiting for nothing, one pass of the
+copy's settle leaves none so: it only finishes and rejoins. -/
+theorem pass_off_acceptance (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation)
+    (ha : ∀ u ∈ st.s.tasks, ¬ SettleFrame.AtAcceptance u) :
+    ∀ u ∈ (settlePass st).s.tasks, ¬ SettleFrame.AtAcceptance u := by
+  have hW := finish_no_wait st h
+  have hA := finish_off_acceptance st ha
+  unfold settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ha
+  · refine (forIn_yields_mem (fun x : Stepping => (∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation) ∧
+      ∀ u ∈ x.s.tasks, ¬ SettleFrame.AtAcceptance u) _ _ ?_ _ ⟨hW, hA⟩).2
+    intro u hu x hx
+    have hwu := hW u hu
+    repeat' split
+    all_goals first
+      | exact ⟨_, rfl, hx⟩
+      | exact ⟨_, rfl, rejoinAttester_no_wait _ _ hx.1, rejoinAttester_off_acceptance _ _ hx.2⟩
+      | (exfalso; simp_all)
 
-/-- `broken`'s answer meets no `StaysAttest` with clause 28's notices (the round, `roundOf`): every stepping the clause
-admits keeps `s1`'s MergerOwed and has no task waiting for its attestation, so its settle keeps MergerOwed, which the
+/-- Where no task waits for its attestation and none stands at its owner's acceptance waiting for nothing, the copy's
+settle, its round repeated, moves no task on, so MergerOwed stays: each round's sign-off pass finds no task signed
+off (`SettleFrame.atAcceptance_of_signedOff`), and its pass only finishes and rejoins, which leave no task waiting for
+its attestation or at an acceptance waiting for nothing. -/
+theorem settle_keeps_mergerOwed (st : Stepping) (h : ∀ u ∈ st.s.tasks, u.wait ≠ WaitAttestation)
+    (ha : ∀ u ∈ st.s.tasks, ¬ SettleFrame.AtAcceptance u) :
+    (settleAttestations st).s.mergerOwed = st.s.mergerOwed :=
+  (SettleRepeat.settle_inv_of (fun x => x.s.mergerOwed = st.s.mergerOwed ∧
+      (∀ u ∈ x.s.tasks, u.wait ≠ WaitAttestation) ∧ ∀ u ∈ x.s.tasks, ¬ SettleFrame.AtAcceptance u)
+    (fun x hx => ⟨(pass_keeps_mergerOwed x hx.2.1).1.trans hx.1, (pass_keeps_mergerOwed x hx.2.1).2,
+      pass_off_acceptance x hx.2.1 hx.2.2⟩)
+    (fun x hx => by
+      have hn : ∀ k, k < x.s.tasks.length → signedOff x.s (x.s.tasks.getD k default) = false := fun k hk =>
+        Bool.eq_false_iff.mpr fun hs => hx.2.2 _
+          (by simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk])
+          (SettleFrame.atAcceptance_of_signedOff hs)
+      rw [SignOffRest.settleSignOffs_none x hn]
+      exact hx)
+    st ⟨rfl, h, ha⟩).1
+
+/-- Task `x` signed off at its owner's acceptance, the step before its merge, its own pull request merged to main. -/
+def xSignedBeforeMerge : Task :=
+  { (default : Task) with
+    id := "x", «at» := 1, state := TaskRunning, pullState := PullRequestMerged,
+    line := [{ (default : LineStep) with
+               phase := Accepting, role := Architect, claim := "L-1/architect", owner := true },
+             { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }] }
+
+/-- A plan that does not attest, its merger owed, task `x` signed off (its acceptance's row completed), no run at its
+merge. -/
+def mergeSignedState : State :=
+  { (default : State) with
+    issue := "L-7", tree := "L-1", generation := 1, owner := "L-1/architect", mergerOwed := true,
+    tasks := [xSignedBeforeMerge],
+    rows := [{ (default : Row) with task := "x", place := 1, role := Architect, completed := 200 }] }
+
+/-- **Why `settle_keeps_mergerOwed` reads the acceptance**: no task waits for its attestation, yet the settle clears
+MergerOwed. Its first round's sign-off pass moves `x` into its merge, which takes the merge of its own pull request
+(`takesMergeAtMove`), and `takeMerge` writes MergerOwed from the merge's run, which does not stand (INFRA-6532 S4: Go's
+`settleAttestations` runs `settleSignOffs` at the start of each round, `core/workflow/attest.go:1053-1061`). -/
+theorem settle_drops_mergerOwed_of_signedOff :
+    (∀ u ∈ mergeSignedState.tasks, u.wait ≠ WaitAttestation) ∧ mergeSignedState.mergerOwed = true ∧
+    (settleAttestations { s := mergeSignedState, effects := [], «at» := 300 }).s.mergerOwed = false := by
+  decide +kernel
+
+/-- `broken`'s answer meets no `StaysAttest`: every stepping the clause admits keeps `s1`'s MergerOwed and has no task
+waiting for its attestation or at its owner's acceptance waiting for nothing, so its settle keeps MergerOwed, which the
 planted answer clears. -/
 theorem stays_refuted :
-    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2)
-      (roundOf s1 200 stillB) := by
-  rintro ⟨pre, hS, ⟨⟨L, ev, hpre⟩, hRO⟩, -, -, -, -, -, -⟩
-  have hJ : joinedTasks s1 stillB = s1.tasks := by decide +kernel
-  have hW0 : ∀ u ∈ s1.tasks, u.wait ≠ WaitAttestation := by decide +kernel
+    ¬ StaysAttest s1 200 stillB ({ (step s1 e1).1 with mergerOwed := false }, (step s1 e1).2) [] := by
+  rintro ⟨pre, hS, ⟨L, ev, hpre⟩, -, -, -, -, -, -⟩
+  have hT : pre.s.tasks = s1.tasks := by
+    rw [hpre]
+    show joinedTasks s1 stillB = s1.tasks
+    decide +kernel
   have hW : ∀ u ∈ pre.s.tasks, u.wait ≠ WaitAttestation := by
-    unfold RoundOn at hRO
-    rw [hJ] at hRO
-    split at hRO
-    · obtain ⟨k, -, ht⟩ := hRO
-      intro u hu
-      rw [ht] at hu
-      rcases List.mem_or_eq_of_mem_set hu with hu | rfl
-      · exact hW0 u hu
-      · show (s1.tasks.getD (Case.index s1 stillB) default).wait ≠ WaitAttestation
-        decide +kernel
-    · rw [hRO]; exact hW0
-  have hm : pre.s.mergerOwed = true := (congrArg State.mergerOwed hpre).trans case_facts.2.2.2.2.2.1
+    rw [hT]
+    decide +kernel
+  have hA : ∀ u ∈ pre.s.tasks, ¬ SettleFrame.AtAcceptance u := by
+    rw [hT]
+    unfold SettleFrame.AtAcceptance
+    decide +kernel
+  have hm : pre.s.mergerOwed = true := by
+    rw [hpre]
+    exact case_facts.2.2.2.2.2.1
   have h1 := congrArg (fun o : State × List Effect => o.1.mergerOwed) hS
   simp only at h1
-  rw [settle_keeps_mergerOwed pre hW, hm] at h1
+  rw [settle_keeps_mergerOwed pre hW hA, hm] at h1
   exact Bool.false_ne_true h1
 
 theorem refutes : ¬ ValidReportAdvances broken := by
@@ -214,6 +326,12 @@ info: 'AccWf.AttestingStillDropsMergerOwed.finishAttested_mergerOwed' depends on
 info: 'AccWf.AttestingStillDropsMergerOwed.settle_keeps_mergerOwed' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms settle_keeps_mergerOwed
+/--
+info: 'AccWf.AttestingStillDropsMergerOwed.settle_drops_mergerOwed_of_signedOff' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms settle_drops_mergerOwed_of_signedOff
 /--
 info: 'AccWf.AttestingStillDropsMergerOwed.stays_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -93,8 +93,7 @@ func (g *githubFake) read() {
 
 // waitsOnGitHub is whether LEGION-208's round waits on GitHub's answer for its head as the record
 // holds it now: the workflow core's judge, which the state build reads for the issue's mergeWait
-// (projection's mergeWaitView) and the engine reads for its ask of a read (mergeStateOwed), so it
-// is what `legion state` shows.
+// (projection's mergeWaitView), so it is what `legion state` shows.
 func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	pr := recordedPR(t, pool, "LEGION-208")
@@ -574,9 +573,9 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 // `blocked` and MERGEABLE, nothing of the head running and no review asked for, before any CI
 // settlement brought a run of the head itself: the round waits quietly for the head's own runs.
 // The settlement brings them, and the state the record holds is now one the round ends on, but a
-// settlement moves no round of the core's. So the settlement asks for the read (the workflow core's
-// RoundReadOwed, whatever merge state the record holds), and GitHub's answer, `blocked` again,
-// moves the issue to accepting. A read asked only while the round still waits on GitHub
+// settlement moves no round of the core's. So the settlement asks for the read (the workflow
+// core's ReadPullRequestMergeState, whatever merge state the record holds), and GitHub's answer,
+// `blocked` again, moves the issue to accepting. A read asked only while the round still waits on GitHub
 // (RoundWaitsOnMergeState) asks nothing here, and the approved round stays in reviewing for good
 // (deep review of c9979fe5).
 func TestASettlementThatLetsTheRoundEndAsksTheReadThatEndsIt(t *testing.T) {
@@ -611,9 +610,9 @@ func TestASettlementThatLetsTheRoundEndAsksTheReadThatEndsIt(t *testing.T) {
 // reviewer reports on and a writer approves. GitHub answers that head blocked and MERGEABLE,
 // nothing of it running and no review asked for, before any run of the head itself is settled; CI's
 // settlement brings one, so GitHub's next answer can end the round, and the settlement asks for it
-// (the core's RoundReadOwed). The task stands at its merge, where the engine's own account of an
-// open round (TaskScope.reviewRoundOpen) reads no rerun, so the engine asks the core whatever that
-// account says. The control is the same merge with no rerun: no round stands, and the same
+// (the core's ReadPullRequestMergeState). The task stands at its merge, where the engine's own
+// account of an open round (TaskScope.reviewRoundOpen) reads no rerun; the core's read rule reads
+// its own round. The control is the same merge with no rerun: no round stands, and the same
 // settlement asks nothing.
 func TestASettlementAtAReviewRerunAtTheMergeAsksTheReadItsRoundOwes(t *testing.T) {
 	t.Parallel()

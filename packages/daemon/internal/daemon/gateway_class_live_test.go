@@ -142,8 +142,9 @@ var (
 // TestTheGatewayClassMarkLive runs the cases of c-kind-mark that GATEWAY_CLASS_CONTROL picks
 // against one booted daemon, each a subtest of its own, so a negative control that fails its first
 // case still runs its second; the checkout's driver then reads the run's end and runs control (d).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheGatewayClassMarkLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newMarkLive(t)
 	if !r.check(t, "boot", r.boot) {

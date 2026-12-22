@@ -7,14 +7,16 @@ import Cores.Workflow.ProgressPassHead
 `attestSettled_of_rel`: where the close's result `S` keeps the invariant, records a read head with every pass in its
 evidence (`PassReadHead`, a part of `Kept`), holds none of the stalls #10082's copy leaves (`Excluded`), stands to the
 state `A` the settle's last pass read as the close leaves it (`CloseRel`: each task as `A` had it, or moved from a
-running or passed task to a state that is neither passed nor waiting for its attestation, its view kept; an attesting
-task of `S` not returned by the last pass, and not rejoined where a rejoin moves it), and stands to the settle's
+running or passed task to a state that is neither passed nor waiting for its attestation, its view kept, or, while a
+task verifies, held by the last pass for that verifying, its wait alone written; an attesting task of `S` that waits
+for no verifying not returned by the last pass, and not rejoined where a rejoin moves it), and stands to the settle's
 stepping `Z` as `FixRel` says (each task as `Z` had it or moved, the evidence and the attesting tasks' rows kept, and
 one more pass of the settle changes nothing of `Z`), every open
-attesting task of `S` has its read due or waits for a task as `AttestSettled` asks.
+attesting task of `S` has its read due, is held by a verifying, or waits for a task as `AttestSettled` asks.
 
 The proof reads each open attesting task `t`:
 
+* a task that waits for a verifying is held by it: a task verifies (`VerifyingStands`, what the close leaves).
 * a need that is not finished, or an input that has not passed at a head and is not finished, is a `WaitsFor` edge
   down the plan (`DownEdge`); a finished input with no head is the stall `¬ HeadsRecorded`. So the needs are done and
   the join is ready, and on `A` and on `Z` the join, its currency, the attestation heads and the inputs a read
@@ -55,14 +57,24 @@ def CloseMoved (x y : Task) : Prop :=
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨ y.state = TaskAwaitingChildren ∨
       (y.state = TaskVerifying ∧ merges y = true)))
 
-/-- The close's result `S` read against the state `A` its settle's last pass read. -/
+/-- What the close leaves of a task after its settle's last pass read it, the last pass's hold counted: moved as
+`CloseMoved` says, or, while a task verifies, a task the verifying guard holds (`holdable`) waiting for that verifying,
+its wait alone written (`verifyingHeld`: the last pass holds a task it would return or rejoin, LEGION's rule and ruling
+(a); no act after it moves such a task but as `CloseMoved` says). -/
+def CloseLeaves (x y : Task) : Prop := CloseMoved x y ∨ (holdable x = true ∧ y = { x with wait := WaitVerifying })
+
+/-- The close's result `S` read against the state `A` its settle's last pass read. Where no task of `A` verifies, the
+last pass holds no task, so each task is `A`'s or moved as `CloseMoved` says, and none waits for a verifying
+(`unverified`). -/
 structure CloseRel (A S : State) : Prop where
   length : S.tasks.length = A.tasks.length
-  moved : ∀ j, CloseMoved (A.tasks.getD j default) (S.tasks.getD j default)
-  attesting : ∀ j, Attesting (S.tasks.getD j default) →
+  moved : ∀ j, CloseLeaves (A.tasks.getD j default) (S.tasks.getD j default)
+  attesting : ∀ j, Attesting (S.tasks.getD j default) → (S.tasks.getD j default).wait ≠ WaitVerifying →
     returnsLacking A (A.tasks.getD j default) = false ∧
     (rejoinsUnread A (A.tasks.getD j default) = true →
       (stepAt (A.tasks.getD j default) (firstAttesting (A.tasks.getD j default))).2 = false)
+  unverified : aTaskVerifies A.tasks = false → ∀ j, CloseMoved (A.tasks.getD j default) (S.tasks.getD j default) ∧
+    (S.tasks.getD j default).wait ≠ WaitVerifying
   evidence : S.evidence = A.evidence
   attests : S.attests = A.attests
   lingers : S.lingers = A.lingers
@@ -73,6 +85,11 @@ theorem CloseMoved.view {x y : Task} (h : CloseMoved x y) : SameView x y := by
   rcases h with rfl | ⟨h, -⟩
   · exact SameView.refl _
   · exact h
+
+theorem CloseLeaves.view {x y : Task} (h : CloseLeaves x y) : SameView x y := by
+  rcases h with h | ⟨-, rfl⟩
+  · exact h.view
+  · exact SameView.wait x _
 
 theorem CloseRel.views {A S : State} (h : CloseRel A S) : ViewsAgree A.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩
@@ -118,6 +135,60 @@ theorem closeMoved_verifying {x y : Task} (h : CloseMoved x y) (hv : x.state = T
   · rw [hv] at hx; exact absurd hx (by decide)
   · rw [hv] at hx; exact absurd hx (by decide)
 
+/-- `CloseMoved` composes. -/
+theorem CloseMoved.trans {x y z : Task} (h1 : CloseMoved x y) (h2 : CloseMoved y z) : CloseMoved x z := by
+  rcases h1 with rfl | ⟨hv1, hx1, hs1⟩
+  · exact h2
+  · rcases h2 with rfl | ⟨hv2, -, hs2⟩
+    · exact Or.inr ⟨hv1, hx1, hs1⟩
+    · exact Or.inr ⟨hv1.trans hv2, hx1, hs2⟩
+
+/-- An attesting task the close leaves, waiting for no verifying, is the one it read. -/
+theorem closeLeaves_attesting {x y : Task} (h : CloseLeaves x y) (ha : Attesting y) (hw : y.wait ≠ WaitVerifying) :
+    y = x := by
+  rcases h with h | ⟨-, rfl⟩
+  · exact closeMoved_attesting h ha
+  · exact (hw rfl).elim
+
+/-- A task the close leaves whose steps passed is the one it read but perhaps its wait, or the task that merges. -/
+theorem closeLeaves_passed {x y : Task} (h : CloseLeaves x y) (hp : stepsPassed y = true) :
+    (∃ w, y = { x with wait := w }) ∨ merges y = true := by
+  rcases h with h | ⟨-, rfl⟩
+  · rcases closeMoved_passed h hp with h | h
+    · exact Or.inl ⟨x.wait, h⟩
+    · exact Or.inr h
+  · exact Or.inl ⟨_, rfl⟩
+
+/-- The engine's acts after the last pass move a task it held as they move any passed or running task, or keep it. -/
+theorem CloseLeaves.trans_moved {x y z : Task} (h1 : CloseLeaves x y) (h2 : CloseMoved y z) : CloseLeaves x z := by
+  rcases h1 with h1 | ⟨hh, rfl⟩
+  · exact Or.inl (h1.trans h2)
+  · rcases h2 with rfl | ⟨hv, -, hs⟩
+    · exact Or.inr ⟨hh, rfl⟩
+    · refine Or.inl (Or.inr ⟨(SameView.wait x _).trans hv, ?_, hs⟩)
+      rcases holdable_state hh with hp | ⟨hr, -⟩
+      · exact Or.inr hp
+      · exact Or.inl hr
+
+/-- A move before the last pass leaves no task it moved holdable: the last pass holds only a task the move kept. -/
+theorem CloseMoved.trans_leaves {x y z : Task} (h1 : CloseMoved x y) (h2 : CloseLeaves y z) : CloseLeaves x z := by
+  rcases h2 with h2 | ⟨hh, rfl⟩
+  · exact Or.inl (h1.trans h2)
+  · rcases h1 with rfl | ⟨-, -, ⟨hr, hw⟩ | hs | ⟨hs, -⟩⟩
+    · exact Or.inr ⟨hh, rfl⟩
+    · exfalso
+      rcases holdable_state hh with hp | ⟨-, hw'⟩
+      · rw [hr] at hp; exact absurd hp (by decide)
+      · exact hw hw'
+    · exfalso
+      rcases holdable_state hh with hp | ⟨hr, -⟩
+      · rw [hs] at hp; exact absurd hp (by decide)
+      · rw [hs] at hr; exact absurd hr (by decide)
+    · exfalso
+      rcases holdable_state hh with hp | ⟨hr, -⟩
+      · rw [hs] at hp; exact absurd hp (by decide)
+      · rw [hs] at hr; exact absurd hr (by decide)
+
 /-! ## Small readings -/
 
 theorem stepsPassed_of_finished {u : Task} (h : Finished u = true) : stepsPassed u = true := by
@@ -151,7 +222,7 @@ theorem taskOf_mem {tasks : List Task} (hN : (tasks.map (·.id)).Nodup) {u : Tas
 /-- A need of a task of the state, and an implementation input, does not merge. -/
 theorem input_not_merges {s : State} (hI : Inv s) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
     (h : u.id ∈ t.needs ++ implementationInputs s.tasks t) : merges u = false := by
-  have hM := hI.1.2.2.2.2.1.1
+  have hM := hI.1.2.2.2.2.1
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   cases hmu : merges u
   · rfl
@@ -372,7 +443,7 @@ theorem attests_of_attesting {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.t
   apply hatt
   rcases ha with h | ⟨-, h⟩
   · exact Or.inl h
-  · exact Or.inr h
+  · exact Or.inr (Or.inl h)
 
 /-- An attesting task has a line: a passed task's line is not empty, and a waiting one stands at a step. -/
 theorem line_pos_of_attesting {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.tasks) (ha : Attesting t) :
@@ -390,13 +461,14 @@ theorem line_pos_of_attesting {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.
 /-! ## The close's result read against the settle's stepping -/
 
 /-- The close's result `S` read against the stepping `Z` the settle of the attestations leaves, where one more pass of
-the settle changes nothing of `Z` (`fix`, `settleFix_fixpoint`): each task as `Z` had it or moved (`CloseMoved`: the
-carried joins, the last pass's returns and rejoins, the engine's acts and the release), the evidence, the plan's
-attests, the tree's lingers and whether the issue is out of the workflow kept, and the rows of each attesting task of
-`S` kept. -/
+the settle changes nothing of `Z` (`fix`, `settleFix_fixpoint`): each task as `Z` had it, moved, or held by the last
+pass for a verifying (`CloseLeaves`: the carried joins, the last pass's returns, rejoins and holds, the engine's acts
+and the release), the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow
+kept, and the rows of each attesting task of `S` kept. Where no task of `Z` verifies, no task is held and none waits
+for a verifying (`unverified`). -/
 structure FixRel (Z : Stepping) (S : State) : Prop where
   length : S.tasks.length = Z.s.tasks.length
-  moved : ∀ j, CloseMoved (Z.s.tasks.getD j default) (S.tasks.getD j default)
+  moved : ∀ j, CloseLeaves (Z.s.tasks.getD j default) (S.tasks.getD j default)
   evidence : S.evidence = Z.s.evidence
   attests : S.attests = Z.s.attests
   lingers : S.lingers = Z.s.lingers
@@ -404,6 +476,8 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
   rows : ∀ j, Attesting (S.tasks.getD j default) → ∀ p r,
     rowOf S.rows (S.tasks.getD j default).id p r = rowOf Z.s.rows (S.tasks.getD j default).id p r
   fix : settlePass Z = Z
+  unverified : aTaskVerifies Z.s.tasks = false → ∀ j,
+    CloseMoved (Z.s.tasks.getD j default) (S.tasks.getD j default) ∧ (S.tasks.getD j default).wait ≠ WaitVerifying
 
 theorem FixRel.views {Z : Stepping} {S : State} (h : FixRel Z S) : ViewsAgree Z.s.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩
@@ -422,18 +496,18 @@ theorem FixRel.oneMerge {Z : Stepping} {S : State} (hI : Inv S) (h : FixRel Z S)
   rw [hZk] at hvk
   have hSj : S.tasks.getD j default ∈ S.tasks := Rows.getD_mem (by rw [h.length]; exact hj)
   have hSk : S.tasks.getD k default ∈ S.tasks := Rows.getD_mem (by rw [h.length]; exact hk)
-  have := hI.1.2.2.2.2.1.1.1 _ hSj _ hSk (by rw [merges_of_view hvj]; exact hmt) (by rw [merges_of_view hvk]; exact hmu)
+  have := hI.1.2.2.2.2.1.1 _ hSj _ hSk (by rw [merges_of_view hvj]; exact hmt) (by rw [merges_of_view hvk]; exact hmu)
   rw [hvj.1, hvk.1] at this
   exact this
 
-/-- An attesting task of `S` is `Z`'s at its index. -/
+/-- An attesting task of `S` that waits for no verifying is `Z`'s at its index. -/
 theorem FixRel.attesting {Z : Stepping} {S : State} (h : FixRel Z S) {t : Task} (ht : t ∈ S.tasks)
-    (ha : Attesting t) :
+    (ha : Attesting t) (hw : t.wait ≠ WaitVerifying) :
     ∃ j, j < Z.s.tasks.length ∧ S.tasks.getD j default = t ∧ Z.s.tasks.getD j default = t := by
   obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
   have hSj : S.tasks.getD j default = t := by simp [List.getD_eq_getElem?_getD, hj, hjt]
   refine ⟨j, by rw [← h.length]; exact hj, hSj, ?_⟩
-  have := closeMoved_attesting (h.moved j) (hSj ▸ ha)
+  have := closeLeaves_attesting (h.moved j) (hSj ▸ ha) (hSj ▸ hw)
   rw [hSj] at this
   exact this.symm
 
@@ -443,33 +517,67 @@ theorem FixRel.rowAt {Z : Stepping} {S : State} (h : FixRel Z S) {j : Nat}
     rowAt S.rows (S.tasks.getD j default).id p r = rowAt Z.s.rows (S.tasks.getD j default).id p r :=
   SettleAttest.rowAt_of (h.rows j ha) p r
 
-/-- A task of `b` whose steps passed and that does not merge is `a`'s task of its id, where each task of `b` is `a`'s
-at its index or moved. -/
-theorem taskOf_back {a b : List Task} (hl : b.length = a.length)
-    (hm : ∀ j, CloseMoved (a.getD j default) (b.getD j default)) (hN : (b.map (·.id)).Nodup) {u : Task}
-    (hu : u ∈ b) (hp : stepsPassed u = true) (hmu : merges u = false) : taskOf a u.id = taskOf b u.id := by
+private theorem taskOf_back_index {a b : List Task} (hV : ViewsAgree a b) (hN : (b.map (·.id)).Nodup)
+    {u : Task} (hu : u ∈ b) :
+    ∃ j, b.getD j default = u ∧ taskOf a u.id = (a.getD j default, true) := by
   obtain ⟨j, hj, hju⟩ := List.getElem_of_mem hu
   have hbj : b.getD j default = u := by simp [List.getD_eq_getElem?_getD, hj, hju]
-  have hja : j < a.length := by rw [← hl]; exact hj
+  have hja : j < a.length := by rw [← hV.1]; exact hj
+  have hNa : (a.map (·.id)).Nodup := by rw [← hV.ids]; exact hN
+  have hid : (a.getD j default).id = u.id := by rw [← hbj]; exact (hV.2 j).1.symm
+  refine ⟨j, hbj, ?_⟩
+  rw [← hid]
+  exact taskOf_mem hNa (Rows.getD_mem hja)
+
+/-- A passed, non-merging task lookup is unchanged, or differs only by setting a holdable source task's wait
+to `WaitVerifying`. Both lookups preserve the found flag. The unchanged case may already carry that wait. -/
+theorem taskOf_back {a b : List Task} (hl : b.length = a.length)
+    (hm : ∀ j, CloseLeaves (a.getD j default) (b.getD j default)) (hN : (b.map (·.id)).Nodup) {u : Task}
+    (hu : u ∈ b) (hp : stepsPassed u = true) (hmu : merges u = false) :
+    taskOf a u.id = taskOf b u.id ∨
+      ((taskOf b u.id).2 = (taskOf a u.id).2 ∧ holdable (taskOf a u.id).1 = true ∧
+        (taskOf b u.id).1 = RejoinMono.Waited (taskOf a u.id).1) := by
+  obtain ⟨j, hbj, hlook⟩ := taskOf_back_index ⟨hl, fun j => (hm j).view⟩ hN hu
   have hmv := hm j
   rw [hbj] at hmv
-  have haj : a.getD j default = u := by
-    rcases closeMoved_passed hmv hp with h | h
-    · exact h.symm
-    · rw [hmu] at h; exact absurd h (by decide)
-  have hV : ViewsAgree a b := ⟨hl, fun j => (hm j).view⟩
-  have hNa : (a.map (·.id)).Nodup := by rw [← hV.ids]; exact hN
-  have hamem : u ∈ a := by rw [← haj]; exact Rows.getD_mem hja
-  rw [taskOf_mem hNa hamem, taskOf_mem hN hu]
+  rw [hlook, taskOf_mem hN hu]
+  rcases hmv with hmj | ⟨hh, he⟩
+  · rcases closeMoved_passed hmj hp with he | hmerge
+    · exact Or.inl (congrArg (fun x => (x, true)) he.symm)
+    · rw [hmu] at hmerge
+      exact absurd hmerge (by decide)
+  · exact Or.inr ⟨rfl, hh, he⟩
+
+/-- With only `CloseMoved`, a passed, non-merging task lookup is unchanged. -/
+theorem taskOf_back_of_moved {a b : List Task} (hl : b.length = a.length)
+    (hm : ∀ j, CloseMoved (a.getD j default) (b.getD j default)) (hN : (b.map (·.id)).Nodup) {u : Task}
+    (hu : u ∈ b) (hp : stepsPassed u = true) (hmu : merges u = false) :
+    taskOf a u.id = taskOf b u.id := by
+  obtain ⟨j, hbj, hlook⟩ := taskOf_back_index ⟨hl, fun j => (hm j).view⟩ hN hu
+  have hmj := hm j
+  rw [hbj] at hmj
+  rw [hlook, taskOf_mem hN hu]
+  rcases closeMoved_passed hmj hp with he | hmerge
+  · rw [he]
+  · rw [hmu] at hmerge
+    exact absurd hmerge (by decide)
+
+private theorem taskOf_back_alike {a b : List Task} (hl : b.length = a.length)
+    (hm : ∀ j, CloseLeaves (a.getD j default) (b.getD j default)) (hN : (b.map (·.id)).Nodup) {u : Task}
+    (hu : u ∈ b) (hp : stepsPassed u = true) (hmu : merges u = false) :
+    FoundAlike (taskOf a u.id) (taskOf b u.id) := by
+  rcases taskOf_back hl hm hN hu hp hmu with h | ⟨hf, -, he⟩
+  · exact FoundAlike.of_eq h
+  · exact ⟨hf, WaitVerifying, he⟩
 
 /-- The join of `t`, where each id it joins names a task of `b` that passed and does not merge, reads alike on `a`. -/
 theorem joinInputs_back {a b : List Task} (hl : b.length = a.length)
-    (hm : ∀ j, CloseMoved (a.getD j default) (b.getD j default)) (hN : (b.map (·.id)).Nodup) {t : Task}
+    (hm : ∀ j, CloseLeaves (a.getD j default) (b.getD j default)) (hN : (b.map (·.id)).Nodup) {t : Task}
     (hIn : ∀ id ∈ t.needs ++ implementationInputs b t, ∃ u ∈ b, u.id = id ∧ stepsPassed u = true ∧ merges u = false) :
     joinInputs a t = joinInputs b t :=
   joinInputs_congr (implementationInputs_agree ⟨hl, fun j => (hm j).view⟩ t).symm fun id hid => by
     obtain ⟨u, hu, rfl, hp, hmu⟩ := hIn id hid
-    exact taskOf_back hl hm hN hu hp hmu
+    exact taskOf_back_alike hl hm hN hu hp hmu
 
 theorem stepAt_view {x y : Task} (h : SameView x y) (p : Int64) : stepAt y p = stepAt x p := by
   unfold stepAt; rw [h.2.1]
@@ -522,8 +630,8 @@ theorem coverFails_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S
       · exact h
     obtain ⟨u, hu, rfl, -⟩ := implInput_task hI hii
     rw [taskOf_mem hN hu] at hs
-    rw [taskOf_back hV.1 hF.moved hN hu hs (input_not_merges hI hv' hu (List.mem_append_right _ hii)),
-      taskOf_mem hN hu]
+    have hfa := taskOf_back_alike hV.1 hF.moved hN hu hs (input_not_merges hI hv' hu (List.mem_append_right _ hii))
+    rw [← hfa.steps_eq, taskOf_mem hN hu]
     exact hs
   unfold coverFails at hc ⊢
   rw [hF.evidence, hvv.1, hph]
@@ -575,7 +683,7 @@ theorem reach_back {Z : Stepping} {S : State} (hF : FixRel Z S) {a x : String}
     · exact Or.inr hU
 
 /-- The work `S` reads of a waiting task stands on `Z`, where it stands on `S`. -/
-theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+theorem workStands_of {s : State} {Zs : State} {v : Task} (h : Workflow.stepRow Zs v = rowHere s v)
     (hns : ¬ WorkUnstood s v) : SettleAttest.WorkStandsDoc Zs v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h]
@@ -591,7 +699,7 @@ theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.step
   · exact Or.inl hc
 
 /-- The work `S` reads of a waiting task does not stand on `Z`, where it does not stand on `S`. -/
-theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : Workflow.stepRow Zs v = rowHere s v)
     (hu : WorkUnstood s v) : ¬ SettleAttest.WorkStandsDoc Zs v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h]
@@ -612,9 +720,10 @@ theorem stepAt_of_waiting {s : State} (hI : Inv s) {v : Task} (hv : v ∈ s.task
 
 /-- The row of an attesting task's step reads alike on `Z`. -/
 theorem FixRel.stepRow {Z : Stepping} {S : State} (hF : FixRel Z S) {v : Task} (hv : v ∈ S.tasks)
-    (ha : Attesting v) : SettleAttest.stepRow Z.s v = rowHere S v := by
-  obtain ⟨j, -, hSj, -⟩ := hF.attesting hv ha
-  unfold SettleAttest.stepRow rowHere
+    (ha : Attesting v) : Workflow.stepRow Z.s v = rowHere S v := by
+  obtain ⟨j, hj, hjv⟩ := List.getElem_of_mem hv
+  have hSj : S.tasks.getD j default = v := by simp [List.getD_eq_getElem?_getD, hj, hjv]
+  unfold Workflow.stepRow rowHere
   have := hF.rowAt (j := j) (hSj ▸ ha) v.«at» (stepAt v v.«at»).1.role
   rw [hSj] at this
   exact this.symm
@@ -648,9 +757,9 @@ theorem allDone_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {
   have hSu : S.tasks.getD j default ∈ S.tasks := Rows.getD_mem hjS
   have hne' : (S.tasks.getD j default).id ≠ t.id := by rw [hmvj.view.1]; exact hne
   have hdone := hAll _ hSu hne'
-  rcases closeMoved_passed hmvj (stepsPassed_of_finished hdone) with h | h
-  · rw [← h]; exact hdone
-  · exact absurd (hI.1.2.2.2.2.1.1.1 t ht _ hSu hm h).symm hne'
+  rcases closeLeaves_passed hmvj (stepsPassed_of_finished hdone) with ⟨w, hw⟩ | h
+  · rw [hw] at hdone; exact hdone
+  · exact absurd (hI.1.2.2.2.2.1.1 t ht _ hSu hm h).symm hne'
 
 /-- **Outside the stalls, an open attesting task whose own attestation does not cover, and whose join is ready, reads
 an input of another task that has not passed.** Else an input that passed at a recorded head fails the check on the
@@ -688,7 +797,16 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
     · -- off main: its own evidence is stale or not a pass, and the copy reruns no such attester
       exact hX.staleOwnEvidence ⟨v, hv.1, hv, hH, himp, hon, k, hk, hp, id, hid, hcases⟩
     · -- on main: open, so not passed; it waits where its work stands, and the settle's next pass would move it on
-      obtain ⟨j, hjZ, -, hZj⟩ := hF.attesting hv.1 hv.2.2
+      have hnp : stepsPassed v = false := by
+        cases h : stepsPassed v
+        · rfl
+        · rw [onMain_false_of_open hv.2.1 h] at hon; exact absurd hon (by decide)
+      obtain ⟨hrun, hwt⟩ : v.state = TaskRunning ∧ v.wait = WaitAttestation := by
+        rcases hv.2.2 with hpass | h
+        · rw [stepsPassed_of_passed hpass] at hnp; exact absurd hnp (by decide)
+        · exact h
+      have hwv : v.wait ≠ WaitVerifying := by rw [hwt]; decide
+      obtain ⟨j, hjZ, -, hZj⟩ := hF.attesting hv.1 hv.2.2 hwv
       have hZN : (Z.s.tasks.map (·.id)).Nodup := by rw [← hF.views.ids]; exact hN
       have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI hv.1 hv.2.2
       have hZl : Z.s.lingers = false := hF.lingers ▸ hI.2.1.1
@@ -698,23 +816,18 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
         exact hready
       have hrule := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hjZ
       rw [hZj] at hrule
-      have hnp : stepsPassed v = false := by
-        cases h : stepsPassed v
-        · rfl
-        · rw [onMain_false_of_open hv.2.1 h] at hon; exact absurd hon (by decide)
-      obtain ⟨hrun, hwt⟩ : v.state = TaskRunning ∧ v.wait = WaitAttestation := by
-        rcases hv.2.2 with hpass | h
-        · rw [stepsPassed_of_passed hpass] at hnp; exact absurd hnp (by decide)
-        · exact h
       have hns : ¬ WorkUnstood S v := fun h => hX.workNotStanding ⟨v, hv.1, hv.2.1, hrun, hwt, hready, h⟩
       have hws : SettleAttest.WaitsSettled Z.s v :=
         ⟨hrun, hwt, hreadyZ, stepAt_of_waiting hI hv.1 hrun hwt, workStands_of (hF.stepRow hv.1 hv.2.2) hns⟩
       have hfaV : (stepAt v (firstAttesting v)).2 = true :=
         firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
-      -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here
-      have hmv : SettleAttest.MovesOn Z.s v :=
-        ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
-          fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
+      -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here,
+      -- nor is it held for a verifying, since it waits for its attestation
+      have hmv : SettleAttest.MovesOn Z.s v := by
+        refine ⟨hws, fun h => ?_, fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
+        rcases hrule.2.1 (SettleAttest.Rejoins.waiting ⟨h.1, hws, h.2⟩) with h' | h'
+        · exact Bool.false_ne_true (h'.symm.trans hfaV)
+        · exact verifyingHeld_ne (holdable_of_attesting hv.2.2) hwv h'.2
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
       refine Classical.byContradiction fun hall => hshut ⟨allDone_back hI hF hv.1 hg.1 fun u hu hne => ?_, Or.inl hon⟩
@@ -760,9 +873,10 @@ theorem at_ne_zero_of_passed {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.t
 
 /-- **What the close leaves of the attesting tasks**, read against the state its settle's last pass read (`CloseRel`)
 and against the settle's stepping (`FixRel`), where one more pass of the settle leaves no finish, no rejoin and no move
-but at a shut gate (`fix_rule`), outside the stalls #10082's copy leaves (`Excluded`). -/
+but at a shut gate or a hold already recorded (`fix_rule`), outside the stalls #10082's copy leaves (`Excluded`), and
+where each wait for a verifying has a task that verifies (`VerifyingStands`, what the close leaves). -/
 theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
-    (hR : CloseRel A S) (hF : FixRel Z S) : AttestSettled S := by
+    (hR : CloseRel A S) (hF : FixRel Z S) (hVS : VerifyingStands S) : AttestSettled S := by
   have hN := nodup_of_inv hI
   have hl : S.lingers = false := hI.2.1.1
   have hNK : ∀ t ∈ S.tasks, ∀ n ∈ t.needs, ∃ u ∈ S.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
@@ -770,20 +884,27 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have hVZ := hF.views
   have hZN : (Z.s.tasks.map (·.id)).Nodup := by rw [← hVZ.ids]; exact hN
   have hZl : Z.s.lingers = false := hF.lingers ▸ hl
-  -- what one more pass of the settle leaves of an attesting task
-  have rule : ∀ t ∈ S.tasks, Attesting t →
+  -- what one more pass of the settle leaves of an attesting task that waits for no verifying
+  have rule : ∀ t ∈ S.tasks, Attesting t → t.wait ≠ WaitVerifying →
       (t.state = TaskPassed → ¬ SettleAttest.AttestationComplete Z.s t) ∧
       ¬ SettleAttest.RejoinsIdle Z.s t ∧ ¬ SettleAttest.RejoinsWaiting Z.s t ∧
       (SettleAttest.MovesOn Z.s t → SettleAttest.GateRead t ∧ ¬ SettleAttest.GateOpen Z.s t) := by
-    intro t ht ha
-    obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha
+    intro t ht ha hw
+    obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha hw
     have hZa : Z.s.attests = true := hF.attests ▸ attests_of_attesting hI ht ha
     obtain ⟨r1, r2, r3⟩ := fix_rule Z hZN hZa hZl hF.fix (hF.oneMerge hI) j hj
     rw [hZj] at r1 r2 r3
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
-    rw [hfa] at r2
-    exact ⟨r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide), r3⟩
+    have hne := verifyingHeld_ne (holdable_of_attesting ha) hw
+    have noR : ¬ SettleAttest.Rejoins Z.s t := fun h => by
+      rcases r2 h with h' | h'
+      · rw [hfa] at h'; exact absurd h' (by decide)
+      · exact hne h'.2
+    exact ⟨r1, fun h => noR (SettleAttest.Rejoins.idle h), fun h => noR (SettleAttest.Rejoins.waiting h), r3⟩
   intro t ht hF0 ha
+  -- a task that waits for a verifying is held by it: a task verifies
+  by_cases hwV : t.wait = WaitVerifying
+  · exact Or.inr (Or.inl ⟨hwV, hVS t ht hwV⟩)
   refine Classical.byContradiction fun hno => ?_
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
   have hOA : OpenAttesting S t := ⟨ht, hF0, ha⟩
@@ -791,14 +912,14 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rcases List.mem_append.mp hid with h | h
     · exact hNK t ht id h
     · obtain ⟨u, hu, hid', -⟩ := implInput_task hI h; exact ⟨u, hu, hid'⟩
-  obtain ⟨r1, rI, rW, r3⟩ := rule t ht ha
+  obtain ⟨r1, rI, rW, r3⟩ := rule t ht ha hwV
   have hfa : (stepAt t (firstAttesting t)).2 = true :=
     firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
   have hattS : S.attests = true := attests_of_attesting hI ht ha
   -- the join `Z` reads of a ready join of `S`, and the row of its step
   have joinZ : (joinInputs S.tasks t).2 = true → joinInputs Z.s.tasks t = joinInputs S.tasks t :=
     hF.joinInputs_eq hI ht
-  have hrowZ : SettleAttest.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
+  have hrowZ : Workflow.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
   -- waiting for its attestation with its join ready: outside the stalls, the rule moves it on, since its work stands,
   -- it is not rejoined, and its review's approval is at its pull request's head
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →
@@ -842,7 +963,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
           · rfl
           · rw [stepsPassed_of_finished h] at hsp; exact absurd hsp (by decide)
         have hnp : u.state ≠ TaskPassed := fun hp => by rw [stepsPassed_of_passed hp] at hsp; exact absurd hsp (by decide)
-        exact hno (Or.inr ⟨u, WaitsFor.input hu hid (Or.inl hsp) hFu, Or.inr (Or.inl ⟨hid, hnp⟩)⟩)
+        exact hno (Or.inr (Or.inr ⟨u, WaitsFor.input hu hid (Or.inl hsp) hFu, Or.inr (Or.inl ⟨hid, hnp⟩)⟩))
       · exact hbad ⟨hsp, hX.headsRecorded t hOA u hu (Or.inl ⟨hid, hsp⟩)⟩
   -- passed, or waiting at the merge's gate
   have hPM : t.state = TaskPassed ∨ merges t = true := by
@@ -854,7 +975,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have noEdge : ∀ u, WaitsFor S t u →
       (¬ Attesting u ∨ DownEdge S t u ∨ ReadDue S u ∨ ∃ w, WaitsFor S u w ∧
         (¬ Attesting w ∨ (w.state = TaskRunning ∧ w.wait = WaitAttestation ∧ merges w = false))) → False :=
-    fun u hw hu => hno (Or.inr ⟨u, hw, Or.inr (Or.inr ⟨hPM, hu⟩)⟩)
+    fun u hw hu => hno (Or.inr (Or.inr ⟨u, hw, Or.inr (Or.inr ⟨hPM, hu⟩)⟩))
   -- the needs are finished, the inputs passed at a head
   have hNeeds : ∀ u ∈ S.tasks, u.id ∈ t.needs → Finished u = true := fun u hu hn => by
     cases hf : Finished u
@@ -885,10 +1006,10 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [taskOf_mem hN hu]
     exact ⟨rfl, hIn u hu hid⟩
   -- the join, its currency and the attestation heads read as on the last pass's input
-  have hTk : ∀ id ∈ t.needs ++ implementationInputs S.tasks t, taskOf A.tasks id = taskOf S.tasks id := by
+  have hTk : ∀ id ∈ t.needs ++ implementationInputs S.tasks t, FoundAlike (taskOf A.tasks id) (taskOf S.tasks id) := by
     intro id hid
     obtain ⟨u, hu, rfl⟩ := hFound id hid
-    exact taskOf_back hR.length hR.moved hN hu (hIn u hu hid).1 (input_not_merges hI ht hu hid)
+    exact taskOf_back_alike hR.length hR.moved hN hu (hIn u hu hid).1 (input_not_merges hI ht hu hid)
   have hImpl : implementationInputs A.tasks t = implementationInputs S.tasks t :=
     (implementationInputs_agree hV t).symm
   have hJoin : joinInputs A.tasks t = joinInputs S.tasks t := joinInputs_congr hImpl hTk
@@ -906,7 +1027,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [inputsDone_congr fun id hid => ?_]
     · exact hDone
     · obtain ⟨u, hu, rfl⟩ := hNK t ht id hid
-      exact taskOf_back hVZ.1 hF.moved hN hu (stepsPassed_of_finished (hNeeds u hu hid))
+      exact taskOf_back_alike hVZ.1 hF.moved hN hu (stepsPassed_of_finished (hNeeds u hu hid))
         (input_not_merges hI ht hu (List.mem_append_left _ hid))
   have hCAHZ : containsAttestationHeads Z.s t = containsAttestationHeads S t :=
     (containsAttestationHeads_agree hVZ hF.evidence t).symm
@@ -923,10 +1044,11 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   obtain ⟨k, hk, hkt⟩ := List.getElem_of_mem ht
   have hSk : S.tasks.getD k default = t := by simp [List.getD_eq_getElem?_getD, hk, hkt]
   have haS : Attesting (S.tasks.getD k default) := hSk ▸ ha
+  have hwS : (S.tasks.getD k default).wait ≠ WaitVerifying := hSk ▸ hwV
   have hAk : A.tasks.getD k default = t := by
-    have := closeMoved_attesting (hR.moved k) haS
+    have := closeLeaves_attesting (hR.moved k) haS hwS
     rw [hSk] at this; exact this.symm
-  obtain ⟨hRL, hRJ⟩ := hR.attesting k haS
+  obtain ⟨hRL, hRJ⟩ := hR.attesting k haS hwS
   rw [hAk] at hRL hRJ
   have hattA : A.attests = true := hR.attests ▸ hattS
   have hlA : A.lingers = false := hR.lingers ▸ hl
@@ -952,7 +1074,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have hACZ : attesterCovered Z.s t = true := by
     cases hc : attesterCovered Z.s t
     · exfalso
-      obtain ⟨j, hj, hSj, hZj⟩ := hF.attesting ht ha
+      obtain ⟨j, hj, hSj, hZj⟩ := hF.attesting ht ha hwV
       have := covered_back hI hF (j := j) (by rw [hF.length]; exact hj) (by rw [hZj]; exact hc)
       rw [hSj] at this
       exact noCoverS this
@@ -986,7 +1108,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
                   obtain ⟨w', hw'', hid', himpw⟩ := implInput_task hI hwi
                   have : w' = w := C5Frames.eq_of_ids_nodup hN hw'' hw' (hid'.trans rfl)
                   subst this
-                  have hmw := hgw' hwa himpw
+                  have hmw := hgw' (Or.inl hwa) himpw
                   rw [input_not_merges hI hu hw' (List.mem_append_right _ hwi)] at hmw
                   exact absurd hmw (by decide)
               exact noEdge u hw (Or.inr (Or.inr (Or.inr ⟨w, hWuw, Or.inl hnaw⟩)))
@@ -1045,7 +1167,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
               obtain ⟨w', hw'', hid', himpw⟩ := implInput_task hI hwI
               have : w' = w := C5Frames.eq_of_ids_nodup hN hw'' hw' (hid'.trans rfl)
               subst this
-              have hmw := hgw' hwa himpw
+              have hmw := hgw' (Or.inl hwa) himpw
               rw [input_not_merges hI hu hw' (List.mem_append_right _ hwI)] at hmw
               exact absurd hmw (by decide)
           exact noEdge w (WaitsFor.throughFinished hu hut hatu hx hxi hcu hFu hw' hwi hne hsp hFw) (Or.inl hnaw)
@@ -1076,12 +1198,17 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     cases hp : passedHeadCurrent S t
     · exfalso
       have hjh := joinedHead_of_readStands hrs
-      have h2 : (t.pullState == "" || t.pullHead == t.joinedHead) = false := by
+      have h2 : (t.pullState == "" || carriedTo t t.joinedHead) = false := by
         unfold passedHeadCurrent at hp
         rw [hrs] at hp
         simpa [hjh] using hp
       simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h2
-      exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h2.2⟩
+      have h3 : t.pullHead ≠ t.joinedHead := by
+        intro he
+        have hc := h2.2
+        unfold carriedTo at hc
+        simp [he] at hc
+      exact hX.pullMovedAfterPass ⟨t, hOA, hOn, hst, hrs, h2.1, h3⟩
     · rfl
   -- the read of its own head stands for the inputs it needs now, where it passed or waits at the merge's gate off
   -- main: else its read is due, or no read can be asked and the last pass returns it (it implements) or rejoins it

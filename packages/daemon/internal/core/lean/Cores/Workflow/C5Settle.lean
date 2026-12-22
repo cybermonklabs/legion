@@ -1,4 +1,5 @@
 import Cores.Workflow.C5
+import Cores.Workflow.SignOffRest
 
 /-!
 # C5 at a run's end, over a whole `Settle`
@@ -90,6 +91,10 @@ theorem AddsOwes.keeps {a x y : Stepping} (hk : Keeps x y) (h : AddsOwes a x) : 
 theorem AddsOwes.forgetRunningAgent {a x : Stepping} {task : String} (h : AddsOwes a x) :
     AddsOwes a (forgetRunningAgent x task) :=
   AddsOwes.keeps (keeps_forgetRunningAgent x task) h
+
+theorem AddsOwes.clearSignOff {a x : Stepping} {t : Task} (h : AddsOwes a x) : AddsOwes a (clearSignOff x t) := by
+  obtain ⟨rows, hr⟩ := clearSignOff_eq x t
+  rw [hr]; exact h
 
 theorem AddsOwes.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineStep} {claim : String}
     (h : AddsOwes a x) : AddsOwes a (rememberRunningAgent x t step claim) :=
@@ -394,13 +399,13 @@ theorem AddsOwes.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroH
   ok_unfold [Workflow.holdRetro]
   repeat' adds_step
 
-theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {n : Notice} (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c reason n) := by
+theorem AddsOwes.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    {reason : String} (h : AddsOwes a x) : AddsOwes a (awaitChildren x ti t mb c n reason) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' adds_step
 
-theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c reason n) := by
+theorem AddsOwes.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : AddsOwes a x) : AddsP a (holdsStart x t mb c n reason) := by
   show AddsP a _
   ok_unfold [Workflow.holdsStart]
   repeat' adds_step
@@ -417,7 +422,7 @@ theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim 
 
 theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   gen_pre
@@ -427,37 +432,8 @@ theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim
   clear hpre
   repeat' adds_step
 
-/-- S3: telling the merger emits a role message, no run-end effect, and owes nothing. -/
-theorem AddsOwes.tellMerger {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (tellMerger x ti) := by
-  ok_unfold [Workflow.tellMerger]
-  repeat' adds_step
-
-/-- S3 (point 3): a stale step's held start withdraws its owed start as superseded and waits. -/
-theorem AddsOwes.holdRerun {a x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
-    (h : AddsOwes a x) : AddsOwes a (holdRerun x view step claim reason) := by
-  ok_unfold [Workflow.holdRerun]
-  repeat' adds_step
-
-/-- S3 (points 1-3): a stale step's start owes it by an owe, or holds it. -/
-theorem AddsOwes.rerunStart {a x : Stepping} {view : Task} {step : LineStep} {claim reason : String}
-    (h : AddsOwes a x) : AddsOwes a (rerunStart x view step claim reason) := by
-  ok_unfold [Workflow.rerunStart]
-  repeat' adds_step
-
-/-- S3 (points 1-3): the first stale step runs again in place; the tasks are kept. -/
-theorem AddsOwes.oweRerun {a x : Stepping} {ti : Nat} {why : String} (h : AddsOwes a x) :
-    AddsOwes a (oweRerun x ti why) := by
-  ok_unfold [Workflow.oweRerun]
-  repeat' adds_step
-
-/-- S3: after an entry at a merging step, the first stale step runs again and the merger is told. -/
-theorem AddsOwes.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : AddsOwes a x) :
-    AddsOwes a (afterEntry x t step) := by
-  ok_unfold [Workflow.afterEntry]
-  repeat' adds_step
-
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' adds_step
 
@@ -474,6 +450,11 @@ theorem AddsOwes.tellInputHead {a x : Stepping} {input source verdict head : Str
 theorem AddsOwes.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (h : AddsOwes a x) :
     AddsOwes a (queueAttestationRead x s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
+  repeat' adds_step
+
+theorem AddsOwes.readForward {a x : Stepping} {t : Task} {head : String} (h : AddsOwes a x) :
+    AddsOwes a (readForward x t head) := by
+  ok_unfold [Workflow.readForward]
   repeat' adds_step
 
 theorem AddsOwes.finishPass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishPass x) := by
@@ -508,8 +489,12 @@ theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} 
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
-theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (rejoinAttester x ti) := by
+theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' adds_step
+
+theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : AddsOwes a x) :
+    AddsOwes a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
@@ -529,14 +514,40 @@ theorem AddsOwes.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {
   ok_unfold [Workflow.moveOn]
   repeat' adds_step
 
+/-- The sign-off's move (`acceptedMove`) of `y`, a move from `x`, marking from `x`'s effects on: the owed tasks stay,
+and each marked effect is of the same kind and owes the same run. -/
+theorem AddsOwes.acceptedMove {a x y : Stepping} {p : Phase} {t : Task} (hx : AddsOwes a x) (h : AddsOwes a y) :
+    AddsOwes a (Workflow.acceptedMove p t x.effects.length y) := by
+  obtain ⟨l0, e0, -, -⟩ := hx
+  have hn : a.effects.length ≤ x.effects.length := by rw [e0, List.length_append]; exact Nat.le_add_right _ _
+  obtain ⟨l, el, nl, ol⟩ := h
+  obtain ⟨m', em, hm⟩ := acceptedMove_append (p := p) (t := t) el hn
+  have hs : m'.map strip = l.map strip := strip_of_unaccepted hm
+  refine ⟨m', em, fun f hf hr => ?_, fun o ho => ?_⟩
+  · obtain ⟨g, hg, he⟩ := mem_of_unaccepted hm.symm hf
+    have h1 : RunEndEffect (unaccepted f) := hr
+    rw [← he] at h1
+    exact nl g hg h1
+  · rw [acceptedMove_s] at ho
+    rcases ol o ho with h1 | h1
+    · exact Or.inl h1
+    · exact Or.inr (OwedBy.strip hs.symm h1)
+
 /-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
   repeat' adds_step
 
-/-- The attestation settle of a `Settle`, its pass repeated, emits no run-end effect and owes a task only by an owe. -/
+/-- The sign-off pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_concrete (AddsOwes a)
+    (fun _ _ _ hK _ => AddsOwes.acceptedMove hK (AddsOwes.moveOn (endingOf_not_stopped _ _ _ _ _) hK)) x h
+
+/-- The attestation settle of a `Settle`, its round repeated (the sign-off pass, then the attestation pass), emits no
+run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
-  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx) x h
+  SettleRepeat.settle_inv_of (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx)
+    (fun _ hx => AddsOwes.settleSignOffs hx) x h
 
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
@@ -546,6 +557,11 @@ theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes
 /-- The join pass of a `Settle` emits no run-end effect and owes no task. -/
 theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' adds_step
+
+/-- The end of the waits for a verifying emits nothing. -/
+theorem AddsOwes.releaseVerifying {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' adds_step
 
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the
@@ -632,10 +648,14 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
     show AddsOwes a (lackingStep x.s t p)
     unfold lackingStep
     split
-    · exact AddsOwes.returnMoved hp
+    · split
+      · exact AddsOwes.waitVerifying hp
+      · exact AddsOwes.returnMoved hp
     · split
       · exact AddsOwes.rejoinAttester hp
-      · exact hp
+      · split
+        · exact AddsOwes.readForward hp
+        · exact hp
 
 /-! ## The clause -/
 
@@ -651,20 +671,21 @@ def SettleRunEndOwes (stepFn : State → Event → State × List Effect) : Prop 
 theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, he, EventSettle, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent]
 
-/-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
-`stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+/-- C5 at a run's end over a whole `Settle`: the end of the waits for a verifying, the attestation settle (its rounds of
+the sign-off pass and the attestation pass) and the join pass emit no run-end effect, so a `stopped` `end_step` is the
+run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the release, join and return passes
+after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
   simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
-  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
+  have hA := AddsOwes.settleAttestations
+    (AddsOwes.releaseVerifying (AddsOwes.refl { s := s, effects := [], «at» := e.«at» }))
+  generalize settleAttestations (releaseVerifying { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (Rows.oweCarriedReruns_induct _
-    (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid))) (fun _ _ _ hx => AddsOwes.oweRerun hx))
-  generalize returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro mid))) = fin at hF hg ho ⊢
+  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
+  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
   obtain ⟨l2, e2, n2, o2⟩ := hF
@@ -703,6 +724,8 @@ theorem settle_run_end_coverage :
 
 /-- info: 'Workflow.AddsOwes.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.settleAttestations
+/-- info: 'Workflow.AddsOwes.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms AddsOwes.settleSignOffs
 /-- info: 'Workflow.AddsOwes.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AddsOwes.releaseHeldRetro
 /-- info: 'Workflow.AddsOwes.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/

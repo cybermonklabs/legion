@@ -84,6 +84,22 @@ func trDeferred() DeferredStuck {
 	return DeferredStuck{Repo: trRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
 }
 
+// trDeferredReview is trConflicting once the reviewer's completion at 200 deferred its stuck notice to
+// a merge-state read of h2, whose obligation is episode 3.
+func trDeferredReview() State {
+	return with(trReviewed(trConflicting(), 4), func(s *State) {
+		s.Rows[3].Decision.Deferred = trDeferred()
+		s.Rows[3].Decision.Deferred.Episode = 3
+	})
+}
+
+// trMergeable is GitHub's answer that trPullRequest's head h2 is mergeable.
+func trMergeable() PullRequest {
+	pr := trPullRequest()
+	pr.Mergeability = MergeabilityMergeable
+	return pr
+}
+
 func trRead(id core.EffectID) Effect {
 	return Effect{ID: id, Kind: EffectReadMergeState, Read: PullRequestKey{Repo: trRepo, Number: 42}}
 }
@@ -157,13 +173,20 @@ func techreadSequences() []sequence {
 	})
 	reviewerBefore := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Commit: "h1", Record: "rec-review", Version: 1,
 		Report: reviewBody, Session: "s-reviewer", Completed: 90, Decision: ReviewDecision{Deferred: DeferredStuck{Repo: trRepo,
-			Number: 42, Head: "h1", Record: "rec-review", Version: 1}}, ReviewedHead: "h1",
+			Number: 42, Head: "h1", Record: "rec-review", Version: 1, Episode: 7}}, ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
 	reviewerKept := Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h1",
 		Reviews: []ReviewRead{{Claim: cReviewer, Head: "h1", Entry: 1}}}
 	reentering := with(atTesting(), func(s *State) {
 		s.PullRequest = trPullRequest()
 		s.Rows = append(s.Rows, reviewerBefore)
+		s.TechnicalReads = []WorkPoint{{Kind: ObligationTechnicalRead, Subject: technicalReadPointSubject, Episode: 7}}
+		s.LastEffect = 7
+	})
+	roundOpen := with(trConflicting(), func(s *State) {
+		s.Tasks[0].Round = 2
+		s.TechnicalReads = []WorkPoint{{Kind: "technical_read", Subject: "LEG-7/b/4/technical-read", Episode: 3}}
+		s.LastEffect = 3
 	})
 	unserved := trCriticReport("c0ffee")
 	unserved.Entry = 0
@@ -184,80 +207,56 @@ func techreadSequences() []sequence {
 	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
 	keptOne := trCriticRow("c0ffee")
 	keptOne.ReviewedHead = "c0ffee"
-	// waiting is trConflicting once the reviewer's completion at 200 deferred the round's stuck notice
-	// to GitHub's merge state (the first case), and expiry the expiry of that wait the engine's timer
-	// hands the core: the task, and the pull request at the head the wait is of.
-	waiting := with(trReviewed(trConflicting(), 3), func(s *State) { s.Rows[3].Decision.Deferred = trDeferred() })
-	expiry := func(s State) Event {
-		return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: s.PullRequest, Cause: CauseDeferredReviewExpired})
-	}
-	ended := func(s State) State { return with(s, func(s *State) { s.Rows[3].Decision.Deferred = DeferredStuck{} }) }
-	expiredStuck := with(waiting, func(s *State) {
-		s.Rows[3].Decision = ReviewDecision{Stuck: []string{"undecided@h2"}} // told once per head and cause (S3, N2)
-		s.LastEffect = 4
-	})
-	waitEnded := trReviewed(trConflicting(), 3)
-	waitElsewhere := with(waiting, func(s *State) { s.Rows[3].Decision.Deferred.Head = "h1" })
-	waitOwed := with(waiting, func(s *State) {
-		s.PullRequest.MergeForward = MergeForward{Head: "h2", Role: Implementer, Phase: Reviewing}
-	})
-	waitOffRound := with(waiting, func(s *State) { s.Tasks[0].At = 3 })
-	waitLingers := with(waiting, func(s *State) { s.Lingers = true })
 
 	return []sequence{
 		{
-			name: "a reviewer's completion at the confirmed conflicting head with no decision defers the stuck notice to a merge-state read",
+			name: "a reviewer's completion at the confirmed conflicting head with no decision defers the stuck notice to a merge-state read, " +
+				"and GitHub's mergeable answer for that head closes the read and tells the notice",
 			control: "the deferred read is never owed (technicalReadOwed answers false); and the read effect is not emitted; " +
-				"and the deferral names no handoff version",
+				"and the deferral names no handoff version; and the answer closes no technical read, or closes it twice",
 			start: trConflicting(),
 			steps: []step{
-				// The round waits on GitHub's merge state, so it asks no round effect, only the read
-				// (INFRA-6532 R7, revised 2026-12-19).
-				{NewReport(200, reviewerReport()), with(trReviewed(trConflicting(), 3), func(s *State) {
-					s.Rows[3].Decision.Deferred = trDeferred()
-				}), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), trRead(3)}},
+				// The round waits on GitHub, so it opens the read's obligation, not a round.
+				{NewReport(200, reviewerReport()), trDeferredReview(), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced),
+					{ID: 3, Kind: EffectOpen, Open: core.Open{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
+						Episode: 3, Owner: owner, WorkLimit: "technical_read"}}, trRead(4)}},
+				// GitHub's answer ends the deferred read (answerTechnicalRead): its episode closes answered,
+				// and the round, which no review decides, is told stuck. It opens no round obligation: the
+				// read's answer tells what the deferral held back, as main's engine did (finishDeferredReview
+				// clears the deferred read and tells review-stuck) and as the read's work point does.
+				{NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: trMergeable(), Cause: CauseMergeState}),
+					with(trDeferredReview(), func(s *State) {
+						s.PullRequest = trMergeable()
+						s.Rows[3].Decision.Deferred = DeferredStuck{}
+						s.Rows[3].Decision.Stuck = []string{"undecided@h2"}
+						s.LastEffect = 6
+					}),
+					[]Effect{
+						{ID: 5, Kind: EffectClose, Close: core.Close{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
+							Episode: 3, Outcome: core.Answered}},
+						{ID: 6, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
+							Summary: summaryOf(CauseMergeState), Why: trUndecided, Topic: reviewerTopic}},
+					}},
 			},
 		},
 		{
-			name: "the expiry of the wait the reviewer's row holds ends it and tells the owner the round is stuck, once",
-			control: "the expiry leaves the wait for the engine to clear before the core reads it, so the core reads the round " +
-				"deferred and tells nobody; and a second expiry of the ended wait tells again",
-			start: waiting,
+			name:    "a technical read and a stale point's withdrawal precede the answered round close",
+			control: "the deferred report skips the prior round's close, or the close precedes other effects",
+			start:   roundOpen,
 			steps: []step{
-				{expiry(waiting), expiredStuck, []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck,
-					Task: "a", Place: 4, Summary: byDeferredReviewExpired, Why: trUndecided, Topic: reviewerTopic}}}},
-				{expiry(expiredStuck), expiredStuck, nil},
+				{NewReport(200, reviewerReport()), with(trReviewed(roundOpen, 8), func(s *State) {
+					s.Tasks[0].Round = 0
+					s.TechnicalReads = nil
+					s.Rows[3].Decision.Deferred = trDeferred()
+					s.Rows[3].Decision.Deferred.Episode = 5
+				}), []Effect{closeStep(4, reviewerSubject, 1, core.Advanced),
+					{ID: 5, Kind: EffectOpen, Open: core.Open{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
+						Episode: 5, Owner: owner, WorkLimit: "technical_read"}},
+					trRead(6),
+					{ID: 7, Kind: EffectMoot, Moot: core.Moot{Kind: "technical_read", Subject: "LEG-7/b/4/technical-read",
+						Episode: 3, By: core.NoLongerWanted}},
+					roundAnswered(8, "a", 2)}},
 			},
-		},
-		{
-			name:    "an expiry of a wait the reviewer's row no longer holds decides nothing",
-			control: "the expiry tells the round stuck without matching the wait it names (deferredFor)",
-			start:   waitEnded,
-			steps:   []step{{expiry(waitEnded), waitEnded, nil}},
-		},
-		{
-			name:    "an expiry of the wait at the pull request's head leaves a wait of another head and tells nobody",
-			control: "the expiry drops and tells a wait it does not name (deferredFor)",
-			start:   waitElsewhere,
-			steps:   []step{{expiry(waitElsewhere), waitElsewhere, nil}},
-		},
-		{
-			name:    "the expiry of a wait whose conflicting head is owed a merge forward ends it and tells nobody",
-			control: "the expiry leaves the wait; and an owed merge forward does not take the expired notice's place",
-			start:   waitOwed,
-			steps:   []step{{expiry(waitOwed), ended(waitOwed), nil}},
-		},
-		{
-			name:    "the expiry of a wait whose task's round does not stand ends it and tells nobody",
-			control: "the expiry keeps a wait that its spent key cannot reach again; or tells a round that does not stand",
-			start:   waitOffRound,
-			steps:   []step{{expiry(waitOffRound), ended(waitOffRound), nil}},
-		},
-		{
-			name:    "the expiry of a wait while the tree lingers leaves it pending and tells nobody",
-			control: "a lingering tree's expiry ends the wait or tells",
-			start:   waitLingers,
-			steps:   []step{{expiry(waitLingers), waitLingers, nil}},
 		},
 		{
 			name:    "a merge forward owed for the conflicting head owes no read",
@@ -296,15 +295,18 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
-			name: "entering the reviewer's place again clears its deferred read with its decision and keeps its reviewed commits",
-			control: "enter keeps the row's decision, and with it the deferred read; and enter clears the row's reviewed " +
+			name: "entering the reviewer's place again withdraws the deferred read and keeps its reviewed commits",
+			control: "enter keeps the row's decision or its now-orphaned obligation; and enter clears the row's reviewed " +
 				"commit and review history",
 			start: reentering,
 			steps: []step{
 				{NewReport(200, testerPass()), with(afterTesterPass(), func(s *State) {
 					s.PullRequest = trPullRequest()
 					s.Rows = append(s.Rows, reviewerKept)
-				}), reviewerOwed(1)},
+					s.Owed[0].Effect = 8
+					s.LastEffect = 12
+				}), append(reviewerOwed(8), Effect{ID: 12, Kind: EffectMoot, Moot: core.Moot{Kind: "technical_read",
+					Subject: "LEG-7/a/4/technical-read", Episode: 7, By: core.NoLongerWanted}})},
 			},
 		},
 		{

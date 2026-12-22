@@ -29,13 +29,14 @@ def step (s : State) (e : Event) : State × List Effect :=
   else Workflow.step s e
 
 theorem unchanged : Workflow.step waiting heldAgain = (waiting, []) := by
-  decide
+  decide +kernel
 
 theorem refutes : ¬ AwaitAgentHeldChangesNothing step := by
   intro h
   have := congrArg (fun r => r.2.length) (h waiting heldAgain rfl
-    ⟨waiting.agentWaiters.getD 0 default, by decide, by decide, by decide, by decide, by decide, by decide⟩)
-  exact absurd this (by decide)
+    ⟨waiting.agentWaiters.getD 0 default, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+      by decide +kernel, by decide +kernel⟩)
+  exact absurd this (by decide +kernel)
 
 /--
 info: 'Workflow.Faults.AwaitAgentAgain.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound]

@@ -124,25 +124,135 @@ theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks
          dsimp only [Id.run_pure]
          exact mout_same hN [])
 
+/-- A move back of the task at `ti`, which stands in the list and whose work is off main: written at an earlier place,
+its wait cleared and its count raised, then entered there. Off main, `NotSentBack` asks nothing of its place or count. -/
+theorem KeepsMerged.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
+    {w : StepRecord} (h : KeepsMerged a x) (hti : ti < x.s.tasks.length)
+    (hoff : onMain (x.s.tasks.getD ti default) = false) : KeepsMerged a (moveBack x ti target reason n w) := by
+  have hT0 := KeepsMerged.fresh_at h hti
+  have hT : TaskOK a.s ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    TaskOK.unmerged (h.task ti) hoff rfl rfl rfl
+  have hP : KeepsMerged a { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } } :=
+    KeepsMerged.put h rfl hT
+  have hE : StartOK a { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    ⟨TaskOK.unmerged hT0 hoff rfl rfl rfl, TaskOK.low_of_off hT0 hoff⟩
+  unfold Workflow.moveBack
+  exact KeepsMerged.emit (KeepsMerged.enter hP hE)
+
+/-- A move back sends back no task on main: its refusal writes none, and it moves only a task whose work is off main
+(`onMain`, `S6Judge.Moves.notOnMain`). -/
+theorem mout_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.map (·.id)).Nodup) :
+    MOut s (backward s t b) := by
+  have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
+  unfold backward
+  split
+  · exact mout_refuse hk
+  · rename_i ti target hj
+    have hM := S6Judge.backwardJudge_applied hj
+    refine mout_keeps (t := t) ?_
+    unfold applyBackward
+    dsimp only
+    refine km_ite ?_ (KeepsMerged.emit ?_) <;> refine KeepsMerged.moveBack ?_ ?_ ?_ <;> split
+    all_goals first
+      | exact KeepsMerged.emit (KeepsMerged.mk hk rfl)
+      | exact KeepsMerged.mk hk rfl
+      | (rw [emit_eq]; exact hM.index)
+      | exact hM.index
+      | (rw [emit_eq]; exact hM.notOnMain)
+      | exact hM.notOnMain
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsMerged.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsMerged a x) :
+    KeepsMerged a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsMerged.mk h rfl
+
+/-- What a retry's or a lost worker's decision does sends back no task: a start held again sets only its task's wait
+for its agent, a start held for the children writes the state of a running task, a step entered enters a running task
+as a hand-off's start does, and an owe, a re-send or the notice of a stop writes no task. -/
+theorem mout_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.tasks.map (·.id)).Nodup)
+    (hrh : ∀ ti start since, j = .rehold ti start since →
+      ti < s.tasks.length ∧ (s.tasks.getD ti default).state = TaskRunning)
+    (hen : ∀ ti fresh reason, j = .enter ti fresh reason →
+      ti < s.tasks.length ∧ (s.tasks.getD ti default).state = TaskRunning)
+    (hac : ∀ ti reason, j = .awaitChildren ti reason → (s.tasks.getD ti default).state = TaskRunning) :
+    MOut s (restartOut s t j) := by
+  have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
+  cases j with
+  | refused status code words => exact mout_refuse hk
+  | nothing => exact mout_same hN []
+  | rehold ti start since =>
+    obtain ⟨hti, hrun⟩ := hrh ti start since rfl
+    exact mout_keeps (KeepsMerged.waitAgent (KeepsMerged.forgetRunningAgent (KeepsMerged.mootOwed hk))
+      (await_facts hN hti hrun))
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact mout_keeps (KeepsMerged.owe (KeepsMerged.keepLost hk))
+  | resend o => exact mout_keeps (KeepsMerged.emit hk)
+  | enter ti fresh reason =>
+    obtain ⟨hti, hrun⟩ := hen ti fresh reason rfl
+    rw [S6Judge.restartOut_enter_eq]
+    exact mout_keeps (KeepsMerged.enter hk (await_facts hN hti hrun))
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact mout_keeps (KeepsMerged.emit (KeepsMerged.keepLost hk))
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact mout_keeps (KeepsMerged.awaitChildren hk (TaskOK.refl _ ti)
+      (TaskOK.low_of (TaskOK.refl _ ti) (stepsPassed_running (hac ti reason rfl))))
+
 theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step s e) := by
   unfold step
-  split
-  · exact mout_report s e.«at» e.report hc
-  split
-  · exact mout_delivered s e.effect hc.1
-  split
-  · exact mout_pullRequestStep s e.«at» e.pullRequest hc
-  split
-  · exact mout_agentAvailable s e.«at» e.agentGeneration none hc.1
-  split
-  · exact mout_awaitAgent s e.«at» e.agentStart hc.1
-  split
-  · exact mout_settle s e.«at» hc
-  split
-  · exact mout_settleStart s e.«at» e.starting hc.1
-  split
-  · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
-  · exact mout_same hc.1 []
+  by_cases h1 : (e.kind == EventReport) = true
+  · simp only [h1, ↓reduceIte]
+    exact mout_report s e.«at» e.report hc
+  by_cases h2 : (e.kind == EventDelivered) = true
+  · simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]
+    exact mout_delivered s e.effect hc.1
+  by_cases h3 : (e.kind == EventPullRequest) = true
+  · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
+    exact mout_pullRequestEvent s e.«at» e.pullRequest hc
+  by_cases h4 : (e.kind == EventAgentAvailable) = true
+  · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
+    exact mout_agentAvailable s e.«at» e.agentGeneration none hc.1
+  by_cases h7 : (e.kind == EventAwaitAgent) = true
+  · simp only [h1, h2, h3, h4, h7, Bool.false_eq_true, ↓reduceIte]
+    exact mout_awaitAgent s e.«at» e.agentStart hc.1
+  by_cases h8 : (e.kind == EventSettle) = true
+  · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
+    exact mout_settle s e.«at» hc
+  by_cases h9 : (e.kind == EventSettleStart) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
+    exact mout_settleStart s e.«at» e.starting hc.1
+  by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+    exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
+  by_cases h10 : (e.kind == EventSignOff) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact mout_signOff s e.«at» e.signOffTask hc
+  by_cases h11 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact mout_backward s e.«at» e.backward hc.1
+  by_cases h12 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact mout_restartOut s e.«at» (retryJudge s e.«at» e.retry) hc.1
+      (fun _ _ _ hj => ⟨(S6Judge.retryJudge_rehold hj).index, (S6Judge.retryJudge_rehold hj).running⟩)
+      (fun _ _ _ hj => ⟨(S6Judge.retryJudge_enter hj).index, (S6Judge.retryJudge_enter hj).running⟩)
+      (fun _ _ hj => (S6Judge.retryJudge_awaitChildren hj).running)
+  by_cases h13 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
+    exact mout_restartOut s e.«at» (workerLostJudge s e.«at» e.workerLost) hc.1
+      (fun _ _ _ hj => absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
+      (fun _ _ _ hj => absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
+      (fun _ _ hj => by
+        rcases S6Judge.workerLostJudge_shape s e.«at» e.workerLost with h' | ⟨o, p, h'⟩ | ⟨o, p, l, h'⟩ <;>
+          rw [h'] at hj <;> exact absurd hj (by simp))
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, h13, Bool.false_eq_true, ↓reduceIte]
+    exact mout_same hc.1 []
 
 theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
   intro hk hJ hC hl hn hall

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -44,6 +45,12 @@ type handlerFunc func(context.Context, pgx.Tx, Fact) (Result, error)
 
 func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 	return f(ctx, tx, fact)
+}
+
+// filtersTake reports whether one of filters takes subject, as the NATS server matches a
+// consumer's filter subject (server.SubjectMatchesFilter).
+func filtersTake(filters []string, subject string) bool {
+	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
 }
 
 func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
@@ -1067,8 +1074,9 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 // repository is read here, and a failed read is retried rather than applied without it. The fact
 // the preparation returns is the one applied: a retained event's missing repository is filled
 // there.
+//
+//nolint:paralleltest // its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
-	// Not parallel: its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -1112,7 +1120,7 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 
 // Envoy's goldens (packages/contracts/fixtures/github-envelopes, which its golden test writes from
 // its webhook fixtures) are the subjects its listener publishes. For each, the consumer configured
-// with the payload's repository filters on a prefix of the golden's topic and decodes the workflow
+// with the payload's repository has a filter that takes the golden's topic and decodes the workflow
 // fact the golden carries: the two sides spell a repository's subject segments alike, a dotted name
 // included. The golden push, which is to main, decodes to the BasePush of that base, and the same
 // push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
@@ -1141,9 +1149,8 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				t.Fatalf("decode golden: %v", err)
 			}
 			repository := ghrepo.MustParse(golden.Payload["repo"].(string))
-			filter := githubFilters([]ghrepo.Repository{repository})[0]
-			if !strings.HasPrefix(golden.Topic, strings.TrimSuffix(filter, ">")) {
-				t.Fatalf("%s's consumer filters %s, which does not match Envoy's %s", repository, filter, golden.Topic)
+			if filters := githubFilters([]ghrepo.Repository{repository}); !filtersTake(filters, golden.Topic) {
+				t.Fatalf("%s's consumer filters %q, none of which takes Envoy's %s", repository, filters, golden.Topic)
 			}
 			decode := func() decodedMessage {
 				t.Helper()
@@ -1338,8 +1345,8 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 		`"name":"release","status":"completed","conclusion":"success","started_at":"2026-10-12T10:01:21Z",` +
 		`"completed_at":"2026-10-12T10:02:02Z","head_sha":"f15b4562bb3b9ba82cf4c25a82ff0a312fc3e80b",` +
 		`"url":"https://github.com/sjawhar/legion/actions/runs/38230245571/job/114758907253"}`
-	if filter := githubFilters(capturedRepositories)[0]; !strings.HasPrefix(subject, strings.TrimSuffix(filter, ">")) {
-		t.Fatalf("the repository's filter %s does not take the job subject %s, so this proves nothing", filter, subject)
+	if filters := githubFilters(capturedRepositories); !filtersTake(filters, subject) {
+		t.Fatalf("the repository's filters %q take no job subject %s, so this proves nothing", filters, subject)
 	}
 	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "job-1", "github", payload), nil)
 	if err != nil {
@@ -1505,12 +1512,10 @@ func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *tes
 	}
 }
 
-// A subject inside a repository's filter does not prove the event is that repository's: a
-// repository whose name holds a dot (`sjawhar/legion.x`) publishes under more segments than an owner
-// and a name, which `sjawhar/legion`'s filter matches. The payload's repository decides, as the
-// shipped daemon's does (reducers.ts registerPrFenced: a pull request whose repository is not its
-// issue's is not registered), so another repository's pull request on a `legion/<KEY>` branch is
-// acknowledged and never reaches a handler.
+// A subject inside a repository's filter does not prove the event is that repository's: the
+// subject is the publisher's word. The payload's repository decides, so another repository's pull
+// request on `sjawhar/legion`'s own pull request subject is acknowledged and never reaches a
+// handler.
 func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1521,7 +1526,7 @@ func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *te
 	defer stop()
 
 	foreign := bytes.ReplaceAll(capturedGitHubEnvelope(t, "pr-opened.json"), []byte("sjawhar/legion"), []byte("sjawhar/legion.x"))
-	sent := publish(t, js, "notifications.github.sjawhar.legion.x.pr.42", foreign)
+	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", foreign)
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), sent)
 	if got := writeCount(t, pool); got != 0 {
 		t.Fatalf("handler writes for another repository's pull request = %d, want 0", got)
@@ -1571,8 +1576,9 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 // workflow applies to the pull request it records there; a push to a branch of any other shape
 // decodes to the BasePush that says a pull request's base may have moved, since that is the shape
 // of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
-// GitHub's deletion of an issue's branch, a push whose after is record.NoCommit, names no head and
-// decodes to no fact; the deletion of a base is still the BasePush that says the base moved.
+// GitHub's deletion of an issue's branch, a push whose after is GitHub's zero commit (commitid.Zero:
+// 40 zeros, or 64 in a SHA-256 repository), names no head and decodes to no fact; the deletion of
+// a base is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1596,8 +1602,11 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 		{ref: "refs/heads/bot/LEGION-208", base: "bot/LEGION-208"},
 		{ref: "refs/tags/legion/LEGION-208"},
 		{ref: "refs/heads/"},
-		{ref: "refs/heads/legion/LEGION-208", after: record.NoCommit},
-		{ref: "refs/heads/main", after: record.NoCommit, base: "main"},
+		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 40)},
+		{ref: "refs/heads/main", after: strings.Repeat("0", 40), base: "main"},
+		// A SHA-256 repository's zero commit is 64 zeros, and its deletion is no fact either.
+		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 64)},
+		{ref: "refs/heads/main", after: strings.Repeat("0", 64), base: "main"},
 	} {
 		t.Run(strings.TrimSpace(tc.ref+" "+tc.after), func(t *testing.T) {
 			data := bytes.ReplaceAll(captured, []byte("refs/heads/legion/LEGION-208"), []byte(tc.ref))
@@ -1767,9 +1776,9 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 }
 
 // consumerInfo reads the named consumer's info. A failed read fails the row, so the read waits
-// for the server until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), which would let a NATS server the machine holds decide it.
+// for the server until its testwait.Context ends, in place of the five seconds nats.go gives a
+// request whose context has no deadline (its defaultAPITimeout), which would let a NATS server the
+// machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1933,9 +1942,9 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 }
 
 // publish publishes data on subject and returns its acknowledgement. The publish waits for the
-// server's answer until the row's hang guards end, the test binary's deadline less 30 s
-// (testwait.Remaining), in place of the five seconds nats.go gives a request whose context has no
-// deadline (its defaultAPITimeout), so a NATS server the machine holds is waited out.
+// server's answer until its testwait.Context ends, in place of the five seconds nats.go gives a
+// request whose context has no deadline (its defaultAPITimeout), so a NATS server the machine
+// holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
 	ack, err := js.Publish(testwait.Context(t), subject, data)
@@ -2629,10 +2638,11 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// lets the machine decide whether one is cut: consumerSpec's 200 ms is the length of
 			// this handler's own work on a loaded runner - two pool reads and the fact's
 			// transaction - and a minute cuts a permission read of 61 s, whose nak brings a third
-			// read. So the window, and the row's wait for the review to be applied, are what is left
-			// of the test binary's deadline less 30 s (testwait.Remaining): a read however
-			// slow is waited out, leaving the failed read and its retry as the only two reads, and
-			// only one that never answers fails the row, by name, before the binary's own timeout.
+			// read. So the window, and the row's wait for the review to be applied, are
+			// testwait.Remaining (testwait.DefaultSpan unless the binary's deadline is nearer): a
+			// read a loaded machine makes slow is waited out, leaving the failed read and its retry
+			// as the only two reads, and only one that outlasts the window fails the row, by name,
+			// before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
 			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the

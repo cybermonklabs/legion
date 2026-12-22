@@ -78,8 +78,7 @@ func TestAVerdictReadWhileAHeadRunIsOpenStandsOverTheAnchors(t *testing.T) {
 		t.Fatalf("the run is anchored at %q read at %v, want h2's own clean read at %v: the anchor keeps the whole verdict, the time it was read with it",
 			pr.Run.Anchor.MergeState, pr.Run.Anchor.StateReadAt, anchored)
 	}
-	// The read the arrival asks for, answering for h3 (workflow's askMergeState, mergeability),
-	// with a review request open and the head's checks concluded.
+	// GitHub answers the new head's read with an open review request and concluded checks.
 	pr.Mergeability, pr.MergeState, pr.StateReadAt = record.MergeabilityMergeable, record.MergeStateBlocked, reread
 	pr.ReviewsRequested, pr.HeadChecks = &one, record.HeadChecksConcluded
 

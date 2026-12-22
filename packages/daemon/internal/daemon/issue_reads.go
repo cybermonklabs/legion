@@ -78,6 +78,31 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 	return w.readRecordedPullRequest(ctx, *recorded)
 }
 
+// readLeftPullRequest is the start's read of pull, an open row its issue left on another repository
+// (record.HoldsPullRequest): one GET of the pull request, whose merge or close it applies
+// as the webhook would (recordReadEnd), which the workflow writes on that row alone. No other fact
+// GitHub answers applies to such a row, so the read follows no head and reads no merge state, and
+// it answers the state alone of what GitHub answered and the row did not hold: the start logs a
+// recovered_by_boot_read line only for an end whose webhook never came. It reads nothing, and
+// answers the zero pullRequestRead, for a row the record holds no longer open.
+func (w *workflowRuntime) readLeftPullRequest(ctx context.Context, pull pullRead) (pullRequestRead, error) {
+	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
+	recorded, err := w.pullRequestRow(ctx, pull)
+	if err != nil || recorded == nil || recorded.State != record.PullRequestOpen {
+		return pullRequestRead{}, err
+	}
+	read, cancel := context.WithTimeout(ctx, issueRead)
+	_, got, err := w.readPullRequest(read, *recorded)
+	cancel()
+	if err != nil {
+		return pullRequestRead{}, fmt.Errorf("read pull request %s#%d, which its issue left on another repository: %w", recorded.Repo, recorded.Number, err)
+	}
+	answer := pullRequestRead{held: *recorded, updatedAt: got.UpdatedAt,
+		recovered: slices.DeleteFunc(recoveredFacts(*recorded, got), func(fact recoveredFact) bool { return fact.field != "state" })}
+	_, err = w.recordReadEnd(ctx, *recorded, got, time.Now().UTC())
+	return answer, err
+}
+
 // readRecordedPullRequest reads pr, an open pull request the record holds, from GitHub in its own
 // repository and applies what it shows, as the webhook would have: a merge at GitHub's actual
 // head ends the read; otherwise the open head (followHead, and the pushes that reached it),
@@ -480,7 +505,9 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // it. GitHub's rate limit ends the start read there, because every read after it on the same
 // installation meets the same limit, and the panes share it; the hand-off makes no GitHub call, so
 // the limited read and every one after it are handed to the reads of their base all the same,
-// which wait out the limit.
+// which wait out the limit. A pull request its issue left on another repository is read for its
+// close or merge alone (readLeftPullRequest), and one whose read fails or meets the limit is
+// handed to no base: the next start reads it again.
 //
 // A read that finds GitHub still computing the merge of an open pull request's head - `mergeable`
 // null, or an answer the readers read again (answerIncomplete: `unknown`, or `blocked` missing part
@@ -503,7 +530,17 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // failed or that a rate limit left unread, those whose record owed the start a read, and those a
 // fact was recovered of (startReads). A read the daemon's stop cuts short counts in none of them,
 // so a start whose reads fall short of those it listed shows that it read only part of the record.
+//
+// It lists nothing before the GitHub consumer has applied what the stream held at the start, or a
+// bound has passed (awaitGitHubBacklog): an event a daemon down for hours left waiting on the stream
+// is no lost one, and a start that read before it would log what it brings as recovered. Each
+// recovered_by_boot_read line, and the summary, carries backlog_caught_up, false where the start
+// read anyway, so a recovery read after the backlog is a lost event's.
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
+	caughtUp := w.awaitGitHubBacklog(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -511,14 +548,15 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		}
 		return
 	}
-	var counted startReads
+	counted := startReads{caughtUp: caughtUp}
 	for _, read := range reads {
 		if read.pull.number > 0 {
 			counted.listed++
 		}
 	}
 	defer func() {
-		w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered)
+		w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered,
+			"backlog_caught_up", counted.caughtUp)
 	}()
 	for i, read := range reads {
 		if ctx.Err() != nil {
@@ -526,7 +564,7 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 		}
 		answer, err := w.readStartRead(ctx, read)
 		if err == nil {
-			w.countStartRead(&counted, read.owed, answer)
+			w.countStartRead(&counted, read, answer)
 			if answer.computing {
 				if pull, ok := w.startReadPull(ctx, read); ok {
 					w.ladderAtStart(ctx, read.issue, pull)
@@ -553,8 +591,13 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			}
 			return
 		}
-		w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
-			"issue", read.issue, "task", read.task, "error", err)
+		if read.left {
+			w.log.Warn("read a pull request its issue left on another repository as the daemon starts; the next start reads it again",
+				"issue", read.issue, "repo", read.pull.repo, "pullRequest", read.pull.number, "error", err)
+		} else {
+			w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
+				"issue", read.issue, "task", read.task, "error", err)
+		}
 		w.startReadFailed(ctx, read)
 	}
 }
@@ -563,6 +606,9 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 // repository and number, or of the pull request of its task, which it looks up by that task's
 // branch and answers nothing of but whether GitHub is still computing its head's merge.
 func (w *workflowRuntime) readStartRead(ctx context.Context, read startRead) (pullRequestRead, error) {
+	if read.left {
+		return w.readLeftPullRequest(ctx, read.pull)
+	}
 	if read.pull.number > 0 {
 		return w.readNumberedPullRequest(ctx, read.pull)
 	}
@@ -597,8 +643,12 @@ func (w *workflowRuntime) startReadPull(ctx context.Context, read startRead) (pu
 // (classify.MergeStateReadOnce): its head sits in the merge queue, where GitHub answers `unknown`,
 // and the start read was to be its one read, so its base's batch makes that one read in its place
 // (readOnceOnBase). A read whose record cannot be read, or holds no open pull request, has nothing
-// to hand.
+// to hand, nor has the read of a pull request its issue left on another repository (left), whose
+// merge state and head no GitHub fact applies to: the next start reads it again.
 func (w *workflowRuntime) startReadFailed(ctx context.Context, read startRead) {
+	if read.left {
+		return
+	}
 	var recorded *record.Issue
 	var pr *record.PullRequest
 	var err error
@@ -659,9 +709,10 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 }
 
 // issuesInWorkflow is every read the start makes (startRead), in the order of their issues, tasks
-// and pull requests: each open pull request recorded, by its repository and number, whichever
-// issue and task it is of (a linked pull request in another repository and a second pull request
-// of a branch among them), so each is read; each task whose implementer completed with none open or
+// and pull requests: each open pull request recorded that is its issue's
+// (record.HoldsPullRequest), by its repository and number, whichever task it is of (a
+// linked pull request in another repository and a second pull request of a branch among them), so
+// each is read; each task whose implementer completed with none open or
 // merged recorded on that task's branch, though another task's may be open
 // (record.Store.HandedOffWithoutOpenOrMergedPullRequest), whose pull request GitHub may hold open
 // with its opened lost, named by the task of its stored run; and each task of an issue in the
@@ -672,18 +723,53 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 // way and one read reads it. An issue with none of these - one still being planned - has no pull
 // request to read, and costs no GitHub call. Each open pull request's read carries whether its
 // record owes the start a read (startReadOwed), as the record stood in the same transaction.
+//
+// An open row that its issue left behind on another repository (record.LeftBehind) - one its
+// issue neither links nor works on, whether a correction moved the issue or its record came to
+// carry another repository after the row was written - takes no GitHub fact but its close, merge
+// or reopen, which the workflow writes on that row alone (workflow.Engine's writeLeftRow). The
+// start reads such a row of an issue in the workflow once, for its end alone (readLeftPullRequest),
+// since a launch of the issue names it as open on the repository the issue left
+// (RepositoryCorrection) and only a read mends an end whose webhook never came; the end it applies
+// closes the row, so the next start reads it no more. It reads no such row of an issue out of the
+// workflow and counts it instead, in one line a start: a launch of such an issue, a retro after its
+// close, can still name the row as open where the end's webhook was lost, which is not worth a read
+// at every start. Nor does it read a row its issue does not link whose record names no GitHub
+// repository yet (record.Issue.GitHubRepo), which the boot names (nameRepositories): no fact or
+// read applies to such a row until then (record.HoldsPullRequest), so a read of it would
+// recover the same fact at every start; it counts those in one line too.
 func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, error) {
 	var open []startRead
 	var waiting []record.HandedOff
 	var unrecorded []taskRead
+	var passedOver, unnamed int
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		passedOver, unnamed = 0, 0
 		prs, err := w.records.OpenPullRequests(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}
+		issues, err := w.unlinkedRowIssues(ctx, tx, prs)
+		if err != nil {
+			return err
+		}
 		open = make([]startRead, 0, len(prs))
-		for _, pr := range prs {
-			owed, err := w.startReadOwed(ctx, tx, pr)
+		for at := range prs {
+			pr := &prs[at]
+			issue := issues[pr.Issue]
+			if !pr.Linked && issue != nil && issue.GitHubRepo == "" {
+				unnamed++
+				continue
+			}
+			if w.engine.LeftBehind(issue, pr) {
+				if record.InWorkflow(*issue) {
+					open = append(open, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number), left: true})
+				} else {
+					passedOver++
+				}
+				continue
+			}
+			owed, err := w.startReadOwed(ctx, tx, *pr)
 			if err != nil {
 				return err
 			}
@@ -697,6 +783,14 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 	}); err != nil {
 		return nil, err
 	}
+	if passedOver > 0 {
+		w.log.Info("the start reads no open pull request its issue left on another repository, since the issue is out of the workflow",
+			"pullRequests", passedOver)
+	}
+	if unnamed > 0 {
+		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them",
+			"pullRequests", unnamed)
+	}
 	reads := make([]startRead, 0, len(open)+len(waiting)+len(unrecorded))
 	reads = append(reads, open...)
 	for _, handedOff := range waiting {
@@ -707,6 +801,23 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 	}
 	slices.SortFunc(reads, compareStartReads)
 	return slices.Compact(reads), nil
+}
+
+// unlinkedRowIssues is the record of each issue of a row of prs that its issue does not link, by
+// key, read in one statement (record.Store.IssuesOf): what record.HoldsPullRequest judges
+// such a row by. A linked row is its issue's in any repository and needs no read of its issue.
+func (w *workflowRuntime) unlinkedRowIssues(ctx context.Context, tx pgx.Tx, prs []record.PullRequest) (map[string]*record.Issue, error) {
+	keys := make([]string, 0, len(prs))
+	for at := range prs {
+		if !prs[at].Linked {
+			keys = append(keys, prs[at].Issue)
+		}
+	}
+	issues, err := w.records.IssuesOf(ctx, tx, w.dispatchProject, keys)
+	if err != nil {
+		return nil, err
+	}
+	return recordsByKey(issues), nil
 }
 
 // taskBranchesUnrecorded is each task of each issue of the project in the workflow that has begun
@@ -800,12 +911,14 @@ func (w *workflowRuntime) pullRequestRow(ctx context.Context, pull pullRead) (*r
 // names by its repository and number, with the issue the record holds it for and whether its record
 // owes the start a read (owed, startReadOwed), or, with no pull request named, of the own pull
 // request of task of issue, which the read looks up by that task's branch ("" for the task the
-// record judges: judgedTask).
+// record judges: judgedTask). left marks a pull request its issue left on another repository,
+// which the start reads for its end alone (readLeftPullRequest) and which owes nothing.
 type startRead struct {
 	issue string
 	task  string
 	pull  pullRead
 	owed  bool
+	left  bool
 }
 
 // compareStartReads orders reads by their issues, then their tasks, then their pull requests.

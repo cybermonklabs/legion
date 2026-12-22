@@ -15,7 +15,7 @@ body: |-
     the implementer's. A queued ask or hold whose merge has landed, and a queued message to the
     merger once the issue has left `merging`, are not delivered. The merger's prompt says how it
     merges, resolves and lands the change, and when it sends the issue back. An earlier release
-    refuses an ask to the merger: run the SQL in `docs/kubernetes.md`, "Rolling back the release
+    refuses an ask to the merger: run the SQL in `docs/rollbacks/sections/rolling-back-the-release-that-asks-the-merger-to-merge-the-base-forward.md`, "Rolling back the release
     that asks the merger to merge the base forward", before rolling back.
 time: 2026-11-22T08:04:14Z
 custom:

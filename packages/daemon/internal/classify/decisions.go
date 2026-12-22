@@ -4,6 +4,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -125,11 +128,10 @@ func inWindow(named record.Named, start string, since time.Time) bool {
 // of another head as unread; this is the same rule with no second field to keep true, and a kept
 // verdict of another head is exactly what moved an approval of a new head on the old head's
 // `clean` (dispatch://INFRA-714 R2). It costs at most one read: the arrival opens a head run
-// whose anchor keeps the verdict (record.Judgement), and the arrival is itself a fact that asks
-// GitHub for the new head's state (workflow's askMergeState). The move and the chain's pushes
-// join the moves made (madeMoves), and the pushes they spend go (unspentPushes). Nothing here
-// judges the settlement: a CI result moves no issue (dispatch://INFRA-714/spec R1), so a head
-// arrives counting nothing.
+// whose anchor keeps the verdict (record.Judgement), and the workflow core asks GitHub for the new
+// head's state (ReadPullRequestMergeState). The move and the chain's pushes join the moves made
+// (madeMoves), and the pushes they spend go (unspentPushes). A CI result moves no issue
+// (dispatch://INFRA-714/spec R1), so a head arrives counting nothing.
 func advance(pr record.PullRequest, arrival Arrival, headSHA string, names []record.Named) (record.PullRequest, bool, []record.Named) {
 	read := arrivalPushes(pr, arrival, headSHA, names)
 	var chain []record.ClassifiedPush
@@ -1178,7 +1180,8 @@ func ApprovalStands(pr record.PullRequest, reviewed string) bool {
 // (record.Move.Repeats), and look the same until their synchronize moves the head. The daemon
 // lands no merge meanwhile: the merger merges, and it merges the head its review approved.
 //
-// A push to no commit (record.NoCommit) is GitHub's deletion of the branch. It names no code, so
+// A push to no commit (GitHub's zero commit, commitid.Zero, of either length) is GitHub's deletion
+// of the branch. It names no code, so
 // it is never on its way, and the path does not run through it. A release before the deletion
 // guard (intake's decodePush) stored such a push as it stored any push, so a record can hold one.
 //
@@ -1192,15 +1195,15 @@ func CodeOnItsWay(pr record.PullRequest) bool {
 }
 
 // withoutDeletions is pushes less GitHub's deletions of the branch, the pushes to no commit
-// (record.NoCommit). It returns pushes itself, with no copy, when it holds none.
+// (commitid.Zero). It returns pushes itself, with no copy, when it holds none.
 func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 	for i, p := range pushes {
-		if p.SHA != record.NoCommit {
+		if !commitid.Zero(p.SHA) {
 			continue
 		}
 		kept := append(make([]record.ClassifiedPush, 0, len(pushes)-1), pushes[:i]...)
 		for _, q := range pushes[i+1:] {
-			if q.SHA != record.NoCommit {
+			if !commitid.Zero(q.SHA) {
 				kept = append(kept, q)
 			}
 		}
@@ -1281,15 +1284,6 @@ func SameCount(a, b *int) bool {
 	return *a == *b
 }
 
-// FirstConflictReadWaits says whether a first read that found the pull request's current head
-// conflicting with its base waits for the second read that confirms or releases it
-// (record.PullRequest.ConflictRead, dispatch://INFRA-4374 R2). While it does, GitHub's answer for
-// the head is no conflict the daemon holds, and an approval of the head waits for that second
-// read (workflow's reviewRound).
-func FirstConflictReadWaits(pr record.PullRequest) bool {
-	return pr.ConflictRead != nil && pr.ConflictRead.Head == pr.HeadSHA
-}
-
 // MergeForwardStands says whether a merge forward is asked, and stands, at place, where a task
 // stands whose first step of the type implementation is at implementation (the workflow's
 // Walk.implementationStart: the implementer's step on the default steps and for an issue with no
@@ -1326,8 +1320,7 @@ func MergeForwardStands(implementation, place record.TaskPlace) bool {
 // ConflictNeedsMerge reads that case before this one and decides it
 // with technicalReviewNeedsMerge.
 func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
-	at := record.StandsAtOf(current, hold)
-	return at == phase.Testing || at == phase.Reviewing
+	return coreworkflow.ConflictDefersForRound(coreworkflow.Phase(record.StandsAtOf(current, hold)))
 }
 
 // MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
@@ -1414,7 +1407,7 @@ func reviewOpen(current phase.Phase, hold *record.Hold, reviewerRuns bool) bool 
 // follows are others. ConflictReadsHeadChecks answers true wherever it holds, so the read that
 // confirms a conflict there gives the rollup the decision waits on.
 func conflictDecidedByBaseRules(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
-	return !ConflictDefersForRound(current, hold) && !MergeComesNext(current, hold, line)
+	return coreworkflow.ConflictDecidedByBaseRules(conflictPhases(current, hold, line))
 }
 
 // ConflictReadsHeadChecks says whether a merge-state read that finds pr's head conflicting with
@@ -1531,14 +1524,18 @@ func hasCheckResultAtHead(pr *record.PullRequest, required string) bool {
 // a reviewer does after the implementer. A line that holds no acceptance has no acceptance a step
 // follows, so it answers false in accepting.
 func MergeComesNext(current phase.Phase, hold *record.Hold, line []phase.Phase) bool {
-	switch record.StandsAtOf(current, hold) {
-	case phase.Retro, phase.Merging:
-		return true
-	case phase.Accepting:
+	return coreworkflow.MergeComesNext(conflictPhases(current, hold, line))
+}
+
+func conflictPhases(current phase.Phase, hold *record.Hold, line []phase.Phase) (at, lastStep coreworkflow.Phase) {
+	at = coreworkflow.Phase(record.StandsAtOf(current, hold))
+	if at == coreworkflow.Accepting {
 		steps := record.LineSteps(line)
-		return len(steps) > 0 && steps[len(steps)-1] == phase.Accepting
+		if len(steps) > 0 {
+			lastStep = coreworkflow.Phase(steps[len(steps)-1])
+		}
 	}
-	return false
+	return at, lastStep
 }
 
 // GreenContexts is every context green on the pull request's current head, each once and sorted:

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -33,8 +34,8 @@ import (
 // that entry, as it was composed (record.RunEntry.Given, record.Store.GiveRunTask), beside the
 // text the entry was raised with, which it leaves as the transition wrote it, or empty where a
 // generation's clear emptied it (record.RunEntry.Task): that text is what a claim behind the
-// entry is sent again (sendOwedEntry), and the reviewer's round reads it (namingTheReviewRound,
-// reviewedCommitStays). The given task keeps the retry's task on the record once the outbox row
+// entry is sent again (sendOwedEntry), and the reviewer's round reads it (namingTheReviewRound).
+// The given task keeps the retry's task on the record once the outbox row
 // and the claim's pending delivery that carried it are gone, so the admission pass's stop of a
 // parent whose start has not reached its worker, or whose worker is in the middle of its phase,
 // holds it, after the turn that took it has ended too (entryWork, StopForChildren). The start
@@ -173,6 +174,9 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			}
 			work, marks.roundNamed = namingReviewRun(work, role, at, s.plan, row, run, other), true
 		}
+	}
+	if marks.retryReason != "" {
+		work = strings.TrimSpace(work) + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
 }

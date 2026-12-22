@@ -110,21 +110,6 @@ type sampler struct {
 	exits   map[string]stackExit // by name, the stack processes found gone
 	// restarting names the process stack.sh is restarting: its absence is not an exit.
 	restarting string
-	// clock is what the sampler's cadence runs on: the loop's ticks, sampleInterval apart, and the
-	// time each sample stamps, and readHeaps' slots, heapReadEvery apart, and the time each heap
-	// read stamps as it ends. Nil, unless a test sets it, is clock.Real(); a test hands a
-	// clocktest.Fake and moves it through production's intervals, each tick once the loop has
-	// armed it. The reads' own request bounds (shortClient, heapReadTimeout) stay on the wall
-	// clock: they bound real requests.
-	clock clock.Clock
-}
-
-// clk is the clock the sampler's cadence runs on: clock, or clock.Real() where that is nil.
-func (s *sampler) clk() clock.Clock {
-	if s.clock == nil {
-		return clock.Real()
-	}
-	return s.clock
 }
 
 // stackExit is a stack process that exited during the step: the first check that found it gone.
@@ -409,7 +394,7 @@ func boxBusy(ctx context.Context, window time.Duration) (float64, bool) {
 	return (busy1 - busy0) / (total1 - total0), true
 }
 
-// loop samples every sampleInterval on the sampler's clock until ctx ends: the first sample at
+// loop samples every sampleInterval on the wall clock until ctx ends: the first sample at
 // once, and each after it on a clock.Ticker, which arms the next tick only once the sample before
 // it is stored. A failed read is marked in its sample and logged as readErrors does, one count
 // each for the Postgres, the pprof, the metrics and the NATS reads. Without a metrics endpoint
@@ -426,7 +411,7 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 	metricsErrs := readErrors{name: "sampler: metrics", lg: lg}
 	natsErrs := readErrors{name: "sampler: nats", lg: lg}
 	heaps, heapsDone := make(chan heapRead, 1), make(chan struct{})
-	clk := s.clk()
+	clk := clock.Real()
 	if s.heapSamples {
 		go func() {
 			defer close(heapsDone)
@@ -566,12 +551,12 @@ type heapRead struct {
 	err            error
 }
 
-// readHeaps reads Dispatch's heap at once, then at each heapReadEvery slot after on the sampler's
+// readHeaps reads Dispatch's heap at once, then at each heapReadEvery slot after on the wall
 // clock, one read at a time: a slot that falls while a read is in flight, or waits for a sample to
 // take it, is skipped. It hands each ended read to out, stamped with the clock's moment, and
 // returns once ctx has ended.
 func (s *sampler) readHeaps(ctx context.Context, out chan<- heapRead) {
-	clk := s.clk()
+	clk := clock.Real()
 	for next := clk.Now(); sleepUntilOn(ctx, clk, next); {
 		var h heapRead
 		h.bytes, h.objects, h.err = heapLive(ctx, s.pprof)

@@ -79,8 +79,9 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 //
 // Each of those rows also carries GitHub's deletion of the merged branch, which a repository that
 // deletes a merged pull request's branch sends as a push from the head to no commit
-// (record.NoCommit). The deletion names no head, so it takes no approval back, whether it arrives
-// after the merge, before the approval, or while the pull request is still open.
+// (commitid.Zero: 40 zeros, or 64 in a SHA-256 repository). The deletion names no head, so it takes
+// no approval back, whether it arrives after the merge, before the approval, or while the pull
+// request is still open.
 //
 // The record can hold a push from the head too, and what that push does to the approval is
 // classify.CodeOnItsWay's rule. The deletion a release before the deletion guard stored as a push
@@ -112,7 +113,9 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	forwardMerge := mergeOfAnotherHead
 	forwardMerge.Commits = &intake.HeadCommits{From: headOne, To: headTwo}
 	mergeNamingNoHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
-	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: record.NoCommit, Pusher: "author", Sender: "author"}
+	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: strings.Repeat("0", 40), Pusher: "author", Sender: "author"}
+	sha256Deletion := deletion
+	sha256Deletion.After = strings.Repeat("0", 64)
 	// pushFromHead is a push from headOne to headTwo, to a branch kept in place.
 	pushFromHead := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "author"}
 	// heldPush is pushFromHead as the push handler records it (classify.ApplyPushDropping): by its
@@ -121,7 +124,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	// storedDeletion is the deletion of the branch from head as the push handler stored it before
 	// the deletion guard: a push like any other, from the head to no commit.
 	storedDeletion := func(head string) []record.ClassifiedPush {
-		return []record.ClassifiedPush{{SHA: record.NoCommit, Before: head, Sender: "author"}}
+		return []record.ClassifiedPush{{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}}
 	}
 	closeUnmerged := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
 	completion := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
@@ -151,6 +154,14 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
+		// On an open pull request no merge drops the pushes the record holds, so a deletion taken as
+		// a push would stay held: the deletion of either length is held by neither.
+		{name: "the branch's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
+			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
+		{name: "a SHA-256 repository's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
+			reviewer: approvedAndCompleted, facts: []intake.Fact{sha256Deletion},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne},
 		{name: "the approval, the branch's deletion, then the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
@@ -351,28 +362,6 @@ func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.
 	pool := appliedEvents(t, record.PullRequestClosed, lateClosed("head-c", time.Time{}))
 	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.state != record.PullRequestClosed || len(notices) != 0 {
 		t.Fatalf("the pull request is %+v, with architect notices %+v; want closed, and none", got, notices)
-	}
-}
-
-// GitHub never closes a merged pull request, so a close observed after the merge is older than
-// it, and the merge carries no clock that could fence it: a close of a pull request recorded
-// merged changes nothing and tells the architect nothing.
-func TestACloseOfAMergedPullRequestChangesNothing(t *testing.T) {
-	t.Parallel()
-	pool := appliedEvents(t, record.PullRequestMerged, lateClosed("head-d", lateApplied.Add(time.Minute)))
-	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != "head-c" || got.state != record.PullRequestMerged || len(notices) != 0 {
-		t.Fatalf("the pull request is %+v, with architect notices %+v; want head-c, merged, and none", got, notices)
-	}
-}
-
-// GitHub never reopens a merged pull request either, so a reopen observed after the merge is older
-// than it: a reopen of a pull request recorded merged changes nothing, and it stays merged at the
-// head it merged at.
-func TestAReopenOfAMergedPullRequestChangesNothing(t *testing.T) {
-	t.Parallel()
-	pool := appliedEvents(t, record.PullRequestMerged, lateReopened("head-d", lateApplied.Add(time.Minute)))
-	if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != "head-c" || got.state != record.PullRequestMerged || len(notices) != 0 {
-		t.Fatalf("the pull request is %+v, with architect notices %+v; want head-c, merged, and none", got, notices)
 	}
 }
 

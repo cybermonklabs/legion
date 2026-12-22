@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -151,6 +152,87 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A new commit that is no merge of main while the issue stands at its acceptance or its retro, as
+// the stack rebase above is, resets the approval and queues nothing before the merge; the task then
+// moves on into its merge with its approval no (final review of #11469 at 08819779, M1). There its
+// stale steps, the test's and the review's, run again in place (the workflow core's afterEntry), the
+// tester's first, and the merger is told to hold. Before the fix nothing ran them: the merger, told to
+// hold at the first fact at the merge, its own forward merge of main among them, held for good, since
+// no round stood to set the approval yes again. Here the merger's forward merge of main keeps the
+// reruns owed and the hold; the tester's pass of its rerun and the review App's approval of the
+// merged head, naming the reviewer's rerun entry, then set the approval yes and tell the merger it
+// may merge that head.
+func TestANewCommitBeforeTheMergeRunsItsStaleStepsAgainAtTheMerge(t *testing.T) {
+	t.Parallel()
+	const key, repo = "LEGION-208", "sjawhar/legion"
+	for _, from := range []phase.Phase{phase.Accepting, phase.Retro} {
+		t.Run("a new commit in "+string(from), func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			r.root(t, phase.Admitted)
+			seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo, Number: 42,
+				Branch: claim.IssueBranch(key), Base: "main", HeadSHA: headOne, Failing: []string{}})
+			r.runTodaysLineTo(t, key, from)
+			if got := recordedPR(t, r.pool, key).Approval; got == nil || !got.Yes {
+				t.Fatalf("the approval in %s before the new commit = %+v, want yes", from, got)
+			}
+			r.at(time.Hour)
+			mustSpend(t, "the new commit", r.apply("new-commit", intake.PullRequestSynchronized{Repo: repo, Number: 42, Before: headOne, HeadSHA: headTwo,
+				Base: "main", UpdatedAt: r.engine.Now(), Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true}}))
+			if got, task := recordedPR(t, r.pool, key).Approval, taskOf(t, r.pool, r.engine, key); got == nil || got.Yes || len(task.Reruns) != 0 ||
+				issueAt(t, r.pool, key) != from {
+				t.Fatalf("after the new commit in %s the approval is %+v, reruns %v, the issue in %s; want the approval no, no rerun and the issue left in %s",
+					from, got, task.Reruns, issueAt(t, r.pool, key), from)
+			}
+
+			r.at(2 * time.Hour)
+			r.walkTo(t, key, phase.Merging)
+			entered := taskOf(t, r.pool, r.engine, key)
+			if len(entered.Reruns) != 2 {
+				t.Fatalf("task %s entered its merge owing reruns %v, want the test's and the review's steps again", entered.Task, entered.Reruns)
+			}
+			waits := "Task " + entered.Task + " waits at its merge"
+			if got := startsIn(t, r.pool, key, claim.RoleTester, phase.Testing); len(got) == 0 || !strings.Contains(got[len(got)-1].Task, waits) {
+				t.Fatalf("the tester's newest start after the entry = %+v, want one told %q and its step runs again", got, waits)
+			}
+			if got := recordedPR(t, r.pool, key).Approval; got == nil || got.Yes || got.MergerTold != "hold@"+headTwo {
+				t.Fatalf("the approval after the entry = %+v, want no and the merger told to hold at %s", got, headTwo)
+			}
+
+			r.at(3 * time.Hour)
+			mustSpend(t, "the merger's forward merge of main", r.apply("forward-merge", intake.PullRequestSynchronized{Repo: repo, Number: 42, Before: headTwo,
+				HeadSHA: headThree, Base: "main", UpdatedAt: r.engine.Now(), Commits: &intake.HeadCommits{From: headTwo, To: headThree, NewWork: false}}))
+			if got, task := recordedPR(t, r.pool, key).Approval, taskOf(t, r.pool, r.engine, key); got == nil || got.Yes || got.MergerTold != "hold@"+headThree ||
+				!slices.Equal(task.Reruns, entered.Reruns) {
+				t.Fatalf("after the forward merge the approval is %+v with reruns %v, want no, the merger told to hold at %s and reruns %v still owed",
+					got, task.Reruns, headThree, entered.Reruns)
+			}
+
+			r.at(4 * time.Hour)
+			tester := entryOf(t, r.pool, key, claim.RoleTester)
+			mustTake(t, "the tester's pass of its rerun", complete(t, r.pool, r.engine, "rerun-test", intake.HandoffComplete{Issue: key,
+				Generation: tester.Ref.Generation(), Task: tester.Ref.Task().String(), Role: claim.RoleTester, Claim: tester.Claim, Entry: tester.Entry.Entry,
+				Summary: "tested again", Verdict: "pass", Commit: headThree, HandoffRecord: "test-rerun", HandoffVersion: 1}))
+			if task := taskOf(t, r.pool, r.engine, key); !slices.Equal(task.Reruns, entered.Reruns[1:]) {
+				t.Fatalf("after the tester's pass task a owes %v, want %v: the review's rerun", task.Reruns, entered.Reruns[1:])
+			}
+			reviewer := entryOf(t, r.pool, key, claim.RoleReviewer)
+			mustSpend(t, "GitHub's clean read of the merged head", r.apply("clean-head", intake.PullRequestMergeability{Repo: repo, Number: 42, Base: "main",
+				HeadSHA: headThree, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
+				ReadAt: r.engine.Now()}))
+			mustSpend(t, "the review App's approval of the merged head", r.apply("rerun-approval", intake.PullRequestReview{Repo: repo, Number: 42,
+				ID: approvalReviewID.Add(1), State: "approved", CommitID: headThree, HeadSHA: headThree, Author: testReviewApp, Body: "approved",
+				Submitted: submittedAt(reviewer.Claim, headThree, reviewer.Entry.Entry), SubmittedAt: r.engine.Now()}))
+			issueStandsIn(t, r.pool, key, phase.Merging)
+			if got, task := recordedPR(t, r.pool, key).Approval, taskOf(t, r.pool, r.engine, key); got == nil || !got.Yes || got.Head != headThree ||
+				got.MergerTold != "merge@"+headThree || len(task.Reruns) != 0 {
+				t.Fatalf("after the review's rerun passed the approval is %+v with reruns %v, want yes at %s, the merger told to merge it, and none owed",
+					got, task.Reruns, headThree)
+			}
+		})
 	}
 }
 

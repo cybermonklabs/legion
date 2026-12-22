@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -39,7 +40,11 @@ import (
 // package outside this one gets a value of it from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
-	phase                      phase.Phase
+	// offer is the line a task on a branch of its own carries right after its working copy line
+	// (taskOpening, workingCopyOffer), with its own workingCopyEnd, and "" for a task on the issue's
+	// own branch, whose working copy is the issue's workspace.
+	offer string
+	phase phase.Phase
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
 	// that works the issue's links, each it links (pullRequestPart), which a resume names. own is
 	// that line of its own pull request alone, pullNotes what a start is told of that pull request
@@ -78,9 +83,11 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 }
 
 // taskWorkingCopy is the standing of a start of issue's task on branch (Walk.Branch) for the
-// worker of phase at, its working copy line alone: WorkingCopy's line for "" and for the issue's
-// own branch, and for a task's own branch the line of that task's working copy beside the issue's,
-// for every role, the reviewer included. A branch of another issue, or of no task, is refused.
+// worker of phase at, its working copy line and, for a task's own branch, the offer after it:
+// WorkingCopy's line for "" and for the issue's own branch, and for a task's own branch the line of
+// that task's working copy beside the issue's, for every role, the reviewer included, and the
+// offer of the command that makes that working copy (workingCopyOffer). A branch of another issue,
+// or of no task, is refused.
 func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return workingCopyOf(issue, at, issue.Key, dir), nil
@@ -89,7 +96,48 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	if !ok {
 		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
 	}
-	return workingCopyOf(issue, at, name, dir), nil
+	standing := workingCopyOf(issue, at, name, dir)
+	if name != issue.Key {
+		standing.offer = workingCopyOffer(claim.IssueBranch(name), name)
+	}
+	return standing, nil
+}
+
+// workingCopyOffer is the line that offers a task's worker on branch, a branch of the task's own
+// whose working copy is named name (<KEY>.<part>, workingCopyName), the command that makes the
+// task's working copy: the daemon makes no working copy at a task's send, so the worker makes it in
+// its own turn where it is not there yet, with `legion working-copy`, which prints its directory.
+// It is offered and not required. For a worker whose image holds a `legion` without that command
+// (a pod the release before made), the line gives the same copy in plain jj (taskCopyFallback),
+// which finds the copy's directory from the worker's own LEGION_WORKSPACE, so the line names no
+// directory of its own beside the one the working copy line names. The line ends with
+// workingCopyEnd, so the working copy line before it stays the task's first line
+// (workingCopyLine), and a send writes that line again and leaves this one as it was composed.
+func workingCopyOffer(branch, name string) string {
+	return "`legion working-copy --branch " + branch + "` makes this task's working copy where it is not there yet and prints its directory." +
+		" With a `legion` that has no working-copy command: `" + taskCopyFallback(branch, name) + "`." + workingCopyEnd
+}
+
+// taskCopyFallback is the working copy named name of the task on branch in plain jj, where it is not
+// there yet, as workspace.ProvisionTask makes a new one. Its directory is the one workspace.TaskDir
+// derives: name, lower-cased, beside the issue's working copy (LEGION_WORKSPACE), so it is the
+// directory the task's working copy line names wherever a send wrote that line. A copy already
+// there is left as it is. Every jj command runs in the issue's shared clone, the colocated clone
+// whose git directory the issue's working copy shares, and none in the issue's working copy, whose
+// edits another role may not have committed: a jj command there would snapshot them. The fetch and
+// the track take no snapshot (--ignore-working-copy), and the fetch keeps the commits it leaves
+// unreachable (git.abandon-unreachable-commits false, as workspace.StartAtBranch's fetch names it),
+// whatever the clone's configuration says. A branch origin does not have is refused before
+// anything is added: the fetch and the track exit 0 with a warning, so the line reads origin's row
+// first. The workspace is added from the clone, which holds no file, with every file checked out
+// (--sparse-patterns full), and named for its directory, as ProvisionTask names it.
+func taskCopyFallback(branch, name string) string {
+	dir := shellprefix.Word(strings.ToLower(name))
+	at, origin, row := shellprefix.Word(branch), shellprefix.Word(branch+"@origin"), shellprefix.Word(jjrevset.OneOrigin(branch))
+	return `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/` + dir +
+		` && { test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch ` + at +
+		` && jj --ignore-working-copy log --no-graph -r ` + row + ` -T commit_id >/dev/null && jj --ignore-working-copy bookmark track ` + origin +
+		` && jj workspace add "$d" --name ` + dir + ` --revision ` + at + ` --sparse-patterns full; }; })`
 }
 
 // issueWorkingCopyArg is the issue's own working copy as a jj command the daemon tells a worker
@@ -794,13 +842,18 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	push := func(to string) string {
 		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
 	}
+	var joinRev, joinWord string
+	if told.join != "" {
+		joinRev = jjrevset.OneOrigin(told.join)
+		joinWord = shellprefix.Literal(joinRev)
+	}
 	var lines string
 	if len(told.conflicts) > 0 {
 		tasks := make([]string, len(told.conflicts))
 		heads := make([]string, len(told.conflicts))
 		for i, conflict := range told.conflicts {
 			tasks[i] = "task " + conflict.task
-			heads[i] = conflict.branch + "@origin"
+			heads[i] = jjrevset.OneOriginShell(conflict.branch)
 		}
 		named := strings.Join(tasks, ", ")
 		joins := fmt.Sprintf("%s: join the work of %s", key, named)
@@ -816,20 +869,21 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 		}
 		lines = fmt.Sprintf(" GitHub could not join the work of %s into the join branch %s%s: their changes conflict."+
 			" Before your own work, repair that join on %s%s:"+
-			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s@origin %s -m \"%s\"`, %s, %s.",
-			named, told.join, base, told.join, alone, jj, jj, told.join, jj, told.join, strings.Join(heads, " "), joins, resolve, push(told.join))
+			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s %s -m \"%s\"`, %s, %s.",
+			named, told.join, base, told.join, alone, jj, jj, told.join, jj, joinWord, strings.Join(heads, " "), joins, resolve, push(told.join))
 		if !told.unmerged {
-			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new 'heads(%s@origin | %s@origin)'`,"+
-				" and %s there; your first commit on %s is from that join.", branch, jj, branch, told.join, resolve, branch)
+			heads := "heads(" + jjrevset.OneOrigin(branch) + " | " + joinRev + ")"
+			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new %s`,"+
+				" and %s there; your first commit on %s is from that join.", branch, jj, shellprefix.Literal(heads), resolve, branch)
 		}
 		lines += " Then merge the repaired join into this branch, which GitHub could not do: its changes conflict with this task's own work:"
 	} else {
 		lines = fmt.Sprintf(" GitHub could not merge the join branch %s into this branch: its changes conflict with this task's own work."+
 			" Before your own work, merge it here: `%s git fetch`, then", told.join, jj)
 	}
-	return lines + fmt.Sprintf(" `%s new %s@origin %s@origin -m \"%s: join the work of tasks %s\"`, %s, %s."+
+	return lines + fmt.Sprintf(" `%s new %s %s -m \"%s: join the work of tasks %s\"`, %s, %s."+
 		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",
-		jj, branch, told.join, key, strings.Join(needs, ", "), resolve, push(branch), jj)
+		jj, jjrevset.OneOriginShell(branch), joinWord, key, strings.Join(needs, ", "), resolve, push(branch), jj)
 }
 
 // pullRequestBase is what a step of the type implementation is told of the base of its task's

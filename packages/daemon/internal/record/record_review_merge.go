@@ -20,9 +20,10 @@ import (
 //
 // ToldStuckHead and ToldStuckState are the daemon's own mark beside it rather than anything the
 // review said: the head and GitHub's merge state an approval of this decision was last reported
-// stuck on, in the review-stuck notice an approval GitHub will not merge from writes (workflow's
-// settleRound, stuckMergeState), which the state build shows. ToldStuck is every finding already
-// told for ToldStuckHead: a state, or what held the head beside its state (a StuckHold). Together
+// stuck on, in the review-stuck notice an approval GitHub will not merge from writes (the workflow
+// core's settleRound, tellStuckMergeState), which the state build shows. ToldStuck is every
+// finding already told for ToldStuckHead: a state, or what held the head beside its state (a
+// StuckHold). Together
 // they make that notice once for each head and finding rather than once for each fact or for each
 // turn findings take: GitHub answers one head `blocked`, then `unknown` while it recomputes, then
 // `blocked` again, and a head held on a review request is held on a null `mergeable` for a while
@@ -44,7 +45,7 @@ import (
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row
 // an older daemon wrote simply has none.
 // DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
-// after a technical handoff, or for the entry sweep to reach its deadline.
+// after a technical handoff, or for the workflow core's work point to expire it.
 type ReviewDecision struct {
 	State          string               `json:"state"`
 	Body           string               `json:"body,omitempty"`
@@ -64,6 +65,16 @@ type ReviewDecision struct {
 	Entry  int64    `json:"entry,omitempty"`
 	Base   string   `json:"base,omitempty"`
 	Stuck  []string `json:"stuck,omitempty"`
+	// PullRequest names the pull request the reviewer row's decision read at Head.
+	PullRequest *StepPullRequest `json:"pullRequest,omitempty"`
+}
+
+// PullRequestAt returns the recorded provenance for head, if the decision names it.
+func (d *ReviewDecision) PullRequestAt(head string) *StepPullRequest {
+	if d == nil || head == "" || d.Head != head {
+		return nil
+	}
+	return d.PullRequest
 }
 
 // Approval is written by the workflow core, not by the handlers that record GitHub facts.
@@ -84,6 +95,7 @@ type DeferredReviewStuck struct {
 	Head           string `json:"head"`
 	HandoffRecord  string `json:"handoffRecord"`
 	HandoffVersion int    `json:"handoffVersion"`
+	Episode        int64  `json:"episode,omitempty"`
 }
 
 // StuckTold is one finding a review-stuck notice told for a head (ReviewDecision.ToldStuck): what
