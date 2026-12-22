@@ -64,8 +64,9 @@ test("refreshes once for a durable wake, and never adds a second copy to one req
 });
 
 test("does not hand the old session's in-flight context to a session that took its place", async () => {
-  const { context, options } = scenario();
-  const pending = Promise.withResolvers<undefined>();
+  const { context, options, setState } = scenario();
+  const stale = await options.read();
+  const pending = Promise.withResolvers<typeof stale>();
   let current = true;
   const response = context([prompt], {
     ...options,
@@ -73,9 +74,10 @@ test("does not hand the old session's in-flight context to a session that took i
     read: () => pending.promise,
   });
   current = false;
-  pending.resolve(undefined);
+  pending.resolve(stale);
   expect(await response).toBeUndefined();
-  expect(JSON.stringify(await context([prompt], options))).toContain("initial title");
+  setState("replacement title");
+  expect(JSON.stringify(await context([prompt], options))).toContain("replacement title");
 });
 
 test("a wake in the main loop keeps its context while speculative compaction converts a prefix", async () => {
