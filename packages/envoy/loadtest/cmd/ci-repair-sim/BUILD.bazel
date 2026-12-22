@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bodies.go",
         "d7bench.go",
+        "d7bench_dispatch.go",
         "explain.go",
         "main.go",
         "progress.go",
