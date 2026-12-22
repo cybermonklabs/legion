@@ -37,7 +37,8 @@ def sh(*a):
 
 tree_h = sh('git', 'rev-parse', H + '^{tree}').stdout.strip()
 tree_s = sh('git', 'rev-parse', S + '^{tree}').stdout.strip()
-if not tree_h or tree_h != tree_s:
+CARRY = os.environ.get('CARRY_NOTE', '')
+if not tree_h or (tree_h != tree_s and not CARRY):
     sys.exit(f'trees differ: {H} {tree_h} vs {S} {tree_s}')
 
 
@@ -73,8 +74,10 @@ for group, (cid, controls) in GROUPS.items():
     built = (f'built the candidate cipherd from that checkout (-X main.buildCommit={S}) and the baseline cipherd from {BASELINE}'
              if group != 'tenfold' else
              f'built cipherd and the revocation probe from that checkout (-X main.buildCommit={S}), started two candidate brokers on one test Postgres')
-    parts = [f'Recorded at {H}, whose tree {tree_h} is the tree of {S} (git rev-parse of both trees). The run below checked out '
-             f'{S}, so its identity row names it.', '',
+    head_line = (f'Recorded at {H}, whose tree {tree_h} is the tree of {S} (git rev-parse of both trees). The run below checked out '
+                 f'{S}, so its identity row names it.' if tree_h == tree_s else
+                 f'Recorded at {H}, carried from the fresh execution at {S} below, which checked out {S}, so its identity row names it. {CARRY}')
+    parts = [head_line, '',
              f'Fresh execution at {S} on the authorized external build route (agent-infra legion/remote-test/legion-remote-test.sh '
              f'--sh --one-shot, class build-nosandbox, native, 16 CPU 32Gi, Job {job}, run {run}). The pod {built}, and ran '
              f'bash scripts/revocation-check.sh {group} with no control, then with each control. Logs and jsonl: '

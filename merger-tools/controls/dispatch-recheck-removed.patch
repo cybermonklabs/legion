@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/api/broker_token.go
++++ b/packages/envoy/internal/dispatch/api/broker_token.go
+@@ -377,16 +377,8 @@
+ 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
+ 		return model.Actor{}, false, err
+ 	}
+-	// The tie can wait on its person's session-owner lock (access.TieSession), so the caller is held
+-	// to its answer's deadline once more before it is admitted (ciphertoken.Verifier.Recheck).
+-	caller, keptUntil, err := s.deps.BrokerTokens.Recheck(r.Context(), r, verified)
+-	if err != nil {
+-		return model.Actor{}, false, s.brokerTokenRefusal(err)
+-	}
+-	// A socket this request upgrades counts its first check from the answer that admitted it.
+-	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
+-		kept.set(keptUntil)
+-	}
++	// MUTANT: the caller is admitted after the tie with no re-check of its answer's deadline.
++	caller := verified.Caller
+ 	// A token the broker scoped to its person holds the person scope: that token is the person's
+ 	// own agent acting for them, so it reads, writes and answers their questions as they do.
+ 	// On a broker that serves no approve capability, a box sign-in approves only after its

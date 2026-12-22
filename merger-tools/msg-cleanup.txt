@@ -1,0 +1,4 @@
+test(dispatch): register the tie test's lock rollback through testcleanup.Add (INFRA-7125)
+
+The API tests register every cleanup through testcleanup.Add, which
+internal/testcleanup's guard reads for; the new tie test used t.Cleanup.

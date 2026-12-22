@@ -1,0 +1,19 @@
+fix(dispatch): hold a broker token to its answer's deadline across the session tie (INFRA-7125)
+
+The merge of sg5 put recordSessionToken between Verify and admission in
+brokerTokenActor. Its access.TieSession waits on the person's session-owner
+lock, so a token revoked while the tie waited was admitted after its answer's
+send plus valid_for, which R1 forbids before initial admission.
+
+ciphertoken.Verifier gains VerifyHeld and Recheck. brokerTokenActor verifies,
+ties, and then holds the caller to the answer it was decided on: where that
+answer ran out during the tie, it asks the broker once more, as Verify does
+after the proof, and never a third time in one request. A socket upgrade
+counts its first check from the answer that admitted it. The operate and
+credentials pages and the validity changelog fragment name the new check.
+
+Two more fixes the merges need: concepts.md no longer says that each userdata
+release mints a token, since a proxied session's release is a placeholder; and
+two credential-check tests wait for each socket check to return before they
+move the clocks, since the verifier reads its clock before and after its cache
+lookup.

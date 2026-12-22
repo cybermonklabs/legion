@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/ciphertoken/brokertoken.go
++++ b/packages/envoy/internal/ciphertoken/brokertoken.go
+@@ -619,21 +619,9 @@
+ // the answer that admitted it stops holding, as KeptUntil reads it, for a connection the request
+ // opens to count from that answer rather than from whatever the cache holds by then.
+ func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verified) (Caller, time.Time, error) {
+-	err := verified.kept.check(v.elapsed())
+-	if err == nil {
+-		return verified.Caller, v.began.Add(verified.kept.deadline), nil
+-	}
+-	if verified.askedAgain {
+-		return Caller{}, time.Time{}, err
+-	}
+-	_, fresh, caller, err := v.live(ctx, r, true)
+-	if err != nil {
+-		return Caller{}, time.Time{}, err
+-	}
+-	if fresh.answer.Thumbprint != verified.kept.answer.Thumbprint {
+-		return Caller{}, time.Time{}, ErrKeyMismatch
+-	}
+-	return caller, v.began.Add(fresh.deadline), nil
++	// MUTANT: Recheck checks no deadline, so an answer that ran out during the holder's step
++	// admits its caller.
++	return verified.Caller, v.began.Add(verified.kept.deadline), nil
+ }
+ 
+ // LiveUntil is Verify without the proof check: the broker's answer alone, cached or fresh, held to
