@@ -27,19 +27,25 @@ func Step(s State, e Event) (State, []Effect) {
 
 // beforeMerge is s as it stood before e: the loader reads a task's own pull request as the record
 // holds it, and the engine records a merge before it hands the core the event, so the event of the
-// task's own pull request merging to main finds it merged in s already. beforeMerge reads that
-// task's own pull request open, so the selection after the event reads the merge as the event's
-// (needOnMain, letsANewNeed) and a task that waits for that work on main starts at it.
+// task's own pull request merging to main finds it merged in s already. Where the pull request the
+// event merged is the task's own row (Task.PullRepo and Task.PullNumber, the row onMainByOwnPullRequest
+// reads), beforeMerge reads that row open, so the selection after the event reads the merge as the
+// event's (needOnMain, letsANewNeed) and a task that waits for that work on main starts at it. The
+// merge of another pull request, the one a run of the task names among them (State.PullRequest),
+// changes nothing of the task's own row, so it reads none open.
 func beforeMerge(s State, e Event) State {
 	p := e.PullRequest
-	if e.Kind != EventPullRequest || !mergedToMain(p.PullRequest) || !s.OwnsPullRequest(p.PullRequest) {
+	if e.Kind != EventPullRequest || !mergedToMain(p.PullRequest) {
 		return s
 	}
 	i, ok := taskIndex(s.Tasks, p.Task)
-	if !ok || !onMainByOwnPullRequest(s.Tasks[i]) {
+	if !ok {
 		return s
 	}
 	t := s.Tasks[i]
+	if t.PullRepo != p.PullRequest.Repo || t.PullNumber != p.PullRequest.Number || !onMainByOwnPullRequest(t) {
+		return s
+	}
 	t.PullState = PullRequestOpen
 	s.Tasks = putTask(s.Tasks, i, t)
 	return s

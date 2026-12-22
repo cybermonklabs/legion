@@ -83,7 +83,7 @@ type Ready struct {
 	Cause         string
 }
 
-// ReadyFirstStart is the first start of Task at Place, its first step, after its branch was given.
+// ReadyFirstStart is the first start of Task at its first step, after its branch was given.
 // Origin is how it was asked; a restart names the standing the restart read before it moved
 // anything: the place it stood at (StoppedAt, 0 for no act), whether it waited there rather than
 // stood stopped (Waiting), and its count of passes (Pass). Source, Trigger, CompletedRole, Cause and
@@ -91,7 +91,6 @@ type Ready struct {
 type ReadyFirstStart struct {
 	Generation    int64
 	Task          string
-	Place         int64
 	Origin        ReadyOrigin
 	Source        ReadySource
 	Trigger       string
@@ -166,9 +165,10 @@ func needLets(s State, t, need Task) bool {
 	return needOnMain(need)
 }
 
-// needOnMain is the on-main evidence of a need that merges by itself (onMain): its own pull request
-// merged to main, not into another issue's branch, or its passed head on main. It reads nothing
-// else: no persisted take, no completion receipt, no issue-wide merge.
+// needOnMain is the on-main evidence of a need that merges by itself: onMain, the core's one reading
+// of a task's own work on main (its own pull request merged to main, not into another issue's
+// branch, or its passed head on main), whatever evidence onMain reads. It adds nothing of its own:
+// no completion receipt, no issue-wide merge.
 func needOnMain(need Task) bool {
 	return onMain(need)
 }
@@ -288,19 +288,20 @@ func startJoins(t Task) bool {
 	return !t.OnIssueBranch || len(t.Needs) > 0
 }
 
-// readyFirstStart decides the first start r asks, after the task's branch was given. An ordinary
-// start needs the task still waiting at no act with its needs done; a restart needs the task where
-// the restart read it, at the same place and count of passes, stopped or waiting as it was, and no
-// need (RestartWaits). Anything else, a replay after the task moved among it, starts nothing. Open
-// children hold the start, except at the gate's opening, as the issue's own boundary rule says
-// (childwait.HoldsStart: only a plan the daemon chose takes its unbound children as inputs, and a
-// merge of the issue's own pull request to main ends that): the hold names them, and no join is
-// queued or worker started while it holds. Otherwise the task starts. The start or the hold names
-// whether the move to the first step waits for the task's first join (Join, startJoins), on the
-// branch the start was given.
+// readyFirstStart decides the first start r asks of its task's first step, after the task's branch
+// was given; a task with no step starts nothing. An ordinary start needs the task still waiting at
+// no act with its needs done; a restart needs the task where the restart read it, at the same place
+// and count of passes, stopped or waiting as it was, and no need (RestartWaits). Anything else, a
+// replay after the task moved among it, starts nothing. Open children hold the start, except at the
+// gate's opening, as the issue's own boundary rule says (childwait.HoldsStart: only a plan the
+// daemon chose takes its unbound children as inputs, and a merge of the task's own pull request to
+// main ends that: onMainByOwnPullRequest, the row the loader read after the branch was given): the
+// hold names them, and no join is queued or worker started while it holds. Otherwise the task
+// starts. The start or the hold names whether the move to the first step waits for the task's first
+// join (Join, startJoins), on the branch the start was given.
 func readyFirstStart(s State, at core.Time, r ReadyFirstStart) (State, []Effect) {
 	t, ok := taskOf(s.Tasks, r.Task)
-	if r.Generation != s.Generation || !ok || r.Place < 1 || r.Place > stepCount(t) {
+	if r.Generation != s.Generation || !ok || stepCount(t) == 0 {
 		return s, nil
 	}
 	switch r.Origin {
@@ -318,7 +319,7 @@ func readyFirstStart(s State, at core.Time, r ReadyFirstStart) (State, []Effect)
 	op := ReadyOp{Act: ReadyStart, Task: t.ID, Origin: r.Origin, Source: r.Source, Trigger: r.Trigger, CompletedRole: r.CompletedRole,
 		Cause: r.Cause, Opening: r.Opening, StoppedAt: r.StoppedAt, Waiting: r.Waiting, Pass: r.Pass, Join: startJoins(t)}
 	if r.Source != ReadyGate && len(s.OpenChildren) > 0 &&
-		childwait.HoldsStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", string(t.Line[r.Place-1].Phase)) {
+		childwait.HoldsStart(s.ExplicitPlan, onMainByOwnPullRequest(t), s.ChildrenWait.Start != "", string(t.Line[0].Phase)) {
 		op.Act, op.Opening, op.Children = ReadyHold, false, slices.Clone(s.OpenChildren)
 	}
 	st.emit(Effect{Kind: EffectStartReady, Ready: op})

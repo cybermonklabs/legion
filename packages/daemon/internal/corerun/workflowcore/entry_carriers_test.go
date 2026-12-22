@@ -20,7 +20,7 @@ func TestReadyEventsRouteUnspentAndTheirStartsAreCarried(t *testing.T) {
 	c := workflowcore.Core{}
 	for _, e := range []workflow.Event{
 		workflow.NewReady(10, workflow.Ready{Generation: 2, Source: workflow.ReadyVersion}),
-		workflow.NewReadyFirstStart(10, workflow.ReadyFirstStart{Generation: 2, Task: "a", Place: 1}),
+		workflow.NewReadyFirstStart(10, workflow.ReadyFirstStart{Generation: 2, Task: "a"}),
 	} {
 		if c.Spent(e, workflow.State{}, workflow.State{}) {
 			t.Errorf("the %s event spends its key, want none spent", e.Kind)
@@ -33,7 +33,7 @@ func TestReadyEventsRouteUnspentAndTheirStartsAreCarried(t *testing.T) {
 	if got, want := workflowcore.ReadyKey("LEG-7", workflow.Ready{Generation: 2, Source: workflow.ReadyPass, CompletedTask: "a"}), "ready:pass:LEG-7:2:a"; got != want {
 		t.Errorf("the ready key = %q, want %q", got, want)
 	}
-	if got, want := workflowcore.ReadyFirstStartKey("LEG-7", workflow.ReadyFirstStart{Generation: 2, Task: "b", Place: 1}), "ready-first-start:LEG-7:2:b:1"; got != want {
+	if got, want := workflowcore.ReadyFirstStartKey("LEG-7", workflow.ReadyFirstStart{Generation: 2, Task: "b"}), "ready-first-start:LEG-7:2:b"; got != want {
 		t.Errorf("the ready_first_start key = %q, want %q", got, want)
 	}
 }
