@@ -214,8 +214,9 @@ func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
 // subcommand. The arguments alone would pass through a rebuild as well, so the run is also held to
 // 10 s: without a rebuild it takes milliseconds, and the rebuild the wrapper made before took four
 // minutes in a pod.
+//
+//nolint:paralleltest // its 10 s performance assertion distinguishes passing 20,000 arguments through from rebuilding their list, and parallel load can consume that bound.
 func TestTheGitWrapperPassesTwentyThousandArgumentsOfANonPushThroughWithoutARebuild(t *testing.T) {
-	// Not parallel: its 10 s performance assertion distinguishes passing 20,000 arguments through from rebuilding their list, and parallel load can consume that bound.
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
