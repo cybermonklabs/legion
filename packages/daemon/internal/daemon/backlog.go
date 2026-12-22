@@ -95,12 +95,12 @@ func (r *outbox) stopForBacklog(ctx context.Context, row record.OutboxRow, effec
 	return err
 }
 
-// backlogWait is the wait of a row that would write for issue on GitHub while Dispatch stops it in
-// backlog, itself or through an issue above it (record.Issue.WantsBacklogStop), or while its stop
-// has not yet returned through admission (BacklogAt): R36 of dispatch://INFRA-3570/spec lets no
-// such write happen while the issue is stopped, so the row waits on its backoff (wait.Errorf) and
-// acts once the issue is back. what names the row's work. It answers nil for an issue no backlog
-// stops.
+// backlogWait is the wait of a row that would write for issue, on GitHub or in its working copies,
+// while Dispatch stops it in backlog, itself or through an issue above it
+// (record.Issue.WantsBacklogStop), or while its stop has not yet returned through admission
+// (BacklogAt): R36 of dispatch://INFRA-3570/spec lets no such write happen while the issue is
+// stopped, so the row waits on its backoff (wait.Errorf) and acts once the issue is back. what names
+// the row's work. It answers nil for an issue no backlog stops.
 func backlogWait(issue record.Issue, what string) error {
 	if !issue.WantsBacklogStop() && issue.BacklogAt == nil {
 		return nil

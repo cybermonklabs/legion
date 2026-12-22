@@ -7722,7 +7722,11 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 // any other does. The row of a next change carries where its branch starts
 // (record.IssueBranch.From), and moves the branch there instead (startBranchAtBase), where only a
 // move or create GitHub took clears the refusals. A next change is new work on the branch after
-// the merge, so its row makes or moves the branch whatever merge the record holds.
+// the merge, so its row makes or moves the branch whatever merge the record holds. A row of an
+// issue Dispatch stops in backlog, itself or through an issue above it, or whose stop has not yet
+// returned through admission, calls GitHub for nothing and waits, and acts once the issue is back
+// (backlogWait, R36 of dispatch://INFRA-3570/spec); the starts it holds back wait for that return
+// anyway.
 func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload record.IssueBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -7740,6 +7744,9 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 	if root != nil && root.Lingers() {
 		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
 		return nil
+	}
+	if err := backlogWait(issue, "the branch row"); err != nil {
+		return err
 	}
 	if !record.OnNextChange(issue) {
 		merged, err := r.recordedOwnMerge(ctx, issue.Key)

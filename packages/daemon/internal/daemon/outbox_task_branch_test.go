@@ -870,6 +870,26 @@ func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.
 	}
 }
 
+// backlogStops are the three ways an issue stands stopped for Dispatch backlog, each as the columns
+// of its row that stand it there: Dispatch shows it in backlog, an issue above it stands there, and
+// the person's todo has come while its stop has not yet returned through admission. backlogReturn is
+// its return through admission.
+var backlogStops = []struct{ name, set string }{
+	{"Dispatch shows the issue in backlog", `dispatch_status = 'backlog', ancestor_in_backlog = false, backlog_at = null`},
+	{"an issue above it stands in backlog", `dispatch_status = 'in_progress', ancestor_in_backlog = true, backlog_at = null`},
+	{"the person's todo has come, before the return through admission", `dispatch_status = 'todo', ancestor_in_backlog = false, backlog_at = now()`},
+}
+
+const backlogReturn = `dispatch_status = 'in_progress', ancestor_in_backlog = false, backlog_at = null, backlog_stopped = false`
+
+// standIssue writes set, columns of backlogStops or backlogReturn, on the row of the issue key.
+func standIssue(t *testing.T, pool *store.Pool, key, set string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update issues set `+set+` where key = $1`, key); err != nil {
+		t.Fatalf("set %s on %s: %v", set, key, err)
+	}
+}
+
 // A join row queued before Dispatch stops its issue reads and writes nothing on GitHub while the
 // stop lasts (R36 of dispatch://INFRA-3570/spec): while Dispatch shows the issue in backlog, while
 // an issue above it stands there, and after the person's todo while the issue's stop is still open,
@@ -904,14 +924,8 @@ func TestAJoinQueuedBeforeABacklogWritesNothingUntilTheIssueReturns(t *testing.T
 	}
 	before := rig.refs(t)
 	main := rig.github.Head(t, "main")
-	for _, stop := range []struct{ name, set string }{
-		{"Dispatch shows the issue in backlog", `dispatch_status = 'backlog', ancestor_in_backlog = false, backlog_at = null`},
-		{"an issue above it stands in backlog", `dispatch_status = 'in_progress', ancestor_in_backlog = true, backlog_at = null`},
-		{"the person's todo has come, before the return through admission", `dispatch_status = 'todo', ancestor_in_backlog = false, backlog_at = now()`},
-	} {
-		if _, err := rig.pool.Exec(ctx, `update issues set `+stop.set+` where key = $1`, taskBranchIssue.Key); err != nil {
-			t.Fatalf("stand the issue where %s: %v", stop.name, err)
-		}
+	for _, stop := range backlogStops {
+		standIssue(t, rig.pool, taskBranchIssue.Key, stop.set)
 		if err := rig.execute(row); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("where %s, b's join row answered %v, want a wait for the issue's return (wait.ErrWaiting)", stop.name, err)
 		}
@@ -923,10 +937,7 @@ func TestAJoinQueuedBeforeABacklogWritesNothingUntilTheIssueReturns(t *testing.T
 		}
 	}
 
-	if _, err := rig.pool.Exec(ctx, `update issues set dispatch_status = 'in_progress', ancestor_in_backlog = false, backlog_at = null,
-		backlog_stopped = false where key = $1`, taskBranchIssue.Key); err != nil {
-		t.Fatalf("return the issue from backlog: %v", err)
-	}
+	standIssue(t, rig.pool, taskBranchIssue.Key, backlogReturn)
 	if err := rig.execute(row); err != nil {
 		t.Fatalf("after the return, b's join row answered %v, want its join made", err)
 	}

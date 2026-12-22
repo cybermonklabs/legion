@@ -16,7 +16,7 @@ import (
 
 // removeTaskCopy removes the working copy of a task that a later version of the plan of the row's
 // issue removed (record.TaskCopyRemove): the jj workspace on the task's branch beside the issue's
-// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Three fences
+// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Four fences
 // come first.
 //
 // A runtime that provisions each claim's workspace in its pod made the copy on the issue's pod
@@ -26,6 +26,11 @@ import (
 // A task of the plan the issue runs now that holds the branch (record.StoredPlan.TaskOfBranch)
 // works in that copy: a generation gives a name to one task, but a later generation gives the
 // names of an earlier one again, so a late row finishes without acting.
+//
+// While Dispatch stops the issue in backlog, itself or through an issue above it, or its stop has
+// not yet returned through admission, the row waits, and removes the copy once the issue is back
+// (backlogWait): the stop leaves the issue's working copies as they stood (R36 of
+// dispatch://INFRA-3570/spec).
 //
 // While a claim holds a pending delivery on the branch (supervise.Delivery.Branch), its turn
 // may still work in the copy, its task may offer its role `legion working-copy`, which makes the
@@ -76,6 +81,9 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", holder, "generation", issue.Generation)
 			return nil
 		}
+	}
+	if err := backlogWait(issue, "the removal of task "+payload.Task+"'s working copy"); err != nil {
+		return err
 	}
 	var delivering []supervise.Claim
 	for _, machine := range r.supervisor.supervised() {
