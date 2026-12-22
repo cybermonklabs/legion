@@ -250,6 +250,8 @@ func TestWindowAtMidTurn(t *testing.T) {
 		}
 	}
 	t.Run("fork turn numbers follow copied calls", func(t *testing.T) {
+		d := d
+		d.t, d.ctx = t, t.Context()
 		fork := d.fork(d.sid, point, d.at(point, AtOptions{}))
 		copy, err := WindowAt(d.ctx, d.log, fork, point+1, AtOptions{})
 		if err != nil {
@@ -265,6 +267,8 @@ func TestWindowAtMidTurn(t *testing.T) {
 		}
 	})
 	t.Run("closed call keeps the source result", func(t *testing.T) {
+		d := d
+		d.t, d.ctx = t, t.Context()
 		d.write(event.KindCancelApplied, event.CancelApplied{Turn: 1, Code: event.CodeCancelled})
 		ended := d.write(event.KindTurnEnded, event.TurnEnded{Turn: 1, Code: event.CodeCancelled, InputSeqs: []int64{input}})
 		snap, err := d.log.Load(d.ctx, d.sid)
@@ -456,10 +460,10 @@ func TestForkCheckpointMarker(t *testing.T) {
 		keep, marker []string
 		oneTurn      bool
 	}{
-		{"read", "parent", []string{"read"}, []string{"read"}, true},
-		{"empty", "parent", []string{}, []string{}, true},
-		{"unset", "", nil, nil, false},
-		{"superset", "parent", []string{"write", "read", "bash", "task"}, nil, true},
+		{"explore keeps read", "", []string{"read"}, []string{"read"}, false},
+		{"btw", "", []string{}, []string{}, true},
+		{"explore", "", nil, nil, false},
+		{"child keeps every tool", "parent", []string{"write", "read", "bash", "task"}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := At{Head: atHead, AfterItems: []event.Item{prior}}
