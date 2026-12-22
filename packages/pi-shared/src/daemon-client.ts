@@ -352,7 +352,8 @@ export interface LegionDaemonClient {
    * retro keeps it live adds a warning, not a refusal. Owed-only stops add no warning; neither
    * kind lets idle release, an update round or a launch use the confirmation. Only a later
    * left-pod close may use it once the issue has left the workflow and no retro holds the pod.
-   * To preserve work, follow docs/kubernetes.md, "Carrying unpushed work out of an issue's pod".
+   * To preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md,
+   * "Carrying unpushed work out of an issue's pod".
    * Valid repeats return the original record for the same pod and fence with any applicable
    * warning again. `records` holds the unchanged, validated HTTP body; `warning` holds the complete
    * response header. A daemon before the operation answers 404 with no code. */

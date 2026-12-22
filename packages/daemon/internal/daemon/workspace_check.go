@@ -674,7 +674,7 @@ func noReaderNotice(issue string, act store.PodReleaseAct, noReader *runtime.NoW
 // noReaderStopCoveredWords is what the notices of a pod a stop of a project's pause covers say of
 // that stop: only a clean read of every head of the disk lets the idle release, an update round or
 // a launch take the pod, so no person's confirmation does, and the acts the rule leaves out still
-// can (docs/kubernetes.md, "Pausing a project").
+// can (docs/kubernetes/pausing-a-project.md, "Pausing a project").
 const noReaderStopCoveredWords = "A project's pause stopped a role in this pod, so the disk can hold a commit on a head that no working copy and no bookmark reaches. " +
 	"So no person's confirmation lets the idle release, an update round or a launch delete this disk. " +
 	"Only a read of every head of the disk that finds nothing that origin lacks lets them take the pod. " +
@@ -760,10 +760,10 @@ const noReaderCarryWork = "The steps that carry that work out of the pod by hand
 
 // noReaderCarryDisk names the runbook that carries the work on the disk of a pod a stop of a
 // project's pause covers out of the pod by hand.
-const noReaderCarryDisk = "To keep the work on the disk, carry it out of the pod by hand, as “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md says."
+const noReaderCarryDisk = "To keep the work on the disk, carry it out of the pod by hand, as “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md says."
 
 // noReaderPauseRules names the operator's rules of a pod in which a project's pause stopped a role.
-const noReaderPauseRules = "The rules of a pod in which a pause stopped a role are in “Pausing a project” in docs/kubernetes.md."
+const noReaderPauseRules = "The rules of a pod in which a pause stopped a role are in “Pausing a project” in docs/kubernetes/pausing-a-project.md."
 
 // noReaderArchitectSteps is what the architect's copy of the notice of issue's pod pod tells the
 // issue's owning architect to do for what the read shows. The architect asks a person only where
