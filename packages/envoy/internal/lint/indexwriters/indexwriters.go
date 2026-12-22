@@ -307,6 +307,10 @@ var IndexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
+	// The lists' corpus fixture: the big issue's and document's comments that Seed writes, drawn
+	// from listseed.Sizes into the database of a list-page test or of the load stack's seed
+	// (loadgen seed-lists), before the reads they measure.
+	"store/storetest/listseed/listseed.go#Seed": "the list seed's own plan",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the

@@ -16,9 +16,10 @@ import (
 )
 
 // v1IssueReadHeaders are the names of the headers GET /api/v1/issues/{key} answers, the Link that
-// names the route's /api/v2 successor (v1_successor.go) among them: its row names no TaggedAtV1, so
-// the conditional-read layer does not wrap its /api/v1 mount (apiRoute.tagsItsAnswers).
-var v1IssueReadHeaders = []string{"Content-Type", "Link", "Vary", "X-Content-Type-Options"}
+// names the route's /api/v2 successor (v1_successor.go) and the Dispatch-Caller of the request's
+// resolved credential (caller_header.go) among them: its row names no TaggedAtV1, so the
+// conditional-read layer does not wrap its /api/v1 mount (apiRoute.tagsItsAnswers).
+var v1IssueReadHeaders = []string{"Content-Type", "Dispatch-Caller", "Link", "Vary", "X-Content-Type-Options"}
 
 // TestAV1ReadAnswersAsItDidBefore holds that a /api/v1 read whose row names no TaggedAtV1 stays
 // outside the conditional-read layer: the issue read carries no ETag, no Cache-Control and only

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"math/rand/v2"
@@ -9,6 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // defaultRouteMixName is the committed route mix a step uses when -route-mix is empty.
@@ -19,14 +23,14 @@ var defaultRouteMixText string
 
 // route is one GET of a route-mix file:
 //
-//	<weight> <caller> <identity: person|agent> GET <path template>
+//	<weight> <caller> <identity: person|agent|token> GET <path template>
 //
 // Its name in summaries and tables is "<caller> GET <template>".
 type route struct {
 	Name     string
 	Weight   float64
 	Caller   string
-	Person   bool
+	Identity identity
 	Template string
 	// holes are the template's placeholders, in the order it uses them, and need what the route
 	// needs of the proposal it lands on under a loop seed (loopPlaceholders). A route that uses
@@ -36,7 +40,29 @@ type route struct {
 	// the last piece follows the last hole, so a render is one pass with no replacer to build.
 	lits []string
 	need loopNeed
+	// clock is what the roster placeholders read the request's own time from. Nil, unless a test
+	// sets it, is clock.Real().
+	clock clock.Clock
 }
+
+// identity is who a route's request is sent as. A person's request names one of the people
+// person-0 to person-6 in the trusted identity header; an agent's carries the stack's shared
+// bearer; a token's carries one of those people's own personal agent token (tokens.json, which
+// loadgen seed-lists mints), so the request resolves as that person's token
+// (accesslog.KindToken), the credential the command lines read with.
+type identity string
+
+const (
+	identityPerson identity = "person"
+	identityAgent  identity = "agent"
+	identityToken  identity = "token"
+)
+
+// routePeople is how many people the person and token identities draw from: the list seed's own
+// (listSeedSizes), person-0 to person-6 (listseed.Login names the n'th), the people the stack's
+// writes and editors act as and the list seed writes marks and threads for, so a token is minted
+// for each person the seed's marks and threads belong to.
+var routePeople = len(listSeedSizes().People)
 
 type routeMix struct {
 	Source string
@@ -90,14 +116,36 @@ func pollsSourceOf(name string) *pollsSource {
 // routePlaceholders are the template placeholders a route may use, in the order the refusal
 // lists them.
 var routePlaceholders = func() []string {
-	names := []string{"key", "project", "artifact_id", "key_ref",
-		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-		"search_term", "status_term"}
+	names := []string{"key", "project", "artifact_id", "key_ref", "event_head", "roster_middle",
+		"roster_end", "part_artifact_id", "part_slug", "review_page_artifact_id",
+		"review_index_artifact_id", "search_term", "status_term"}
 	for _, p := range pollsPlaceholders {
 		names = append(names, p.name)
 	}
 	return names
 }()
+
+// eventHeadHole is the placeholder of the event log's newest id when the run began (runConfig's
+// eventHead), which `loadgen run` reads once, before the warm-up, only for a mix that uses it: a
+// recent id, from which a tail of the log (GET /api/v1/events/log?after={event_head}) pages.
+const eventHeadHole = "event_head"
+
+// rosterMiddleHole and rosterEndHole are the placeholders of a position of GET /api/v2/agents'
+// after: the request's own time less rosterMiddleBack or rosterEndBack, in the middle and near the
+// end of the roster front's heartbeat cycle, so a page after either starts among the synthetic
+// sessions that last heartbeat that long ago. Each is filled at every request, not once at the
+// run's start: the roster's heartbeats move every session past a fixed time, and a page after it
+// would then hold none.
+const (
+	rosterMiddleHole = "roster_middle"
+	rosterEndHole    = "roster_end"
+	rosterMiddleBack = rosterFrontSpreadMs / 2 * time.Millisecond
+	rosterEndBack    = (rosterFrontSpreadMs - 1000) * time.Millisecond
+)
+
+// rosterPositionLayout is the time of a position of GET /api/v2/agents: RFC 3339 in UTC, with
+// milliseconds, the precision of a session's last_seen.
+const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 // loopPlaceholders are the placeholders the loop's own seed fills from the proposal a request
 // lands on, each with what it needs of that proposal: a route that uses one is drawn onto a
@@ -132,8 +180,8 @@ func loadRouteMix(path string) (routeMix, error) {
 
 // parseRouteMix reads a route-mix file. Blank lines and lines starting with # are skipped. A
 // method other than GET (writes are the event generator's), a missing or extra field, a weight
-// that is not a positive number, an identity other than person or agent, a template that is not
-// a path, an unknown placeholder and a repeated route are refused with their line number.
+// that is not a positive number, an identity other than person, agent or token, a template that
+// is not a path, an unknown placeholder and a repeated route are refused with their line number.
 func parseRouteMix(source, text string) (routeMix, error) {
 	m := routeMix{Source: source}
 	seen := map[string]int{}
@@ -148,19 +196,17 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		}
 		f := strings.Fields(line)
 		if len(f) != 5 {
-			return fail("has %d fields, want 5: <weight> <caller> <person|agent> GET <path template>", len(f))
+			return fail("has %d fields, want 5: <weight> <caller> <person|agent|token> GET <path template>", len(f))
 		}
 		w, err := strconv.ParseFloat(f[0], 64)
 		if err != nil || !finite(w) || w <= 0 {
 			return fail("weight %q is not a positive number", f[0])
 		}
-		var person bool
-		switch f[2] {
-		case "person":
-			person = true
-		case "agent":
+		ident := identity(f[2])
+		switch ident {
+		case identityPerson, identityAgent, identityToken:
 		default:
-			return fail("identity %q is neither person nor agent", f[2])
+			return fail("identity %q is none of person, agent and token", f[2])
 		}
 		if f[3] != "GET" {
 			return fail("method %q is refused: only GET routes are requests (writes are the event generator's)", f[3])
@@ -173,7 +219,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Person: person,
+		r := route{Name: f[1] + " GET " + f[4], Weight: w, Caller: f[1], Identity: ident,
 			Template: f[4], holes: holes, lits: lits, need: need}
 		if first, dup := seen[r.Name]; dup {
 			return fail("repeats route %q of line %d", r.Name, first)
@@ -306,19 +352,53 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
-// render fills the template for one issue and one project.
-func (r route) render(is seedIssue, project string) string {
-	return strings.NewReplacer(
-		"{key}", is.Key,
-		"{project}", project,
-		"{artifact_id}", is.ArtifactID,
-		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
-	).Replace(r.Template)
+// render fills the template for one issue and one project, {event_head} with eventHead and the
+// roster placeholders from the route's clock. A placeholder only another seed fills stays as
+// written, so a path that holds one shows it.
+func (r route) render(is seedIssue, project, eventHead string) string {
+	var b strings.Builder
+	b.Grow(len(r.Template) + 64)
+	for i, lit := range r.lits {
+		b.WriteString(lit)
+		if i >= len(r.holes) {
+			break
+		}
+		switch name := r.holes[i]; name {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
+		default:
+			b.WriteString("{" + name + "}")
+		}
+	}
+	return b.String()
+}
+
+// rosterPosition is a position of GET /api/v2/agents' after: the time of the route's clock less
+// back, and an empty session id, which keeps every session last seen at that time.
+func (r route) rosterPosition(back time.Duration) string {
+	clk := r.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return clk.Now().Add(-back).UTC().Format(rosterPositionLayout) + ","
 }
 
 // renderPolls fills the template using seed.json placeholders and polls-seed.json placeholders,
-// drawing each polls placeholder uniformly from its class in ps.
-func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand) string {
+// drawing each polls placeholder uniformly from its class in ps, {event_head} with eventHead and
+// the roster placeholders from the route's clock.
+func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand, eventHead string) string {
 	var b strings.Builder
 	b.Grow(len(r.Template) + 64)
 	for i, lit := range r.lits {
@@ -336,6 +416,12 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 			b.WriteString(is.ArtifactID)
 		case "key_ref":
 			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
 		default:
 			if vals := ps.values(name); len(vals) > 0 {
 				b.WriteString(vals[rng.IntN(len(vals))])
@@ -347,12 +433,13 @@ func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *ran
 
 // renderLoop fills the template on proposal at of a loop seed: its issue key, the seed's project,
 // and the part document, review page, review index or search term the request reads, each drawn
-// from that proposal's own records with rng. The proposal was drawn for this route's need, so
-// every placeholder the loop fills resolves: {artifact_id} names a part of the proposal exactly
-// as {part_artifact_id} does, and a record the proposal holds none of belongs to no placeholder
-// of this template. The four draws are made in this order whether or not the template uses them,
-// so one -rng-seed gives one schedule.
-func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand) string {
+// from that proposal's own records with rng, {event_head} with eventHead and the roster
+// placeholders from the route's clock. The proposal was drawn for this route's need, so every
+// placeholder the loop fills resolves: {artifact_id} names a part of the proposal exactly as
+// {part_artifact_id} does, and a record the proposal holds none of belongs to no placeholder of
+// this template. The four draws are made in this order whether or not the template uses them, so
+// one -rng-seed gives one schedule.
+func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string) string {
 	pr := &ls.Proposals[at]
 	var part loopSeedPart
 	if n := len(pr.Parts); n > 0 {
@@ -389,9 +476,37 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand) string {
 			b.WriteString(search)
 		case "status_term":
 			b.WriteString(status)
+		case eventHeadHole:
+			b.WriteString(eventHead)
+		case rosterMiddleHole:
+			b.WriteString(r.rosterPosition(rosterMiddleBack))
+		case rosterEndHole:
+			b.WriteString(r.rosterPosition(rosterEndBack))
 		}
 	}
 	return b.String()
+}
+
+// routesAny says whether match holds for a route of any of the mixes.
+func routesAny(match func(route) bool, mixes ...routeMix) bool {
+	for _, m := range mixes {
+		if slices.ContainsFunc(m.Routes, match) {
+			return true
+		}
+	}
+	return false
+}
+
+// readEventHead reads the event log's newest id over a direct Postgres connection, the value a
+// route's {event_head} takes for the whole run.
+func readEventHead(ctx context.Context, pgURL string) (string, error) {
+	h := &eventHead{url: pgURL}
+	defer h.close()
+	head, err := h.read(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the event log's head for {%s}: %w", eventHeadHole, err)
+	}
+	return strconv.FormatInt(head, 10), nil
 }
 
 // pick maps x in [0, 1) to a route in proportion to the weights.
