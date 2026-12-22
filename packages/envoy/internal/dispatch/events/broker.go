@@ -244,12 +244,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// heap-only.
 	// The same statement keeps the issue's row of issue_last_event (20261203094524): it upserts
 	// the greatest of the stored id (or the issue's existing newest event id, issueRowNewestEvent,
-	// where the issue has no row before the boot fill reaches it) and appended.id, under the key
-	// and project key the update of issues returns, so it reads no issue row more, and changes a
-	// stored row only where its id is lower. It writes the row once per event, so 20261203094525's
-	// after-insert statement trigger on events finds the row current and writes nothing for this
-	// build's appends, while it keeps every other writer in step. It adds no statement, and no lock
-	// but the one its write of that row takes.
+	// where the issue has no row before the release pass's fill reaches it) and appended.id, under
+	// the key and project key the update of issues returns, so it reads no issue row more, and
+	// changes a stored row only where its id is lower. It writes the row once per event, so
+	// 20261203094525's after-insert statement trigger on events finds the row current and writes
+	// nothing for this build's appends, while it keeps every other writer in step. It adds no
+	// statement, and no lock but the one its write of that row takes.
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
 	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`

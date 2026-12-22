@@ -54,17 +54,17 @@ var Analyzer = &analysis.Analyzer{
 // method as "Recv.Name", or a package-level value. They are the events' lockEventOwner, which
 // takes the row at the no-key-update level when the transaction appends, under the owner's
 // advisory lock it takes first; an issue create's share lock of its parent's row
-// (server.createIssueFrom, the create both versions run); and the issue_last_event boot fill's
+// (server.createIssueFrom, the create both versions run); and the issue_last_event fill's
 // lock of its batch's issue rows (store's fillIssueLastEventIDsBatch). The create's lock runs only
 // with the parent-status rule on, in the create's write phase, after the update of the project's
 // next_number gives the transaction its id, just before the issue's insert. It orders the create
 // against a close of that parent. If the close updates first, the create waits and reads `done`.
 // If the create takes the share lock first, the close waits and sees the new child in its second
-// read. The create takes no row lock in the read phase and still takes the advisory lock. The boot
+// read. The create takes no row lock in the read phase and still takes the advisory lock. The
 // fill takes its batch's issue rows `for no key update skip locked` before it writes each one's
 // row of issue_last_event, so it never waits on a row a writer holds, holds the lock only for its
-// short batch transaction, takes no other owner row's lock after it, and runs before the process
-// serves.
+// short batch transaction, takes no other owner row's lock after it, and runs as a release pass
+// before any process of its build serves.
 var OwnerRowLockSites = map[string][]string{
 	"internal/dispatch/api/issue_create.go":            {"server.createIssueFrom"},
 	"internal/dispatch/events/broker.go":               {"lockEventOwner"},

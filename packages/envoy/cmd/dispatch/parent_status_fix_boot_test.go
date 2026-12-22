@@ -1,7 +1,7 @@
 package main
 
 // parent_status_fix_boot_test.go boots the real binary with DISPATCH_PARENT_STATUS_RULE and holds
-// R25's one-time fix at boot (api.RunParentStatusFixAtBoot) where the test can see it: the
+// R25's one-time fix (api.RunParentStatusFix and api.ReadParentStatusFix) where the test can see it: the
 // process answers no request until the fix's changes and its record are stored, and a process
 // that finds the fix's lease held waits for the record that the holder writes.
 

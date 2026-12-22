@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 // buildAppContext answers closeWatch, the end of the CI verify requests watch of the CI reconcile
@@ -22,36 +20,37 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	broker, boot, built := startup.broker, startup.boot, startup.built
 	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
-	parentStatusFixLeases := startup.leases.parentStatusFix
-	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
-	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
-	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
-	// A process that finds the lease held waits for that record. The API's HTTP listener and
-	// the background loops started after this stage, including the events outbox, wait for it.
-	// With the setting off the fix reads and writes nothing. A stop during the wait is clean;
-	// a failed step ends boot with no record, so the next boot plans from what stands.
-	// Boot pass.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(poolguard.WithTransactionTracking(ctx),
-		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
+	releaseEnv := startup.releaseEnv
+	if !boot.MigrateStep {
+		// Finish the status fix before assigning owners and before the server can write.
+		releaseEnv.ParentStatusRule = boot.ParentStatusRule
+		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
+		releaseEnv.ParentStatusLeases = startup.leases.parentStatusFix
+		// Boot pass.
+		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
+			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				slog.Info("dispatch: stopped while waiting for the parent status fix")
+				return nil, false
+			}
+			slog.Error("dispatch: run the parent status fix", "error", err)
+			os.Exit(1)
+		}
+	}
+	parentStatusRule, err := api.ReadParentStatusFix(ctx, database.Pool, boot.ParentStatusRule)
 	if err != nil {
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			slog.Info("dispatch: stopped while waiting for the parent status fix")
+		if !boot.MigrateStep && ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			return nil, false
 		}
-		slog.Error("dispatch: run the parent status fix", "error", err)
-		os.Exit(1)
+		slog.Error("dispatch: read the parent status fix", "error", err)
+		startup.exitBoot()
 	}
-	// Every project has an owner: a project the access migration left with none is given to
-	// DISPATCH_PROJECT_OWNER_FALLBACK's full member, recorded as an operator's grant is
-	// (giveOwnerlessProject), and while one still has none the boot refuses, naming each and both
-	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
-	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
-	// just before it), and before the API's HTTP listener and the background loops started
-	// after this stage, including the events outbox. The server serves no project without an owner.
-	// Boot pass.
-	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
-		slog.Error("dispatch: give every project an owner", "error", err)
-		os.Exit(1)
+	if !boot.MigrateStep {
+		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
+		// Boot pass.
+		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: give every project an owner", "error", err)
+			os.Exit(1)
+		}
 	}
 	// The CI reconcile pass is built here, before the app context, and startGitHubLoops starts it
 	// with the loops that read GitHub: whether it runs decides how the check states settler treats
@@ -81,7 +80,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// Without NATS, the API cannot read CI verification stamps or determine the state of
 	// checks that use CI jobs as evidence.
@@ -104,16 +103,8 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
-	// The asks a close or a reopen by a release older than the withdrawal left: at boot, then on an
-	// interval (api.RunIssueAskRepair, in startStoreLoops). The pass restores an approval request as
-	// a reopen does, so it runs on the API's own dependencies (appCtx.APIDeps), which the routes run
-	// on, and never on a set built here beside them that could leave a field out. It appends events
-	// and takes no copy lock, so it runs after restoreDecidedWordings, which takes the copy lock
-	// (see above), and after the parent status fix.
-	// Boot pass (unleased).
-	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = ciInstance

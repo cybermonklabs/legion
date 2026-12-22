@@ -15,7 +15,7 @@ import (
 // names, as a scalar subquery: null for an issue with no event, since the subquery then answers no
 // row. It is grouped by issue_key, which turns off the planner's min/max rewrite (order by id desc
 // limit 1), whose backward scan of the primary key would pass every newer event of other issues.
-// The broker's append (events.Broker) and the boot fill (FillIssueLastEventIDs) read it;
+// The broker's append (events.Broker) and the fill (FillIssueLastEventIDs) read it;
 // migration 20261203094525's triggers write the same read in their own SQL.
 func IssueNewestEventID(key string) string {
 	return `(select max(e.id) from events e where e.issue_key = ` + key + ` group by e.issue_key)`
@@ -24,7 +24,7 @@ func IssueNewestEventID(key string) string {
 // IssueLastEventOnConflict is the conflict clause of an insert into issue_last_event aliased
 // alias: the row an issue already has takes the inserted last_event_id only where its own is
 // lower, so a newer id another writer stored stays. The broker's append (events.Broker) and the
-// boot fill (FillIssueLastEventIDs) write it; migration 20261203094525's triggers write the same
+// fill (FillIssueLastEventIDs) write it; migration 20261203094525's triggers write the same
 // guard in their own SQL.
 func IssueLastEventOnConflict(alias string) string {
 	return `on conflict (key) do update set last_event_id = excluded.last_event_id
@@ -32,10 +32,10 @@ func IssueLastEventOnConflict(alias string) string {
 }
 
 // IssueLastEventIDFillBatch is the number of issues with an event and no row of issue_last_event
-// that each committed batch of the boot fill locks and writes a row for.
+// that each committed batch of the fill locks and writes a row for.
 const IssueLastEventIDFillBatch = 1000
 
-// issueLastEventUnfilled is the where clause of the boot fill over the issues aliased i: each issue
+// issueLastEventUnfilled is the where clause of the fill over the issues aliased i: each issue
 // that has an event and no row of issue_last_event, which a batch locks and writes a row for and
 // the count after an empty batch counts.
 const issueLastEventUnfilled = `where not exists (select 1 from issue_last_event l where l.key = i.key)
@@ -48,7 +48,7 @@ const (
 )
 
 // issueLastEventIDFill holds the batch size, backoff waits, wait bound and optional test hooks
-// for filling issue_last_event. Production boots use FillIssueLastEventIDs with the defaults
+// for filling issue_last_event. The release pass uses FillIssueLastEventIDs with the defaults
 // above; tests construct a value with shorter waits and bound directly. Every caller sets the
 // first four fields.
 type issueLastEventIDFill struct {
@@ -62,8 +62,9 @@ type issueLastEventIDFill struct {
 
 // FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
 // issue whose events were written before 20261203094525's triggers went live, and returns the
-// number of rows it wrote. Boot runs it after migrations and before the server listens
-// (cmd/dispatch/main.go), so no process of this build serves changed_after over an unfilled table.
+// number of rows it wrote. The release pass issue-last-event-fill runs it after migrations, in
+// `envoy-dispatch migrate` or before a step-off server listens (cmd/dispatch/release_passes.go),
+// so no process of this build serves changed_after over an unfilled table.
 //
 // Each batch runs in a short transaction that locks up to IssueLastEventIDFillBatch issues that
 // have an event and no row, `for no key update skip locked`, and upserts each one's
