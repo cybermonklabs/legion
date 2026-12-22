@@ -2348,8 +2348,8 @@ const legionStateFieldValues = {
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim, no running step of a role of the issue's plan, no gate
- * row of the step — and as `old` on the issue's first write, or on a step's first registration. */
+ * none — no tree, no slot, no wait, no claim, no running step of a role of the issue's plan, no
+ * gate row of the step — and as `old` on the issue's first write, or on a step's first registration. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,

@@ -264,7 +264,9 @@ func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: name, Type: plan.RoleBlockType, Attributes: map[string]string{"type": string(typ)}, Text: "# " + name}
 }
 
-// The final tester keeps the early-review cases attested so their refusal isolates step order.
+// register_plan checks Legion's built-in roles and the roles the plan defines, whether or not
+// the server receives a deployment. It refuses a review before the last implementation step.
+// It accepts a plan-defined implementation role after the built-in implementer.
 func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
@@ -277,9 +279,9 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 		refused    []PlanReason
 	}{
 		{"checker the plan defines", legions, "implementer checker", []dispatch.DocumentBlock{roleBlock("checker", plan.TypeTesting)}, nil},
-		{"checker nobody defines", legions, "implementer checker reviewer", nil, []PlanReason{checkerUndefined}},
+		{"checker nobody defines", legions, "implementer checker", nil, []PlanReason{checkerUndefined}},
 		{"a review before the implementer", legions, "reviewer implementer tester", nil, []PlanReason{readsBeforeTheImplementer}},
-		{"checker with no deployment given", plan.Deployment{}, "implementer checker reviewer", nil, []PlanReason{checkerUndefined}},
+		{"checker with no deployment given", plan.Deployment{}, "implementer checker", nil, []PlanReason{checkerUndefined}},
 		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer tester", nil, []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil, nil},
 		{"a coder after the implementer", legions, "implementer coder reviewer", []dispatch.DocumentBlock{roleBlock("coder", plan.TypeImplementation)}, nil},
