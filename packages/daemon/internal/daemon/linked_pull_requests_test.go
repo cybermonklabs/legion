@@ -1040,7 +1040,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			var answered sync.Once
 			answer := func() { answered.Do(func() { close(late.answer) }) }
 
-			if err := rig.w.recordBoot(ctx, st); err != nil {
+			if err := rig.w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 				t.Fatalf("record the boot: %v", err)
 			}
 			boot := rig.w.takeBoot()
@@ -1163,7 +1163,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 			var answered sync.Once
 			answer := func() { answered.Do(func() { close(late.answer) }) }
 
-			if err := rig.w.recordBoot(ctx, st); err != nil {
+			if err := rig.w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 				t.Fatalf("record the boot: %v", err)
 			}
 			boot := rig.w.takeBoot()

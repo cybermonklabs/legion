@@ -72,7 +72,7 @@ var (
 	// ErrRepositoryUnreadable is GitHub's 403 or 404 on a repository read the installation may
 	// not make, or on a repository or commit it cannot see: the answer the results read takes
 	// as unknown rather than as a commit it placed elsewhere (CheckRepositoryResponse, which
-	// CommitOnBranch, DefaultBranch and delivery's own pull-request reads all classify their
+	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
 	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
 )
@@ -1150,14 +1150,14 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // here and not by send, which notes no limit GitHub answers: GitHub answers a spent GraphQL
 // budget with 200, which no reading of the status alone can see. The limit GraphQLRateLimit reads
 // is noted once recordGraphQLLimit has recorded it, so the cause carries the wait every process
-// now holds. A limit read in a 200 is worded in GitHub's own words, never its body, which is
-// the query's answer (answeredLimit, graphQLLimitWording): the envelope's entries that name the
-// limit, or, for the answer that spends the last point, which carries its data and no error, the
-// headers that name the limit. That data can be a private repository's, and GET /healthz serves
+// now holds. At 200 the pacing error takes its wording from the provider's error entries or
+// headers, never the query's data. A delivered answer can still ask Dispatch to wait, without being
+// a quota refusal. The data can be a private repository's, and GET /healthz serves
 // the cause to whoever reaches it, with no credential, so neither the note nor the error the
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
-// A client without Limits still notes REST-shaped refusals, not GraphQL answer data.
+// Without Limits, the client still notes REST-shaped rate limits and records confirmed quota
+// refusals if quota observation is enabled, without recording a shared hold.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit)
 }
@@ -1195,9 +1195,19 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 	}
 	target := c.base + "/graphql"
-	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
+	ctx, retainAnswer, observeQuota := c.rate.GraphQLReceiptWithQuota(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit)
-	retainPrice(body)
+	pace := err == nil && c.limits != nil
+	var evidence graphQLLimitEvidence
+	if observeQuota || pace {
+		evidence = readGraphQLLimitEvidence(body, pace && status/100 == 2)
+	}
+	refusal := githubrate.NoLimit
+	if observeQuota {
+		// Pacing headers alone do not show that the current query was refused.
+		refusal = evidence.kind
+	}
+	retainAnswer(body, refusal)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1207,7 +1217,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 		return body, status, header, nil
 	}
-	limited, secondary := graphQLRateLimitAt(status, header, body, c.limitNow())
+	limited, secondary := evidence.pacingLimit(status, header, body, c.limitNow())
 	if limited == nil {
 		return body, status, header, nil
 	}
@@ -1642,7 +1652,7 @@ func noteFailure(ctx context.Context, err error) {
 //
 // Its text carries a body only as StatusText and RateLimitError word one, never at a 2xx status:
 // for a 408, a 5xx or a 401 detail, the bytes the REST transport or send read, and for a limit
-// its Body, or at a 2xx GitHub's wording of the limit (answeredLimit) and never Body. So no
+// its Body, or at a 2xx GitHub's limit wording or headers, never Body. So no
 // failedAnswer has a text that carries a 2xx answer's data.
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own

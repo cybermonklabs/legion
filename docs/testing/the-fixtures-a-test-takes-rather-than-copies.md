@@ -42,7 +42,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - The goroutine stacks and the collateral line a testwait give-up prints after its failure line, and the reading inside that line, are one body for both modules, `packages/envoy/testwait`, as `clitest` is one:
   it imports only the standard library, so a program that links a `testwait` package links no test-support package through it, and `packages/daemon` imports it through its `replace` of `packages/envoy`, so a test binary that links both modules' `internal/testwait` keeps one record of their waits.
-  The give-ups that fail the test through its `Fail` are Envoy's `Until`, `UntilPolling`, `UntilChanged`, `Receive`, `Returns`, `Next`, `Span`, `Quiet` and `Eventually`, the daemon's `Until`, `Eventually` and `Receive`, and in both modules `Remaining` when it finds its end already spent.
+  The give-ups that fail the test through its `Fail` are Envoy's `Until`, `UntilPolling`, `UntilChanged`, `UntilBeforeAnswer`, `Receive`, `Returns`, `Next`, `Span`, `Quiet` and `Eventually`, the daemon's `Until`, `Eventually` and `Receive`, and in both modules `Remaining` when it finds its end already spent.
   `Fail` fails the test through `t.Fatalf`, and only once the test has failed does it print the goroutine stacks as the wait gave up, in the test's output after the failure line, and record the wait as a completed one, unless it began on a `testing/synctest` bubble's clock (above);
   a test double whose `Fatalf` fails no test reads the failure text through that `Fatalf`, and in a test that has not failed nothing is printed or recorded.
   A give-up that began after its own end, on a clock that is no bubble's, prints the collateral line (above) instead and records no wait of its own, with the stacks after that line only where no give-up of the test binary has printed them yet, so a binary whose deadline something outside testwait used up still prints them once.
@@ -80,6 +80,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Webhook` serves the GitHub App delivery log and redelivery endpoint.
   `Key` generates an App signing key, and `RequestDeadlineAtTheGiveUp` keeps a test's GitHub requests open until the test's own wait ends.
   `WriteSecondaryLimit` serves GitHub's secondary rate-limit response, and `ReadFixture` reads shared GitHub response fixtures.
+  `RepositoryNames` reads `refs`' repository name table, the JSON copy of `@legion/contracts`' `GITHUB_REPOSITORY_NAMES`, for each test that holds a name rule to it, from a path the test names relative to its own package.
   For Dispatch tests that stage or read the Postgres rate-limit ledger, use `PassLimits`, `HoldLimits` and `RecordedWait` from `packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest`, not the fake GitHub server.
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
   A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a real `git http-backend` CGI behind a TLS proxy.
@@ -175,7 +176,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A test that counts the client connections an in-process test NATS server took, open and closed, or reads when each opened and closed, takes `packages/envoy/internal/testnats`'s `Server.Connections`.
   One read of `/connz?state=all` can leave out a connection that has just closed, or list it twice:
   nats-server takes a closing connection out of its open list in the close, and saves its closed record from a goroutine of its own.
-  `Connections` reads until the listing names each connection the server counted (`total_connections`) once, and `connections_test.go` holds it to that.
+  `Connections` reads until the listing names each connection the server counted (`total_connections`) once.
   It lists client connections alone, not leaf nodes, routes or gateways;
   it reads an in-process `*testnats.Server`, not a container;
   on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline;
