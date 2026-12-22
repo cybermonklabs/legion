@@ -53,6 +53,7 @@ go_test(
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/testexec",
     ],
 )
 
