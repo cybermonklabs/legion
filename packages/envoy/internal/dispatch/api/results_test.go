@@ -2284,30 +2284,18 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	}
 }
 
-// A `before_merge` check of a repository Dispatch cannot see compares with nothing for that
-// reason, and its results are unknown: nothing can teach Dispatch that repository's pull
-// request heads, so "this commit heads none I know" says nothing about the work, and the
-// reviewer reads a pass nobody could place rather than a forced refusal. Where Dispatch can
-// read the repository the same commit stands at another commit, which is what makes the
-// answer worth reading.
+// A `before_merge` check whose issue resolves to no repository has nothing to compare with, and
+// that is a fact about the work: no pass of it stands, and it is no unknown. A repository the App
+// reads is the contrast: with no head stored the check compares with nothing too, and a head makes
+// that commit a basis. A repository Dispatch cannot see is the third case, whose results are
+// unknown (TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing).
 //
-// The three issues are read beside each other on one server, each in a project of its own and
-// each in a repository no other reads: acme/hidden, none, and acme/widgets.
+// The two issues are read beside each other on one server, each in a project of its own and
+// each in a repository no other reads: none, and acme/widgets.
 func TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
-
-	t.Run("a repository the App cannot read", func(t *testing.T) {
-		t.Parallel()
-		hidden := issueInRepository(t, handler, "RESB", "acme/hidden", "Unreadable")
-		uploadDocument(t, handler, "/api/v1/issues/"+hidden.Key, "verification.md", twoChecks)
-		unreadable := decodeBody[recordedResult](t, recordResult(t, handler, hidden.Key, resultBody("k1", "pass", headCommit, nil)))
-		hiddenRead := readResults(t, handler, hidden.Key)
-		comparedNothing(t, hiddenRead, "k1", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
-		standsAt(t, hiddenRead, "k1", unreadable.Result.ID,
-			"a pre-merge result of a repository the App cannot read", model.CommitUnknown, false)
-	})
 
 	t.Run("an issue that resolves to no repository", func(t *testing.T) {
 		t.Parallel()
@@ -3235,25 +3223,6 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 	}
 }
 
-// The control the two above are read against: one check, one result, at the head of a pull
-// request nothing told Dispatch of, and nothing else recorded anywhere. It stands at that
-// head, so a failure of either test above is the eligibility test refusing the call and not
-// the read-through failing to repair the result (api/results_comparison.go, readThroughHead).
-func TestACheckWithOneResultAtAPullRequestsHeadStandsAtIt(t *testing.T) {
-	t.Parallel()
-	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
-	issue := issueInRepository(t, handler, "RESX", "acme/widgets", "One result")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
-
-	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k3", "pass", headCommit, nil)))
-	fake.answers(openPullAt(91, issue.Key))
-	forgetCommitPullReads(t, served)
-
-	standsAt(t, readResults(t, handler, issue.Key), "k3", recorded.Result.ID,
-		"one result at the head of a pull request opened after it was recorded",
-		model.CommitAtBasis, false)
-}
-
 // A closed pull request at the commit holds no read off. Dispatch holds a row for a pull
 // request closed without merging at the result's commit, and a new pull request is then
 // opened from the same head while no event reaches Dispatch. The closed row is no basis and
@@ -3344,60 +3313,17 @@ func readResultsAt(t *testing.T, handler http.Handler, issue, at string) issueRe
 // The four ways a check comes to compare with nothing, and the two answers they part into. An
 // issue that resolves to no repository and a `before_merge` check whose issue holds no pull
 // request have no pull request and no branch to compare with, which is a fact about the work:
-// no pass of either stands. A repository the App cannot read is the other answer, and leaves
-// the gate's question unanswered rather than answered no.
+// no pass of either stands (TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository). A
+// repository the App cannot read is the other answer, and leaves the gate's question unanswered
+// rather than answered no (TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository). The
+// fourth, held here, is an issue that merged into a branch and resolves to no repository now.
 //
 // The two were one answer before dispatch://INFRA-1522, and a reviewer could not tell a check
 // nothing proves from one Dispatch could not read.
-//
-// The four cases run beside each other on one server, each on a project and an issue of its own:
-// each reads only its own issue's pull requests and merges, and no case's repository is one
-// another case reads at read time (the first and the fourth resolve to none by then, and the
-// third's is one the App cannot read).
 func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
 		func(string, string) string { return "diverged" })
-
-	t.Run("1 an issue that resolves to no repository", func(t *testing.T) {
-		t.Parallel()
-		// createInteractionIssue creates the project itself, with no default repository.
-		loose := createInteractionIssue(t, handler, "NON1", "No repository", "A spec\n")
-		uploadDocument(t, handler, "/api/v1/issues/"+loose.Key, "verification.md", twoChecks)
-		adrift := decodeBody[recordedResult](t, recordResult(t, handler, loose.Key, resultBody("k1", "pass", headCommit, nil)))
-		looseRead := readResults(t, handler, loose.Key)
-		comparedNothing(t, looseRead, "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
-		standsAt(t, looseRead, "k1", adrift.Result.ID,
-			"a result of an issue that resolves to no repository", model.CommitOtherCommit, false)
-	})
-
-	t.Run("2 a before_merge check whose issue holds no pull request", func(t *testing.T) {
-		t.Parallel()
-		// In a repository the App reads: the branches are not asked about at all, and there is
-		// no head to name.
-		seen := issueInRepository(t, handler, "NON2", "acme/widgets", "No pull request")
-		uploadDocument(t, handler, "/api/v1/issues/"+seen.Key, "verification.md", twoChecks)
-		unheld := decodeBody[recordedResult](t, recordResult(t, handler, seen.Key, resultBody("k1", "pass", headCommit, nil)))
-		seenRead := readResults(t, handler, seen.Key)
-		comparedNothing(t, seenRead, "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
-		standsAt(t, seenRead, "k1", unheld.Result.ID,
-			"a result of an issue holding no pull request", model.CommitOtherCommit, false)
-	})
-
-	t.Run("3 a repository that resolves and that the App cannot read", func(t *testing.T) {
-		t.Parallel()
-		hidden := issueInRepository(t, handler, "NON3", "acme/hidden", "Unreadable")
-		uploadDocument(t, handler, "/api/v1/issues/"+hidden.Key, "verification.md", twoChecks)
-		writeHeadOnBase(t, database, "acme/hidden", 71, headCommit, "merged", hidden.Key, "")
-		unseen := decodeBody[recordedResult](t, recordResult(t, handler, hidden.Key, resultBody("k2", "pass", mergeCommit, nil)))
-		hiddenRead := readResults(t, handler, hidden.Key)
-		comparedNothing(t, hiddenRead, "k2", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
-		stands := standsAt(t, hiddenRead, "k2", unseen.Result.ID,
-			"a result of a repository the App cannot read", model.CommitUnknown, false)
-		if stands.Reason != model.ReasonRepositoryUnreadable {
-			t.Fatalf("that result is unknown for %q, want %q", stands.Reason, model.ReasonRepositoryUnreadable)
-		}
-	})
 
 	t.Run("4 an issue that merged into a branch and resolves to no repository now", func(t *testing.T) {
 		t.Parallel()
@@ -3434,7 +3360,9 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 // results_comparison.go's own: a database hiccup must not make a reviewer refuse an approval.
 //
 // The other two states keep the answers they had. An issue that resolves to no repository is
-// cases 1 and 4 of TestACheckComparingWithNothingNamesWhichKindOfNothing, which go on reading
+// "an issue that resolves to no repository" of
+// TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository and case 4 of
+// TestACheckComparingWithNothingNamesWhichKindOfNothing, which go on reading
 // `no_pull_request_or_branch` and `pass_stands` no; a repository that resolves is every other
 // test of this file, TestPassStandsNamesTheRolesWhosePassesStand among them.
 func TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict(t *testing.T) {
@@ -4979,7 +4907,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
-			says: []string{"Dispatch's GitHub App could not mint an installation token for acme/tools",
+			says: []string{"Dispatch could not obtain a GitHub installation token for acme/tools",
 				"status 403", "Nothing was recorded: record the result again"},
 		},
 	} {

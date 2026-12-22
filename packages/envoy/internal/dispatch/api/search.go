@@ -126,7 +126,7 @@ const (
 // searchKeywordLegs is the five-kind keyword-ranked union - issue, document, comment, ask,
 // message, each matched against q.tsq and ranked by rank of its own search column - shared
 // verbatim by searchQueryBody's "kinds" CTE and searchQueryMeaningBody's "kinds" CTE, where it is
-// unioned with the five meaning_* CTEs below it - this, searchFusedSQL and searchPageAndTailSQL
+// unioned with the five meaning_* CTEs below it - this, searchFusedSQL and searchPageAndTailReading
 // are the whole of the duplication between the two queries. rank is search's ts_rank_cd
 // (searchKeywordRank) or the related-item check's coordination rank
 // (relatedCoordinationRank). Every arm carries 'keyword' as its own list column, which the shared
@@ -436,12 +436,12 @@ const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where
 // strictly above what either leg alone gives it, since every leg's own term is positive (a
 // matched tsquery ranks above zero, and a meaning row below searchMeaningFloor never reaches
 // legs). No kind is ranked ahead of another here or in the page, which orders by this score
-// alone, then recency, then id (searchPageAndTailSQL); what position still decides is depth, how
+// alone, then recency, then id (searchPageAndTailReading); what position still decides is depth, how
 // many of a leg's rows reach legs at all ($7, contracts.SearchKindDepth), and nothing else. An
 // issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
 // issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
 // order such issues among themselves by their key, which for one number is their project's order
-// (searchPageAndTailSQL). A search of the present ranks by no such sum: it fuses its BM25 lists
+// (searchPageAndTailReading). A search of the present ranks by no such sum: it fuses its BM25 lists
 // and its meaning list by the reciprocal of each hit's place in each (searchBM25FusedSQL).
 //
 // The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
@@ -472,48 +472,6 @@ var (
 // windowItemUUIDOf renders the guarded post id for a window-row alias.
 func windowItemUUIDOf(alias string) string {
 	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
-}
-
-// searchPageAndTailSQL is the "page the fused ranking, then stitch back the snippet" tail shared
-// by searchQueryBody and searchQueryMeaningBody - the other half of the LEGION-549 round-5 dedup above:
-// identical but for legsSource, the name of the CTE each query's own ranked/fused machinery hands
-// it - searchQueryBody's single-list legs, or searchQueryMeaningBody's legs_unique (one representative
-// row per (kind, id) after scoring the keyword and the meaning list together, searchFusedSQL).
-// legsSource is always one of those two Go identifiers below, never caller input, so there is no
-// SQL injection surface in formatting it directly into the query text.
-//
-// The order is the fused score, then the key of an issue the query named (own_lead), then
-// recency, then id, and no kind is named in it: a kind leads only by scoring highest. id breaks
-// what is left, so the order is total and consecutive offsets walk the reachable rows once while
-// the corpus holds still. The own_lead term orders nothing but those issues: for every other row
-// it is null, and every issue it does order already stands above them by searchOwnKeyLead. A
-// number alone names one issue of each project (searchOwnIssueKeys), and their ids are their
-// keys, so ordering them by id is ordering them by project key.
-//
-// The page also names the block a meaning hit matched (hit.block_id, INFRA-370). A meaning leg
-// matched one window of an owner's blocks, and that window covers a run of them (r.covers); the
-// block named is the covered block whose own text ranks highest for the query by ts_rank_cd over
-// the configuration the keyword legs are built with ('english' over search_text), ties broken by
-// the block's place in the window, and so the window's first block when no covered block shares a
-// term with the query. A search for the text of a one-line ask option therefore names the option,
-// not the question that gives the option its context and stands in the same window. The rank runs
-// in the page's own lateral join, over the rows of one page and the few blocks each window covers,
-// never over every candidate; a keyword row and an issue carry no covers, so the join answers
-// nothing for them.
-//
-// A covered block is named only where the acting person may see it, by the registry's own
-// predicate over the block's node (refs.VisibleEnd, bound at seen, the parameter the acting
-// credential is bound at): the hit is the best covered block the reader may see, and a window
-// whose every block is hidden from them names none. A row's own predicate is its item's or its
-// document's, so a visible document's window can cover a block its author keeps to themselves,
-// and naming that block would answer its id and its link to a reader who may not see it. The
-// block's node kind is its owner's block kind - `block` for a document's, `<kind>_block` for a
-// comment's, an ask's or a message's (refs.ItemKind.BlockKind) - and its id is the address the
-// store keys it by: `<ref_key>#<block>` for a document's block, `<kind>/<uuid>#<block>` for an
-// item's (refs.ParseItemBlockNode). None of those is a finding of a lens, or any other standing
-// kind, so the predicate binds no staleness test (refs.NodeKinds).
-func searchPageAndTailSQL(legsSource string, seen int) string {
-	return searchPageAndTailReading(legsSource, searchPresentTexts, "", seen)
 }
 
 // searchPresentTexts is the page's lateral join that gives each hit the text its snippet is cut
@@ -602,9 +560,48 @@ const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
                        or lexeme.word[1] like '%i'
                           and strpos(lower(p.text), left(lexeme.word[1], -1) || 'y') > 0)`
 
-// searchPageAndTailReading is searchPageAndTailSQL with texts, the lateral join that gives each
-// hit of the page the text its snippet is cut from (txt.text): searchPresentTexts, or at a cut
-// searchAsOfTexts. texts, like legsSource, is always this package's own text, never a request's.
+// searchPageAndTailReading is the "page the fused ranking, then stitch back the snippet" tail shared
+// by searchQueryBody and searchQueryMeaningBody - the other half of the LEGION-549 round-5 dedup above:
+// identical but for legsSource, the name of the CTE each query's own ranked/fused machinery hands
+// it - searchQueryBody's single-list legs, or searchQueryMeaningBody's legs_unique (one representative
+// row per (kind, id) after scoring the keyword and the meaning list together, searchFusedSQL).
+// legsSource is always one of those two Go identifiers below, never caller input, so there is no
+// SQL injection surface in formatting it directly into the query text.
+//
+// The order is the fused score, then the key of an issue the query named (own_lead), then
+// recency, then id, and no kind is named in it: a kind leads only by scoring highest. id breaks
+// what is left, so the order is total and consecutive offsets walk the reachable rows once while
+// the corpus holds still. The own_lead term orders nothing but those issues: for every other row
+// it is null, and every issue it does order already stands above them by searchOwnKeyLead. A
+// number alone names one issue of each project (searchOwnIssueKeys), and their ids are their
+// keys, so ordering them by id is ordering them by project key.
+//
+// The page also names the block a meaning hit matched (hit.block_id, INFRA-370). A meaning leg
+// matched one window of an owner's blocks, and that window covers a run of them (r.covers); the
+// block named is the covered block whose own text ranks highest for the query by ts_rank_cd over
+// the configuration the keyword legs are built with ('english' over search_text), ties broken by
+// the block's place in the window, and so the window's first block when no covered block shares a
+// term with the query. A search for the text of a one-line ask option therefore names the option,
+// not the question that gives the option its context and stands in the same window. The rank runs
+// in the page's own lateral join, over the rows of one page and the few blocks each window covers,
+// never over every candidate; a keyword row and an issue carry no covers, so the join answers
+// nothing for them.
+//
+// A covered block is named only where the acting person may see it, by the registry's own
+// predicate over the block's node (refs.VisibleEnd, bound at seen, the parameter the acting
+// credential is bound at): the hit is the best covered block the reader may see, and a window
+// whose every block is hidden from them names none. A row's own predicate is its item's or its
+// document's, so a visible document's window can cover a block its author keeps to themselves,
+// and naming that block would answer its id and its link to a reader who may not see it. The
+// block's node kind is its owner's block kind - `block` for a document's, `<kind>_block` for a
+// comment's, an ask's or a message's (refs.ItemKind.BlockKind) - and its id is the address the
+// store keys it by: `<ref_key>#<block>` for a document's block, `<kind>/<uuid>#<block>` for an
+// item's (refs.ParseItemBlockNode). None of those is a finding of a lens, or any other standing
+// kind, so the predicate binds no staleness test (refs.NodeKinds).
+//
+// texts is the lateral join that gives each hit of the page the text its snippet is cut from
+// (txt.text): searchPresentTexts, or at a cut searchAsOfTexts. texts, like legsSource, is always
+// this package's own text, never a request's.
 //
 // shown is empty for every statement of the present, and the page is the CTE `page`. At a cut it
 // is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
@@ -1517,6 +1514,18 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // plan settings after its own (searchParameters.readScan), made in this same Exec. A search at a
 // cut runs one statement and keeps the default isolation, read only as the store opens every
 // transaction at a cut.
+//
+// Each caller reads what its caller sees on the transaction this opens, before any row
+// (snapshotViewerOf), and binds that read wherever its statements bind a viewer: runKeywordSearch,
+// runMeaningSearch, relatedMeaningSearch and relatedOtherProjects. Of the present, the read is the
+// transaction's own snapshot, so the rows are held to the grants of the snapshot they are read in:
+// a project the caller lost after the sight gate's read, which judged the request before its body
+// was read, answers no row of it, whenever the row was written. At a cut the read is a statement
+// of this transaction too, bound to the cut as every statement here is (asof.Bind), and still reads
+// present grants: VisibleProjectsSQL names public.projects by its schema, which no shadow replaces,
+// and the other access tables it reads have no shadow (asof's shadows). A search at a cut so holds
+// its historical rows to its caller's access now, as it always has, read on the search's own
+// transaction.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -1590,7 +1599,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // other document of the page out. Each arm then keeps the item's
 // nearest window alone (distinct on (id), the highest cosine first) and carries that window's
 // id and covers, the blocks its vector holds, on to legs_unique and the page, which names the
-// one of them that matched (searchPageAndTailSQL).
+// one of them that matched (searchPageAndTailReading).
 //
 // The comment arm is a named piece of its own (searchMeaningCommentArm), and it is two arms:
 // scoped on the candidate row's own column or unscoped, it takes its windows through the index
@@ -2010,7 +2019,7 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 // The meaning row holds the item's own columns as its keyword row carries them; its nearest window
 // the reader may see at or above the floor, by the meaning arms' similarity and the query
 // embedder's model ($9, $10, $11); that window's id and covers, which legs_unique prefers to the
-// keyword row's and the page names a block of (searchPageAndTailSQL); and its place among the
+// keyword row's and the page names a block of (searchPageAndTailReading); and its place among the
 // kind's meaning rows in ranked's order, which the related-item check's fused reads
 // (relatedFusedSQL). An item no keyword arm keeps has no meaning row: it is found at a cut, and not
 // at the present.
@@ -3325,6 +3334,11 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The statement binds the grants of this transaction (beginSearchScan says why), not the read
+	// its caller made before it opened.
+	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
@@ -3414,6 +3428,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Every statement here binds the grants of this transaction (beginSearchScan says why), not the
+	// read its caller made before it opened.
+	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	}
 	var statement, shape string
 	if parameters.versions != nil {
 		// The flag is read only where it can change the statement, a search naming one project,
@@ -3849,7 +3868,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// A null headline is an empty snippet, not a panic. ts_headline answers null when the
 		// text it is given is null, and txt.text is null for a document hit whose latest
 		// artifact_versions row carries no markdown while an earlier one holds the markdown the
-		// search matched (searchPageAndTailSQL's document arm reads the latest version alone).
+		// search matched (searchPageAndTailReading's document arm reads the latest version alone).
 		// The write path never leaves that shape: a file or an image upload onto a document is
 		// refused (ARTIFACT_ROLE_NAME, ARTIFACT_KIND_MISMATCH), and a document holds versions
 		// without markdown only where an upload made a role document of a file or an image

@@ -886,7 +886,7 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
 await asPerson("POST", "/api/v1/projects", { key: project, name: "Check states" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
-await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
+await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
   (error: unknown) => setupFailed(`default repository ${repo} of ${project}`, error)
 );
 
@@ -916,8 +916,7 @@ await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo 
 }
 
 // ACME-1: a spec that marks one requirement, a Verification document holding k1 and k2, and the
-// run's session as its tester, published as the Legion daemon of the project publishes it, which
-// the server takes from the agent token because it runs without DISPATCH_LEGION_STATUS_SCOPE.
+// run's session as its tester. The project's daemon publishes that role-holder set.
 {
   const created = (await asPerson("POST", "/api/v1/issues", {
     force: true,

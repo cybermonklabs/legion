@@ -73,7 +73,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Run"
+              "$ref": "#/components/schemas/GoingRunWithPlan"
             }
           }
         }
@@ -97,7 +97,11 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ],
     "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -122,6 +126,7 @@
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_SCOPE_DEPLOYMENT": 403,

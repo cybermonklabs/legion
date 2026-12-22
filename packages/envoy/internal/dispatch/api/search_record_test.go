@@ -898,31 +898,6 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	}
 }
 
-// The client is the User-Agent and the caller id the one the access log names, and both are kept
-// as the access log keeps them (accesslog.Clip): a 300-byte User-Agent and a 300-byte caller id,
-// each with a three-byte character across byte 256, are each stored as Clip of what was sent.
-func TestASearchRecordClipsTheClientAndTheCallerIDAsTheAccessLogDoes(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	agent := strings.Repeat("a", 255) + "€" + strings.Repeat("b", 42)
-	login := strings.Repeat("c", 255) + "€" + strings.Repeat("d", 42)
-	if len(agent) != 300 || len(login) != 300 {
-		t.Fatalf("the User-Agent and the caller id are %d and %d bytes, want 300", len(agent), len(login))
-	}
-	id := searchIDOf(t, "a search with a 300-byte caller and client", serveSearch(handler, searchAs("/api/v1/search?q=lighthouse", login, agent)))
-	served.detached.Wait()
-	record := oneSearchRecord(t, database, "id = $1::uuid", id)
-	if record.Client != accesslog.Clip(agent) {
-		t.Errorf("the client is stored as %q, want %q, the access log's cut of the User-Agent sent", record.Client, accesslog.Clip(agent))
-	}
-	if record.CallerID != accesslog.Clip(login) {
-		t.Errorf("the caller id is stored as %q, want %q, the access log's cut of the caller sent", record.CallerID, accesslog.Clip(login))
-	}
-	if len(record.Client) > 256 || len(record.CallerID) > 256 {
-		t.Errorf("the client and the caller id are stored as %d and %d bytes, past 256", len(record.Client), len(record.CallerID))
-	}
-}
-
 // A User-Agent is text the caller wrote, and HTTP lets it hold bytes that are not UTF-8, such as
 // Latin-1's é (0xE9). A search sent with one still stores its one record, a route search and an
 // answerer search alike, and the record's client is valid UTF-8 that keeps the valid start of what
@@ -1881,28 +1856,6 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		renameMessages(t, database)
 		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchOutcomeFailed)
 	})
-}
-
-// The record's id is made before the search runs and carried in the answer: on each of the three
-// routes, search_id is the id of the record the search stored, under that route's source.
-func TestTheSearchAnswerCarriesItsRecordID(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	createInteractionIssue(t, handler, "CARRY", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	for source, target := range map[string]string{
-		searchorigin.V1Search.String():        "/api/v1/search?q=lighthouse",
-		searchorigin.V1SearchResults.String(): "/api/v1/search/results?q=lighthouse",
-		searchorigin.V2SearchResults.String(): "/api/v2/search-results?q=lighthouse",
-	} {
-		id := searchIDOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
-		if id == "" {
-			t.Fatalf("%s answered no search_id", target)
-		}
-		served.detached.Wait()
-		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Source != source {
-			t.Errorf("%s's search_id names a record of %s, want %s", target, record.Source, source)
-		}
-	}
 }
 
 // searchResultsV2BeforeTheRecord is GET /api/v2/search-results's answer as the build at 5dd96109

@@ -613,18 +613,18 @@ test("a window scrolled sideways reads as it does unscrolled", async ({ page }) 
   expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
-// A row that measures text requires each pinned face in its document (`pinFontFaces`, which it
-// calls once, before the text it measures has drawn), and so does a layout reading, of the
-// document current when it reads (`expectPinnedFaces`). Both pass once the faces are made, and
+// A row that measures text pins its faces before its first load (`pinFontFaces`), and holds
+// that each pinned face is in the document it reads (`expectPinnedFaces`), as a layout reading
+// does of the document current when it reads. The check passes once the faces are made, and
 // again after the next load, with no font file requested; a face missing from the document fails
-// both, as a sheet that never reached the page would, and so does a face made from bytes the
+// it, as a sheet that never reached the page would, and so does a face made from bytes the
 // browser cannot read. And a page can replace its document after `page.goto` returns: the app
 // reloads when a lazy chunk fails to download, which a loaded box provokes
 // (`net::ERR_NETWORK_CHANGED`, seen in a trace of the agents row). The layout sheet and the faces
 // reach the new document without another call, so the reading taken there is still in the pinned
 // faces and with no transitions. Plant each fault after the page loads so the controls do
 // not depend on the execution order of two Playwright init scripts.
-test("a pinned face that does not load fails pinFontFaces and a reading, and the layout sheet reaches a document the page replaces", async ({
+test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces", async ({
   page,
 }) => {
   const origin = "http://layout-fonts.test";
@@ -638,8 +638,9 @@ test("a pinned face that does not load fails pinFontFaces and a reading, and the
   page.on("request", (request) => {
     if (request.resourceType() === "font") fontRequests.push(request.url());
   });
-  await page.goto(`${origin}/`);
   await pinFontFaces(page);
+  await page.goto(`${origin}/`);
+  await expectPinnedFaces(page);
 
   const firstDocument = await page.evaluate(() => performance.timeOrigin);
   await page.reload();
@@ -663,7 +664,6 @@ test("a pinned face that does not load fails pinFontFaces and a reading, and the
       }
     }
   });
-  await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700 (no FontFace)");
   await expect(expectPinnedFaces(page)).rejects.toThrow("Liberation Sans 700 (no FontFace)");
 
   await page.goto(`${origin}/`);
@@ -673,6 +673,21 @@ test("a pinned face that does not load fails pinFontFaces and a reading, and the
     document.fonts.add(unreadable);
   });
   await expect(expectPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
+});
+
+// A page that loaded a document before its first pin is refused: that document drew in other
+// faces, and a width the page measured then would stay.
+test("pinFontFaces refuses a page that loaded a document before its first pin", async ({
+  page,
+}) => {
+  const origin = "http://layout-fonts.test";
+  await page.route(`${origin}/`, (route) =>
+    route.fulfill({ body: "<!doctype html><p>words</p>", contentType: "text/html" })
+  );
+  await page.goto(`${origin}/`);
+  await expect(pinFontFaces(page)).rejects.toThrow(
+    "pinFontFaces comes before the page's first goto"
+  );
 });
 
 /** The poll of the settle wait from which the settle row lets the shown document's own count
@@ -685,8 +700,8 @@ const LET_GO_AT_POLL = 3;
 // number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
 // page shows sent is in flight, and never for a read of a document the page replaced: such a read
 // stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
-// it would never settle. The read here is the number's count of the asks waiting on the reader
-// (`GET /api/v1/me/asks/waiting-count`). The replaced document here leaves two such reads: one
+// it would never settle. The read here is the number's count read (the one Inbox read's counts,
+// `GET /api/v2/me/inbox?shape=counts`). The replaced document here leaves two such reads: one
 // sent before its successor's navigation request, and one sent after it and before the successor
 // commits. The shown document's own read is held first, with no mark on the page; then, with no
 // read in flight, the page's one element carries the mark. The wait must hold through each.
@@ -701,7 +716,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
 }) => {
   const origin = "http://layout-settle.test";
   const html = (read: string) =>
-    `<!doctype html><main>A page</main><script>fetch("/api/v1/me/asks/waiting-count?${read}")</script>`;
+    `<!doctype html><main>A page</main><script>fetch("/api/v2/me/inbox?shape=counts&read=${read}")</script>`;
   // The first load is answered; the reload's document request is held, so the replaced document
   // is still there to send a read after its successor's navigation request.
   const successor = Promise.withResolvers<Route>();
@@ -712,7 +727,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     else successor.resolve(route);
   });
   const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/me/asks/waiting-count?*`, (route) => {
+  await page.route(`${origin}/api/v2/me/inbox?*`, (route) => {
     reads.push(route);
   });
 
@@ -724,7 +739,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   // navigation is pending.
   await page.evaluate(() => {
     window.location.reload();
-    setTimeout(() => void fetch("/api/v1/me/asks/waiting-count?after"), 50);
+    setTimeout(() => void fetch("/api/v2/me/inbox?shape=counts&read=after"), 50);
   });
   const held = await successor.promise;
   await expect.poll(() => reads.length).toBe(2);

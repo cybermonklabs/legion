@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +49,7 @@ type connectOpts struct {
 	name                        string
 	replicas                    int
 	streamMaxBytes              int64
+	streamMessageTTL            bool
 	interestRetention           bool
 	retentionDurable            bool
 	keepInterval                time.Duration
@@ -188,12 +191,12 @@ func connectionName(name string) string {
 	return name + " " + build
 }
 
-// streamConfig is the stream ConnectOwningStream ensures: streamCfg at the deployment's replica
-// count and byte limit.
+// streamConfig is the stream ConnectOwningStream ensures with the deployment's settings.
 func (o connectOpts) streamConfig() nats.StreamConfig {
 	cfg := *streamCfg
 	cfg.Replicas = o.replicas
 	cfg.MaxBytes = o.streamMaxBytes
+	cfg.AllowMsgTTL = o.streamMessageTTL
 	return cfg
 }
 
@@ -204,6 +207,12 @@ func (o connectOpts) streamConfig() nats.StreamConfig {
 // supports interest retention (packages/envoy/deploy/README.md, ENVOY_NOTIFICATIONS_RETENTION).
 func WithInterestRetention(enabled bool) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.interestRetention = enabled })
+}
+
+// WithStreamMessageTTL lets a stream owner enable per-message TTL on ENVOY_NOTIFICATIONS.
+// False preserves the deployed capability because NATS cannot disable it in place.
+func WithStreamMessageTTL(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamMessageTTL = enabled })
 }
 
 // withRetentionDurable makes the owning client's retention steps from its first connect
@@ -284,11 +293,8 @@ func WithAfterPublishTransport(after func(topic string, jetStream bool)) Connect
 // keeper after it (keepStream). Neither ever lowers a deployed limit, so an operator's raise of a
 // full stream stands and programs with different limits leave the largest; lowering one is an
 // operator step once every program's setting is lowered. A full stream refuses a new publish
-// (ErrStreamFull) and drops no stored message to make room: under limits retention a message
-// leaves only by age, and under interest retention a GitHub CI copy can also leave once every
-// consumer that covers it acknowledged it, so the limit must sit above what the stream keeps in its
-// age. 0, the default, sets none: the stream is created with no byte limit, and a deployed stream
-// keeps the limit it has.
+// (ErrStreamFull) and drops no stored message to make room. Size the limit above the peak
+// retained bytes. 0, the default, creates a stream with no byte limit and keeps a deployed limit.
 func WithStreamMaxBytes(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
 }
@@ -591,10 +597,11 @@ func WithReconnectWait(d time.Duration) DialOption {
 // client, in place of the bus's ten seconds: the nats.MaxWait of the client's JetStream contexts,
 // the one its constructor opens (install), the one each ensure of an owning client's stream opens
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
-// (ensureConnWithContext), the MaxWait RequestTimeout gives the stream message reads of a KV
-// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), and the
-// MaxWait of the marker read a KV handle's GetLatest makes on a key Get found none of
-// (newestMarker), all of which take it through jetStreamWait. Outside jetStreamWait it also sets
+// (ensureConnWithContext), and the MaxWait of the direct get of the marker a KV handle's
+// GetLatest reads on a key Get found none of (newestMarker). On a client that reads by stream
+// message gets (WithStreamMessageReads), d also bounds, on the client's clock, each read from a
+// stream's leader that replaces those gets: a KV handle's reads (streamMessageReads) and that
+// marker read (leaderGet). All take d through jetStreamWait. Outside jetStreamWait it also sets
 // limits of the client's own code, in place of their constants: each core flush the client
 // makes for its own subscriptions (flushWithinRequestWait, in place of flushWait; openRoleLane and
 // SessionConsumers.SubscribeReplies), each later read of the deployed stream's subjects
@@ -883,21 +890,23 @@ type Client struct {
 	bucketRefusalLogged map[bucketRequestKey]struct{}
 	// hasBucketRefusalLog is set while bucketRefusalLogged holds a refusal of a request that is not
 	// scheduled (bucketRequestKey.scheduled): any but a bucket's STREAM.INFO or STREAM.UPDATE, such
-	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter)
-	// and an answered watch create (watchRefused) read it, and build subjects to clear only while
-	// it is set. A scheduled request's answer clears its own mark without reading it
-	// (refusedByRecord). It is written under bucketGrantMu and read without it.
+	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter,
+	// refusedByContext) and an answered watch create (watchRefused) read it, and build subjects to
+	// clear only while it is set. A scheduled request's answer clears its own mark without reading
+	// it (refusedByRecord). It is written under bucketGrantMu and read without it.
 	hasBucketRefusalLog        atomic.Bool
 	bucketRefusedUntil         map[bucketRequestKey]time.Time
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
 	keptBuckets                []string // immutable after construction
 	copiedBucketNoGrantBackoff time.Duration
-	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
-	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
-	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
-	// at the end of its own wait. It is atomic, apart from c.mu, since a send takes it with one load.
-	refusal atomic.Pointer[chan struct{}]
+	// refusal is the context cancelled when the next refusal of a publish is recorded, whose Done
+	// channel every send waiting on an answer selects on beside it (refusalSignal), and to which a
+	// send that hands its request a context ties that context (refusalContext, refusedByContext):
+	// recordPublishDenial cancels it and puts a new one in its place, so a refused send is answered
+	// as the refusal arrives rather than at the end of its own wait. It is atomic, apart from c.mu,
+	// since a send takes it with one load.
+	refusal atomic.Pointer[refusalWake]
 	// streamNamesRefusalLogged records that this client has logged the server's refusal of
 	// $JS.API.STREAM.NAMES when classifying a write no stream took (streamAssigned), so one client
 	// logs a missing grant at most once.
@@ -1985,9 +1994,11 @@ func (c *Client) rereadClock() clock.Clock {
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
 }
 
-// jetStreamWait is the wait of a JetStream request nats.go runs for the client: WithRequestWait's,
-// or RequestTimeout, the bus's own, for a client that set none, a zero-value Client, and a nil one
-// (clientOwning's for a connection no client owns).
+// jetStreamWait is the wait of a JetStream request nats.go runs for the client, and the bound the
+// bus arms on the client's clock for the reads from a stream's leader of a handle that reads by
+// stream message gets (streamMessageReads) and for GetLatest's marker read on a client that reads
+// so (leaderGet): WithRequestWait's, or RequestTimeout, the bus's own, for a client that set none,
+// a zero-value Client, and a nil one (clientOwning's for a connection no client owns).
 func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout
@@ -3821,9 +3832,10 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 
 // PublishReportingDuplicate publishes as Publish does and reports whether JetStream already held
 // the envelope's message id (StoredMsgID), within the stream's duplicate window. For a dedupe
-// key that names its upstream event, that means another envelope of the same event; for any
-// other key, it means this envelope's own event id. An envelope with neither id and a
-// core-transport topic, which has no acknowledgement, always report false.
+// key that names its upstream event, that means another envelope of the same event; for a Legion
+// daemon outbox key, another envelope of the same key and content (MsgIDKey); for any other key,
+// it means this envelope's own event id. An envelope with neither id and a core-transport topic,
+// which has no acknowledgement, always report false.
 //
 // True means "the stream already held this MsgId", not "this call published nothing new": a
 // publish whose answer the loss of its connection took is sent again under the same MsgId once
@@ -3916,6 +3928,28 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
 }
 
+// PublishStoredEachWithin retains the envelope only on the notification stream. A nonzero TTL
+// shortens its broker lifetime; a refusal of that TTL fails the publish.
+func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
+	header := nats.Header{nats.ExpectedStreamHdr: {Stream}}
+	if ttl != 0 {
+		header.Set("Nats-TTL", ttl.String())
+	}
+	msgID := ""
+	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		// A GitHub delivery GUID is global, and only its canonical subject gets a receipt.
+		msgID = item.DedupeKey
+	}
+	ack, err := c.publishAckOnAs(ctx, item, true, header, msgID)
+	if err != nil {
+		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, ack.Duplicate, ack.Resent)
+	}
+	return ack.Sequence, nil
+}
+
 // publishStoredAck checks the stored subject and stream path before publishing the envelope,
 // with the same refusal and acknowledgement for writes with or without a header.
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
@@ -3959,9 +3993,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // PublishAckWithinKeptFor and their by-key forms), has decided the transport and refused a topic
 // this build stores that the deployed stream does not capture. Its Nats-Msg-Id is msgID, the
 // message id of the envelope's own dedupe key for a by-key publish (ForwardMsgID), or, where msgID
-// is empty, StoredMsgID's: the dedupe key and topic for a key naming its upstream event, or the
-// event id and topic for any other key, so each topic retains its own copy of an event published
-// on several topics. The publish is bounded by the earlier of ctx and publishBound.
+// is empty, StoredMsgID's: the key MsgIDKey gives and the topic for a key that names the message
+// (a key naming its upstream event, or a Legion daemon outbox key with a hash of its content), or
+// the event id and topic for any other key, so each topic retains its own copy of an event
+// published on several topics. The publish is bounded by the earlier of ctx and publishBound.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
 // to expire that bound without spending it. The bound also covers the caller's wait when
 // js.Publish is held by nats.go's connection lock (sendStored).
@@ -4246,6 +4281,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
+	if msg.Header.Get(nats.ExpectedStreamHdr) == Stream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
+	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
 }
 
@@ -4459,13 +4497,61 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope sent to subject under key: the key, a colon,
-// and the subject. key is the dedupe key when it names the upstream event, and the envelope's
-// own event id otherwise (StoredMsgID). A publish and a window's PublishAsync use it so each
-// topic keeps its own copy. A forward passes it to StartRequestStoredWithin: a repeat on the same
+// and the subject. The caller supplies the key: an explicit caller key, the key MsgIDKey gives for
+// a dedupe key that names the message (KeyNamesTheMessage), or the envelope's own event id
+// otherwise (StoredMsgID). A publish and a window's PublishAsync use it so each topic keeps its own
+// copy. A forward passes it to StartRequestStoredWithin: a repeat on the same
 // subject is stored once within the stream's duplicate window, while another subject retains
 // another copy.
 func ForwardMsgID(key, subject string) string {
 	return key + ":" + subject
+}
+
+// MsgKey is the key a Nats-Msg-Id of an envelope is made from where the id is made from its key
+// (MsgIDKey), and the key the listener's delivery caches and the publish route's record hold the
+// envelope's delivery entries under. Its field is unexported, so MsgIDKey is the only thing that
+// builds a key with a value (any package can still write the zero MsgKey{}): such an entry cannot
+// be handed an envelope's raw dedupe key, which for a Legion daemon outbox key would put two
+// distinct messages under one key, or one message under two. The route's record of a forward is
+// keyed by a string of its own (forwardRequest in cmd/listener).
+type MsgKey struct{ key string }
+
+// String is the key's text, as a Nats-Msg-Id is made from it (ForwardMsgID, KeptMsgID).
+func (k MsgKey) String() string { return k.key }
+
+// MsgIDKey is the key a Nats-Msg-Id of item is made from where the id is made from item's key, not
+// its event id (ForwardMsgID, KeptMsgID), except a takeover's kept copy of a role forward and the
+// withdrawal mark of a late forward, whose id is made from the forward's dedupe key without its
+// forward mark and the forward's stream sequence (takenFrameMsgID in cmd/listener); and it is the
+// key the listener's records of what a session took hold item under: item's dedupe key, and for a
+// Legion daemon outbox key (contracts.IsLegionOutboxKey) that key, '#' and the hex SHA-256 of the
+// content its sender chose, its payload_summary and payload.
+//
+// The entire outbox key is retained, whether it is a legacy row id or also carries the row's
+// creation time. A new store can reuse a legacy row id, and any caller of the publish route can
+// choose an outbox key, so the id also includes the content. A retry under the same key and with
+// the same row bytes gets the same id. The summary's byte length goes first, so splitting the
+// same bytes differently between the summary and the payload gives a different digest.
+func MsgIDKey(item contracts.Envelope) MsgKey {
+	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
+		return MsgKey{key: item.DedupeKey}
+	}
+	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
+	content = append(content, ':')
+	content = append(content, item.PayloadSummary...)
+	content = append(content, item.Payload...)
+	sum := sha256.Sum256(content)
+	return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+}
+
+// KeyNamesTheMessage is whether a Nats-Msg-Id of item is made from its key (MsgIDKey) rather than
+// its event id: its dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent) or is a
+// Legion daemon outbox key (contracts.IsLegionOutboxKey). Any other key is its sender's choice,
+// which two distinct messages can share. It is the one rule both a publish on its own topic
+// (StoredMsgID) and the listener's role forward (roleForward.msgID in cmd/listener) name their
+// stored copy by.
+func KeyNamesTheMessage(item contracts.Envelope) bool {
+	return contracts.DedupeKeyNamesTheUpstreamEvent(item) || contracts.IsLegionOutboxKey(item.DedupeKey)
 }
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:
@@ -4479,20 +4565,22 @@ func KeptMsgID(dedupeKey, role string) string {
 }
 
 // StoredMsgID is the message id an envelope is stored under on its own topic, for
-// publishJetStream and a window's PublishAsync. A key naming its upstream event
-// (contracts.DedupeKeyNamesTheUpstreamEvent) deduplicates every envelope of that event, with the
-// topic, because one upstream event can be published on several topics under one key and each
-// copy must be retained. Any other key can name distinct events, so only this envelope's event id
-// and topic deduplicate its repeated sends. An envelope with no such id, and every delivery
-// exception, gets none and is sent once (sendStored): exceptions are distinct reports, not
-// deduplicated copies. Every size check of such a publish counts it, cmd/listener's send route's
-// check of a connected_only role send among them (TooLargeToStore).
+// publishJetStream and a window's PublishAsync. A key that names the message (KeyNamesTheMessage)
+// deduplicates every envelope of it, under the key MsgIDKey gives, with the topic: a key naming its
+// upstream event (contracts.DedupeKeyNamesTheUpstreamEvent), every envelope of that event, because
+// one upstream event can be published on several topics under one key and each copy must be
+// retained; a Legion daemon outbox key, every envelope of the same key and content. Any other key
+// can name distinct events, so only this envelope's event id and topic deduplicate its repeated
+// sends. An envelope with no such id, and every delivery exception, gets none and is sent once
+// (sendStored): exceptions are distinct reports, not deduplicated copies. Every size check of such
+// a publish counts it, cmd/listener's send route's check of a connected_only role send among them
+// (TooLargeToStore).
 func StoredMsgID(item contracts.Envelope) string {
 	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
 		return ""
 	}
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		return ForwardMsgID(item.DedupeKey, item.Topic)
+	if KeyNamesTheMessage(item) {
+		return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""

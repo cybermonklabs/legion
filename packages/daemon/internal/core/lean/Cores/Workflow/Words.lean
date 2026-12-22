@@ -29,6 +29,11 @@ def notTheStepsWorkerWords (claim role issue worker : String) : String :=
 def notCurrentPhaseWords (role : String) (p : Phase) (issue : String) : String :=
   s!"the {role} does not run phase {p} of {issue}; this completion changed nothing"
 
+/-- Go's `leftStepWords`: a report of the role's step at `place` of `task`, which stands at step `at`, judged at the step
+of its own run (`reportPlace`), a step its task left. -/
+def leftStepWords (role : String) (place : Int64) (task issue : String) («at» : Int64) : String :=
+  s!"the {role}'s completion is of step {place} of task {task} of {issue}, and the task stands at step {«at»}; this completion changed nothing"
+
 /-- Go's `NotCurrentStepInstruction`: what a `HANDOFF_NOT_CURRENT_STEP` refusal tells the worker. -/
 def notCurrentStepInstruction : String := "end this turn without completing; the daemon sends you any next task itself"
 

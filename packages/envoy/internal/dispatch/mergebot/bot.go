@@ -54,13 +54,11 @@ type RemovalEvent struct {
 	At     time.Time
 }
 
-// FailedJob keeps a job's evidence and classification together. A nil TargetsFile
-// is unexplained work; SetupOnly identifies a known setup step with no artifact.
 type FailedJob struct {
-	CheckRunID  int64
-	Name        string
-	TargetsFile []byte
-	SetupOnly   bool
+	CheckRunID int64
+	Name       string
+	Evidence   FailedTargetEvidence
+	SetupOnly  bool
 }
 
 // RunFailures retains one entry per failed job, including unexplained work.
@@ -145,7 +143,6 @@ type Bot struct {
 	Builder       StagingBuilder
 	Tokens        StagingTokens
 	Teller        Teller
-	Flaky         FlakyRecord
 	Writes        LandWrites
 	// WindowLease runs a landing step under the merge window's lease, so no window pass and no
 	// other process's step writes the repository's merges at the same time.
@@ -206,24 +203,6 @@ type StagingAccess struct {
 // Teller tells the issue why a member left a staging, once per staging and head.
 type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
-}
-
-// FailureContext is the staging's first red run, stored once and kept across retries.
-// StartedAt is GitHub's start of that attempt, or its created_at when no start is given.
-// merge_bot_stagings.first_failure stores it under these exact keys; a renamed field must keep them.
-type FailureContext struct {
-	Run       int64     `json:"Run"`
-	Attempt   int       `json:"Attempt"`
-	StartedAt time.Time `json:"StartedAt"`
-}
-
-// FlakyRecord reads confirmations of flaky targets at complete input keys.
-type FlakyRecord interface {
-	// Confirmed admits an exact target/key only when its record's confirmation is no later than
-	// failedAt and its excluded runs do not contain failureRun. These identify the original
-	// failed attempt and stay unchanged across staging retries. Missing, unreadable, incomplete
-	// or unsupported records answer false and an error.
-	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
@@ -506,7 +485,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
+		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])
 		// readIssue reads nothing for a pull request with no issue, a design gate that is not open
 		// or a bot with no results reader, so the step counts none of those answers.
 		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {
