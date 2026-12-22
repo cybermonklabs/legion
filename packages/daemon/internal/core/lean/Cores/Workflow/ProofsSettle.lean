@@ -553,6 +553,18 @@ theorem whole_finishAttested (st : Stepping) : Whole st (finishAttested st) := b
   · rw [h]; exact whole_finishRounds _ st
   · rw [h]; exact (whole_finishRounds _ st).trans (same_issueFinalDecision _).whole
 
+/-- The issue-final decision preserves properties preserved by any append-only emission. -/
+theorem finishAttested_invariant (st : Stepping) (P : Stepping → Prop)
+    (h : P (finishRounds (st.s.tasks.length + 1) st))
+    (emit_keeps : ∀ x e, P x → P (emit x e).2) : P (finishAttested st) := by
+  rcases finishAttested_cases st with ⟨-, he⟩ | ⟨-, he⟩
+  · rw [he]; exact h
+  · rw [he]
+    unfold issueFinalDecision
+    split
+    · exact h
+    · exact emit_keeps _ _ h
+
 /-- The gate's ancestry read, when its judgement asks for one, changes no task. -/
 theorem same_gateQueue (F : Stepping) (t : Task) :
     Same F (if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F) := by

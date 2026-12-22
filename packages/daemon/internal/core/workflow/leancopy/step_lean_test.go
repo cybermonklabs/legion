@@ -8108,6 +8108,19 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 	unnamedDone.Tasks[0].State, unnamedDone.Tasks[0].TakenMerge = workflow.TaskDone, key
 	finalWithUnfinishedUnnamed := final
 	finalWithUnfinishedUnnamed.Tasks = append(slices.Clone(final.Tasks), unnamed.Tasks[0])
+	finalWithPassed := final
+	finalWithPassed.Tasks = slices.Clone(final.Tasks)
+	finalWithPassed.Tasks[1].State = workflow.TaskPassed
+	finalFromSettle := func(state workflow.TaskState) workflow.State {
+		return workflow.State{Issue: final.Issue, Tree: final.Tree, Generation: final.Generation, Owner: final.Owner,
+			Attests: true, MovedAt: 100, Tasks: []workflow.Task{
+				{ID: "checker", At: 1, State: state, Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "tester"}},
+					PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:checker", Head: "h1"}}, ReadComparedKnown: true},
+				{ID: "merged", At: 2, State: workflow.TaskDone, TakenMerge: workflow.PullRequestKey{Repo: "o/r", Number: 9},
+					Line:      []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "implementer", Implements: true}, {Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}},
+					PullState: workflow.PullRequestMerged, PullRepo: "o/r", PullNumber: 9},
+			}}
+	}
 	finalEvent := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeFinal})
 	for _, c := range []struct {
 		name   string
@@ -8131,6 +8144,9 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 		{"a_handed_entry_reads_its_row", handed, []workflow.Event{event(workflow.CauseMergeEntry, merged)}, workflow.EffectTakeMerge},
 		{"a_handed_absence_stays_absent", handed, []workflow.Event{event(workflow.CauseMergeEntry, workflow.PullRequest{})}, ""},
 		{"issue_final_uses_a_completed_take", final, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying},
+		{"a_passed_sibling_holds_issue_final", finalWithPassed, []workflow.Event{finalEvent}, ""},
+		{"the_last_attestation_decides_issue_final", finalFromSettle(workflow.TaskPassed), []workflow.Event{workflow.NewSettle(300)}, workflow.EffectEnterVerifying},
+		{"a_running_checker_does_not_decide_issue_final", finalFromSettle(workflow.TaskRunning), []workflow.Event{workflow.NewSettle(300)}, ""},
 		{"issue_final_does_not_use_a_witness_alone", noTake, []workflow.Event{finalEvent}, ""},
 		{"issue_final_waits_for_the_close_hold", finalHeld, []workflow.Event{finalEvent}, workflow.EffectMergeWaiting},
 		{"recheck_can_take_the_unnamed_task", unnamed, []workflow.Event{unnamedRecheck}, workflow.EffectTakeMerge},

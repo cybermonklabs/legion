@@ -7567,7 +7567,8 @@ theorem Al.finishRounds {st : Stepping} : ∀ {n : Nat}, Al L st → Al L (finis
     · exact Al.finishPass h
     · exact Al.finishRounds (Al.finishPass h)
 
-theorem Al.finishAttested {st : Stepping} (h : Al L st) : Al L (finishAttested st) := Al.finishRounds h
+theorem Al.finishAttested {st : Stepping} (h : Al L st) : Al L (finishAttested st) :=
+  SettleFrame.finishAttested_invariant st (Al L) (Al.finishRounds h) fun _ _ hh => al_emit hh
 
 theorem Al.mergeAttested {st : Stepping} {ti : Nat} (h : Al L st) : Al L (mergeAttested st ti).2 := by
   show AlP L _

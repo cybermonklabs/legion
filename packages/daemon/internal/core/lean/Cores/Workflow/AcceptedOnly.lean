@@ -568,7 +568,15 @@ theorem AccIn.finishRounds {x : Stepping} : ∀ {n : Nat}, AccIn s x → AccIn s
     · exact h1
     · exact AccIn.finishRounds h1
 
-theorem AccIn.finishAttested {x : Stepping} (h : AccIn s x) : AccIn s (finishAttested x) := AccIn.finishRounds h
+theorem AccIn.finishAttested {x : Stepping} (h : AccIn s x) : AccIn s (finishAttested x) := by
+  have hr : AccIn s (finishRounds (x.s.tasks.length + 1) x) := AccIn.finishRounds h
+  rcases SettleFrame.finishAttested_cases x with ⟨-, he⟩ | ⟨-, he⟩
+  · rw [he]; exact hr
+  · rw [he]
+    unfold issueFinalDecision
+    split
+    · exact hr
+    · split <;> exact AccIn.emit hr rfl
 
 theorem AccIn.mergeAttested {x : Stepping} {ti : Nat} (h : AccIn s x) : AccIn s (mergeAttested x ti).2 := by
   show AccInP s _

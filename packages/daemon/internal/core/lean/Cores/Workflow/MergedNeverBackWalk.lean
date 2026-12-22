@@ -910,7 +910,8 @@ theorem KeepsMerged.finishRounds {a : Stepping} :
     · exact KeepsMerged.finishRounds h1
 
 theorem KeepsMerged.finishAttested {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (finishAttested x) :=
-  KeepsMerged.finishRounds h
+  SettleFrame.finishAttested_invariant x (KeepsMerged a) (KeepsMerged.finishRounds h)
+    fun _ _ hh => KeepsMerged.emit hh
 
 theorem KeepsMerged.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
     KeepsMergedP a (mergeAttested x ti) := by

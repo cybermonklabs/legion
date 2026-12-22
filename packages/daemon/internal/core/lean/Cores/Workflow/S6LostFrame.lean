@@ -444,7 +444,8 @@ theorem Lw.finishRounds {st : Stepping} : ∀ {n : Nat}, Lw W st → Lw W (finis
     · exact Lw.finishPass h
     · exact Lw.finishRounds (Lw.finishPass h)
 
-theorem Lw.finishAttested {st : Stepping} (h : Lw W st) : Lw W (finishAttested st) := Lw.finishRounds h
+theorem Lw.finishAttested {st : Stepping} (h : Lw W st) : Lw W (finishAttested st) :=
+  SettleFrame.finishAttested_invariant st (Lw W) (Lw.finishRounds h) fun _ _ hh => lw_emit hh
 
 theorem Lw.mergeAttested {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (mergeAttested st ti).2 := by
   show LwP W _

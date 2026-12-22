@@ -388,7 +388,8 @@ theorem Kept.finishRounds {st : Stepping} : ∀ {n : Nat}, Kept a st → Kept a 
     · exact Kept.finishPass h
     · exact Kept.finishRounds (Kept.finishPass h)
 
-theorem Kept.finishAttested {st : Stepping} (h : Kept a st) : Kept a (finishAttested st) := Kept.finishRounds h
+theorem Kept.finishAttested {st : Stepping} (h : Kept a st) : Kept a (finishAttested st) :=
+  SettleFrame.finishAttested_invariant st (Kept a) (Kept.finishRounds h) fun _ _ hh => kept_emit hh
 
 theorem Kept.mergeAttested {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (mergeAttested st ti).2 := by
   show KeptP a _
