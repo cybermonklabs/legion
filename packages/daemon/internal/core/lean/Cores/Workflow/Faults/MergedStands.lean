@@ -67,7 +67,7 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- The copy's `settleAttestations` at 324e7d84. -/
 def settleOld (st : Stepping) : Stepping :=

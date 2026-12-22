@@ -79,3 +79,42 @@ func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T)
 		})
 	}
 }
+
+// A late review's effect carries the reviewer's report as the step took it, and the record that
+// holds it, also where the same step's settle joins the reviewed task again and clears its
+// reviewer's row (rejoinAttester, rejoinedRow): the runner tells what the effect carries and reads
+// no row back (the runner's lateReview), since the row it would read is the cleared one. In
+// lateReportState a passed at a1, so c's join is ready once c's reviewer reports at c1: the report
+// tells a's implementer, and the settle joins c again at attempt 2.
+//
+// The faults it catches: the effect built from the row after the settle cleared it, or without the
+// row's record.
+func TestALateReviewWhoseStepJoinsItsTaskAgainCarriesTheWholeReport(t *testing.T) {
+	t.Parallel()
+	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
+		Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev", Version: 1, Session: "s-rev"}
+	next, effects := Step(lateReportState(false, false), NewReport(200, report))
+	want := LateReview{Claim: "i", Role: Implementer, Task: "a", Reviewed: "c",
+		Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-rev", Head: "c1", Summary: "review", Body: `{"review":1}`,
+			Record: "rec-rev"},
+		ReviewHead: "c1", ReviewBody: "fix a"}
+	var late []LateReview
+	joined := false
+	for _, e := range effects {
+		switch e.Kind {
+		case EffectLateReview:
+			late = append(late, e.Late)
+		case EffectJoin:
+			joined = joined || e.Join.Task == "c" && e.Join.Attempt == 2
+		}
+	}
+	if len(late) != 1 || late[0] != want || !joined {
+		t.Fatalf("the late report's effects = %+v, want one late review %+v and c joined again at attempt 2", effects, want)
+	}
+	c, _ := taskOf(next.Tasks, "c")
+	row := rowAt(next.Rows, "c", 1, Reviewer)
+	if c.Wait != WaitJoin || c.JoinAttempt != 2 || row.Completed != 200 || row.Commit != "" || row.Record != "" || row.Report != "" ||
+		row.Version != 0 || row.Session != "" || row.Decision.State != "" {
+		t.Fatalf("c = %+v with its reviewer's row %+v, want c waiting for its join at attempt 2 and the row cleared to its completion", c, row)
+	}
+}
