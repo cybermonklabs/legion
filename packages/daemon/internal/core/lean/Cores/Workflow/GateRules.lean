@@ -343,7 +343,7 @@ theorem Rejoins.waiting {s : State} {t : Task} (h : RejoinsWaiting s t) : Rejoin
 theorem Rejoins.unjoined {s : State} {t : Task} (h : RejoinsUnjoined s t) : Rejoins s t := Or.inr (Or.inr (Or.inl h))
 theorem Rejoins.listed {s : State} {t : Task} (h : RejoinsListed s t) : Rejoins s t := Or.inr (Or.inr (Or.inr h))
 
-def rejoinPlace (t : Task) : Int64 := if implements t then t.«at» else firstAttesting t
+def rejoinPlace (t : Task) : Int64 := firstAttesting t
 
 /-- doc.go lines 654-656: `t` back at its first attesting place, running, its Pass and JoinAttempt raised, its join
 asked. -/

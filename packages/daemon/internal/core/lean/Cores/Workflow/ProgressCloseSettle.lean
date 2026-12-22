@@ -940,12 +940,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     have hne := verifyingHeld_ne (holdable_of_attesting ha) hw
     have noR : ¬ SettleAttest.Rejoins Z.s t := fun h => by
-      have hp : (stepAt t (SettleAttest.rejoinPlace t)).2 = true := by
-        rcases h with hi | hw | hu | hlisted
-        · simpa [SettleAttest.rejoinPlace, hi.1] using hfa
-        · simpa [SettleAttest.rejoinPlace, hw.1] using hfa
-        · simpa [SettleAttest.rejoinPlace, hu.1] using hfa
-        · simpa [SettleAttest.rejoinPlace, hlisted.implements] using hlisted.2.2.2.1
+      have hp : (stepAt t (SettleAttest.rejoinPlace t)).2 = true := hfa
       rcases r2 h with h' | h'
       · exact Bool.false_ne_true (h'.symm.trans hp)
       · exact hne h'.2

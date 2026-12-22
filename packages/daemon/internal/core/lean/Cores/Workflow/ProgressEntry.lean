@@ -1516,8 +1516,7 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) (c : Bool) : Grows st (r
   · exact (grows_mootOwed _ _ _).trans (((grows_putTask _ _ _).trans
       (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _))
 
-/-- A rejoined task waits for its join at its current step if it implements, or at its first attesting step
-otherwise. The rejoin withdraws its owed starts. -/
+/-- A rejoined task waits for its join at its first attesting step and withdraws its owed starts. -/
 theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) {c : Bool} :
     Keeps P (rejoinAttester st ti c) := by
   rcases h with hb | hI

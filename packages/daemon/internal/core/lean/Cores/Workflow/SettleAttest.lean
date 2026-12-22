@@ -1600,8 +1600,8 @@ theorem rejoin_exact_at (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize hT : x.s.tasks.getD n default = T at hok ⊢
-  change (stepAt T (if implements T then T.«at» else firstAttesting T)).2 = true at hok
-  generalize hP : (if implements T then T.«at» else firstAttesting T) = place at hok ⊢
+  change (stepAt T (firstAttesting T)).2 = true at hok
+  generalize hP : firstAttesting T = place at hok ⊢
   generalize hS : stepAt T place = p at hok ⊢
   obtain ⟨step, ok⟩ := p
   dsimp only at hok
@@ -1701,7 +1701,7 @@ theorem rejoin_full (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.ta
 
 theorem rejoin_noop (x : Stepping) (n : Nat) {c : Bool}
     (hok : let t := x.s.tasks.getD n default
-      (stepAt t (if implements t then t.«at» else firstAttesting t)).2 = false) :
+      (stepAt t (firstAttesting t)).2 = false) :
     rejoinAttester x n c = x := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind] at hok ⊢

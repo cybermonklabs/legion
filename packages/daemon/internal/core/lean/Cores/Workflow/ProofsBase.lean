@@ -911,10 +911,20 @@ macro "navigate" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
 
 /-! ## The refusals -/
 
-/-- A refused report leaves a refusal, spent or not. -/
+/-- The report's refusal starts a rejoin only for the two stale-read codes and a ready listed join. -/
+def staleRefusalRejoin (s : State) (t : Task) (code : String) : Bool :=
+  (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") &&
+    staleListedJoin s t && (joinInputs s.tasks t).2
+
+/-- A refused report leaves a refusal, spent or not. A ready stale refusal may first rejoin the task. -/
 def RefShape (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   (∃ code w, out = refuseSpent { s, effects := [], «at» := t } r code w) ∨
-  (∃ status code w, out = refuse { s, effects := [], «at» := t } status code w)
+  (∃ status code w, out = refuse { s, effects := [], «at» := t } status code w) ∨
+  ∃ code w, staleRefusalRejoin s (Case.task s r) code = true ∧
+    code = (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r
+      (Case.current s r) (Case.late s r)).2.1 ∧
+    (taskIndex s.tasks (scopeTask s r)).2 = true ∧
+    out = refuse (rejoinAttester { s, effects := [], «at» := t } (Case.index s r)) 409 code w
 
 theorem report_invalidReturnTo {s : State} {t : Core.Time} {r : Report} (h : InvalidReturnTo r) :
     report s t r = refuse { s, effects := [], «at» := t } 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo) := by
@@ -1138,7 +1148,9 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hF',
         hAt']
-      exact Or.inr ⟨_, _, _, rfl⟩
+      split
+      · exact Or.inr (Or.inr ⟨_, _, by assumption, by simp only [Case.late, fc, Bool.true_and], g2, rfl⟩)
+      · exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
@@ -1146,10 +1158,10 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl',
           hF', hAt', hb]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl',
           hF', hAt', hb1, hb2]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     have hRat : RatingMismatch s r := by
       simp only [RefusedLater] at hRL
@@ -1166,10 +1178,10 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     rcases hrr with hr | ⟨hr1, hr2⟩
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl',
         hF', hAt', hb1, hb2, hr]
-      exact Or.inr ⟨_, _, _, rfl⟩
+      exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl',
         hF', hAt', hb1, hb2, hr1, hr2]
-      exact Or.inr ⟨_, _, _, rfl⟩
+      exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
   · -- A report that left its phase.
     have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hlf
@@ -1197,7 +1209,9 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
         simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hF',
         hAt']
-      exact Or.inr ⟨_, _, _, rfl⟩
+      split
+      · exact Or.inr (Or.inr ⟨_, _, by assumption, by simp only [Case.late, fc, Bool.false_and], g2, rfl⟩)
+      · exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
@@ -1205,10 +1219,10 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
           hF', hAt', hb]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
           hF', hAt', hb1, hb2]
-        exact Or.inr ⟨_, _, _, rfl⟩
+        exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     have hRat : RatingMismatch s r := by
       simp only [RefusedLater] at hRL
@@ -1224,7 +1238,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl',
       hF', hAt', hb1, hb2, hrr]
-    exact Or.inr ⟨_, _, _, rfl⟩
+    exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
 
 /-! ## What a round's attestation writes -/
 
