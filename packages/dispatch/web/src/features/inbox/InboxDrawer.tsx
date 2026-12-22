@@ -44,7 +44,8 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
       <aside
         aria-label="Inbox"
         aria-modal="true"
-        className={`fixed inset-y-0 right-0 z-40 flex w-full flex-col overflow-y-auto border-l p-4 shadow-2xl md:max-w-md ${card} ${borderDefault}`}
+        // Short-row checkbox labels extend 20 px left of the checkbox.
+        className={`fixed inset-y-0 right-0 z-40 flex w-full flex-col overflow-y-auto border-l p-4 shadow-2xl md:max-w-md [&_[data-inbox-row-head]]:pl-1 ${card} ${borderDefault}`}
         data-testid="inbox-drawer"
         ref={dialog.containerRef}
         role="dialog"

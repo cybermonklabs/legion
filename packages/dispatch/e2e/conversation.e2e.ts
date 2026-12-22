@@ -652,7 +652,8 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const askTurn = page
       .getByRole("region", { name: "Conversation" })
       .locator(`[data-turn="ask:${ask.id}"]`);
-    await expect(askTurn.getByTestId("ask-resolution-badge")).toHaveText("Retracted");
+    const resolvedState = askTurn.locator('[data-ask-card-head] [data-ask-state="resolved"]');
+    await expect(resolvedState).toHaveText("Retracted");
 
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
     await expect(writeReply).toBeVisible();
@@ -670,7 +671,7 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
         ask: { resolution: { kind: "retracted" }, state: "resolved" },
         replies: [expect.objectContaining({ body: "Noted. What replaced it?" })],
       });
-    await expect(askTurn.getByTestId("ask-resolution-badge")).toHaveText("Retracted");
+    await expect(resolvedState).toHaveText("Retracted");
   } finally {
     await alice.close();
   }
@@ -714,7 +715,8 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     }
 
     const conversation = page.getByRole("region", { name: "Conversation" });
-    const card = conversation.getByTestId(`ask-${ask.id}`);
+    const askTurn = conversation.locator(`[data-turn="ask:${ask.id}"]`);
+    const card = askTurn.getByTestId(`ask-${ask.id}`);
     await expect(card.getByRole("radio", { name: "Ship" })).toBeVisible();
     await expect(card.getByRole("radio", { name: "Hold" })).toBeVisible();
     // The list carries the compact density (the margin shows this same ask in full), so
@@ -725,9 +727,16 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     await expect(
       card.getByRole("list", { name: "Options" }).locator('li[data-selected="true"]')
     ).toContainText("Ship");
-    // The record's dot is held to the words beside it by no-break spaces (`RECORD_DOT`).
-    await expect(card).toContainText(/Asked .*\s·\sAnswered by alice/);
-    await expect(card.locator("time")).toHaveCount(2);
+    const byline = askTurn.locator("[data-ask-byline]");
+    await expect(byline.locator("[data-byline-asked]")).toHaveText("· asked");
+    const askedAt = byline.locator("[data-byline-time] time");
+    await expect(askedAt).toBeVisible();
+    await expect(askedAt).toHaveAttribute("datetime", ask.created_at);
+    const record = card.locator("[data-ask-record-row]");
+    await expect(record).toContainText("Answered by alice");
+    await expect(record.locator("[data-ask-answer-result]")).toHaveText("alice");
+    await expect(record.locator("time")).toBeVisible();
+    await expect(askTurn.locator("time")).toHaveCount(2);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
 
     await createComment(issue.key, { ask_id: ask.id, body: "Thanks" }, agent);

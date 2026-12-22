@@ -66,7 +66,7 @@ test("the Inbox drawer opened over an issue page reads the Inbox", async ({ brow
     await expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible();
     const opened = reads.mark();
     await openInboxDrawer(page);
-    await expect(drawer(page).getByTestId(`ask-${askId}`)).toBeVisible();
+    await expect(drawer(page).locator(`[data-inbox-row="${askId}"]`)).toBeVisible();
     const read = await reads.waitForAnswers(INBOX, 1, opened, "the Inbox drawer's read");
     console.log(`INBOX-READS the Inbox drawer\n${describeReads(read)}`);
   } finally {

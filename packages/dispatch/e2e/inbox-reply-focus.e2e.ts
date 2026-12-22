@@ -617,14 +617,15 @@ for (const layout of ["reading column", "phone reading view"] as const) {
         await page.mouse.move(0, 0);
       }
       await opened();
-      const pane = inboxPane(page);
-      await expect(
-        pane.getByTestId("ask-resolution-badge"),
-        "SETUP: the column shows the withdrawn ask's record"
-      ).toHaveText("Withdrawn");
-      const box = pane.getByRole("textbox", { name: "Reply" });
+      const card = inboxPane(page).locator(
+        `[data-inbox-thread="${ask.id}"] [data-ask-card="${ask.id}"]`
+      );
+      const head = card.locator("[data-ask-card-head]");
+      const resolvedState = head.locator('[data-ask-state="resolved"]');
+      await expect(resolvedState, "SETUP: the selected ask is withdrawn").toHaveText("Withdrawn");
+      const box = card.getByRole("textbox", { name: "Reply" });
       await box.fill(REPLY);
-      const reply = pane.getByRole("button", { name: /^(Reply|Replying…)$/ });
+      const reply = card.getByRole("button", { name: /^(Reply|Replying…)$/ });
       await tabWalk(page, 40)(reply, "SETUP: Tab reaches the Reply under the ask's record");
       const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
       try {
@@ -642,8 +643,9 @@ for (const layout of ["reading column", "phone reading view"] as const) {
           box,
           "SETUP: the reopened ask takes no reply, so its Reply form went"
         ).toHaveCount(0);
-        await expect(pane.getByTestId("ask-resolution-badge")).toHaveCount(0);
-        await expect(pane).toContainText(question);
+        await expect(head).toBeVisible();
+        await expect(resolvedState).toHaveCount(0);
+        await expect(card).toContainText(question);
         await opened();
         const { rows } = await listMyReplies({ kind: ["reply"], state: "inbox" });
         expect(

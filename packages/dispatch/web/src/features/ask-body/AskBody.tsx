@@ -284,13 +284,7 @@ function AskByline({
       </span>
     );
     return recipients ? (
-      <AskAsker
-        ask={asker}
-        label={label}
-        onOpenChange={onOpenChange}
-        open={open}
-        thread={thread}
-      />
+      <AskAsker ask={asker} label={label} onOpenChange={onOpenChange} open={open} thread={thread} />
     ) : (
       label
     );
