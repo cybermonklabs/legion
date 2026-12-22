@@ -652,6 +652,15 @@
       ]
     },
     {
+      "id": "reply-list-mark",
+      "title": "a reply's comment list's watermark row (comment_watermarks), which the mark of the replies naming a reindexed comment's or ask's blocks raises (refs.replyListsRaiseStatement, store.WriteBatch.QueueLast): the head sends the mark as a try (lock_timeout 1 ms) in the write phase's one batch, after its writes, and a held row rolls the write back to wait for it outside (store.Pool.WaitForRefusedTry); a docs settlement holds those rows before BEGIN (settlementHold). The batch's parse, before any statement runs, can wait only behind a DDL-class lock on the mark's tables, which Dispatch's migration runner takes in tries of at most 500 ms (measured holds 1-16 ms)",
+      "role": "moved-wait",
+      "wait": "reply-list-row",
+      "kinds": [],
+      "statements": ["\\bselect\\s+comment_list_mark\\s*\\(\\s*replies\\.issue_key\\b"],
+      "frames": ["refs.IndexOwedItemBlocks", "refs.ReindexOwed", "refs.ReindexScopeSource"]
+    },
+    {
       "id": "suggestion-cursor",
       "title": "suggestion outcome cursor (suggestion_outcome_cursor), which the sweep's pass waits for",
       "role": "moved-wait",

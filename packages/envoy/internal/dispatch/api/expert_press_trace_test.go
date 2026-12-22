@@ -106,9 +106,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
 	// too (seenAskStatement, seenIssueStatement).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
-	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
-	// statement in the batch's last round trip); the first answer only adds the part, which no
-	// reply names yet, and marks nothing.
+	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue), a try
+	// of three statements in the batch's last round trip: its 1 ms bound, the mark and the restore
+	// (store.WriteBatch.QueueLast); the first answer only adds the part, which no reply names yet,
+	// and marks nothing.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             14,
 		"bearer-get-ask":             11,
@@ -118,7 +119,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        39,
 		expertPressSendName:          36,
 		expertPressBlockAnswer:       60,
-		expertPressBlockAnswerChange: 68,
+		expertPressBlockAnswerChange: 70,
 		expertPressAskReply:          41,
 	}
 	rig.wantRoundTrips = map[string]int{

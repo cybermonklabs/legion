@@ -60,10 +60,15 @@ type lastStatement struct {
 // statements, it would take those rows between two of them, before the batch had taken every
 // lock its other statements take, and the batch and a writer holding one of those later rows
 // could each wait on the other. Sent last, it takes them after every other lock of the batch, in
-// the one order its build gives. It is sent as a try (QueueTry): a writer that holds no lock this
-// batch's transaction holds can hold such a row to its commit, so a row held ends Send with
-// ErrRowsBusy, and the caller rolls back, waits for it outside (Pool.WaitForRefusedTry) and
-// writes again.
+// the one order its build gives. It is sent as a try: a writer that holds no lock this batch's
+// transaction holds can hold such a row to its commit, so a row held ends Send with ErrRowsBusy,
+// and the caller rolls back, waits for it outside (Pool.WaitForRefusedTry) and writes again. The
+// try's bound and restore go in the batch with it, after the batch's writes, so the write phase
+// stays one batch inside the transaction's xid window: on a connection that has not prepared the
+// statements, pgx parses every statement of the batch before any of them runs, before the first
+// write takes the transaction's id, and that parse can wait only behind a DDL-class table lock,
+// which Dispatch's migration runner holds in tries of at most 500 ms. The row locks the try
+// exists for are taken as it runs, under its bound.
 func (b *WriteBatch) QueueLast(key string, value any, build func(values []any) (what, sql string, args []any)) {
 	for _, last := range b.last {
 		if last.key == key {
@@ -173,6 +178,14 @@ func (b *WriteBatch) QueueTry(what, sql string, args ...any) {
 		b.Queue("", rowTrySet)
 		b.cuts = append(b.cuts, b.batch.Len())
 	}
+	b.queueTried(what, sql, args...)
+	b.Queue("", rowTryRestore)
+	b.cuts = append(b.cuts, b.batch.Len())
+}
+
+// queueTried queues sql as a try's statement: a lock it is refused ends Send with ErrRowsBusy
+// carrying the statement and its arguments, for Pool.WaitForRefusedTry.
+func (b *WriteBatch) queueTried(what, sql string, args ...any) {
 	queued := b.Queue(what, sql, args...)
 	queued.query.Fn = func(results pgx.BatchResults) error {
 		_, err := results.Exec()
@@ -181,8 +194,6 @@ func (b *WriteBatch) QueueTry(what, sql string, args ...any) {
 		}
 		return queued.failed(err)
 	}
-	b.Queue("", rowTryRestore)
-	b.cuts = append(b.cuts, b.batch.Len())
 }
 
 // failed is err, the statement's own failure, wrapped as what failed.
@@ -254,7 +265,8 @@ func (r batchRow) Scan(dest ...any) error {
 
 // Send sends every queued statement to tx and reads their results in order, running each
 // statement's callback as it reads its result, and sends the statements queued with QueueLast
-// after all of them, in the order their keys were first queued. It returns the first failure: the
+// after all of them, in the order their keys were first queued, as one run of tries under one
+// bound and one restore in the same batch (QueueLast says why). It returns the first failure: the
 // first statement that failed (the server runs none after it) or the first callback that returned
 // an error (whose later statements ran or were never sent, and are rolled back with the
 // transaction the caller now abandons), whichever comes first in the batch. The batch is empty
@@ -275,9 +287,13 @@ func (r batchRow) Scan(dest ...any) error {
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	last := b.last
 	b.last = nil
-	for _, statement := range last {
-		what, sql, args := statement.build(statement.values)
-		b.QueueTry(what, sql, args...)
+	if len(last) > 0 {
+		b.Queue("", rowTrySet)
+		for _, statement := range last {
+			what, sql, args := statement.build(statement.values)
+			b.queueTried(what, sql, args...)
+		}
+		b.Queue("", rowTryRestore)
 	}
 	if b.batch.Len() == 0 {
 		return nil
