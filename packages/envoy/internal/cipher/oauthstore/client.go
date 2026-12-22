@@ -95,10 +95,11 @@ func machineClient() *oauth2.DefaultRegisteredClient {
 }
 
 // ExchangeTypes sets the identity-provider types the exchange client may present. Registered
-// sessions and access-token actors are added here because their verification belongs to the
-// broker, not an external identity provider. The token handlers enforce the permitted pairs.
+// sessions, pane sessions and access-token actors are added here because their verification
+// belongs to the broker, not an external identity provider. The token handlers enforce the
+// permitted pairs.
 func (s *Store) ExchangeTypes(subject, actor []string) {
-	s.exchangeSubjectTypes = append(slices.Clone(subject), oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession)
+	s.exchangeSubjectTypes = append(slices.Clone(subject), oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession)
 	s.exchangeActorTypes = append(slices.Clone(actor), oauthwire.SubjectTokenTypeAccessToken)
 }
 

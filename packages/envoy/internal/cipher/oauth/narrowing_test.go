@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -315,6 +316,44 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 			if refused.Status != http.StatusBadRequest || body.Error != "invalid_request" || body.Code != oauthwire.DelegationRequestInvalid ||
 				refused.AccessToken != "" || refused.RefreshToken != "" {
 				t.Fatalf("registered-session trade asking for read = %d %s, want DELEGATION_REQUEST_INVALID and no token", refused.Status, refused.Body)
+			}
+		},
+		// A pane's trade is minted whole: the daemon registers the pane's session for the pane's
+		// key, the pane's trade of it is answered a token, and the same trade asking for read is
+		// refused invalid_request and answered none.
+		oauthwire.SubjectTokenTypePaneSession: func(t *testing.T) {
+			rig := ciphertest.NewRig(t)
+			key := ciphertest.NewSigningKey(t)
+			thumbprint, err := proof.Thumbprint(&key.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const session = "narrowing-pane-session"
+			status, body := rig.Req(t, http.MethodPost, "/v1/oauth/exchange/pane-sessions", map[string]string{
+				"Authorization":        "Bearer " + rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "narrowing-daemon-pod"),
+				"X-Subject-Token-Type": oauthwire.SubjectTokenTypeKubernetes,
+			}, map[string]any{"session": session, "thumbprint": thumbprint, "generation": 1})
+			if status != http.StatusOK {
+				t.Fatalf("the daemon's pane registration = %d %s, want 200", status, body)
+			}
+			form := url.Values{
+				"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
+				"subject_token": {kubernetes.Principal(ciphertest.DaemonExchangeAccount)}, oauth.FormSubjectTokenType: {oauthwire.SubjectTokenTypePaneSession},
+				oauthwire.FormSession: {session},
+			}
+			if control := ciphertest.TokenForm(t, rig.URL, key, form); control.Status != http.StatusOK || control.AccessToken == "" {
+				t.Fatalf("pane-session control = %d %s, want a token", control.Status, control.Body)
+			}
+			form.Set("scope", oauthwire.ScopeRead)
+			refused := ciphertest.TokenForm(t, rig.URL, key, form)
+			var answer struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(refused.Body, &answer); err != nil {
+				t.Fatal(err)
+			}
+			if refused.Status != http.StatusBadRequest || answer.Error != "invalid_request" || refused.AccessToken != "" || refused.RefreshToken != "" {
+				t.Fatalf("pane-session trade asking for read = %d %s, want 400 invalid_request and no token", refused.Status, refused.Body)
 			}
 		},
 	}

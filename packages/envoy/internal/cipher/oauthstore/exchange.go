@@ -92,13 +92,6 @@ type ExchangeSession struct {
 	// is not stored.
 	Registrar string `json:"-"`
 
-	// Pane marks a trade the exchange admitted under a pane session registration
-	// (oauth.Provider's paneSession): a pane of a box trading the box's machine identity under its
-	// role's session. Such a trade mints and moves no launcher credential, since the machine's own
-	// credential is the box's daemon's and a pane's key must never take it. Like Registrar it is no
-	// claim of the token and is not stored.
-	Pane bool `json:"-"`
-
 	// ActorPrincipal is the principal of the machine a person's sign-in acted through, which the
 	// provider writes only where that machine's own trade under the session's name would be
 	// granted now (oauth.Provider.actingMachine), and is empty for every other trade. The name's

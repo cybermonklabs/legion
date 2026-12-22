@@ -46,8 +46,9 @@ type PaneSessionRegistration struct {
 	Replaced string
 }
 
-// RegisterPaneSession records that the panes of the machine machine proving the key whose RFC 7638
-// thumbprint is jkt may trade that machine's identity under the session name session, until
+// RegisterPaneSession records that the pane of the machine machine proving the key whose RFC 7638
+// thumbprint is jkt may trade under the session name session (a pane-session trade, which names
+// the machine and carries no machine token), until
 // PodSessionRetention from now, and answers the registration as it now stands. It is what POST
 // /v1/oauth/exchange/pane-sessions writes for a box's daemon once the route has verified the
 // machine's subject token; machine is that identity's principal, which is the registrar, since a
