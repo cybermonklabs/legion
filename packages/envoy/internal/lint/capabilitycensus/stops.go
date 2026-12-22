@@ -2410,8 +2410,12 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"which moves each open approval request and carries an approval as a version's own write does: graph writes over nodes and words the server builds " +
 		"from stored versions, and the reads of the stored state they are made of: each listed document's row and its approved version, which the reopen " +
 		"lists under the issue's owner lock and only the document's removal deletes, taking that lock first (removeArtifact, artifactRemovalClears); the " +
-		"asks and the ask events a restored ask's state is read from, none of which a statement deletes (Census.Undeleted); " + issueDescendantsRow +
-		"; a carry's judgment by the form of The Spec answers a breach and no refusal (SpecForm.carryBreaksForm); and " + newerContentReason,
+		"asks and the ask events a restored ask's state is read from: each ask's creation writes its ask.opened event in the same transaction, " +
+		"and no statement deletes either (Census.Undeleted); " + issueDescendantsRow +
+		"; a carry's judgment by the form of The Spec (SpecForm.carryBreaksForm), which answers a breach of the form and no refusal, and reads each " +
+		"document the open approval request names (approvalDocumentsOf, through SpecForm.readSpecForm), a row that stands while the request does: " +
+		"the one statement that deletes a document's row is its removal's (removeArtifact), which refuses a document any approval request names " +
+		"(artifactIsUntouched), and no statement deletes an ask (Census.Undeleted); and " + newerContentReason,
 		Facts: Facts{
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
 			Callers:  map[string][]string{"api.artifactRemovalClears": {"api.server.removeArtifact"}},
