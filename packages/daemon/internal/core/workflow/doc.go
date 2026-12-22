@@ -422,8 +422,9 @@
 // else. A report whose key the runner spent never reaches Step: the runner answers it
 // HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is refused 409
 // HANDOFF_ALREADY_RECORDED by Step (rule 3), unspent. A step of any event but the two ready events
-// that made a task passed or done, or put a task's work that merges on main, emits its start_ready
-// effects after every other effect it emits (Ready tasks, below).
+// that made a task passed or done, put a task's work that merges on main, or let a waiting task's
+// need let it start, emits its start_ready effects after every other effect it emits (Ready tasks,
+// below).
 //
 // # Rules of Step
 //
@@ -961,9 +962,12 @@
 // Ready of another generation, or while readyHeld, changes nothing. Otherwise each ready task, in
 // task key order, gets one start_ready: stop where its first step is lost, else prepare; the first
 // prepare of the gate's opening is its Opening. After any other event, the step that made a task
-// passed or done (a move into verifying is neither; a verifying that ends at done is), or put a
-// task's work that merges on main, selects the same way with Source "completion": the first such
-// task in key order is CompletedTask, with the role of the step it left.
+// passed or done (a move into verifying is neither; a verifying that ends at done is), put a task's
+// work that merges on main, or changed a task so that it lets a task waiting for it start where it
+// did not before (a pass into its merge's gate, which its attester reads; its own pull request's
+// merge to main, which the step reads as the event's, the task's own pull request read open before
+// it), selects the same way with Source "completion": the first such task in key order is
+// CompletedTask, with the role of the step it left.
 //
 // ReadyFirstStart of another generation, of a task the state does not hold, or at a place off its
 // line changes nothing. An ordinary start needs T still WaitingForNeeds with its needs done and not

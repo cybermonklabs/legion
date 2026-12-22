@@ -234,10 +234,12 @@ func (st *stepping) selectReady(r Ready) {
 
 // selectAfter selects the ready tasks a step of the core made ready (ReadyCompletion): a task the
 // step made passed or done (passedOrDone: a move into verifying starts nothing, and a verifying that
-// ends at done is a completion), or a task that merges whose work reached main in the step
-// (needOnMain). The first such task in task key order is the cause, with the role of the step it
-// left, kept in one pass over the tasks. A step that made no task pass and put no work on main
-// selects nothing.
+// ends at done is a completion), a task that merges whose work reached main in the step
+// (needOnMain), or a task whose change in the step lets a task that waits for it start where it did
+// not before (letsANewNeed: a pass into the merge's gate, which its attester reads, or its own pull
+// request's merge to main, which Step reads as the event's, beforeMerge). The first such task in
+// task key order is the cause, with the role of the step it left, kept in one pass over the tasks.
+// A step that changed no task so selects nothing.
 func selectAfter(s, next State, effects []Effect) (State, []Effect) {
 	var cause string
 	var left Task
@@ -247,7 +249,7 @@ func selectAfter(s, next State, effects []Effect) (State, []Effect) {
 			continue
 		}
 		was, _ := taskOf(s.Tasks, t.ID)
-		if passedOrDone(t) && !passedOrDone(was) || Merges(t) && needOnMain(t) && !needOnMain(was) {
+		if passedOrDone(t) && !passedOrDone(was) || Merges(t) && needOnMain(t) && !needOnMain(was) || letsANewNeed(s, next, was, t) {
 			cause, left, found = t.ID, was, true
 		}
 	}
@@ -267,6 +269,14 @@ func selectAfter(s, next State, effects []Effect) (State, []Effect) {
 // passedOrDone says a task passed its own steps and waits for its attestation, or is done.
 func passedOrDone(t Task) bool {
 	return t.State == TaskPassed || t.State == TaskDone
+}
+
+// letsANewNeed says whether need's change in a step, from was in s to need in next, lets a task that
+// waits in next for its needs start on need where it did not before (needLets).
+func letsANewNeed(s, next State, was, need Task) bool {
+	return slices.ContainsFunc(next.Tasks, func(t Task) bool {
+		return t.WaitingForNeeds && slices.Contains(t.Needs, need.ID) && needLets(next, t, need) && !needLets(s, t, was)
+	})
 }
 
 // readyFirstStart decides the first start r asks, after the task's branch was given. An ordinary

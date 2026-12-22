@@ -316,3 +316,84 @@ func TestEntryPolicyMatchesRemainingCallers(t *testing.T) {
 		t.Fatal("RestartWaits: a restart that needs a task must wait at no act, and one that needs none must not")
 	}
 }
+
+// A step of the core that lets a waiting task's need let it start selects that task in the same
+// step (selectAfter, letsANewNeed), not only a step that makes a task passed, done or on main:
+//
+//   - gate: m merges by itself on an attesting plan, and t, a tester alone, needs m and names it its
+//     attestation target. m's pass at its last step holds m at its merge's gate, waiting for t's
+//     evidence (WaitsAtMergeGate); m is neither passed nor done there. NeedsDone(t) now holds
+//     (needLets), so the pass selects t. Without it t waits at no act while m waits for t.
+//   - pull request: c, an ordinary dependent, needs m; m's own pull request merges to main while m
+//     stands at its testing step. The loader reads the merge in the state before the event too (the
+//     engine records it first), so the step reads m's own pull request open before the event
+//     (beforeMerge), NeedsDone(c) holds after it, and the event selects c.
+//
+// Each case has a control: an asked selection (EventReady) on the same state selects the task, so a
+// selection is there to see. The fault it catches is a trigger that reads only passed, done or a
+// change of on-main between the loader's two states: m's gate wait and its merge event then select
+// nothing, and t or c waits for a later step.
+func TestAStepThatLetsAWaitingTasksNeedSelectsIt(t *testing.T) {
+	t.Parallel()
+	attester := Task{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"m"}, AttestationTargets: []string{"m"},
+		Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "LEG-7/tester-2", Attests: true}}}
+	gated := func(t *testing.T) (State, []Effect) {
+		t.Helper()
+		s := mergingTask()
+		s.Tasks = append(s.Tasks, attester)
+		next, effects := Step(s, NewReport(200, mReport(false)))
+		for _, f := range effects {
+			if f.Kind == EffectRefuse {
+				t.Fatalf("premise: m's pass was refused: %+v", f.Refuse)
+			}
+		}
+		if m := taskIn(t, next, "m"); !WaitsAtMergeGate(m) {
+			t.Fatalf("premise: m stands %+v, want it waiting at its merge's gate", m)
+		}
+		if w := taskIn(t, next, "t"); !w.WaitingForNeeds || !NeedsDone(next, w) {
+			t.Fatalf("premise: t stands %+v with NeedsDone %t, want it waiting with its need done", w, NeedsDone(next, w))
+		}
+		return next, effects
+	}
+	t.Run("gate control: an asked selection selects the attester", func(t *testing.T) {
+		t.Parallel()
+		next, _ := gated(t)
+		if _, effects := Step(next, NewReady(300, Ready{Generation: next.Generation, Source: ReadyVersion})); !slices.Equal(readyOps(effects), []string{"prepare:t"}) {
+			t.Fatalf("an asked selection at m's gate selected %v, want [prepare:t]", readyOps(effects))
+		}
+	})
+	t.Run("gate: m's pass into its merge's gate selects its attester", func(t *testing.T) {
+		t.Parallel()
+		_, effects := gated(t)
+		if got := readyOps(effects); !slices.Equal(got, []string{"prepare:t"}) {
+			t.Fatalf("m's pass into its merge's gate selected %v, want [prepare:t]", got)
+		}
+	})
+	merged := func() State {
+		s := mergingTask()
+		s.PullRequest.State = PullRequestMerged
+		s.Tasks[0].PullState = PullRequestMerged
+		s.Tasks = append(s.Tasks, Task{ID: "c", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"m"},
+			Line: readyLine(Implementing, Implementer, true, false, false)})
+		return s
+	}
+	t.Run("pull request control: an asked selection selects the ordinary dependent", func(t *testing.T) {
+		t.Parallel()
+		s := merged()
+		if c := taskIn(t, s, "c"); !NeedsDone(s, c) {
+			t.Fatalf("premise: NeedsDone(c) is false with m's own pull request merged to main")
+		}
+		if _, effects := Step(s, NewReady(300, Ready{Generation: s.Generation, Source: ReadyVersion})); !slices.Equal(readyOps(effects), []string{"prepare:c"}) {
+			t.Fatalf("an asked selection after m's merge selected %v, want [prepare:c]", readyOps(effects))
+		}
+	})
+	t.Run("pull request: m's own merge to main selects the ordinary dependent", func(t *testing.T) {
+		t.Parallel()
+		event := NewPullRequest(200, PullRequestEvent{Task: "m", PullRequest: PullRequest{State: PullRequestMerged, Head: "m1", Number: 12, Task: "m"}})
+		next, effects := Step(merged(), event)
+		if got := readyOps(effects); !slices.Equal(got, []string{"prepare:c"}) {
+			t.Fatalf("m's own pull request merged to main at its testing step selected %v, want [prepare:c]; m stands at %d, state %s",
+				got, taskIn(t, next, "m").At, taskIn(t, next, "m").State)
+		}
+	})
+}

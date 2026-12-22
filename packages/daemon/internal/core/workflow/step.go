@@ -12,7 +12,8 @@ import (
 
 // Step applies one event to one issue's state: the rules of the package documentation, in order.
 // After an event of the issue's own work, the tasks its step made ready are selected
-// (selectAfter); the ready events select their own.
+// (selectAfter, against the state before the event as beforeMerge reads it); the ready events
+// select their own.
 func Step(s State, e Event) (State, []Effect) {
 	switch e.Kind {
 	case EventReady:
@@ -21,7 +22,27 @@ func Step(s State, e Event) (State, []Effect) {
 		return readyFirstStart(s, e.At, e.FirstStart)
 	}
 	next, effects := stepEvent(s, e)
-	return selectAfter(s, next, effects)
+	return selectAfter(beforeMerge(s, e), next, effects)
+}
+
+// beforeMerge is s as it stood before e: the loader reads a task's own pull request as the record
+// holds it, and the engine records a merge before it hands the core the event, so the event of the
+// task's own pull request merging to main finds it merged in s already. beforeMerge reads that
+// task's own pull request open, so the selection after the event reads the merge as the event's
+// (needOnMain, letsANewNeed) and a task that waits for that work on main starts at it.
+func beforeMerge(s State, e Event) State {
+	p := e.PullRequest
+	if e.Kind != EventPullRequest || !mergedToMain(p.PullRequest) || !s.OwnsPullRequest(p.PullRequest) {
+		return s
+	}
+	i, ok := taskIndex(s.Tasks, p.Task)
+	if !ok || !onMainByOwnPullRequest(s.Tasks[i]) {
+		return s
+	}
+	t := s.Tasks[i]
+	t.PullState = PullRequestOpen
+	s.Tasks = putTask(s.Tasks, i, t)
+	return s
 }
 
 func stepEvent(s State, e Event) (State, []Effect) {

@@ -13,10 +13,11 @@ import (
 // A take of a merge that leaves another task of the plan unfinished selects the tasks it made ready
 // once in its fact. m merges by itself (its block says so, record.PlanTask.Merges) and b needs it,
 // so b waits at no act for m's own work on main. The owner's acceptance is m's last step, and
-// GitHub merged m's own pull request #44 while m stood there: a pull request's event moves no task
-// outside implementing (the core's pullRequestEvent), so it selects nothing and b still waits. The
-// owner's sign-off moves m into its merge, where the workflow core takes that merge (take_merge). b
-// is unfinished, so the take is not the issue's last: m is done at its merge and the issue goes on.
+// GitHub merged m's own pull request #44 while m stood there. The case seeds that merge as rows and
+// sends no pull request event (the event would select b at the merge: the core's beforeMerge and
+// letsANewNeed), so b still waits. The owner's sign-off moves m into its merge, where the workflow
+// core takes that merge (take_merge). b is unfinished, so the take is not the issue's last: m is
+// done at its merge and the issue goes on.
 // The step that took the merge selects b, whose need m is done with its work on main (the core's
 // selectAfter); the plan defines b's first step, the checker, on the model m-b (loseCheckersModel),
 // which lostChecker's deployment does not list, so the selection stops b before it gets a branch.
