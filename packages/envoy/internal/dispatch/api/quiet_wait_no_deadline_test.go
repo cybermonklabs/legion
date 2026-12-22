@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,7 +27,7 @@ func TestAQuietReadWithNoDeadlineFindsABuiltXidFixtureIdle(t *testing.T) {
 	stopping := &stoppingTB{TB: t}
 	var busy string
 	testwait.Returns(t, "one read of the quiet wait with no deadline", func() {
-		busy = quietBusy(stopping, context.Background(), f.database, name, false, func(quietRead) {})
+		busy = quietBusy(stopping, context.Background(), f.database, name, false)
 	})
 	if stop := stopping.stop(); stop != "" {
 		t.Fatalf("the read of the quiet wait stopped: %s", stop)
@@ -32,4 +35,30 @@ func TestAQuietReadWithNoDeadlineFindsABuiltXidFixtureIdle(t *testing.T) {
 	if busy != "" {
 		t.Fatalf("a read of the quiet wait with no deadline (go test -timeout 0) over a built xid fixture found %q busy, want nothing: the wait over every xid fixture would last its settle delay, %s", busy, xidFixtureSettlesNothing)
 	}
+}
+
+// stoppingTB is a testing.TB whose Fatal, Fatalf and FailNow record why and stop the goroutine that
+// calls them (runtime.Goexit), as a test's own do, without failing the test it wraps.
+type stoppingTB struct {
+	testing.TB
+	mu      sync.Mutex
+	stopped string
+}
+
+func (s *stoppingTB) Fatalf(format string, args ...any) {
+	s.mu.Lock()
+	s.stopped = fmt.Sprintf(format, args...)
+	s.mu.Unlock()
+	runtime.Goexit()
+}
+
+func (s *stoppingTB) Fatal(args ...any) { s.Fatalf("%s", fmt.Sprint(args...)) }
+
+func (s *stoppingTB) FailNow() { s.Fatalf("FailNow") }
+
+// stop is why the TB was stopped, empty when it was not.
+func (s *stoppingTB) stop() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
 }

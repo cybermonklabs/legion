@@ -191,6 +191,9 @@ var errBrokerTokensStarting = errors.New("the listener is still opening the stor
 type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
+	// logger is where the verifier logs (ciphertoken.Options.Logger): main sets the listener's
+	// own; nil, as newBrokerTokens leaves it, is slog.Default().
+	logger *slog.Logger
 }
 
 // newBrokerTokens is the credential config names, or nil when it names none.
@@ -306,6 +309,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		// bounds nothing. Everywhere else the connection is what is left, which is right for a
 		// listener reached directly.
 		Address: listenerSourceAddress,
+		Logger:  b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
