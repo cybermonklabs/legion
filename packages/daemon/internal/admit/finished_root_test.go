@@ -166,6 +166,34 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 	}
 }
 
+// The end of a closed root's linger hands over every member it left in the workflow but one Dispatch
+// stops in backlog. A person moves the planning member to backlog, which keeps it in the workflow
+// (R36 of dispatch://INFRA-3570/spec), and then closes the root; when the linger ends, the other
+// unfinished members are handed over as TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds
+// hands them over, and the backlogged member gets no hand-over write: a person's stop wins, and
+// Dispatch refuses the daemon's todo over backlog besides. It keeps its recorded run in the closed
+// tree: its tree, its generation and its phase.
+func TestALingerEndHandsNoBackloggedMemberOver(t *testing.T) {
+	t.Parallel()
+	pool, admission, engine := seedFinishingTree(t)
+	apply(t, pool, admission, "planning-backlog", intake.DispatchIssue{Key: planning, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "backlog", Title: planning, Parent: finishedRoot, Rank: "B"}, engine)
+	if got := issue(t, pool, planning); got.Phase != phase.Planning || got.DispatchStatus != "backlog" {
+		t.Fatalf("%s after a person's backlog = %#v, want it kept in planning with Dispatch's backlog: the case's premise", planning, got)
+	}
+	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
+		t.Fatalf("the root after a person's done = %#v, want it done and lingering: the case's premise", got)
+	}
+
+	expireLinger(t, pool, admission, engine)
+	if got, want := handOvers(t, pool), []string{heldTesting, inRetro, awaiting, inAccepting, unstarted}; !slices.Equal(got, want) {
+		t.Fatalf("hand-overs once the linger ended = %v, want %v: a member in Dispatch backlog is left alone", got, want)
+	}
+	if got := issue(t, pool, planning); got.Tree != finishedRoot || got.Generation != 1 || got.Phase != phase.Planning || got.DispatchStatus != "backlog" {
+		t.Fatalf("the backlogged %s after the linger ended = %#v, want its run kept: in %s's tree at generation 1, planning, in backlog", planning, got, finishedRoot)
+	}
+}
+
 // Every phase carries across a durable hand-over. The child is a new root generation, but its gate,
 // pull request head, phase rows and phase itself stay intact; promotion starts the architect and the
 // role that owns a worked phase. A child in accepting waits on its architect, now its own tree's,
