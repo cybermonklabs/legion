@@ -305,7 +305,7 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Roles = deploymentRoles(t)
 	r := newTasksPodRig(t, &proof, false)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{env: createsStagedAttests}), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)

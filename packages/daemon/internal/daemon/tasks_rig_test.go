@@ -220,10 +220,7 @@ func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	r := newTasksPodRig(t, &proof, conflicting)
-	// The plans the rig writes name attests (planText), which this Dispatch build reads and creates
-	// only from the next release on; a test process creates it when told.
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, scratch, 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{env: createsStagedAttests}), 1, config.Project{}, nil)
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
@@ -232,6 +229,11 @@ func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	r.keepSessionFile(r.key, architect.session)
 	return r
 }
+
+// createsStagedAttests is the setting of a scratch Dispatch that takes the plans a tasks rig writes:
+// they name attests (planText), which this Dispatch build reads and creates only from the next
+// release on, and a test process creates it when told.
+var createsStagedAttests = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
 
 // newTasksPodRig is a tasks rig before its owner's rig, which its caller gives it and boots
 // (newTasksRig, newLeftIssueRig): proof's daemon set to run under `runtime: kubernetes` over the
