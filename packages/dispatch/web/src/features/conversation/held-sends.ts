@@ -23,6 +23,7 @@ import {
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -198,7 +199,8 @@ export function stoppable(held: HeldSend | undefined): boolean {
 }
 
 /** What became of a held send: it landed, with Dispatch's answer (`null` for a landing it had no
- *  answer to give for) and its Inbox read, the server refused it, or the reader dropped its refusal. */
+ *  answer to give for) and the read its landing starts (`refreshAfter`), the server refused it, or
+ *  the reader dropped its refusal. */
 export type HeldSendOutcome =
   | {
       readonly kind: "landed";
@@ -209,7 +211,10 @@ export type HeldSendOutcome =
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
- * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+ * caches it is named by its own request. It answers the read that draws the send: an Inbox reply's
+ * Inbox read, held with the send's press, whose completion it shares with its host, or, for a
+ * message to a session from outside the Inbox, the read of that session's conversation, for the
+ * surface that sent it to hold with the send's press (`HeldSend.focus`). */
 function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
@@ -218,7 +223,9 @@ function refreshAfter(
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
   const keys: QueryKey[] = [];
   if (owner.kind === "session") {
-    keys.push(agentMessagesQuery(owner.sessionId).queryKey);
+    const conversation = agentMessagesQuery(owner.sessionId).queryKey;
+    if (!inInbox) return invalidateWaitingForPaused(client, conversation);
+    keys.push(conversation);
   } else {
     const comments = commentListKey(owner);
     // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
@@ -966,8 +973,9 @@ export class HeldSends {
    *  through the host's save (`editAttempt`); its unedited Retry under its key makes that request
    *  again from the send's own record, the `If-Match` that press read with it, whatever request a
    *  build before this one kept beside the record. An edit an older build kept is never sent: it
-   *  is no press, and its Check again reads (`retry`). An Inbox send keeps `focus`, the press it
-   *  began under: the one armed now, unless its composer read something first
+   *  is no press, and its Check again reads (`retry`). An Inbox send and a message to a session
+   *  keep `focus`, the press they began under, which their surface holds through the read their
+   *  landing starts (`refreshAfter`): the one armed now, unless its composer read something first
    *  (`useComposerSend`'s `prepare`), when it is the press Send was made with. */
   send(
     mutationKey: MutationKey,
@@ -1008,7 +1016,10 @@ export class HeldSends {
       .run({
         detail: {
           draft: { ask: request.ask, draft: visibleDraft },
-          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : focus,
+          focus:
+            owner.kind === "session" || inboxThreadSentBy(mutationKey) !== undefined
+              ? focus
+              : undefined,
           mutationKey: sendName(mutationKey),
           request,
           restored: retry?.restored,
@@ -1262,10 +1273,13 @@ export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void
   useEffect(() => store.onOutcome((outcome) => latest.current(outcome)), [store]);
 }
 
-/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted. */
+/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted, with
+ *  Dispatch's answer and the read its landing starts (`HeldSendOutcome.readBack`). */
 export function useSessionSendLandings(
   sessionId: string,
-  listener: ((send: HeldSend, answer: MessageWithTrees | null) => void) | undefined
+  listener:
+    | ((send: HeldSend, answer: MessageWithTrees | null, readBack?: Promise<void>) => void)
+    | undefined
 ): void {
   const store = useHeldSends();
   const latest = useRef(listener);
@@ -1281,7 +1295,11 @@ export function useSessionSendLandings(
           request.owner.sessionId === sessionId
         ) {
           // The write store erases the POST's result type; null means the answer was unavailable.
-          latest.current?.(send, (outcome.answer ?? null) as MessageWithTrees | null);
+          latest.current?.(
+            send,
+            (outcome.answer ?? null) as MessageWithTrees | null,
+            outcome.readBack
+          );
         }
       }),
     [sessionId, store]

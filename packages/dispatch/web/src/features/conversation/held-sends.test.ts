@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AgentConversationRead } from "@legion/contracts";
 import {
   DELIVERY_CAPABILITIES,
   IDEMPOTENCY_KEY_TTL_MS,
@@ -14,10 +15,12 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { mockFirstScreen } from "../../__tests__/first-screen-timing";
 import {
@@ -31,6 +34,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { ApiError, api, commentBodyRequest, createApiClient, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
+import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
@@ -193,6 +197,55 @@ test("a send that lands, with or without its answer, refreshes its session", asy
       stop();
       createAgentMessage.mockRestore();
     }
+  }
+});
+
+// A message to a session keeps the press it went out under, and lands with the read of the
+// session's conversation its landing starts, so the surface that sent it can hold that press
+// through the read that draws what the message changed.
+test("a send to a session lands with its press and the read of its conversation", async () => {
+  const client = signedIn();
+  const conversation = agentMessagesQuery("planner-session");
+  client.setQueryData(conversation.queryKey, []);
+  const reread = Promise.withResolvers<AgentConversationRead[]>();
+  const listAgentMessages = spyOn(api, "listAgentMessages").mockReturnValue(reread.promise);
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(sentMessage);
+  const reading = new QueryObserver(client, { ...conversation, staleTime: Infinity }).subscribe(
+    () => {}
+  );
+  const { held } = heldOf(keptTab(), client);
+  const landed = Promise.withResolvers<HeldSendOutcome>();
+  const stop = held.onOutcome(landed.resolve);
+  const send = document.createElement("button");
+  document.body.append(send);
+  try {
+    send.focus();
+    armHeldControl(send);
+    const press = pressOfWrite();
+    expect(press).not.toBeNull();
+    held.send(agentKey, agentSend);
+    const outcome = await landed.promise;
+    expect(outcome.kind).toBe("landed");
+    expect(outcome.send.focus).toBe(press);
+    const readBack = outcome.kind === "landed" ? outcome.readBack : undefined;
+    if (readBack === undefined) throw new Error("the landing gave no read back");
+    let read = false;
+    void readBack.then(() => {
+      read = true;
+    });
+    await settle();
+    expect(listAgentMessages).toHaveBeenCalledTimes(1);
+    expect(read).toBe(false);
+    reread.resolve([]);
+    await settle();
+    expect(read).toBe(true);
+  } finally {
+    disarm();
+    send.remove();
+    stop();
+    reading();
+    createAgentMessage.mockRestore();
+    listAgentMessages.mockRestore();
   }
 });
 

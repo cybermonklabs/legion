@@ -294,15 +294,18 @@ function ConversationFixture({
   );
 }
 
-/** Session `session`'s live view on `queryClient`, beside the navigation when `sidebar`, inside
- *  `<main>`, as the shell draws the live views, when `inMain`. */
+/** Session `session`'s live view on `queryClient`: beside the navigation when `sidebar`, with
+ *  `SessionLinks` when `links`, with the event feed mounted when `events`, and inside `<main>`, as
+ *  the shell draws the live views, when `inMain`. */
 function renderPage(
   queryClient: QueryClient,
   session: string,
-  sidebar = false,
-  links = false,
-  events = false,
-  inMain = false
+  {
+    events = false,
+    inMain = false,
+    links = false,
+    sidebar = false,
+  }: { events?: boolean; inMain?: boolean; links?: boolean; sidebar?: boolean } = {}
 ): RenderResult {
   return render(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
@@ -390,7 +393,12 @@ function renderLiveView({
     putAgentState,
   });
   const queryClient = newClient();
-  renderPage(queryClient, SESSION, true, other !== undefined, events, inMain);
+  renderPage(queryClient, SESSION, {
+    events,
+    inMain,
+    links: other !== undefined,
+    sidebar: true,
+  });
   let socket: FakeLiveSocket | undefined;
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
@@ -871,7 +879,8 @@ describe("Stop", () => {
   });
 
   // Send again's send lands with Not run still drawn, and the conversation read its landing starts
-  // answers only a frame and tasks later, with the new attempt, which takes Not run away.
+  // answers only a frame and tasks later, with the new attempt, which takes Not run away. Send
+  // again stays held until then.
   test("Send again hands the focus on once the read its send's landing starts draws the new attempt", async () => {
     const withdrawn = withdrawnRead("m1", "Queued for the session");
     const [first] = withdrawn.message.deliveries ?? [];
@@ -892,6 +901,7 @@ describe("Stop", () => {
       await act(async () => answer.resolve(message("sent-again", "Queued for the session")));
       await afterFrameAndTasks();
       expect(again).toHaveFocus();
+      expect(heldNotDisabled(again as HTMLButtonElement, "Send again")).toBe(true);
       const { withdrawn_at: _withdrawnAt, ...prior } = first;
       const second = {
         ...prior,
@@ -6304,7 +6314,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
   cleanup();
   expect(screen.queryByTestId("agent-conversation")).not.toBeInTheDocument();
 
-  renderPage(queryClient, SESSION, true);
+  renderPage(queryClient, SESSION, { sidebar: true });
   expect((await modeSettled("steer")).value).toBe("half a question for the planner");
 });
 

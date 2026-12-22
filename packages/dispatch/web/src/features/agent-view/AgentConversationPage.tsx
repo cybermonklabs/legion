@@ -7,11 +7,10 @@ import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
-import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -237,6 +236,13 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
     (left, right) => MODE_ORDER[left] - MODE_ORDER[right]
   );
   return advertised.length === 0 ? ["aside"] : advertised;
+}
+
+/** The turn a send under `mutationKey` sends again from the live view (`onSend`'s Send again), or
+ *  undefined for any other send. */
+function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
+  const [scope, , action, turn] = mutationKey;
+  return scope === "agent-live" && action === "send-again" ? turn : undefined;
 }
 
 /**
@@ -470,42 +476,28 @@ export function AgentConversationPage({
   // this view, so every attempt carries its key and a refusal stays for Retry or Discard. The
   // session's Agents row shows and acts on the same writes.
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
-  // A Send again stays held, with the press it was made with live, through the conversation read
-  // its landing starts (`useReadBound`): that read draws the new attempt, which takes Not run and
-  // Send again away. The press is read at the press (`pressOfWrite`), by the turn it sends again.
-  const messagesKey = agentMessagesQuery(sessionId).queryKey;
-  const [, holdThroughRead] = useReadBound(messagesKey);
-  const againPresses = useRef(new Map<string, WritePress>());
-  const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
-  useSessionSendLandings(sessionId, ({ mutationKey }) => {
-    const [scope, , action, turn] = mutationKey;
-    if (scope !== "agent-live" || action !== "send-again" || turn === undefined) return;
-    const press = againPresses.current.get(turn) ?? null;
-    againPresses.current.delete(turn);
-    setAgainReads((turns) => new Set(turns).add(turn));
-    void holdThroughRead(invalidateWaitingForPaused(queryClient, messagesKey), press).then(() =>
-      setAgainReads((turns) => {
-        const rest = new Set(turns);
-        rest.delete(turn);
-        return rest;
-      })
-    );
+  // A Send again stays held, with the press it went out under kept live (`HeldSend.focus`),
+  // through the read of the conversation its landing starts (`HeldSendOutcome.readBack`): that
+  // read draws the new attempt, which takes Not run and Send again away. The hold is the read's,
+  // shared by every caller of it (`useReadBound`), so the turn it holds is the one whose landing
+  // began it last.
+  const [, holdThroughRead, readingAgain] = useReadBound(agentMessagesQuery(sessionId).queryKey);
+  const [heldAgain, setHeldAgain] = useState<string | null>(null);
+  useSessionSendLandings(sessionId, (send, _answer, readBack) => {
+    const turn = sentAgainTurn(send.mutationKey);
+    if (turn === undefined || readBack === undefined) return;
+    setHeldAgain(turn);
+    void holdThroughRead(readBack, send.focus ?? null);
   });
   const sendingAgain = useMemo(() => {
-    const turns = new Set(againReads);
+    const turns = new Set<string>();
+    if (readingAgain && heldAgain !== null) turns.add(heldAgain);
     for (const { mutationKey, status } of sends.pending) {
-      const [scope, , action, turn] = mutationKey;
-      if (
-        scope === "agent-live" &&
-        action === "send-again" &&
-        turn !== undefined &&
-        status !== "refused"
-      ) {
-        turns.add(turn);
-      }
+      const turn = sentAgainTurn(mutationKey);
+      if (turn !== undefined && status !== "refused") turns.add(turn);
     }
     return turns;
-  }, [againReads, sends.pending]);
+  }, [heldAgain, readingAgain, sends.pending]);
   // Each press names its send beneath the live view's own name, not the Agents row's, so a message
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
@@ -519,7 +511,6 @@ export function AgentConversationPage({
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
         });
       } else {
-        againPresses.current.set(again, pressOfWrite());
         sends.send(["agent-live", sessionId, "send-again", again], body, mode, press, {
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
           singleFlight: true,
