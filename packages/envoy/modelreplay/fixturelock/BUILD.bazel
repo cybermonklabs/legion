@@ -1,3 +1,4 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -25,6 +26,24 @@ go_test(
         ":fixturelock",
         "//packages/envoy/modelreplay",
     ],
+)
+
+# The role-epoch installer reads the tool manifest in the checkout. Its test declares this
+# excerpt so the tool rows and registry affect the result without including unrelated rows.
+ci_tools_excerpt(
+    name = "model_tools_rows",
+    ci_tools = "//:.github/ci-tools.yaml",
+    registry = True,
+    rows = [
+        "quint",
+        "quint-aarch64",
+        "quint-evaluator",
+        "quint-evaluator-aarch64",
+        "apalache",
+        "temurin-jre",
+        "temurin-jre-aarch64",
+    ],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
 )
 
 # Job test-arm64: the fixture model's run as tests/models/matrix-leg.sh runs it: `models run fixture

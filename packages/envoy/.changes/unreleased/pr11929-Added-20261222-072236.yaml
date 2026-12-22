@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Where ClickHouse is configured, Dispatch reads the numbers it shows from the event store's
+  views, as a read login of its own (`DISPATCH_CLICKHOUSE_READ_USER` and
+  `DISPATCH_CLICKHOUSE_READ_PASSWORD`, each also from a file): one project at a time, by each
+  table's sort key, and only for the projects the viewer may read. New views give each issue's
+  time by stage and wait and its stage visits and send-backs, and each project's CI runs, CI jobs
+  and pull-request lead times, each with a `_public` twin. Each project's page gains Delivery
+  and Pipeline tabs (`GET /api/v2/projects/{key}/delivery` and `/pipeline`) that show them, or
+  "telemetry not configured" where no read login is set.
+time: 2026-12-22T07:22:36Z
+custom:
+    Issue: pr11929

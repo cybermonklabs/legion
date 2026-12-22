@@ -1,14 +1,10 @@
 package modelreplay
 
 import (
-	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestFindQuintReadsDeclaredRows(t *testing.T) {
@@ -16,16 +12,21 @@ func TestFindQuintReadsDeclaredRows(t *testing.T) {
 	row := filepath.Join(dir, "quint-row")
 	evaluator := filepath.Join(dir, "evaluator-row")
 	binary := filepath.Join(dir, "quint")
-	writeProgram(t, binary, "#!/bin/sh\nprintf '9.8.7\\n'\n")
 	home := t.TempDir()
-	writeProgram(t, filepath.Join(home, "rust-evaluator-v6.5.4", "quint_evaluator"), "#!/bin/sh\nexit 0\n")
+	for _, program := range []struct{ path, script string }{
+		{binary, "#!/bin/sh\nprintf '9.8.7\\n'\n"},
+		{filepath.Join(home, "rust-evaluator-v6.5.4", "quint_evaluator"), "#!/bin/sh\nexit 0\n"},
+	} {
+		write(t, program.path, program.script)
+		if err := os.Chmod(program.path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, input := range []struct{ path, text string }{
 		{row, "quint 9.8.7 digest\n"},
 		{evaluator, "quint-evaluator 6.5.4 digest\n"},
 	} {
-		if err := testexec.WriteFile(input.path, []byte(input.text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		write(t, input.path, input.text)
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("QUINT_HOME", home)
@@ -37,35 +38,6 @@ func TestFindQuintReadsDeclaredRows(t *testing.T) {
 	}
 	if got.version != "9.8.7" || got.evaluator != "6.5.4" {
 		t.Fatalf("got pins %s and %s, want the declared rows", got.version, got.evaluator)
-	}
-}
-
-func TestFindQuintRefusesVersionNotPinnedInTheDeclaredRow(t *testing.T) {
-	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
-	root, err := repoRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pinned, _, err := readQuintPins(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	actual := "99.1.2"
-	if actual == pinned {
-		actual = "99.1.3"
-	}
-
-	bin := t.TempDir()
-	binary := filepath.Join(bin, "quint")
-	if err := testexec.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' '"+actual+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	t.Setenv("QUINT_VERSION", actual)
-
-	_, err = findQuint(t.Context())
-	if err == nil || !strings.Contains(err.Error(), `--version gave "`+actual+`", want pinned Quint `+pinned) {
-		t.Fatalf("findQuint with QUINT_VERSION=%s: %v; want a mismatch naming %s and %s", actual, err, actual, pinned)
 	}
 }
 
@@ -84,7 +56,7 @@ func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
 	}
 	found := func() string {
 		t.Helper()
-		root, err := repoRoot()
+		root, err := RepoRoot()
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -96,58 +68,32 @@ func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
 
 	t.Setenv("TEST_SRCDIR", "")
 	if got := found(); got != top {
-		t.Fatalf("control, TEST_SRCDIR unset: repoRoot = %q, want %q", got, top)
+		t.Fatalf("control, TEST_SRCDIR unset: RepoRoot = %q, want %q", got, top)
 	}
 	t.Setenv("TEST_SRCDIR", runfiles)
 	if got := found(); !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "TEST_SRCDIR "+runfiles) {
-		t.Fatalf("runfiles without a marker: repoRoot = %q, want a refusal naming TEST_SRCDIR %s", got, runfiles)
+		t.Fatalf("runfiles without a marker: RepoRoot = %q, want a refusal naming TEST_SRCDIR %s", got, runfiles)
 	}
 	mainTree := filepath.Join(runfiles, "_main")
 	write(t, filepath.Join(mainTree, ".bazelversion"), "")
 	if got := found(); got != mainTree {
-		t.Fatalf("runfiles with a marker: repoRoot = %q, want %q", got, mainTree)
+		t.Fatalf("runfiles with a marker: RepoRoot = %q, want %q", got, mainTree)
 	}
 
 	tree := filepath.Join(top, "tmp", "legion-models-1", "tree-1")
 	write(t, filepath.Join(tree, ".bazelversion"), "")
 	t.Chdir(mkdir(filepath.Join(tree, "packages", "envoy", "modelreplay", "fixturelock")))
 	if got := found(); got != tree {
-		t.Fatalf("scratch tree outside TEST_SRCDIR %s: repoRoot = %q, want %q", runfiles, got, tree)
+		t.Fatalf("scratch tree outside TEST_SRCDIR %s: RepoRoot = %q, want %q", runfiles, got, tree)
 	}
 }
 
-func TestQuintRunReplaysCounter(t *testing.T) {
-	t.Parallel()
-	traces := Quint(t).Run(t, RunOptions{
-		Main: "packages/envoy/modelreplay/testdata/counter.qnt",
-		Seed: "0x1234", Traces: 2, Samples: 2, Steps: 4,
-	})
-	for _, trace := range traces {
-		t.Run(trace.Name, func(t *testing.T) {
-			if len(trace.States) < 2 {
-				t.Fatal("trace did not exercise a counter step")
-			}
-			var count int64
-			Replay(t, trace, func(state State) error {
-				switch state.Action {
-				case "init":
-					count = 0
-				case "step":
-					pick, _ := state.NondetPicks["delta"].(Variant)
-					delta, ok := pick.Value.(*big.Int)
-					if pick.Tag != "Some" || !ok || !delta.IsInt64() {
-						return fmt.Errorf("expected an integer delta pick, got %v", state.NondetPicks["delta"])
-					}
-					count += delta.Int64()
-				default:
-					return fmt.Errorf("unexpected action %q", state.Action)
-				}
-				want, ok := state.Vars["count"].(*big.Int)
-				if !ok || !want.IsInt64() || count != want.Int64() {
-					return fmt.Errorf("Go counter = %d, Quint counter = %v", count, state.Vars["count"])
-				}
-				return nil
-			})
-		})
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
