@@ -1526,6 +1526,88 @@ func TestALostRolesRefusalIsToldOnceWhileAnotherTaskWaitsForItsAgent(t *testing.
 	}
 }
 
+// The boot's relaunch of a claim hands the workflow core the start of the claim's step, where the
+// deployment no longer defines that step's role, only where the failure of that same claim would
+// (claimFailed): a member of a lingering tree hands nothing (record.TreeLingers), and nor does a
+// claim that is not the worker on the step of the role it names (claimWorksOn). Each answers false,
+// so the boot relaunches the claim as before, and records no start error and tells the controller
+// nothing. The control is the step's own worker in a tree that runs, whose start is handed and
+// refused once.
+//
+// The fault it catches is a relaunch's hand-off without either check (HandLostLaunch without
+// TreeLingers, agents-b-red-handback-relaunch-lingering.patch; without claimWorksOn,
+// agents-b-red-handback-relaunch-claim-works.patch), under which the relaunch of a claim the
+// failure of which holds nothing and tells nobody refuses a start and tells the controller.
+func TestABootRelaunchHandsTheCoreAStartOnlyWhereTheClaimsFailureWould(t *testing.T) {
+	t.Parallel()
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		member func(t *testing.T, pool *pgxpool.Pool) (string, claim.Token)
+		lost   bool
+	}{
+		{name: "a member of a lingering tree", member: func(t *testing.T, pool *pgxpool.Pool) (string, claim.Token) {
+			root, until := "LEGION-208", time.Date(2026, 9, 26, 13, 0, 0, 0, time.UTC)
+			seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
+				Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
+			child := stepChildOn(t, pool, "LEGION-209", phase.Step, func() {
+				seedStepsAt(t, pool, "LEGION-209", 3, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
+			})
+			token, err := claim.NewToken(project, child.Key, deploymentChecker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return child.Key, token
+		}},
+		{name: "a claim that works no step of its role", member: func(t *testing.T, pool *pgxpool.Pool) (string, claim.Token) {
+			root := checkerAtStep2(t, pool)
+			seedTreeLifecycle(t, pool, root.Key)
+			return root.Key, agentClaim(t, root.Key, "checker-2")
+		}},
+		{name: "control: the step's own worker in a tree that runs", lost: true, member: func(t *testing.T, pool *pgxpool.Pool) (string, claim.Token) {
+			root := checkerAtStep2(t, pool)
+			seedTreeLifecycle(t, pool, root.Key)
+			token, err := claim.NewToken(project, root.Key, deploymentChecker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return root.Key, token
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			key, token := tc.member(t, pool)
+			engine := lostChecker()
+			var handed bool
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				handed, err = engine.HandLostLaunch(ctx, tx, key, deploymentChecker, token)
+				return err
+			})
+			if handed != tc.lost {
+				t.Fatalf("the relaunch of %s's claim %s handed the core its step's start = %t, want %t", key, token, handed, tc.lost)
+			}
+			var errors []string
+			if tc.lost {
+				errors = []string{checkerRefused}
+			}
+			if got := startErrorsOf(t, pool, key); !slices.Equal(got, errors) {
+				t.Fatalf("the start errors of %s = %q, want %q", key, got, errors)
+			}
+			if notices := coreObligationControllerNotices(t, pool, key); len(notices) != len(errors) {
+				t.Fatalf("the controller notices of %s = %+v, want %d", key, notices, len(errors))
+			}
+			if starts := roleStartsOf(t, pool, key, deploymentChecker); len(starts) != 0 {
+				t.Fatalf("the checker starts of %s = %+v, want none: the deployment no longer defines the checker", key, starts)
+			}
+		})
+	}
+}
+
 // The workflow core's resend of the entry a step stands on, to a worker whose completion is of an
 // entry behind it (owe_entry, SendOwedEntryOfStep), sends nothing to a step whose role the
 // deployment no longer defines: its start is handed to the core, which refuses it (handLostStart).
