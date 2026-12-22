@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
@@ -20,22 +23,18 @@ import (
 var backfillStart = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
 // storeStatus stores the status of context name at sha in the record, observed at stream sequence 1
-// two hours before now, with creator login and id (none where login is ""). Its created_at is a day
+// two hours before now. Its created_at is a day
 // before every status the fake GitHub lists (fakeStatus), as a held status is never newer than the
 // list GitHub answers later. Its times are the wall clock's, as the lane's publish times are, which
 // the record's status gap compares with a lane gap's (cievents.GapStatusBeforeLaneGap): the rig's
 // clock is the backfill's own.
-func (r *backfillRig) storeStatus(sha, name, state, login string, creatorID int64) {
+func (r *backfillRig) storeStatus(sha, name, state string) {
 	r.t.Helper()
-	var creator, id any
-	if login != "" {
-		creator, id = login, creatorID
-	}
 	at := time.Now().UTC().Add(-2 * time.Hour)
 	created := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
-	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, state, created_at, creator_login, creator_id,
+	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, state, created_at,
 		first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, $4, $8, $6, $7, $5, $5, $5, 1, 1, 'seeded-' || $3)`, backfillRepo, sha, name, state, at, creator, id, created)
+		values ($1, 1, $2, $3, $4, $6, $5, $5, $5, 1, 1, 'seeded-' || $3)`, backfillRepo, sha, name, state, at, created)
 }
 
 // recordGap records a lane gap after every status storeStatus stores: stream sequences 2 to 9 of
@@ -47,20 +46,17 @@ func (r *backfillRig) recordGap() {
 		now.Add(-90*time.Minute), now.Add(-30*time.Minute))
 }
 
-// heldStatus is a status context the record holds: its state and its creator's login and id ("" and
-// 0 for an unknown creator), or held false where it holds none.
+// heldStatus is a status context the record holds, its state, or held false where it holds none.
 type heldStatus struct {
-	state, login string
-	id           int64
-	held         bool
+	state string
+	held  bool
 }
 
 func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	r.t.Helper()
-	var state, login *string
-	var id *int64
-	err := r.db.Pool.QueryRow(context.Background(), `select state, creator_login, creator_id from ci_commit_statuses
-		where lower(repo) = lower($1) and head_sha = $2 and context = $3`, backfillRepo, sha, name).Scan(&state, &login, &id)
+	var state *string
+	err := r.db.Pool.QueryRow(context.Background(), `select state from ci_commit_statuses
+		where lower(repo) = lower($1) and head_sha = $2 and context = $3`, backfillRepo, sha, name).Scan(&state)
 	if err == pgx.ErrNoRows {
 		return heldStatus{}
 	}
@@ -70,12 +66,6 @@ func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	status := heldStatus{held: true}
 	if state != nil {
 		status.state = *state
-	}
-	if login != nil {
-		status.login = *login
-	}
-	if id != nil {
-		status.id = *id
 	}
 	return status
 }
@@ -110,7 +100,7 @@ func (r *backfillRig) recordSnapshot() string {
 			' ' || unresolved::text || ' ' || gone::text || ' ' || stream_seq::text || ' ' || stream_epoch::text || ' ' || delivery
 			from ci_check_runs order by check_run_id`,
 		`select head_sha || ' ' || context || ' ' || coalesce(state, '-') || ' ' || coalesce(created_at::text, '-') || ' ' ||
-			coalesce(creator_login, '-') || ' ' || coalesce(creator_id::text, '-') || ' ' || stream_seq::text || ' ' || delivery
+			stream_seq::text || ' ' || delivery
 			from ci_commit_statuses order by head_sha, context`,
 	} {
 		rows, err := r.db.Pool.Query(context.Background(), query)
@@ -130,7 +120,7 @@ func (r *backfillRig) recordSnapshot() string {
 // holds a row and a gap; B3, an open pull request's current head whole but for one status context
 // that reads incomplete after a recorded lane gap; B4, a whole head; B5, the head of a pull request
 // merged 31 days before. The backfill reads B1, B2 and B3, never B4 or B5, takes statuses from the
-// commit's status list with each newest status's creator, paces its calls, counts them as GitHub
+// commit's status list, each context's newest status, paces its calls, counts them as GitHub
 // sees them by its User-Agent, and a second run stores nothing new.
 func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
@@ -155,7 +145,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	rig.storeRun(b2, 201, 21, "build", true)
 	rig.github.head(b2, &fakeHead{runs: []map[string]any{fakeCheckRun(201, 21, b2, "build", "completed", "failure")}})
 	rig.storeRun(b3, 301, 31, "build", false)
-	rig.storeStatus(b3, "ci/gapped", "success", "legion-bot[bot]", 77)
+	rig.storeStatus(b3, "ci/gapped", "success")
 	rig.recordGap()
 	rig.github.head(b3, &fakeHead{
 		runs:     []map[string]any{fakeCheckRun(301, 31, b3, "build", "completed", "success")},
@@ -183,7 +173,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	}
 	for _, request := range requests {
 		if strings.HasSuffix(request.path, "/status") {
-			t.Errorf("%v read the combined status, which names no creator", request)
+			t.Errorf("%v read the combined status, not the commit's status list", request)
 		}
 		if request.agent != ciBackfillUserAgent {
 			t.Errorf("%v carried User-Agent %q, want %q", request, request.agent, ciBackfillUserAgent)
@@ -216,19 +206,19 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	if len(rows) != 2 || !strings.HasPrefix(rows[0], "backfill:check_run:") || !strings.HasPrefix(rows[1], "backfill:check_run:") {
 		t.Errorf("B1's runs are held under %v, want two, each under one of the backfill's own messages", rows)
 	}
-	// Each newest status is stored with the list's creator; a null creator is unknown.
-	if got := rig.heldStatus(b1, "ci/a"); got != (heldStatus{state: "success", login: "legion-bot[bot]", id: 77, held: true}) {
-		t.Errorf("B1's ci/a is held as %+v, want success by legion-bot[bot] (77)", got)
+	// Each context's newest status is stored.
+	if got := rig.heldStatus(b1, "ci/a"); got != (heldStatus{state: "success", held: true}) {
+		t.Errorf("B1's ci/a is held as %+v, want success", got)
 	}
 	if got := rig.heldStatus(b1, "ci/b"); got != (heldStatus{state: "failure", held: true}) {
-		t.Errorf("B1's ci/b is held as %+v, want failure by an unknown creator", got)
+		t.Errorf("B1's ci/b is held as %+v, want failure", got)
 	}
-	// B3's context reads as the status the record held, with the list's creator, not incomplete.
+	// B3's context reads as the status the record held, not incomplete.
 	if !rig.whole(b3) {
 		t.Errorf("B3 still reads not whole after the backfill read its status list")
 	}
-	if got := rig.heldStatus(b3, "ci/gapped"); got != (heldStatus{state: "success", login: "legion-bot[bot]", id: 77, held: true}) {
-		t.Errorf("B3's ci/gapped is held as %+v, want success by legion-bot[bot] (77)", got)
+	if got := rig.heldStatus(b3, "ci/gapped"); got != (heldStatus{state: "success", held: true}) {
+		t.Errorf("B3's ci/gapped is held as %+v, want success", got)
 	}
 
 	before := rig.recordSnapshot()
@@ -272,11 +262,11 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 		values (600, 1, 14, $1, $2, '.github/workflows/ci.yaml', 'merge_group', 'completed', 'success', now() - interval '2 hours',
 			now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', 1, 1, 'mg')`,
 		backfillRepo, group)
-	rig.storeStatus(s1, "ci/x", "success", "legion-bot[bot]", 77)
-	rig.storeStatus(s1, "ci/y", "pending", "legion-bot[bot]", 77)
-	rig.storeStatus(s2, "ci/x", "success", "legion-bot[bot]", 77)
-	rig.storeStatus(former, "ci/x", "success", "legion-bot[bot]", 77)
-	rig.storeStatus(group, "ci/x", "success", "legion-bot[bot]", 77)
+	rig.storeStatus(s1, "ci/x", "success")
+	rig.storeStatus(s1, "ci/y", "pending")
+	rig.storeStatus(s2, "ci/x", "success")
+	rig.storeStatus(former, "ci/x", "success")
+	rig.storeStatus(group, "ci/x", "success")
 	rig.recordGap()
 	if !rig.known(group) || rig.whole(group) {
 		t.Fatalf("the merge-group head reads known %t and whole %t after the gap, want held and not whole", rig.known(group), rig.whole(group))
@@ -376,9 +366,9 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 
 // The backfill publishes each context's newest status alone, the first status of it the list
 // names. A held context seen on page 1 of a 2-page list stops the read there; a list read to its
-// end, whose ci/a has statuses by three creators (77's newest, then 5's, then 9's on page 2), still
-// publishes one status of ci/a: four statuses in all, ci/a and ci/other at each head. Mutant: each
-// creator's newest published (six; fails).
+// end, whose ci/a has three statuses (900 the newest, then 899, then 100 on page 2), still
+// publishes one status of ci/a: four statuses in all, ci/a and ci/other at each head. Mutant: every
+// status of a context published (more than four; fails).
 func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -396,7 +386,7 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	}
 	for i, sha := range []string{stopped, whole} {
 		rig.openPR(31+i, sha)
-		rig.storeStatus(sha, "ci/a", "failure", "other-ci[bot]", 5)
+		rig.storeStatus(sha, "ci/a", "failure")
 	}
 	// The other head holds no context, so its list is read to its end; an unresolved run makes it
 	// not whole.
@@ -416,8 +406,8 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 		t.Errorf("the head holding no context had %d pages of its status list read, want 2, to the list's end", pages)
 	}
 	for _, sha := range []string{stopped, whole} {
-		if got := rig.heldStatus(sha, "ci/a"); got.state != "success" || got.login != "legion-bot[bot]" {
-			t.Errorf("%s's ci/a is held as %+v, want its newest status, success by legion-bot[bot]", sha, got)
+		if got := rig.heldStatus(sha, "ci/a"); got.state != "success" {
+			t.Errorf("%s's ci/a is held as %+v, want its newest status, success", sha, got)
 		}
 	}
 	if line := lastLine(t, out); line.published != 4 {
@@ -473,7 +463,7 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 			rig.github.installation("acme", 7, 15000)
 			sha := backfillSHA(1)
 			rig.openPR(1, sha)
-			rig.storeStatus(sha, "ci/deep", "pending", "legion-bot[bot]", 77)
+			rig.storeStatus(sha, "ci/deep", "pending")
 			rig.recordGap()
 			head := &fakeHead{statuses: statusContexts(250, func(n int) string {
 				if n == 240 {
@@ -499,8 +489,8 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 				t.Errorf("the last line counts %d contexts not reached, %d lists stopped at 10 pages and %d objects published; want %d, 0 and %d:\n%s",
 					line.unreached, line.capped, line.published, wantUnreached, wantPublished, out)
 			}
-			if got := rig.heldStatus(sha, "ci/c5"); got.state != "success" || got.login != "legion-bot[bot]" {
-				t.Errorf("ci/c5, on page 1, is held as %+v, want the list's success by legion-bot[bot]", got)
+			if got := rig.heldStatus(sha, "ci/c5"); got.state != "success" {
+				t.Errorf("ci/c5, on page 1, is held as %+v, want the list's success", got)
 			}
 			if got := rig.heldStatus(sha, "ci/deep"); failing == (got.state == "success") {
 				t.Errorf("ci/deep is held as %+v with page 3 failing %v", got, failing)
@@ -824,5 +814,33 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	}
 	if line := lastLine(t, out); line.calls != counted || counted == 0 {
 		t.Errorf("the last line counts %d GitHub calls, want the %d the transport saw, GET /rate_limit left out", line.calls, counted)
+	}
+}
+
+// The backfill publishes a listed status's id, state, context, times and texts, and no creator
+// (INFRA-7179's spec v29 dropped it), though GitHub's list names one. Mutant: the list's creator kept
+// in the body (fails).
+func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
+	var status github.RepoStatus
+	listed := `{"id":900,"state":"success","context":"ci/a","created_at":"2026-12-20T00:00:00Z",` +
+		`"target_url":"https://ci.example/1","description":"ok","creator":{"login":"legion-bot[bot]","id":77}}`
+	if err := json.Unmarshal([]byte(listed), &status); err != nil {
+		t.Fatal(err)
+	}
+	body, err := statusAnswerBody(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), `"creator"`) {
+		t.Errorf("the status answer's body %s names a creator, want none", body)
+	}
+	answer, err := contracts.DecodeStatusListAnswer(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []contracts.StatusObservation{{ID: "900", Context: "ci/a", State: "success", CreatedAt: "2026-12-20T00:00:00Z",
+		URL: "https://ci.example/1", Description: "ok"}}
+	if !slices.Equal(answer.Statuses, want) {
+		t.Errorf("the status answer holds %+v, want %+v", answer.Statuses, want)
 	}
 }
