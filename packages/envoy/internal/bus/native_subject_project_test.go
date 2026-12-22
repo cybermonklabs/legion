@@ -1,11 +1,8 @@
-//go:build natslive
-
 // The census of Envoy's native families, beside the census of the families the stream carries
 // today (subject_project_coverage_test.go). The native families are new protocol subjects that no
 // stream of this build captures yet, so the stream census cannot name them; this one holds each to
 // a row of contracts.SubjectProject all the same, since SubjectProject reads a family with no row
-// as no project too, and only the row's presence says a reader decided it. The file sits behind
-// the natslive tag because the contracts' checks name the envoy-go natslive run as their proof.
+// as no project too, and only the row's presence says a reader decided it.
 //
 // Negative control, run when this was written: delete the notifications.envoy.fanout.owner.>, the
 // notifications.envoy.authority.pass or the notifications.envoy.agentinput.cut row from

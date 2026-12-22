@@ -156,7 +156,7 @@ go_test(
         "callout_test.go",
         "cluster_test.go",
         "consumerstate_test.go",
-        "duplicate_window_test.go",
+        "duplicate_window_live_test.go",
         "fixture_write_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",

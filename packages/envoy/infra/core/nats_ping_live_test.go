@@ -85,13 +85,14 @@ func stalledClientWire(t *testing.T, uri, seed string) *bufio.Reader {
 	require.NotEmpty(t, hello.Nonce)
 	key, err := nkeys.FromSeed([]byte(seed))
 	require.NoError(t, err)
+	defer key.Wipe()
 	public, err := key.PublicKey()
 	require.NoError(t, err)
 	signature, err := key.Sign([]byte(hello.Nonce))
 	require.NoError(t, err)
 	connect, err := json.Marshal(map[string]any{
 		"name": stalledClient, "nkey": public, "sig": base64.RawURLEncoding.EncodeToString(signature),
-		"verbose": false,
+		"verbose": false, "pedantic": false,
 	})
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(conn, "CONNECT %s\r\nPING\r\n", connect)
@@ -236,6 +237,16 @@ func pingSettings(t *testing.T, config string) *natsserver.Options {
 	return opts
 }
 
+// shortPings changes the speed of the wire test without changing its missed-ping limit.
+// Each caller checks the rendered policy before replacing the timer interval.
+func shortPings(t *testing.T, config string) string {
+	t.Helper()
+	const interval = "\nping_interval: \"20s\"\n"
+	before, after, found := strings.Cut(config, interval)
+	require.True(t, found, "the rendered client ping interval must be present")
+	return before + "\nping_interval: \"1s\"\n" + after
+}
+
 func awaitStaleConnection(t *testing.T, ctx context.Context, monitor, name string) {
 	t.Helper()
 	closed := testwait.Until(t, "the broker to record the closure of "+name, func() (connz, bool) {
@@ -251,7 +262,7 @@ func TestAHungReplicaLeavesTheCalloutsQueueGroup(t *testing.T) {
 	opts := pingSettings(t, config)
 	require.Equal(t, 20*time.Second, opts.PingInterval)
 	require.Equal(t, 2, opts.MaxPingsOut)
-	server := testnats.StartRelease(t, config, testnats.ReleaseOptions{Monitor: true})
+	server := testnats.StartRelease(t, shortPings(t, config), testnats.ReleaseOptions{Monitor: true})
 	rig.connectService(t, server.URL, calloutQueue, natsgo.Name("example-replica-b"))
 	proxy, cid := startPingReplica(t, rig, server)
 	proxy.Freeze()
@@ -277,6 +288,9 @@ func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
 	without, found := strings.CutSuffix(config, calloutPingLines)
 	require.True(t, found, "the control must remove the rendered ping settings")
 	server := testnats.StartRelease(t, without, testnats.ReleaseOptions{Monitor: true})
+	var settings natsserver.Varz
+	readNATSMonitor(t, testwait.Context(t), server.MonitorURL, "/varz", &settings)
+	require.Equal(t, 2*time.Minute, settings.PingInterval, "without the pin the broker uses its default")
 	proxy, cid := startPingReplica(t, rig, server)
 	proxy.Freeze()
 
@@ -294,7 +308,7 @@ func TestAClientStaysConnectedAfterOneUnansweredPing(t *testing.T) {
 	opts := pingSettings(t, config)
 	require.Greater(t, opts.PingInterval, 15*time.Second)
 	require.Equal(t, 2, opts.MaxPingsOut)
-	server := testnats.StartRelease(t, config, testnats.ReleaseOptions{})
+	server := testnats.StartRelease(t, shortPings(t, config), testnats.ReleaseOptions{})
 	wire := stalledClientWire(t, server.URL, rig.staticSeed)
 	for i := range 2 {
 		line, err := wire.ReadString('\n')
@@ -303,12 +317,12 @@ func TestAClientStaysConnectedAfterOneUnansweredPing(t *testing.T) {
 	}
 }
 
-func TestWithThreeSecondPingsAStalledClientIsClosed(t *testing.T) {
+func TestAClientWithTwoUnansweredPingsIsClosed(t *testing.T) {
 	t.Parallel()
 	rig := newCalloutRig(t, false)
-	config := strings.Replace(rig.render(t, true), "\nping_interval: \"20s\"\n", "\nping_interval: \"3s\"\n", 1)
-	require.Equal(t, 3*time.Second, pingSettings(t, config).PingInterval)
-	server := testnats.StartRelease(t, config, testnats.ReleaseOptions{Monitor: true})
+	config := rig.render(t, true)
+	require.Equal(t, 2, pingSettings(t, config).MaxPingsOut)
+	server := testnats.StartRelease(t, shortPings(t, config), testnats.ReleaseOptions{Monitor: true})
 	wire := stalledClientWire(t, server.URL, rig.staticSeed)
 	for i := range 2 {
 		line, err := wire.ReadString('\n')

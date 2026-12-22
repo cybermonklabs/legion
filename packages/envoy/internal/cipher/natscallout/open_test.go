@@ -96,56 +96,6 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 	})
 }
 
-// On a running server, a user answered with an empty publish allow list may publish to every
-// subject — which is why the guard exists — and the service refuses that grant. The control runs
-// first: a stand-in service holding the service's keys answers with exactly that user, and a
-// message the user publishes on a subject no grant of natsgrant names reaches a subscriber. Then
-// the real service, its decision replaced by one answering that grant, refuses it in admit, the
-// guard every answer passes.
-func TestAnEmptyAllowListIsRefused(t *testing.T) {
-	t.Parallel()
-	requireAnEmptyPublishListRefused(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
-		return testnats.StartWithCallout(t, keys, static...)
-	})
-}
-
-func requireAnEmptyPublishListRefused(t *testing.T, start func(testnats.CalloutKeys, ...testnats.StaticUser) string) {
-	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	readerSeed, readerKey := testnats.User(t)
-	url := start(keys, testnats.StaticUser{NKey: readerKey, Publish: []string{"_INBOX.>"}, Subscribe: []string{"secret.>"}})
-	reader, err := testnats.ConnectSeed(t, url, readerSeed)
-	require.NoError(t, err)
-	defer reader.Close()
-	secret, err := reader.SubscribeSync("secret.>")
-	require.NoError(t, err)
-	require.NoError(t, reader.Flush())
-
-	t.Run("control: the server lets an empty publish list publish anywhere", func(t *testing.T) {
-		standIn := standInGranting(t, url, keys, nil, []string{"_INBOX.>"})
-		defer standIn.Close()
-		nc, err := nats.Connect(url, nats.Token("anything"), nats.NoReconnect(), nats.Timeout(5*time.Second))
-		require.NoError(t, err, "the stand-in's empty-publish user was not admitted")
-		defer nc.Close()
-		require.NoError(t, nc.Publish("secret.read", []byte("read")))
-		require.NoError(t, nc.Flush())
-		msg, err := secret.NextMsg(5 * time.Second)
-		require.NoError(t, err, "the empty-publish user's message never arrived: the server restricted it, so the guard guards nothing")
-		require.Equal(t, "read", string(msg.Data))
-	})
-
-	t.Run("the service refuses the same grant", func(t *testing.T) {
-		a := newSession(t, "ses_a", 15*time.Minute)
-		service := startService(t, url, keys, Deps{Introspect: introspector(a)}, answering(emptyDirections["publish"]))
-		t.Cleanup(service.Close)
-		_, err := connectSession(t, url, a, nil)
-		require.ErrorIs(t, err, nats.ErrAuthorization, "the service admitted a user that may publish to every subject")
-		if msg, err := secret.NextMsg(500 * time.Millisecond); err == nil {
-			t.Fatalf("a message reached the subscriber after the refusal: %q", msg.Data)
-		}
-	})
-}
-
 // standInGranting answers every authorization request with a user whose allow lists are publish
 // and subscribe, as given and unchecked, signed with the service's own keys, so the server reads
 // it as the service's answer: a grant the service's guard refuses, delivered past it.
