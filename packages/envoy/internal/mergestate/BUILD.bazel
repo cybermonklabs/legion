@@ -91,7 +91,7 @@ step_test(
         "tests/models/matrix-leg.sh",
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "stall-notice-envoy/quint",
+        "stall-notice-envoy/unlisted",
     ],
     data = [
         ":all_files",
