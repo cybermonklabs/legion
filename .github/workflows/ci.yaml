@@ -129,25 +129,32 @@ jobs:
           import os
           import shutil
           from pathlib import Path
-          from urllib.parse import unquote, urlsplit
 
           dest = Path(os.environ['BEP_DIR'])
           testlogs = Path('bazel-testlogs').resolve()
+          failed = set()
           with (dest / 'bep.json').open() as events:
               for line in events:
-                  result = json.loads(line).get('testResult')
-                  if not result or result.get('status') == 'PASSED':
-                      continue
-                  for output in result.get('testActionOutput', []):
-                      if output.get('name') not in ('test.log', 'test.xml'):
-                          continue
-                      uri = urlsplit(output.get('uri', ''))
-                      if uri.scheme != 'file' or uri.netloc:
-                          continue
-                      source = Path(unquote(uri.path)).resolve()
+                  event = json.loads(line)
+                  summary = event.get('testSummary')
+                  if summary and summary.get('overallStatus') != 'PASSED':
+                      failed.add(event['id']['testSummary']['label'])
+
+          # A locally executed failure can still have bytestream: URIs in BEP. Take its files
+          # from Bazel's local testlogs instead of fetching outputs from the remote cache.
+          for label in sorted(failed):
+              package, sep, target = label.removeprefix('//').partition(':')
+              if not label.startswith('//') or not sep:
+                  continue
+              logs = (testlogs / package / target).resolve()
+              if not logs.is_relative_to(testlogs):
+                  continue
+              for name in ('test.log', 'test.xml'):
+                  for candidate in logs.rglob(name):
+                      source = candidate.resolve()
                       if not source.is_relative_to(testlogs) or not source.is_file():
                           continue
-                      report = dest / 'failed-tests' / source.relative_to(testlogs)
+                      report = dest / 'failed-tests' / candidate.relative_to(testlogs)
                       report.parent.mkdir(parents=True, exist_ok=True)
                       shutil.copyfile(source, report)
           PY
