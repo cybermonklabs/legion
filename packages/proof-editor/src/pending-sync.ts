@@ -1397,15 +1397,6 @@ export function startPendingSync({
           ...unstored.map((entry) => entry.update),
           ...held.map((entry) => entry.update),
         ]);
-        // What holds creation, for each edit the refusal keeps: the hold a hold refusal names, or,
-        // on a socket the previous release admitted, the roll for an edit that gives the
-        // document, as the refusal leaves it, its first widened content.
-        const firstWidened =
-          named.held === undefined && named.noWord === true
-            ? firstWidenedOf(blockSchema, recovery)
-            : undefined;
-        const heldOf = (update: Uint8Array): CreationHoldShown | undefined =>
-          named.held ?? (firstWidened?.(update) ? HELD_BY_THE_ROLL : undefined);
         // The person's rows that hold refused content or build on it park: no page sends them
         // again, and the person can read and discard them. Such an edit the store does not hold
         // parks in this tab's memory instead, and a held update goes with the document's copy of
@@ -1422,10 +1413,28 @@ export function startPendingSync({
         // though the new one holds all it holds: like every row, it goes at an acknowledgement or
         // at the person's Discard.
         const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
-        const parkedHolds = parkedRows.map((row) => heldOf(row.update));
+        // What holds creation, for every edit the refusal keeps: the hold a hold refusal names, or,
+        // on a socket the previous release admitted, the roll, where one of those edits gives the
+        // document, as the refusal leaves it, its first widened content. Every edit the refusal
+        // keeps holds the refused content or builds on it, so the words typed into a refused list
+        // are kept under the roll's words too, never as content the document does not take.
+        const firstWidened =
+          named.held === undefined && named.noWord === true
+            ? firstWidenedOf(blockSchema, recovery)
+            : undefined;
+        const byTheRoll =
+          firstWidened !== undefined &&
+          [
+            ...parkedRows.map((row) => row.update),
+            ...[...droppedUnstored].map((entry) => entry.update),
+            ...[...droppedHeld].map((entry) => entry.update),
+            ...recoveryParks.map((row) => row.stored),
+          ].some(firstWidened);
+        const keptHold: CreationHoldShown | undefined =
+          named.held ?? (byTheRoll ? HELD_BY_THE_ROLL : undefined);
         const park = [
-          ...parkedRows.map((row, index) => ({ key: row.key, held: parkedHolds[index] })),
-          ...recoveryParks.map((row) => ({ key: row.key, held: heldOf(row.stored) })),
+          ...parkedRows.map((row) => ({ key: row.key, held: keptHold })),
+          ...recoveryParks.map((row) => ({ key: row.key, held: keptHold })),
         ];
         const gone = new Set(park.map((row) => keyText(row.key)));
         // Such an edit is kept in this tab's memory under the seq its store gave it. On a store
@@ -1439,7 +1448,7 @@ export function startPendingSync({
           entry.seq !== undefined && (!read || entry.stored === false)
             ? [
                 {
-                  held: heldOf(entry.update),
+                  held: keptHold,
                   key: newFormKey(artifactId, doc.clientID, entry.seq),
                   mayBeStored: entry.stored === true,
                   update: entry.update,
@@ -1466,14 +1475,14 @@ export function startPendingSync({
           // memory as rows that park too: the next admission in this tab parks their stored copies
           // and does not send them (`admit`).
           const keptRows = [
-            ...parkedRows.map((row, index) => ({
-              held: parkedHolds[index],
+            ...parkedRows.map((row) => ({
+              held: keptHold,
               key: row.key,
               mayBeStored: true,
               update: row.update,
             })),
             ...recoveryParks.map((row) => ({
-              held: heldOf(row.stored),
+              held: keptHold,
               key: row.key,
               kind: "recovery" as const,
               mayBeStored: true,
@@ -1507,11 +1516,7 @@ export function startPendingSync({
           droppedHeld,
           gone
         );
-        const hold =
-          named.held ??
-          [...parkedHolds, ...keptEdits.map((edit) => edit.held)].find(
-            (found) => found !== undefined
-          );
+        const hold = parkedRows.length + keptEdits.length > 0 ? keptHold : named.held;
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,

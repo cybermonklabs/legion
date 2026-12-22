@@ -3679,6 +3679,16 @@ function typeInRequirement(doc: Y.Doc): void {
   text.insert(text.length, " More words.");
 }
 
+/** Types into the item of the list listInRequirement made: an edit that builds on that list and
+ *  holds no widened content of its own. */
+function typeInListItem(doc: Y.Doc): void {
+  const requirement = doc.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+  const list = requirement.get(requirement.length - 1) as Y.XmlElement;
+  const item = list.get(0) as Y.XmlElement;
+  const text = (item.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+  text.insert(text.length, " Typed into the list.");
+}
+
 /**
  * A page of the release's manifest over a requirement that makes `change`, sends it, and has it
  * refused with `refusal` (given the page's client and the clock the change starts at); answers
@@ -3745,6 +3755,31 @@ test("an array payload on a socket admitted with no word is kept as a hold refus
   }));
   expect(typed.held).toEqual([undefined]);
   expect(typed.answered).toEqual(outcome(1));
+});
+
+test("the words typed into a refused list on a socket admitted with no word are kept under the roll too", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement("Requirement words.");
+  const page = await scripted(
+    artifact,
+    Y.encodeStateAsUpdate(server),
+    undefined,
+    serverBlockSchema
+  );
+  await admit(page.sync, false);
+  const client = page.doc.clientID;
+  const clock = Y.getState(page.doc.store, client);
+  const listed = changeOf(page.doc, listInRequirement);
+  const typed = changeOf(page.doc, typeInListItem);
+  await eventually("both edits stored", async () => expect(await rowsOf(artifact)).toHaveLength(2));
+  page.sync.frameWritten(updateFrame(listed));
+  page.sync.frameWritten(updateFrame(typed));
+  page.sync.refusalSeen({ items: new Map([[client, clock]]), noWord: true });
+  await page.sync.frameReceived(syncStatusFrame(false));
+  const answered = await page.sync.refused();
+  const kept = (await readKeptRows(artifact, undefined)).rows.filter((row) => row.parked);
+  expect(kept.map((row) => row.held)).toEqual([HELD_BY_THE_ROLL, HELD_BY_THE_ROLL]);
+  expect(answered.held).toEqual(HELD_BY_THE_ROLL);
 });
 
 test("a refusal with no hold under this release's word keeps its own words", async () => {

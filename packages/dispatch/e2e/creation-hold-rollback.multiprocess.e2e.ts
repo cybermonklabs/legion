@@ -236,12 +236,23 @@ test("the previous release refuses the head page's list row once, and the page k
         timeout: 60_000,
       })
       .toBe(1);
+    await expect(connectionStatus(page), "the page's notice names the hold").toContainText(
+      ROLL_KEPT_WORDS
+    );
+    await expect(
+      connectionStatus(page),
+      "the page's notice never says the document does not take it"
+    ).not.toContainText(DOES_NOT_TAKE);
     const panel = await openKeptEditsFromInbox(page, id);
     await expect(panel, "the kept edit's words name the hold").toContainText(ROLL_KEPT_WORDS);
     await expect(
       panel,
       "the kept edit's words never say the document does not take it"
     ).not.toContainText(DOES_NOT_TAKE);
+    await expect(
+      panel.getByRole("heading", { name: "Saved edits that no longer fit this document" }),
+      "no kept edit of the list, its typed words among them, is filed as content the document does not fit"
+    ).toHaveCount(0);
     expect(refusalCloses(transport).length, "the page sent the refused row once").toBe(1);
     const held = await shapesOnB(browser, id);
     expect(widenedIn(held), "the list is never stored").toEqual([]);
