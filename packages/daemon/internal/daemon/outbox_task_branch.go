@@ -432,7 +432,14 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 	}
 	if join || source.readded {
 		var merged []string
-		if source.readded && !join && source.registered.Head != "" && cp.Head != source.registered.Start {
+		switch {
+		case source.registered.Unread && !join:
+			var err error
+			merged, err = r.unverifiedTaskRefMerges(ctx, github, repo, *issue, branch)
+			if err != nil {
+				return err
+			}
+		case source.readded && !join && source.registered.Head != "" && cp.Head != source.registered.Start:
 			// Advancing main after a squash does not make the original pull request head an ancestor.
 			pulls, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
 			if err != nil {
@@ -492,6 +499,59 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 		}
 		return record.FinishTaskRefStart(ctx, tx, allocation, branch)
 	})
+}
+
+func (r *outbox) unverifiedTaskRefMerges(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue record.Issue, branch string) ([]string, error) {
+	pulls, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
+	if err != nil {
+		return nil, err
+	}
+	var open, retired []int
+	for _, pull := range pulls {
+		switch pull.State {
+		case "open":
+			open = append(open, pull.Number)
+		case "closed":
+			retired = append(retired, pull.Number)
+		default:
+			return nil, fmt.Errorf("read the pull requests on %s: pull request #%d has unknown state %q", branch, pull.Number, pull.State)
+		}
+	}
+	if len(open) != 0 {
+		return nil, wait.Errorf("earlier pull requests %v are still open on %s", open, branch)
+	}
+	if len(retired) != 0 {
+		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.RetireTaskRefPullRequests(ctx, tx, issue.Key, repo.String(), retired)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return ghbranch.TaskMergedHeads(issue, pulls), nil
+}
+
+func (r *outbox) holdUnverifiedTaskRef(ctx context.Context, issue string, allocation int64, branch, reason string) error {
+	notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: "The re-added task cannot start: " + reason +
+		". Preserve the earlier work: push refs/tags/legion-cancelled/<work-id>/<head> as an archival tag for a cancellation, or record a transfer to another task."}
+	var fresh bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		fresh, err = r.records.MarkProcessed(ctx, tx, "task-ref-retention", taskRefKey(allocation, branch))
+		if err != nil || !fresh {
+			return err
+		}
+		queued, err := record.NewOutboxRow(issue, notice, r.now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, queued)
+	}); err != nil {
+		return fmt.Errorf("queue notice about the earlier work on %s: %w", branch, err)
+	}
+	if fresh {
+		r.wake(issue, notice.OutboxKind())
+	}
+	return wait.New(reason)
 }
 
 const taskRefKeptOpenPull = "task-ref-kept-open-pull"
@@ -558,7 +618,7 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 	}
 	var unkept []string
 	var comparisonErr error
-	start := ghbranch.RefStart{Head: head, MergedHeads: merged, BeforeKnown: source.readded, Before: source.registered.Head,
+	start := ghbranch.RefStart{Head: head, MergedHeads: merged, BeforeKnown: source.readded && !source.registered.Unread, Before: source.registered.Head,
 		BeforeKept: head == source.registered.Start, CanDiscard: func(ctx context.Context, tip string) (bool, error) {
 			merges, err := store.ReadOnly(ctx, r.pool, "read task ref merges of "+issue.Key, func(ctx context.Context, tx pgx.Tx) (map[string]record.TaskRefMerge, error) {
 				return record.TaskRefMerges(ctx, tx, issue.Key)
@@ -567,7 +627,7 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 				return false, err
 			}
 			unkept, comparisonErr = ghbranch.UnkeptTaskCommits(ctx, github, merges, joinRef, head, tip, source.needHeads)
-			if errors.Is(comparisonErr, ghbranch.ErrTaskComparisonIncomplete) {
+			if errors.Is(comparisonErr, ghbranch.ErrTaskComparisonIncomplete) && !source.registered.Unread {
 				return false, nil
 			}
 			return len(unkept) == 0 && comparisonErr == nil, comparisonErr
@@ -577,8 +637,11 @@ func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Clien
 	if err != nil || result.Outcome != ghbranch.Left {
 		return result, err
 	}
-	// The version is already taken: pushes it could not have checked belong to the new task.
-	// Join its needs without resetting the ref over those commits.
+	if source.registered.Unread {
+		return result, r.holdUnverifiedTaskRef(ctx, issue.Key, allocation, branch,
+			fmt.Sprintf("%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s", branch, result.Tip, strings.Join(unkept, ", ")))
+	}
+	// Only a registration that proved retention may hand a later push to the new task.
 	return result, r.tellTaskRefKept(ctx, issue.Key, allocation, branch, keptTaskRef{
 		tip: result.Tip, beforeKnown: source.readded, before: source.registered.Head, commits: unkept, comparisonErr: comparisonErr,
 	})

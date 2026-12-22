@@ -72,6 +72,14 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	return rows, steps
 }
 
+func newTaskBranchExecutor(t *testing.T) *taskBranchRig {
+	t.Helper()
+	rig := &taskBranchRig{pool: isolatedOutboxPool(t), records: record.NewStore(), github: githubtest.GitRepository(t, "acme", "widgets", "main")}
+	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)}
+	return rig
+}
+
 // newTaskBranchRig stores taskBranchIssue and its plan of tasks, starts each task in the order of
 // their ids as the start of tasks does (its branch given, record.Store.AssignTaskBranch, then the
 // task moved to running at its first step, whose step waits for its join, record.Store.WaitForJoin,
@@ -82,14 +90,8 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := &taskBranchRig{pool: isolatedOutboxPool(t), records: record.NewStore(), github: githubtest.GitRepository(t, "acme", "widgets", "main")}
-	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if !rig.github.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
-		}
-	}})
-	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, tokens: roleTokens{}, project: "legion", githubAPI: api, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	rig.runner.handlers = []intake.Handler{workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)}
+	rig := newTaskBranchExecutor(t)
+	rig.serve(t, func(http.ResponseWriter, *http.Request) bool { return false })
 	issue := taskBranchIssue
 	v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	rows, steps := plannedRows(1, tasks)

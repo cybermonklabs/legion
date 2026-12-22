@@ -58,30 +58,43 @@ func (e *Engine) storedBranchViolations(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil || stored == nil || len(stored.Tasks) < 2 {
 		return nil, err
 	}
-	return plan.NonMergingCheckBranches(issue.Key, issueRepository(&issue), e.cfg.RepositoryRenames.Same, stored.Blocks(), assignedBranches(issue.Key, stored), checks), nil
+	readmitted, err := record.ReadmittedTaskBranches(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, fmt.Errorf("read the former task branches of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	branches := make(map[string]string, len(stored.Tasks))
+	for _, task := range stored.Tasks {
+		branches[task.Task] = stored.PredictedTaskBranch(issue.Key, task, readmitted)
+	}
+	return plan.NonMergingCheckBranches(issueRepository(&issue), e.cfg.RepositoryRenames.Same, stored.Blocks(), branches, checks), nil
+}
+
+// givenBranchViolations judges the checks a plan registration read (fact.VerificationBranches)
+// against the version given, each task's branch as the record will name it (proposedPlanBranches),
+// in the recorded issue's repository, else the one Dispatch resolved for a child not recorded yet.
+func (e *Engine) givenBranchViolations(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, issue *record.Issue, given *givenVersion) ([]plan.NonMergingBranch, error) {
+	if len(fact.VerificationBranches) == 0 {
+		return nil, nil
+	}
+	choices, err := proposedPlanBranches(ctx, tx, given)
+	if err != nil {
+		return nil, err
+	}
+	branches := make(map[string]string, len(choices))
+	for id, choice := range choices {
+		branches[id] = choice.Ref
+	}
+	repo := fact.ResolvedRepo
+	if issue != nil {
+		repo = issueRepository(issue)
+	}
+	return plan.NonMergingCheckBranches(repo, e.cfg.RepositoryRenames.Same, fact.Plan.Tasks, branches, fact.VerificationBranches), nil
 }
 
 // issueRepository prefers GitHub's spelling for a recorded issue. An empty name leaves
 // repository-qualified entries and scoped checks unjudged.
 func issueRepository(issue *record.Issue) string {
 	return cmp.Or(issue.GitHubRepo, issue.Repo)
-}
-
-func assignedBranches(issue string, stored *record.StoredPlan) map[string]string {
-	if stored == nil {
-		return nil
-	}
-	assigned := make(map[string]string)
-	for _, row := range stored.Tasks {
-		if row.Branch != "" {
-			assigned[row.Task] = row.Branch
-		}
-	}
-	own := claim.IssueBranch(issue)
-	if task, ok := stored.AssignedTaskOfBranch(issue, own); ok {
-		assigned[task] = own
-	}
-	return assigned
 }
 
 func verificationBranchRefusals(violations []plan.NonMergingBranch) []plan.Refusal {

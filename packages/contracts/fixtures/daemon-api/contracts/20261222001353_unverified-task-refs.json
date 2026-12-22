@@ -1,0 +1,14 @@
+{
+  "answers": [
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "plan.tasks.*.unverifiedRefs",
+        "plan.tasks.*.unverifiedRefs.*"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

@@ -14,7 +14,7 @@ import (
 )
 
 // A pull request opened on a branch is recorded for the task whose branch it is
-// (record.StoredPlan.TaskOfBranch): each of two tasks that started on a branch of its own keeps its
+// (record.StoredPlan.PullRequestTask): each of two tasks that started on a branch of its own keeps its
 // pull request beside the other's, the one task of a plan, which waits with no branch and so takes
 // the issue's branch at its first start, takes the pull request on the issue's branch, and an issue
 // with no plan rows records its pull request under the task "". A reopen of a task's pull request

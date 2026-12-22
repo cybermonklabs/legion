@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -131,41 +132,139 @@ func TestTaskBranchesDoNotDependOnStartOrder(t *testing.T) {
 	}
 }
 
-func TestDefaultTaskRefusesBranchAlreadyHeldByLegacyTask(t *testing.T) {
-	st := migratedStore(t)
-	inTx(t, st, func(tx pgx.Tx) {
-		putTasks(t, tx, planIssue, 1, 1, "legacy", "default")
-		_, err := tx.Exec(t.Context(), `update plan_tasks set branch = 'legion/LEGION-208' where issue = $1 and task = 'legacy'`, planIssue)
-		must(t, err)
-		branch, err := NewStore().AssignTaskBranch(t.Context(), tx, taskOf(t, tx, planIssue, 1, "default").ID)
-		if branch != "" || err == nil || !strings.Contains(err.Error(), "legion/LEGION-208") || !strings.Contains(err.Error(), "legacy") {
-			t.Errorf("assign default = (%q, %v), want a refusal naming the held ref and its holder", branch, err)
-		}
-		if stored := taskOf(t, tx, planIssue, 1, "legacy").Branch; stored != "legion/LEGION-208" {
-			t.Errorf("legacy task moved to %q", stored)
-		}
-	})
+// Restoring the held-bare refusal stops default's assignment in both legacy cases.
+func TestDefaultTakesItsOwnBranchBesideALegacyTask(t *testing.T) {
+	t.Parallel()
+	for _, legacy := range []struct{ name, branch string }{
+		{name: "assigned", branch: "legion/LEGION-208"},
+		{name: "implicit"},
+	} {
+		t.Run(legacy.name, func(t *testing.T) {
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				putTasks(t, tx, planIssue, 1, 1, "legacy", "default")
+				_, err := tx.Exec(t.Context(), `update plan_tasks set branch = $2, state = 'running', running_kind = 'step', position = 1
+					where issue = $1 and task = 'legacy'`, planIssue, legacy.branch)
+				must(t, err)
+				if got := assign(t, tx, planIssue, 1, "default"); got != "legion/LEGION-208.default" {
+					t.Errorf("default took %q, want legion/LEGION-208.default", got)
+				}
+				if got := assign(t, tx, planIssue, 1, "legacy"); got != "legion/LEGION-208" {
+					t.Errorf("legacy task took %q, want legion/LEGION-208", got)
+				}
+			})
+		})
+	}
 }
 
 func TestTaskBranchPredictionDefersToStoredBranches(t *testing.T) {
-	issue := Issue{Key: planIssue, Repo: "acme/widgets"}
+	const issue = planIssue
 	plan := StoredPlan{Tasks: []PlanTask{
 		{Task: "legacy", Branch: "legion/LEGION-208", State: TaskRunning},
 		{Task: "numbered", Branch: "legion/LEGION-208.numbered.2", State: TaskRunning},
 		{Task: "default", State: TaskWaiting},
 		{Task: "waiting", State: TaskWaiting},
 	}}
+	for id, want := range map[string]string{
+		"legacy":   "legion/LEGION-208",
+		"numbered": "legion/LEGION-208.numbered.2",
+		"default":  "legion/LEGION-208.default",
+		"waiting":  "legion/LEGION-208.waiting",
+	} {
+		task, ok := plan.TaskOf(id)
+		if !ok {
+			t.Fatalf("the plan does not hold %s", id)
+		}
+		if got := plan.PredictedTaskBranch(issue, task, nil); got != want {
+			t.Errorf("predicted branch for %s = %q, want %q", id, got, want)
+		}
+	}
+
 	for branch, want := range map[string]string{
 		"legion/LEGION-208":            "legacy",
+		"legion/LEGION-208.default":    "",
 		"legion/LEGION-208.numbered.2": "numbered",
-		"legion/LEGION-208.waiting":    "waiting",
+		"legion/LEGION-208.waiting":    "",
 		"legion/LEGION-208.numbered":   "",
 		"legion/LEGION-208.join":       "",
 	} {
-		if got, ok := plan.TaskOfBranch(issue, issue.Repo, branch); got != want || ok != (want != "") {
-			t.Errorf("TaskOfBranch(%q) = (%q, %v), want (%q, %v)", branch, got, ok, want, want != "")
+		if got, ok := plan.AssignedTaskOfBranch(issue, branch); got != want || ok != (want != "") {
+			t.Errorf("AssignedTaskOfBranch(%q) = (%q, %v), want (%q, %v)", branch, got, ok, want, want != "")
 		}
 	}
+}
+
+// A merge-history read on the issue's bare ref would mistake the input task's merge for default's.
+func TestMergeHistoryUsesTheMergingDefaultsAssignedBranch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		issue.Generation = 1
+		seedAt(t, tx, issue, phase.Admitted)
+		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		const bare = "legion/LEGION-208"
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: 1, Task: "legacy", PlanVersion: 1, State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+			{Issue: planIssue, Generation: 1, Task: "default", PlanVersion: 1, Needs: []string{"legacy"}, State: TaskWaiting},
+		}, nil)
+		_, err := tx.Exec(ctx, `update plan_tasks set branch = $2 where issue = $1 and generation = 1 and task = 'legacy'`, planIssue, bare)
+		must(t, err)
+		pull := func(branch string, number int) {
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: planIssue, Repo: issue.Repo, Number: number, Branch: branch,
+				Base: issue.DefaultBranch, HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40), State: PullRequestMerged}))
+		}
+		pull(bare, 20)
+		before, err := records.MergeHistoryOf(ctx, tx, planIssue)
+		must(t, err)
+		if before.Evidence.PullRequest != nil {
+			t.Fatalf("merge history before default starts reads %+v, want no pull request owned by default", before)
+		}
+		if got := assign(t, tx, planIssue, 1, "default"); got != bare+".default" {
+			t.Fatalf("default took %q, want %s.default", got, bare)
+		}
+		pull(bare+".default", 21)
+		after, err := records.MergeHistoryOf(ctx, tx, planIssue)
+		must(t, err)
+		if after.Class != MergeHistoryAnswered || after.Evidence.PullRequest == nil || after.Evidence.PullRequest.Number != 21 {
+			t.Errorf("merge history after default starts = %+v, want its own merge in #21", after)
+		}
+	})
+}
+
+// An earlier ref read cannot authorize a reset of the different ref selected at first start.
+func TestAReaddedDefaultVerifiesTheRefItsFirstStartChooses(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	inTx(t, st, func(tx pgx.Tx) {
+		const bare = "legion/LEGION-208"
+		putTasks(t, tx, planIssue, 1, 1, "legacy", "default")
+		_, err := tx.Exec(ctx, `update plan_tasks set branch = $2 where issue = $1 and generation = 1 and task = 'legacy'`, planIssue, bare)
+		must(t, err)
+		must(t, KeepReaddedRefs(ctx, tx, planIssue, 1, "default", map[string]ReaddedRef{
+			bare + ".default": {Head: strings.Repeat("a", 40), Start: strings.Repeat("a", 40)},
+		}))
+		removeTask(t, tx, planIssue, 1, "legacy")
+		putTasks(t, tx, planIssue, 1, 2, "default")
+		if got := assign(t, tx, planIssue, 1, "default"); got != bare {
+			t.Fatalf("default took %q after the incumbent left, want %s", got, bare)
+		}
+		var unread bool
+		err = tx.QueryRow(ctx, `select coalesce((readded_refs -> $2::text ->> 'unread')::boolean, false)
+			from plan_tasks where issue = $1 and generation = 1 and task = 'default'`, planIssue, bare).Scan(&unread)
+		must(t, err)
+		if !unread || taskOf(t, tx, planIssue, 1, "default").BranchAllocation == 0 {
+			t.Fatalf("default's new ref %s needs the reused-ref check and has unread = %v", bare, unread)
+		}
+		refs, err := ReaddedTaskRefs(ctx, tx, planIssue, 1, "default")
+		must(t, err)
+		if _, ok := refs[bare+".default"]; ok {
+			t.Fatalf("the ref check still names the abandoned choice: %v", refs)
+		}
+	})
 }
 
 func TestTaskBranchRefusesUnknownTask(t *testing.T) {

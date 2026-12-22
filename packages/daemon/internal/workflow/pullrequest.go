@@ -351,7 +351,7 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // issue's tasks derive: the implementer's completion it moves on is the task's.
 //
 // It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
-// the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
+// the issue's plan at its generation holds (record.StoredPlan.PullRequestTask). A branch of a task's
 // shape that no task holds is still the issue's (issueForBranch), but a pull request on it is no
 // task's: recorded, every later event of it would find the row by its number and act on the issue
 // with it, a merge closing an issue of one task while its own pull request is open. So it is

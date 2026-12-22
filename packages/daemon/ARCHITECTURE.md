@@ -95,11 +95,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
 
-- At its first start, a task takes `legion/<KEY>` if its id is `default`, or `legion/<KEY>.<task slug>` otherwise.
+- At its first start, a task takes `legion/<KEY>.<task slug>`, except `default` takes `legion/<KEY>` when no other task keeps that ref, and `legion/<KEY>.default` when another task (a legacy task, or one a re-admission continues) keeps it.
   An assigned branch, including a numbered branch or an existing pull request's branch, stays with its task.
-  Registration refuses to re-add a removed task whose earlier work has no disposition, including work only on GitHub that the new start, a recorded merge or a need does not keep.
-  A re-added task resets its reused ref only from the tip read at registration.
-  A push after that read belongs to the new task, which starts with the ref as found and tells its architect.
+  Registration refuses to re-add a removed task when the record shows earlier work without a disposition, or when GitHub shows commits that the new start, a recorded merge or a need does not keep.
+  If GitHub cannot verify that ref at registration, Legion takes the version and reports the ref as unverified; that task's branch preparation waits until the earlier work is proved kept, and other tasks go on.
+  When registration verifies the ref, Legion resets it only from the tip it read; a later push belongs to the new task, which starts with the ref as found and tells its architect.
   If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits, closes that pull request, and tells the architect.
   The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
 

@@ -360,11 +360,8 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
-		// The rows of the running-step and several-tasks entries. Every numbered contract reads
-		// this answer whole, so it stands among the numbered entries' identity answers
-		// (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes `needs` and
-		// `added` off a caller below the several-tasks entry, and `running` off a caller below the
-		// running-step entry.
+		// Every numbered contract reads this answer whole (frozenIdentityAnswers). The entries
+		// above them each hold their fields back from a caller below the entry.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
@@ -374,6 +371,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(runningStepContract) {
 			taken = withoutRunningSteps(taken)
+		}
+		if strip < entryNumber(unverifiedTaskRefsContract) {
+			taken = withoutUnverifiedTaskRefs(taken)
 		}
 		return taken, took
 	case AnswerRegister:
@@ -2603,6 +2603,16 @@ func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks
+	return taken
+}
+
+func withoutUnverifiedTaskRefs(taken PlanRegisterResponse) PlanRegisterResponse {
+	if slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return len(task.UnverifiedRefs) != 0 }) {
+		taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
+		for i := range taken.Plan.Tasks {
+			taken.Plan.Tasks[i].UnverifiedRefs = nil
+		}
+	}
 	return taken
 }
 

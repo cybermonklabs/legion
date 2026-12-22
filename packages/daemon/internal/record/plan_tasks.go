@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error) {
@@ -19,63 +18,66 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if task.zero() {
 		return "", fmt.Errorf("%s: %w", describe, errNoTask)
 	}
-	continued, err := ReadmittedTaskBranch(ctx, tx, task.issue, task.generation, task.id)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", describe, err)
-	}
 	rows, err := tx.Query(ctx, `select task, branch, state, running_kind, position from plan_tasks
 		where issue = $1 and generation = $2 order by task for update`, task.issue, int64(task.generation))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	var selected PlanTask
-	branch := continued
-	if branch == "" {
-		branch = plan.TaskBranch(task.issue, task.id)
+	type branchRow struct {
+		task, branch string
+		started      bool
 	}
-	own := claim.IssueBranch(task.issue)
-	var holder, ownHolder, legacy string
-	var legacyCount int
+	var claims []branchRow
+	var assigned string
+	var found bool
 	var r PlanTask
 	_, err = pgx.ForEachRow(rows, []any{&r.Task, &r.Branch, &r.State, &r.Place.Kind, &r.Place.Position}, func() error {
 		if r.Task == task.id {
-			selected = r
-		} else if r.Branch == branch {
-			holder = r.Task
+			assigned, found = r.Branch, true
 		}
-		if r.Branch == own {
-			ownHolder = r.Task
-		} else if r.Branch == "" && !r.unstarted() {
-			legacy, legacyCount = r.Task, legacyCount+1
-		}
+		claims = append(claims, branchRow{r.Task, r.Branch, !r.unstarted()})
 		return nil
 	})
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	if selected.Task == "" {
+	if !found {
 		return "", fmt.Errorf("%s: the plan holds no such task", describe)
 	}
-	if selected.Branch != "" {
-		return selected.Branch, nil
+	if assigned != "" {
+		return assigned, nil
 	}
-	legacyOwn := ownHolder == "" && legacyCount == 1 && legacy == task.id
-	if legacyOwn {
-		branch, holder = own, ""
-	} else if branch == own && holder == "" && ownHolder == "" && legacyCount != 0 {
-		holder = legacy
+	readmitted, err := ReadmittedTaskBranches(ctx, tx, task.issue, task.generation)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	if holder != "" {
-		return "", fmt.Errorf("%s: branch %s is already held by task %s", describe, branch, holder)
+	names := taskBranchNames{issue: task.issue, bare: claim.IssueBranch(task.issue), readmitted: readmitted}
+	for _, claim := range claims {
+		names.observe(claim.task, claim.branch, claim.started)
+	}
+	choice := names.choose(task.id, "")
+	branch := choice.Ref
+	for _, claim := range claims {
+		if claim.branch == branch && claim.task != task.id {
+			return "", fmt.Errorf("%s: branch %s is already held by task %s", describe, branch, claim.task)
+		}
 	}
 	// The issue_branch row writes legion/<KEY> at each generation's start, so only a give of it in
 	// this generation makes a reuse.
+	// A version can change a waiting task's planned refs. No earlier read vouches for a ref
+	// that the task did not plan to use at the time.
 	if _, err := tx.Exec(ctx, `update plan_tasks set branch = $4, branch_allocation = case
-		when readded_refs ? $4 or not $5::boolean and exists (select from plan_branches where issue = $1 and branch = $4
-			and (generation = $2 or generation < $2 and $4 <> $6))
-		then nextval('task_branch_allocation') else 0 end
+		when jsonb_typeof(readded_refs) = 'object' or not $5::boolean and exists (select from plan_branches
+			where issue = $1 and branch = $4 and (generation = $2 or generation < $2 and $4 <> $6))
+		then nextval('task_branch_allocation') else 0 end,
+		readded_refs = case when jsonb_typeof(readded_refs) = 'object' then
+			jsonb_build_object($4::text, coalesce(readded_refs -> $4::text, '{"unread":true}'::jsonb)) ||
+			case when cardinality(needs) > 1 then
+				jsonb_build_object($4 || $7::text, coalesce(readded_refs -> ($4 || $7::text), '{"unread":true}'::jsonb))
+			else '{}'::jsonb end
+		else readded_refs end
 		where issue = $1 and generation = $2 and task = $3`,
-		task.issue, int64(task.generation), task.id, branch, legacyOwn || continued != "", own); err != nil {
+		task.issue, int64(task.generation), task.id, branch, choice.Kept, names.bare, claim.JoinBranchSuffix); err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch) values ($1, $2, $3)
@@ -86,39 +88,39 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
-// ReadmittedTaskBranch returns the ref the same task held in the preceding run, if it can continue
+// ReadmittedTaskBranches returns the refs tasks held in the preceding run, if they can continue
 // there. A legacy task holds legion/<KEY> with no branch written, as the one started task of its run
 // without one.
-func ReadmittedTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, id string) (string, error) {
-	var branch string
-	err := tx.QueryRow(ctx, `select coalesce(nullif(prior.branch, ''), 'legion/' || prior.issue)
+func ReadmittedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]string, error) {
+	bare := claim.IssueBranch(issue)
+	rows, err := tx.Query(ctx, `select prior.task, coalesce(nullif(prior.branch, ''), $3)
 		from plan_tasks prior join issues i on i.key = prior.issue
-		where prior.issue = $1 and i.generation = $2 and i.readmitted_generation = $2 and prior.task = $3
+		where prior.issue = $1 and i.generation = $2 and i.readmitted_generation = $2
 			and prior.generation = (select max(p.generation) from issue_plans p where p.issue = $1 and p.generation < $2)
-			and (prior.branch <> '' or `+legacyStarted("prior")+` and not exists (select from plan_tasks other
-				where other.issue = $1 and other.generation = prior.generation and other.task <> prior.task
-					and (other.branch = 'legion/' || $1 or other.branch = '' and `+legacyStarted("other")+`)))
+			and (prior.branch <> '' or `+legacyTaskOwnsBare("prior", "$3")+`)
 			and not exists (select from plan_branches b where b.issue = $1 and b.generation = $2
-				and b.branch = coalesce(nullif(prior.branch, ''), 'legion/' || prior.issue))`,
-		issue, int64(generation), id).Scan(&branch)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	return branch, err
-}
-
-func ReaddTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) ([]string, error) {
-	branch, err := ReadmittedTaskBranch(ctx, tx, issue, generation, task)
+				and b.branch = coalesce(nullif(prior.branch, ''), $3))`,
+		issue, int64(generation), bare)
 	if err != nil {
 		return nil, err
 	}
-	if branch == "" {
-		branch = plan.TaskBranch(issue, task)
+	var held map[string]string
+	var task, branch string
+	_, err = pgx.ForEachRow(rows, []any{&task, &branch}, func() error {
+		if held == nil {
+			held = make(map[string]string)
+		}
+		held[task] = branch
+		return nil
+	})
+	return held, err
+}
+
+func ReaddTaskRefs(branch string, needs int) []string {
+	if needs > 1 {
+		return []string{branch, branch + claim.JoinBranchSuffix}
 	}
-	if len(needs) > 1 {
-		return []string{branch, branch + claim.JoinBranchSuffix}, nil
-	}
-	return []string{branch}, nil
+	return []string{branch}
 }
 
 type RemovedPlanTask struct {
@@ -184,8 +186,9 @@ func RemovedPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation u
 }
 
 type ReaddedRef struct {
-	Head  string `json:"head"`
-	Start string `json:"start"`
+	Head   string `json:"head"`
+	Start  string `json:"start"`
+	Unread bool   `json:"unread,omitempty"`
 }
 
 func KeepReaddedRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, refs map[string]ReaddedRef) error {
@@ -201,9 +204,37 @@ func ReaddedTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation ui
 	return refs, err
 }
 
+func UnverifiedReaddedTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string][]string, error) {
+	rows, err := tx.Query(ctx, `select t.task, ref.key
+		from plan_tasks t cross join lateral jsonb_each(t.readded_refs) ref
+		left join task_ref_starts s on s.allocation = t.branch_allocation and s.branch = ref.key
+		where t.issue = $1 and t.generation = $2 and ref.value->'unread' = 'true'::jsonb
+			and not coalesce(s.written, false)
+		order by t.task, ref.key`, issue, int64(generation))
+	if err != nil {
+		return nil, err
+	}
+	var task, ref string
+	var pending map[string][]string
+	_, err = pgx.ForEachRow(rows, []any{&task, &ref}, func() error {
+		if pending == nil {
+			pending = make(map[string][]string)
+		}
+		pending[task] = append(pending[task], ref)
+		return nil
+	})
+	return pending, err
+}
+
 // legacyStarted is PlanTask.unstarted negated, in SQL over the plan_tasks row named row.
 func legacyStarted(row string) string {
 	return row + `.state <> 'waiting' and (` + row + `.state <> 'stopped' or ` + row + `.running_kind <> '')`
+}
+
+func legacyTaskOwnsBare(row, bare string) string {
+	return legacyStarted(row) + ` and not exists (select from plan_tasks other
+		where other.issue = ` + row + `.issue and other.generation = ` + row + `.generation and other.task <> ` + row + `.task
+			and (other.branch = ` + bare + ` or other.branch = '' and ` + legacyStarted("other") + `))`
 }
 
 func TaskBranchPreparing(ctx context.Context, tx pgx.Tx, task PlanTask) (bool, error) {

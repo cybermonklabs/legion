@@ -997,8 +997,7 @@ func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []rec
 
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
 // record.Store.PullRequestOfTask reads by: s's task, and "" for a run with no plan rows, whose row
-// is the issue's own. The one task of a plan of one holds the issue's branch
-// (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull request.
+// is the issue's own.
 func (s TaskScope) pullRequestTask() string {
 	if s.plan == nil {
 		return ""

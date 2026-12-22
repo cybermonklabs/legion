@@ -538,9 +538,14 @@ func startReusedTask(t *testing.T, ctx context.Context, tx pgx.Tx, rig *taskBran
 // The GitHub fixture has no updateRefs or compare commit list; both use its real Git repository.
 func serveTaskRefReuse(t *testing.T, rig *taskBranchRig, truncated bool, updates ...func(before, after string)) {
 	t.Helper()
+	rig.serve(t, taskRefReuseHandler(t, rig, truncated, updates...))
+}
+
+func taskRefReuseHandler(t *testing.T, rig *taskBranchRig, truncated bool, updates ...func(before, after string)) func(http.ResponseWriter, *http.Request) bool {
+	t.Helper()
 	git := fixturegit.Isolated(t, t.TempDir())
 	dir := rig.github.Dir()
-	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /repos/acme/widgets":
 			_, _ = fmt.Fprint(w, `{"node_id":"test-repo","full_name":"acme/widgets","default_branch":"main"}`)
@@ -623,7 +628,7 @@ func serveTaskRefReuse(t *testing.T, rig *taskBranchRig, truncated bool, updates
 			t.Errorf("write compare %s: %v", rangePath, err)
 		}
 		return true
-	})
+	}
 }
 
 func (rig *taskBranchRig) refKeptNotices(t *testing.T) []string {

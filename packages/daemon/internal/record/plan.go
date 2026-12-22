@@ -660,18 +660,87 @@ func OwnersRetro(steps []PlanStep) bool {
 	return len(steps) > 0 && !implements(steps)
 }
 
-// TaskOfBranch also predicts a name for a task that has not started. A stored branch,
-// including a legacy task's implicit issue branch, wins over a prediction.
-func (p StoredPlan) TaskOfBranch(issue Issue, repo, branch string) (string, bool) {
-	if !inIssueRepository(issue, repo) {
-		return "", false
-	}
-	return p.taskOfBranch(issue.Key, branch, true)
+type taskBranchNames struct {
+	issue, bare                string
+	assigned, legacy, reserved string
+	readmitted                 map[string]string
+	ambiguous                  bool
 }
 
-// AssignedTaskOfBranch does not count a prediction as ownership of an existing working copy.
-func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
-	return p.taskOfBranch(issue, branch, false)
+func (p StoredPlan) taskBranchNames(issue string, readmitted map[string]string) taskBranchNames {
+	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
+	for i := range p.Tasks {
+		task := &p.Tasks[i]
+		names.observe(task.Task, task.Branch, !task.unstarted())
+	}
+	return names
+}
+
+func (n *taskBranchNames) observe(task, branch string, started bool) {
+	if branch != "" {
+		if branch == n.bare && n.assigned == "" {
+			n.assigned = task
+		}
+		return
+	}
+	if started {
+		n.ambiguous = n.legacy != ""
+		n.legacy = task
+	}
+	if n.readmitted[task] == n.bare {
+		n.reserved = task
+	}
+}
+
+func (n taskBranchNames) choose(task, assigned string) TaskBranchChoice {
+	switch {
+	case assigned != "":
+		return TaskBranchChoice{Ref: assigned, Kept: true}
+	case n.assigned == "" && !n.ambiguous && n.legacy == task:
+		return TaskBranchChoice{Ref: n.bare, Kept: true}
+	}
+	holder := n.assigned
+	if holder == "" {
+		holder = n.legacy
+	}
+	if holder == "" {
+		holder = n.reserved
+	}
+	bareTaken := n.ambiguous || holder != "" && holder != task
+	if branch := n.readmitted[task]; branch != "" && (branch != n.bare || !bareTaken) {
+		return TaskBranchChoice{Ref: branch, Kept: true}
+	}
+	return TaskBranchChoice{Ref: plan.TaskBranchInPlan(n.issue, task, bareTaken)}
+}
+
+// A kept branch belongs to the task before this choice; it wins over a predicted name.
+type TaskBranchChoice struct {
+	Ref  string
+	Kept bool
+}
+
+// ProposedTaskBranches predicts branches in the incoming plan, excluding tasks it removes.
+func ProposedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generation uint64, stored *StoredPlan, ids []string) (map[string]TaskBranchChoice, error) {
+	readmitted, err := ReadmittedTaskBranches(ctx, tx, issue, generation)
+	if err != nil {
+		return nil, err
+	}
+	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
+	branches := make(map[string]TaskBranchChoice, len(ids))
+	for _, id := range ids {
+		task, ok := stored.TaskOf(id)
+		names.observe(id, task.Branch, ok && !task.unstarted())
+		branches[id] = TaskBranchChoice{Ref: task.Branch}
+	}
+	for id, branch := range branches {
+		branches[id] = names.choose(id, branch.Ref)
+	}
+	return branches, nil
+}
+
+// PredictedTaskBranch supplies a name to check; it does not establish ownership of the ref.
+func (p StoredPlan) PredictedTaskBranch(issue string, task PlanTask, readmitted map[string]string) string {
+	return p.taskBranchNames(issue, readmitted).choose(task.Task, task.Branch).Ref
 }
 
 // PullRequestTask resolves only an assigned branch in the issue's repository.
@@ -682,7 +751,8 @@ func (p StoredPlan) PullRequestTask(issue Issue, repo, branch string) (string, b
 	return p.AssignedTaskOfBranch(issue.Key, branch)
 }
 
-func (p StoredPlan) taskOfBranch(issue, branch string, predict bool) (string, bool) {
+// AssignedTaskOfBranch resolves a written branch or the sole started legacy task on the issue's branch.
+func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	if branch == "" {
 		return "", false
 	}
@@ -695,19 +765,6 @@ func (p StoredPlan) taskOfBranch(issue, branch string, predict bool) (string, bo
 	if branch == claim.IssueBranch(issue) {
 		for _, task := range p.Tasks {
 			if task.Branch == "" && !task.unstarted() {
-				if matched != "" {
-					return "", false
-				}
-				matched = task.Task
-			}
-		}
-		if matched != "" {
-			return matched, true
-		}
-	}
-	if predict {
-		for _, task := range p.Tasks {
-			if task.Branch == "" && task.unstarted() && plan.TaskBranch(issue, task.Task) == branch {
 				if matched != "" {
 					return "", false
 				}

@@ -108,6 +108,7 @@ type givenVersion struct {
 	unread     bool
 	version    record.PlanVersion
 	tasks      []record.PlanTask
+	readded    map[string]map[string]intake.PlanRefRead
 	steps      []record.PlanStep
 }
 
@@ -269,14 +270,12 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	} else if len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
-	repo := fact.ResolvedRepo
-	if issue != nil {
-		repo = issueRepository(issue)
-	}
-	if violations := plan.NonMergingCheckBranches(fact.Issue, repo, e.cfg.RepositoryRenames.Same, fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
+	if violations, err := e.givenBranchViolations(ctx, tx, fact, issue, &given); err != nil {
+		return givenVersion{}, nil, err
+	} else if len(violations) != 0 {
 		return givenVersion{}, intake.PlanRefused(verificationBranchRefusals(violations)), nil
 	}
-	if refused, err := e.readdedTaskRefusals(ctx, tx, fact, given); err != nil {
+	if refused, err := e.checkReaddedTasks(ctx, tx, fact, &given); err != nil {
 		return givenVersion{}, nil, err
 	} else if len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
@@ -644,33 +643,22 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
-	if given.stored != nil && len(fact.Readded) != 0 {
-		for _, task := range tasks {
-			if !slices.Contains(version.Added, task.Task) {
-				continue
-			}
-			branches, err := record.ReaddTaskRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, task.Needs)
-			if err != nil {
-				return writtenVersion{}, err
-			}
-			refs := make(map[string]record.ReaddedRef, len(branches))
-			for _, branch := range branches {
-				read, ok := fact.Readded[branch]
-				if !ok {
-					continue
-				}
-				refs[branch] = read.ReaddedRef
-				if len(read.RetiredPulls) != 0 {
-					if err := record.RetireTaskRefPullRequests(ctx, tx, fact.Issue, read.Repository, read.RetiredPulls); err != nil {
-						return writtenVersion{}, err
-					}
-				}
-			}
-			if len(refs) != 0 {
-				if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
+	for _, task := range tasks {
+		readRefs := given.readded[task.Task]
+		if len(readRefs) == 0 {
+			continue
+		}
+		refs := make(map[string]record.ReaddedRef, len(readRefs))
+		for branch, read := range readRefs {
+			refs[branch] = read.ReaddedRef
+			if len(read.RetiredPulls) != 0 {
+				if err := record.RetireTaskRefPullRequests(ctx, tx, fact.Issue, read.Repository, read.RetiredPulls); err != nil {
 					return writtenVersion{}, err
 				}
 			}
+		}
+		if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
+			return writtenVersion{}, err
 		}
 	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
@@ -805,8 +793,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // changes the text of another task, or that replaces its task with a task of another id, gives it
 // no text of that other task. A held task that names no plan task, which a release before this
 // one queued, when every plan held one task, is read at this send as of the task that works on
-// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch, for the issue the
-// plan is of, with no repository to weigh, since no pull request is read): the task of a plan of
+// the issue's own branch (record.StoredPlan.AssignedTaskOfBranch): the task of a plan of
 // one task, which takes that branch at its start and keeps it when a later version adds tasks.
 // A task whose own task stored no longer holds keeps the text its step was composed with, and so
 // does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan rows,
@@ -814,7 +801,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" {
 		key := stored.Version.Issue
-		task, _ = stored.TaskOfBranch(record.Issue{Key: key}, "", claim.IssueBranch(key))
+		task, _ = stored.AssignedTaskOfBranch(key, claim.IssueBranch(key))
 	}
 	own, ok := stored.TaskOf(task)
 	if !ok {

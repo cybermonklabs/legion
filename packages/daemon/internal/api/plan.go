@@ -61,10 +61,11 @@ type RegisteredPlan struct {
 // task that does not run: one that waits, is stopped or is done. It arrived at
 // runningStepContract.
 type RegisteredTask struct {
-	ID      string        `json:"id"`
-	Steps   []string      `json:"steps"`
-	Needs   *[]string     `json:"needs,omitempty"`
-	Running []RunningStep `json:"running,omitempty"`
+	ID             string        `json:"id"`
+	Steps          []string      `json:"steps"`
+	Needs          *[]string     `json:"needs,omitempty"`
+	Running        []RunningStep `json:"running,omitempty"`
+	UnverifiedRefs []string      `json:"unverifiedRefs,omitempty"`
 }
 
 // RunningStep is the act a running task stands at once register_plan took the version, as the
@@ -236,13 +237,17 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 			Readded: reused, ResolvedRepo: resolvedRepo, VerificationBranches: checks}) {
 		return
 	}
-	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
+	running, added, unverified, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion took version %d of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them", req.Version))
 		return
 	}
-	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
+	taken := registeredPlan(given, running, added)
+	for i := range taken.Tasks {
+		taken.Tasks[i].UnverifiedRefs = unverified[taken.Tasks[i].ID]
+	}
+	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: taken})
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
@@ -294,13 +299,14 @@ func (s *server) versionInForce(ctx context.Context, issue string, generation ui
 		})
 }
 
-// takenAt reads running tasks and the tasks added by a plan version in one snapshot.
-func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, error) {
+// takenAt reads running tasks, the tasks a version added and refs still waiting for verification in one snapshot.
+func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, map[string][]string, error) {
 	if s.pool == nil || s.records == nil {
-		return nil, nil, errors.New("record dependencies are unavailable")
+		return nil, nil, nil, errors.New("record dependencies are unavailable")
 	}
 	var running []record.RunningStep
 	var added []string
+	var unverified map[string][]string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if added, err = s.records.PlanAdded(ctx, tx, issue, generation, artifactID, version); err != nil {
@@ -310,10 +316,13 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 		if err != nil || stored == nil {
 			return err
 		}
-		running, err = stored.Running()
+		if running, err = stored.Running(); err != nil {
+			return err
+		}
+		unverified, err = record.UnverifiedReaddedTaskRefs(ctx, tx, issue, generation)
 		return err
 	})
-	return running, added, err
+	return running, added, unverified, err
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the

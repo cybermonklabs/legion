@@ -23,11 +23,11 @@ func (b NonMergingBranch) Reason() string {
 	return fmt.Sprintf("check %s names branch %s, but task %s does not merge by itself.", quoted(b.Check), quoted(b.Entry), quoted(b.Task))
 }
 
-// NonMergingCheckBranches finds checks that name branches of tasks that do not merge alone.
-// Repository qualifiers and ci_repo scopes must match the issue's repository under sameRepo,
-// which accounts for configured renames. If the repository is unknown, judge only bare entries
-// of unscoped checks.
-func NonMergingCheckBranches(issue, repo string, sameRepo func(string, string) bool, tasks []Task, assigned map[string]string, checks []CheckBranches) []NonMergingBranch {
+// NonMergingCheckBranches finds checks that name branches of tasks that do not merge alone, each
+// task's branch as branches holds it (the record's task branch naming). Repository qualifiers and
+// ci_repo scopes must match the issue's repository under sameRepo, which accounts for configured
+// renames. If the repository is unknown, judge only bare entries of unscoped checks.
+func NonMergingCheckBranches(repo string, sameRepo func(string, string) bool, tasks []Task, branches map[string]string, checks []CheckBranches) []NonMergingBranch {
 	if len(checks) == 0 || len(tasks) == 0 {
 		return nil
 	}
@@ -37,14 +37,9 @@ func NonMergingCheckBranches(issue, repo string, sameRepo func(string, string) b
 	}
 	owners := make(map[string]string, len(tasks)-len(merging))
 	for _, task := range tasks {
-		if _, merges := slices.BinarySearch(merging, task.ID); merges {
-			continue
+		if _, merges := slices.BinarySearch(merging, task.ID); !merges && branches[task.ID] != "" {
+			owners[branches[task.ID]] = task.ID
 		}
-		branch := assigned[task.ID]
-		if branch == "" {
-			branch = TaskBranch(issue, task.ID)
-		}
-		owners[branch] = task.ID
 	}
 	var found []NonMergingBranch
 	var seen map[NonMergingBranch]struct{}

@@ -31,7 +31,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 // pullRequestPlan is the issue of a pull_requests row as one JSON object: its repository, as
 // GitHub spells it and as the record keeps it, its default branch, and the tasks of its plan at
 // its generation, each as its id, its branch, its needs, its state and its place, in task id
-// order: the facts StoredPlan.TaskOfBranch and StoredPlan.MergingTask read from. An issue with no
+// order: the facts StoredPlan.PullRequestTask and StoredPlan.MergingTask read from. An issue with no
 // plan rows there reads tasks null, which json_agg gives for no row, so a read tells no plan from
 // a plan by its presence and never by its count of tasks (scanPullRequest).
 // A retired number and a ref being prepared for new work cannot belong to a current task.
@@ -71,7 +71,7 @@ type pullRequestRow struct {
 }
 
 // classify sets what row's reads choose by from issue and plan, its issue's plan at a generation
-// (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.TaskOfBranch),
+// (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.PullRequestTask),
 // held, ownRepo, noPlan, taskBase and the merging task. scanPullRequest classifies each row by its
 // issue's plan at the issue's generation; a clear classifies them again by the plan of the
 // generation it leaves (clearedMerge). A generation with no plan rows gives every row the task ""
@@ -1043,7 +1043,7 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 }
 
 // scanPullRequest reads one row of pullRequestColumns, its task derived from the plan of its
-// issue, its branch and its repository (StoredPlan.TaskOfBranch), and beside the record whether a
+// issue, its branch and its repository (StoredPlan.PullRequestTask), and beside the record whether a
 // task of the plan holds its branch in its issue's repository, whether it is of that repository,
 // its issue's default branch and merging task (pullRequestRow, classify). An issue with no plan
 // rows at its generation reads tasks null (pullRequestPlan), which decodes to no plan at all: its
