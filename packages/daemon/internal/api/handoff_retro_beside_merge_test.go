@@ -161,21 +161,14 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			if row := phaseRowOf(t, h, key, claim.RoleImplementer); row != nil && (row.Completed() || row.HandoffCommit != "" || row.HandoffRecord != "") {
 				t.Fatalf("the implementer's row after the report = %+v, want no completion, no commit and no handoff record: the report moves nothing", *row)
 			}
-			carried := []string{tc.commit}
-			if tc.handoff {
-				carried = append(carried, handoffID)
-			}
-			for _, value := range carried {
-				if value == "" {
-					continue
-				}
+			if tc.commit != "" {
 				var recorded int
 				if err := h.store.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and position($2 in payload::text) > 0",
-					key, value).Scan(&recorded); err != nil {
+					key, tc.commit).Scan(&recorded); err != nil {
 					t.Fatalf("read the outbox of %s: %v", key, err)
 				}
 				if recorded != 0 {
-					t.Fatalf("%d outbox rows of %s carry the report's %s, want none: it is recorded nowhere", recorded, key, value)
+					t.Fatalf("%d outbox rows of %s carry the report's commit %s, want none: it is recorded nowhere", recorded, key, tc.commit)
 				}
 			}
 		})

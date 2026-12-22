@@ -497,7 +497,7 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	if build.commit != retryRollbackCommit {
 		t.Fatalf("rollback build is %s, want %s", build.commit, retryRollbackCommit)
 	}
-	database := soloDatabase(t, "keyed rollback "+build.dir, build.executable())
+	database := soloDatabase(t, build.executable())
 	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
 	requireEarlierBuildFirst(t, builds)
 	// The rollback build's template and database are resolved; reserve the two slots the

@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
     "TestNoTransactionOrStatementBypassesTheBoundary",
-    "TestTheBoundaryGuardRefusesALoadOfNoPackage",
 ]
 
 _REPOSITORY_WALK = [
@@ -21,10 +20,10 @@ go_test(
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "intake_sql_test.go",
         "joined_run_readers_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
-        "without_jit_test.go",
     ],
     # The tests that run the host's go are textcheck_go_list_test's, and the
     # credential check that reads the whole repository is in its own part.

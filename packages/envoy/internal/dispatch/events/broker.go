@@ -107,10 +107,13 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 //     createPriority, patchPriority, deletePriority) appends `priority.updated` after writing
 //     its priority_nodes row: a create's insert, which a second create of the same id waits on
 //     through the row's (kind, id) key and then finds written, and the update of a rename, a
-//     rank move or a delete, which holds the row locked until the transaction ends. A
-//     per-session or per-priority lock would add no order these row locks do not give, only
-//     deadlock cycles: the accept path would take it before the message row and a pending
-//     delivery after, and a broadcast one per recipient in no sorted order.
+//     rank move or a delete, which holds the row locked until the transaction ends. A Legion
+//     record write (api/steps.go commitRecordWrite) appends `step.recorded` or `plan.recorded`
+//     after workflowstore's putNode locked the record's workflow_nodes row for update and wrote
+//     it, so two writes of one run commit in event id order. A per-session or per-priority lock
+//     would add no order these row locks do not give, only deadlock cycles: the accept path
+//     would take it before the message row and a pending delivery after, and a broadcast one
+//     per recipient in no sorted order.
 func (b *Broker) Append(ctx context.Context, tx pgx.Tx, e model.Event) (model.Event, error) {
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -352,11 +355,14 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
 // is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
 // a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; a
-// late document index's publication, keyed "references:<artifact>"; or a GitHub event's end of
+// late document index's publication, keyed "references:<artifact>"; a GitHub event's end of
 // repositories' authority, keyed "github_repository:<ids>", since a repository belongs to no
-// project. Their typed payloads supply their keys. Any other ownerless event is refused, so there
-// is still no ownerless event for a plain configuration change: a cross-project singleton settings
-// table (no project, issue, or artifact of its own) has nothing valid to pass here. See
+// project; or a Legion record of a run of an issue (step.recorded, plan.recorded), keyed
+// "record:<issue>", which is the run's fact rather than the issue's and so
+// never takes the issue's sequence. Their typed payloads supply their keys. Any other ownerless
+// event is refused, so there is still no ownerless event for a plain configuration change: a
+// cross-project singleton settings table (no project, issue, or artifact of its own) has
+// nothing valid to pass here. See
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
 // checked this directly and deliberately skips appending an event rather than inventing an owner.
 //
@@ -404,6 +410,10 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "github_repository:*", nil
 			}
 			return "github_repository:" + strings.Join(payload.RepositoryIDs, ","), nil
+		case model.StepRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
+		case model.PlanRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -421,6 +431,16 @@ func eventOwnerKey(e model.Event) (string, error) {
 		return artifactOwnerPrefix + *e.ArtifactID, nil
 	}
 	return "project:" + *e.ProjectKey, nil
+}
+
+// recordOwnerKey is the owner key of a record event, "record:" + its issue: a row no
+// issue owns, so its append moves no issue's last_seq, and which the outbox publishes on the
+// record family (contracts.DispatchRecordSubject) by the issue its payload names.
+func recordOwnerKey(eventType, want, issue string) (string, error) {
+	if eventType != want || issue == "" {
+		return "", fmt.Errorf("ownerless record event requires type %s and an issue", want)
+	}
+	return "record:" + issue, nil
 }
 
 func agentEventSessionID(e model.Event) (string, error) {
@@ -512,12 +532,12 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // session it names already had through the synchronous listener send, an ask edit that only moved
 // the version it names, a rewrite of an already closed ask's resolution, a document version nobody
 // named, a check state stored before the process that publishes it started (the backlog a release
-// that withheld check.state_changed left), a check's state of no result on a head that held no
-// state or after a state of no result there, an issue update that moved only the priority the
-// issue resolves to or the issue that priority comes from: a write to another issue above it
-// appends that one, which asks nobody anything and which one write appends on every issue under
-// it that takes its priority from it, or an issue update whose cause is another issue's board
-// move, which rewrote its rank and kept its place.
+// that withheld check.state_changed left), a check-state event the settler marks quiet (the switch
+// below gives the rule), an issue update that moved only the priority the issue resolves to or the
+// issue that priority comes from: a write to another issue above it appends that one, which asks
+// nobody anything and which one write appends on every issue under it that takes its priority
+// from it, or an issue update whose cause is another issue's board move, which rewrote its rank
+// and kept its place.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
@@ -574,7 +594,7 @@ func Quiet(e model.Event) bool {
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
-		model.GitHubRepositoryInvalidatedEvent:
+		model.GitHubRepositoryInvalidatedEvent, model.StepRecordedEventType, model.PlanRecordedEventType:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -584,9 +604,13 @@ func Quiet(e model.Event) bool {
 		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
 		// Legion daemon's own record of which session it gave each role: a reader of the issue's
 		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
-		// repository's invalidation withdraws an open page's snippets of those repositories, and it
-		// asks nobody anything. This build writes no settings.repo_project.updated; the case stays for
-		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
+		// step record (step.recorded) and a plan (plan.recorded) are the same daemon's record of
+		// its own run, which the event store reads off the record family; the daemon writes
+		// several per step, so nobody is woken by one, and a session sees one only where it
+		// subscribed to that family. A repository's invalidation withdraws an open page's snippets
+		// of those repositories, and it asks nobody anything. This build writes no
+		// settings.repo_project.updated; the case stays for the events and outbox rows an earlier
+		// build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":
 		// A version move of an approval request that an earlier version already moved since it was
@@ -608,13 +632,15 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case model.CheckStateChangedEventType:
-		// The settler marks two kinds of state quiet in the payload
-		// (model.CheckStateChangedEventPayload.Quiet), neither a change anybody made now, so no
-		// follower of the issue is shown them: each state a release that withheld the event stored
-		// before the first start of a release that appends it, one event per check of every open
-		// head; and a state of no result before any CI run of its check ended, on a head that held
-		// no state (each check of a push's new head) or after a state of no result there. Every
-		// other change of state is not quiet.
+		// The settler marks quiet in the payload (model.CheckStateChangedEventPayload.Quiet) each
+		// event that tells a follower of no change it can act on, so no follower of the issue is
+		// shown it: each state a release that withheld the event stored before the first start of
+		// a release that appends it, one event per check of every open head; a state of no result
+		// before any CI run of its check ended, where the check held no state at the head (each
+		// check of a push's new head, a check a version of the Verification document adds) or after
+		// a state of no result there; the yes of a check new at a head that already holds states;
+		// and the set form of a head whose set lost checks. At a head a removal made ready no
+		// event is quiet, an added check's yes included. Every other change is not quiet.
 		if quietCheckState(e.Payload) {
 			return true
 		}
