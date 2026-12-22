@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Live proof that the Claude Code bridge's delivery journal survives a power loss. Needs Linux on
-# x86-64, go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and an
-# absolute, writable TMPDIR; the launcher-restore case also needs LEGION_TEST_PG_DSN naming a
-# PostgreSQL server over TCP. It boots a pinned Debian kernel under QEMU without KVM, so it needs
-# no privilege, and it runs the daemon's test binary inside that kernel.
+# Live proof that the Claude Code bridge's delivery journal, and the Claude Code plugin's save of a
+# handed turn record, survive a power loss. Needs Linux on x86-64, go, curl, sha256sum, dpkg-deb,
+# dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; the launcher-restore
+# case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP, and the handed-save case
+# python3 with PyYAML, tar, HTTPS to registry.npmjs.org and the checkout's node_modules. It boots a
+# pinned Debian kernel under QEMU without KVM, so it needs no privilege, and it runs the daemon's
+# test binary and the plugin's compiled save inside that kernel.
 set +x
 set -euo pipefail
 umask 077
@@ -11,7 +13,7 @@ umask 077
 usage() { printf 'usage: bash scripts/e2e/guest-power-loss.sh [--cases <case>[,<case>...]]\n'; }
 refuse() { printf 'guest-power-loss: %s\n' "$1" >&2; exit 2; }
 
-all_cases=take-boundary,answer-observed,create-or-replace,launcher-restore
+all_cases=take-boundary,answer-observed,create-or-replace,launcher-restore,handed-save
 cases=$all_cases
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
 if [[ $# == 2 && $1 == --cases && -n $2 ]]; then
@@ -27,7 +29,11 @@ done
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || refuse 'Linux on x86-64 is required'
 [[ ${TMPDIR:-} == /* && -d $TMPDIR && -w $TMPDIR ]] || refuse 'set TMPDIR to a writable absolute scratch directory'
-for tool in go curl sha256sum dpkg-deb dpkg-query ldd xz gzip getent timeout; do
+tools=(go curl sha256sum dpkg-deb dpkg-query ldd xz gzip getent timeout)
+# .github/scripts/ci-tools.sh, which fetches the handed-save case's Bun, reads its manifest with
+# python3 and its package with tar.
+if [[ ,$cases, == *,handed-save,* ]]; then tools+=(python3 tar); fi
+for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required"
 done
 
@@ -111,7 +117,24 @@ cp "$e2fsck" "$r/sbin/e2fsck"
 for m in drivers/block/virtio_blk drivers/md/dm-mod drivers/md/dm-flakey net/core/failover drivers/net/net_failover drivers/net/virtio_net; do
   xz -dc "$modules/$m.ko.xz" >"$r/lib/modules/$(basename "$m").ko"
 done
-LD_LIBRARY_PATH=$libs ldd "$r/sbin/dmsetup" "$r/sbin/e2fsck" | awk '/=> \// {print $3} /^\t\/lib64\// {print $1}' | sort -u | while read -r lib; do
+loaded=("$r/sbin/dmsetup" "$r/sbin/e2fsck")
+if [[ ,$cases, == *,handed-save,* ]]; then
+  # bun build --compile puts the Bun that runs it into the binary it writes, so the guest runs the
+  # bun-linux-x64 row's binary, which ci-tools.sh holds to that row's digest.
+  (
+    # shellcheck source=/dev/null # the checkout's own copy
+    . "$root/.github/scripts/ci-tools.sh"
+    ci_tools_fetch_fallback bun-linux-x64 "$work/bun"
+  ) || refuse 'the bun-linux-x64 row of .github/ci-tools.yaml was not fetched'
+  chmod +x "$work/bun"
+  bun_pin=$(tr -d '[:space:]' <"$root/.bun-version")
+  [[ $("$work/bun" --version) == "$bun_pin" ]] || refuse "the bun-linux-x64 row is not at .bun-version $bun_pin"
+  (cd "$root" && "$work/bun" build --compile scripts/e2e/guest-power-loss/handed-save.ts --outfile "$r/handed-save") \
+    >"$work/build-handed-save.log" 2>&1 || refuse "the handed-save driver did not build; see $work/build-handed-save.log"
+  printf 'handed-save driver sha256 %s, its Bun %s\n' "$(sha256sum "$r/handed-save" | cut -d' ' -f1)" "$(BUN_BE_BUN=1 "$r/handed-save" --revision)"
+  loaded+=("$r/handed-save")
+fi
+LD_LIBRARY_PATH=$libs ldd "${loaded[@]}" | awk '/=> \// {print $3} /^\t\/lib64\// {print $1}' | sort -u | while read -r lib; do
   case $lib in
     /lib64/*) cp -L "$lib" "$r/lib64/" ;;
     *) cp -L "$lib" "$r/lib/x86_64-linux-gnu/" ;;
@@ -191,9 +214,15 @@ cd /claudebridge
 run_case() {
   c=$1
   d=/mnt/$c
+  if [ $c = handed-save ]; then
+    write=/handed-save check=/handed-save
+  else
+    write="/claudebridge.test -test.run $test -test.v -test.timeout 30m"
+    check="/claudebridge.test -test.run $test -test.v -test.timeout 10m"
+  fi
   mkdir -p $d/tmp && sync
   export LEGION_GUEST_EVIDENCE=/evidence LEGION_GUEST_DISK=$d TMPDIR=$d/tmp HOME=/tmp
-  LEGION_GUEST_POWER_LOSS="$c write" setsid /claudebridge.test -test.run "$test" -test.v -test.timeout 30m >/evidence/$c-write.log 2>&1 &
+  LEGION_GUEST_POWER_LOSS="$c write" setsid $write >/evidence/$c-write.log 2>&1 &
   pid=$!
   i=0
   until grep -q "^GUEST-POWER-LOSS READY $c\$" /evidence/$c-write.log; do
@@ -214,7 +243,7 @@ run_case() {
   # A launcher restore starts in a new pod, whose disk holds nothing of the old one.
   [ $c = launcher-restore ] && rm -rf $d/config
   verdict=PASS
-  LEGION_GUEST_POWER_LOSS="$c check" /claudebridge.test -test.run "$test" -test.v -test.timeout 10m >/evidence/$c-check.log 2>&1 || verdict=FAIL
+  LEGION_GUEST_POWER_LOSS="$c check" $check >/evidence/$c-check.log 2>&1 || verdict=FAIL
   sed "s/^/GUEST: $c check: /" /evidence/$c-check.log
   echo "GUEST-RESULT $c $verdict"
 }

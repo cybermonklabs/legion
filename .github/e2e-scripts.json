@@ -1033,7 +1033,7 @@
     },
     {
       "script": "guest-power-loss.sh",
-      "needs": "Linux on x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; its launcher-restore case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP. It boots a pinned Debian kernel under QEMU without KVM and runs the daemon's test binary inside that kernel"
+      "needs": "Linux on x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and an absolute, writable TMPDIR; its launcher-restore case also needs LEGION_TEST_PG_DSN naming a PostgreSQL server over TCP, and its handed-save case python3 with PyYAML, tar, HTTPS to registry.npmjs.org, from which it fetches the pinned Bun, and the checkout's node_modules. It boots a pinned Debian kernel under QEMU without KVM and runs the daemon's test binary and the Claude Code plugin's turn-state save, compiled with that Bun, inside that kernel"
     },
     {
       "script": "claude-crash-recovery.sh",

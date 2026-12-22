@@ -20,6 +20,7 @@
     "../*.ts",
     "../claude-crash-recovery/*.ts",
     "../claude-served-rows/*.ts",
+    "../guest-power-loss/*.ts",
     "../../../packages/pi-shared/src/omp-host.d.ts"
   ]
 }
