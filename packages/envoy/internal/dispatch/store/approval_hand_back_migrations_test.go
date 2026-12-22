@@ -172,8 +172,9 @@ func TestMigrate0064To0066RecordApprovalHandBacks(t *testing.T) {
 // The store runs under production's Timeout on a fake clock: 0066 sets its own 500 ms, and the
 // runner's pause before its next attempt runs on the store's clock, which the test moves past once
 // the runner has armed it (movePastThePause) and the write has committed.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 0066 gives up its first attempt.
 func TestMigrate0066GivesUpBeforeACommentWriteThatWritesAsksDeadlocks(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 0066 gives up its first attempt.
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 65)
 	fake := underLocking(store, 0)

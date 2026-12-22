@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // idleNow is the moment every row of the table decides at, and idlePeriod the idle period it
@@ -791,7 +792,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -851,7 +852,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 	t.Parallel()
 	seen := map[string]IdleHold{}
-	for hold := IdleHoldNone; hold <= IdleHoldUnownedWorkspaceNoReader; hold++ {
+	for hold := IdleHoldNone; hold <= IdleHoldVerifying; hold++ {
 		name := hold.String()
 		if name == "unknown" {
 			t.Fatalf("hold %d has no name", int(hold))
@@ -861,7 +862,7 @@ func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 		}
 		seen[name] = hold
 	}
-	if got := IdleHold(int(IdleHoldUnownedWorkspaceNoReader) + 1).String(); got != "unknown" {
+	if got := IdleHold(int(IdleHoldVerifying) + 1).String(); got != "unknown" {
 		t.Fatalf("an unmapped hold prints %q, want unknown", got)
 	}
 	if IdleHoldWorkspaceNoReader.String() != "workspace_no_reader" || IdleHoldUnownedWorkspaceNoReader.String() != "unowned_workspace_no_reader" {

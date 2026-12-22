@@ -19,11 +19,17 @@ The header of `lib/source-scan.ts` lists each rule.
 
 ## What it needs
 
-The scan fetches its parser, `shfmt`, with `.github/scripts/fetch-ci-tool.sh shfmt <out>`: the release the `shfmt` row of `.github/ci-tools.yaml` pins (its `shfmt-aarch64` row on arm64), held to that row's sha256, once per directory, and it fetches it again where that directory has changed or the binary is gone.
-A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`fetchShfmtIn`), and its `afterAll` removes it, since `bun test` runs no `exit` handler; any other caller gets a directory of the scan's own, which the process's exit removes, or the scan removes at once when the fetch fails.
-So `bun run test:e2e-lib` (`bun test --parallel=4 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `curl`, `python3` and GitHub's release assets, or the row's copy in `ghcr.io/cybermonklabs/legion/ci`, which the fetch reads when GitHub does not serve the bytes.
-Where it cannot fetch `shfmt`, the scan throws, naming that command and why it failed, and every row that scans fails by that name.
-In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox, holds `.github/scripts/fetch-ci-tool.sh` with the helper and the manifest it reads, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
+`//scripts/e2e/lib:bun_test` supplies `shfmt` as a Bazel tool in `LEGION_TEST_SHFMT`.
+The scan uses that executable without fetching from the network.
+An invalid path fails the scan.
+
+Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `.github/scripts/fetch-ci-tool.sh`.
+The `shfmt` row of `.github/ci-tools.yaml` (`shfmt-aarch64` on arm64) pins the release and its SHA-256 digest.
+The fetch needs `curl`, `python3`, and the GitHub release or its registry mirror.
+A failed fetch fails the scan.
+
+The scan reuses the binary in the same directory until it is removed.
+A test file can supply its own temporary directory with `fetchShfmtIn`; otherwise the scan makes one and removes it at exit or when a fetch fails.
 
 ## The start scan
 
@@ -79,7 +85,7 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `exec_with_env K=V… -- COMMAND…` | each word before `--` is exported | `packages/envoy/scripts/lib/exec-env.sh:50-56`, the export at `:111` |
 | `start_held` and `start_kept NAME … --setting K=V… -- COMMAND…` | the word after each `--setting` before `--` is exported | `lib/rig.sh:222-225`, `:291-293`, `_held_exec` at `:238-247`, `:267` |
 | `setting_flags K=V…` | each word becomes a `--setting` value of the array `setting_flags` | `lib/rig.sh:190-194` |
-| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:607-617`, the export at `:614` |
+| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:888-898`, the export at `:895` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
 A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.
@@ -141,7 +147,7 @@ A literal value that a later word extends, as in `p=DATABASE_URL=a; env "$p$t"`,
 A replacement that deletes characters, such as `${s/X/}` on `s="DATABASE_URLX=$t"`, is not read as making a secret-named name.
 An assigning default behind an indirect name, such as `${!n:=…}`, is not read as a write.
 A format string that supplies `NAME=`, as in `printf -v x 'DATABASE_URL=%s' "$t"` or `printf 'DATABASE_URL=%s\n' "$t" | { read -r x; …; }`, is not read, so the variable it fills carries no name.
-The password-formatting command at `claude-backend-tmux.sh:325` writes a private file, not an argument substitution; the environment-entry readers inspect process metadata rather than use those entries to start a service.
+The password-formatting command at `lib/tmux-deployment.sh:82` writes a private file, not an argument substitution; the environment-entry readers inspect process metadata rather than use those entries to start a service.
 These limits are not refusals and are not evidence that arbitrary shell forms are safe.
 
 A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.
@@ -155,12 +161,10 @@ The row that asks for no finding matches this table by file and finding, not by 
 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
-| `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:497`) holds that text, which `single_quoted` quotes for `:499`'s bare `printf`. |
-| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
-| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
-| `scripts/e2e/pack-memory-probe.sh:1498` | `JJ_RANDOMNESS_SEED` | `$seed` is `shim_rows`'s fifth argument (`:1493`), which its two callers give as `104` (`:1530`) and `203` (`:1635`). |
-| `scripts/e2e/pack-memory-probe.sh:1501` | `JJ_RANDOMNESS_SEED` | `$((seed + 1))`, one past the fixed seed of `:1498`. |
-| `scripts/e2e/pack-memory-probe.sh:1731` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1700`, `:1722`). |
+| `scripts/e2e/lib/tmux-deployment.sh:209` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:207`) holds that text, which `single_quoted` quotes for `:209`'s bare `printf`. |
+| `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
+| `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
+| `scripts/e2e/pack-memory-probe.sh:1512` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1481`, `:1503`). |
 | `scripts/e2e/lib/pane-user-box.sh:276` | `LEGION_E2E_PG_DSN` | The value is `postgres://<daemon user>@127.0.0.1:5432/<daemon user>`, the loopback address of the cluster that `pane_user_box_provision` makes in its throwaway container, with a user and a database and no password; the daemon's password is only in that user's `~/.pgpass` (`:234`), and `pane_user_box_become_the_daemon_user` passes the URL through `sudo … env`, whose arguments carry a name across sudo's environment reset. |
 
 ## The line reader

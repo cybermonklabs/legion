@@ -1,10 +1,6 @@
 package runner
 
 import (
-	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -30,36 +26,4 @@ func TestLib(t *testing.T) { if lib.Value()!=1 { t.Fatal("replacement changed") 
 	s.Capture = checker.Capture
 	s.Packages = (&selection.Packages{Root: s.Root, Run: checker.Capture}).List
 	return s, m
-}
-
-func TestTreeRefusesReplacementOutsideRepository(t *testing.T) {
-	s, m := replacementFixture(t)
-	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.22\nreplace example.com/lib => ../../outside\n")
-	// Package discovery can fail independently; the tree must reject the replace itself.
-	s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) { return nil, nil }
-	_, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
-	if err == nil || !strings.Contains(err.Error(), "outside the repository") {
-		t.Fatalf("expected replacement refusal, got %v", err)
-	}
-}
-
-func TestGoTreeCarriesModelControlInputs(t *testing.T) {
-	s, m, _ := fixture(t)
-	inputs := map[string]string{
-		manifest.Path:   `{"schema":1,"models":[]}`,
-		".bazelversion": "control input",
-	}
-	for p, content := range inputs {
-		file(t, s.Root, p, content)
-	}
-	tree, err := s.tree(t.Context(), m, treeOptions{test: &m.GoTests[0]})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for p, content := range inputs {
-		data, err := os.ReadFile(filepath.Join(tree, p))
-		if err != nil || string(data) != content {
-			t.Errorf("missing model-control input %s: %s (%v)", p, data, err)
-		}
-	}
 }

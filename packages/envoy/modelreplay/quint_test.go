@@ -3,6 +3,7 @@ package modelreplay
 import (
 	"fmt"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,7 +42,11 @@ func TestFindQuintReadsDeclaredRows(t *testing.T) {
 
 func TestFindQuintRefusesVersionNotPinnedInTheDeclaredRow(t *testing.T) {
 	// Not parallel: it replaces PATH and QUINT_VERSION for the whole process (t.Setenv below).
-	pinned, _, err := readQuintPins()
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, _, err := readQuintPins(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +66,53 @@ func TestFindQuintRefusesVersionNotPinnedInTheDeclaredRow(t *testing.T) {
 	_, err = findQuint(t.Context())
 	if err == nil || !strings.Contains(err.Error(), `--version gave "`+actual+`", want pinned Quint `+pinned) {
 		t.Fatalf("findQuint with QUINT_VERSION=%s: %v; want a mismatch naming %s and %s", actual, err, actual, pinned)
+	}
+}
+
+// An undeclared .bazelversion must not be found in the live checkout above TEST_SRCDIR.
+// Without TEST_SRCDIR the walk reaches the same parent marker. A model runner's scratch
+// tree outside TEST_SRCDIR still uses its own marker, even with that variable set.
+func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
+	// Not parallel: it sets TEST_SRCDIR and changes the working directory.
+	top := t.TempDir()
+	mkdir := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	found := func() string {
+		t.Helper()
+		root, err := repoRoot()
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return root
+	}
+	write(t, filepath.Join(top, ".bazelversion"), "")
+	runfiles := filepath.Join(top, "bazel-out", "bin", "packages", "envoy", "modelreplay", "fixturelock", "fixturelock_test_", "fixturelock_test.runfiles")
+	t.Chdir(mkdir(filepath.Join(runfiles, "_main", "packages", "envoy", "modelreplay", "fixturelock")))
+
+	t.Setenv("TEST_SRCDIR", "")
+	if got := found(); got != top {
+		t.Fatalf("control, TEST_SRCDIR unset: repoRoot = %q, want %q", got, top)
+	}
+	t.Setenv("TEST_SRCDIR", runfiles)
+	if got := found(); !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "TEST_SRCDIR "+runfiles) {
+		t.Fatalf("runfiles without a marker: repoRoot = %q, want a refusal naming TEST_SRCDIR %s", got, runfiles)
+	}
+	mainTree := filepath.Join(runfiles, "_main")
+	write(t, filepath.Join(mainTree, ".bazelversion"), "")
+	if got := found(); got != mainTree {
+		t.Fatalf("runfiles with a marker: repoRoot = %q, want %q", got, mainTree)
+	}
+
+	tree := filepath.Join(top, "tmp", "legion-models-1", "tree-1")
+	write(t, filepath.Join(tree, ".bazelversion"), "")
+	t.Chdir(mkdir(filepath.Join(tree, "packages", "envoy", "modelreplay", "fixturelock")))
+	if got := found(); got != tree {
+		t.Fatalf("scratch tree outside TEST_SRCDIR %s: repoRoot = %q, want %q", runfiles, got, tree)
 	}
 }
 

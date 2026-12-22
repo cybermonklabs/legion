@@ -11,8 +11,7 @@
 #     MODELS_JAVA is set only when the leg needs Java. Postgres connection variables are cleared
 #     for legs that do not use Postgres.
 #   tests/models/matrix-leg.sh listed <models> <leg id>... [ci|deep]
-#     Fails unless the selected depth's leg IDs match. FORMAL_MODELS_PENDING_DEEP names one
-#     deep leg whose target is temporarily held; the catalog must still contain it.
+#     Fails unless the selected depth's leg IDs match.
 #   <models>  the models command (//tools/models/cmd/models).
 #   <leg id>  a leg's id in the matrix: its model's id, or <model>/<leg> for a leg of a depth's legs.
 #
@@ -65,16 +64,7 @@ case $mode in
       set -- "${@:1:$#-1}"
     fi
     legs=$("$models" select --depth "$depth")
-    pending=
-    if [[ $depth == deep && -n ${FORMAL_MODELS_PENDING_DEEP:-} ]]; then
-      pending=$FORMAL_MODELS_PENDING_DEEP
-      if ! jq -e --arg id "$pending" 'any(.[]; .id == $id)' <<<"$legs" >/dev/null; then
-        echo "matrix-leg.sh: pending deep leg $pending is absent from the catalog" >&2
-        exit 1
-      fi
-      echo "matrix-leg.sh: pending deep target $pending"
-    fi
-    selected=$(jq -r --arg id "$pending" '.[] | select(.id != $id) | .id' <<<"$legs" | sort)
+    selected=$(jq -r '.[].id' <<<"$legs" | sort)
     given=$(printf '%s\n' "$@" | sort)
     if [[ $selected != "$given" ]]; then
       echo "matrix-leg.sh: depth $depth selects the legs on the left; targets name the legs on the right:" >&2

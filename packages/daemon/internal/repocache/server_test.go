@@ -433,7 +433,7 @@ func TestHealthzIsUnavailableUntilTheFirstCloneFinishes(t *testing.T) {
 	defer release()
 	before := time.Now()
 	c := start(t, testOptions(t, run))
-	<-started
+	testwait.Receive(t, "the first clone to reach the hold", started)
 
 	status, health := c.health(t)
 	if status != http.StatusServiceUnavailable || health.Ready || health.Repo != "acme/widgets" {
@@ -560,7 +560,7 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	started, release := run.hold()
 	defer release()
 	moved := advance(t, remote, "moved")
-	<-started
+	testwait.Receive(t, "the held fetch to be reached", started)
 	// The check of what the held fetch brings waits until the tar below is read, so the tar is
 	// taken before any switch to the new snapshot, whenever it reaches the lock.
 	checking, checked := make(chan struct{}), make(chan struct{})
@@ -816,7 +816,7 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	}
 	release()
 
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "fetch failed; serving the clone as it was: ")
 	}) {
 		t.Fatalf("no failed fetch was logged: %q", c.log.all())
@@ -857,7 +857,7 @@ func TestARestartOnAVolumeThatHoldsTheCloneFetchesIntoIt(t *testing.T) {
 	first := start(t, opts)
 	first.ready(t)
 	first.cancel()
-	if err := <-first.done; err != nil {
+	if err := testwait.Receive(t, "the first Serve to end", first.done); err != nil {
 		t.Fatalf("the first Serve ended with %v", err)
 	}
 	first.done <- nil
@@ -873,7 +873,7 @@ func TestARestartOnAVolumeThatHoldsTheCloneFetchesIntoIt(t *testing.T) {
 		t.Errorf("the cache ran %q, want a first fill, then the restart's read of GitHub's HEAD, fetch and final read", transfers)
 	}
 	again.cancel()
-	if err := <-again.done; err != nil {
+	if err := testwait.Receive(t, "the second Serve to end", again.done); err != nil {
 		t.Fatalf("the second Serve ended with %v", err)
 	}
 	again.done <- nil
@@ -898,7 +898,7 @@ func TestACacheRestartedAfterAnInterruptedFetchClearsItsLocks(t *testing.T) {
 	first := start(t, opts)
 	first.ready(t)
 	first.cancel()
-	if err := <-first.done; err != nil {
+	if err := testwait.Receive(t, "the first Serve to end", first.done); err != nil {
 		t.Fatalf("the first Serve ended with %v", err)
 	}
 	first.done <- nil
@@ -925,7 +925,7 @@ func TestARestartedCacheReplacesACloneItsFetchDidNotWrite(t *testing.T) {
 	first := start(t, opts)
 	first.ready(t)
 	first.cancel()
-	if err := <-first.done; err != nil {
+	if err := testwait.Receive(t, "the first Serve to end", first.done); err != nil {
 		t.Fatalf("the first Serve ended with %v", err)
 	}
 	first.done <- nil
@@ -963,7 +963,7 @@ func TestACacheFollowsARenamedDefaultBranch(t *testing.T) {
 	first := start(t, opts)
 	first.ready(t)
 	first.cancel()
-	if err := <-first.done; err != nil {
+	if err := testwait.Receive(t, "the first Serve to end", first.done); err != nil {
 		t.Fatalf("the first Serve ended with %v", err)
 	}
 	first.done <- nil
@@ -1134,7 +1134,7 @@ func TestOnlyTheTarNeedsTheCachesToken(t *testing.T) {
 	started, release := run.hold()
 	defer release()
 	c := start(t, testOptions(t, run))
-	<-started
+	testwait.Receive(t, "the first clone to reach the hold", started)
 	if response := c.get(t, "/readyz", ""); response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz during the first clone answers %d, want 503", response.StatusCode)
 	}
@@ -1355,7 +1355,7 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	removal := func(path string) string {
 		return "removed the partial pack " + filepath.Base(path) + ", which a killed git left"
 	}
-	settled := testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	settled := testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		lines := c.log.all()
 		for _, path := range partials {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || !logged(lines, removal(path)) {
@@ -1402,7 +1402,7 @@ func TestARestartedCacheRemovesThePartialPacksAKilledRepackLeft(t *testing.T) {
 	first := start(t, opts)
 	first.ready(t)
 	first.cancel()
-	if err := <-first.done; err != nil {
+	if err := testwait.Receive(t, "the first Serve to end", first.done); err != nil {
 		t.Fatalf("the first Serve ended with %v", err)
 	}
 	first.done <- nil
@@ -2019,7 +2019,7 @@ func TestTheCacheReportsAFailureForLackOfSpace(t *testing.T) {
 				started, release := f.run.hold()
 				t.Cleanup(release)
 				f.serving, f.release = start(t, f.opts), release
-				<-started
+				testwait.Receive(t, "the restarted cache's first fetch to reach the hold", started)
 			},
 			func(t *testing.T, f *spaceFixture, status int, health Health, fields map[string]bool) {
 				if status != http.StatusServiceUnavailable || fields["fetchOutOfSpaceAt"] {
@@ -2074,7 +2074,7 @@ func TestTheCacheKeepsARepackFailureAcrossARestart(t *testing.T) {
 			started, release := f.run.hold()
 			t.Cleanup(release)
 			again := start(t, f.opts)
-			<-started
+			testwait.Receive(t, "the restarted cache's first fetch to reach the hold", started)
 
 			status, health, fields := again.healthFields(t)
 			if status != http.StatusServiceUnavailable || health.VolumeBytes == nil || health.AvailableBytes == nil {
@@ -2314,7 +2314,7 @@ func TestCacheKeepsANarrowedVolumeWithoutAnotherRepack(t *testing.T) {
 	assertDefaultBranchOnly(t, first.dir())
 	packs := packNames(t, first.dir())
 	first.cancel()
-	if err := <-first.done; err != nil {
+	if err := testwait.Receive(t, "the first Serve to end", first.done); err != nil {
 		t.Fatalf("the first Serve ended with %v", err)
 	}
 	first.done <- nil
@@ -2483,7 +2483,7 @@ func TestCacheRepacksAnInterruptedDefaultBranchFetch(t *testing.T) {
 	first := start(t, opts)
 	first.ready(t)
 	first.cancel()
-	if err := <-first.done; err != nil {
+	if err := testwait.Receive(t, "the first Serve to end", first.done); err != nil {
 		t.Fatalf("the first Serve ended with %v", err)
 	}
 	first.done <- nil
@@ -2722,7 +2722,7 @@ func TestCacheKeepsAnUnnarrowableOldVolumeUnavailable(t *testing.T) {
 
 	c := start(t, opts)
 	testwait.Receive(t, "the failed narrowing repack", repack)
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "cache remains unavailable: ")
 	}) {
 		t.Fatalf("the failed narrowing did not name why the cache stayed unavailable: %q", c.log.all())

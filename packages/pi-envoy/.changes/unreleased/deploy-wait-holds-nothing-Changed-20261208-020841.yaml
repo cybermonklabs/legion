@@ -1,13 +1,13 @@
 kind: Changed
 body: |-
   The `using-dispatch` skill's "Keep waits visible" says that a wait on another issue goes in a
-  `blocked_by` link, which holds the dependent's start until that issue is `done`. A wait that
+  `blocked_by` link. A wait that
   only another change's deploy needs, where the same deployment workflows apply both changes,
   takes no link and holds no start, merge or acceptance. A reviewed scoped provider or
   secret-store read stays inside the existing
   credential authority boundary, with its real preview, missing-value handling, secret marking and
-  only its current credential-preview skips; only the update refuses a stale property, and a common
-  store or a plain output grants no access. A separately reviewed stack reference is permitted
+  only its current credential-preview skips; only the update refuses a stale property.
+  A separately reviewed stack reference is permitted
   there. A new producer's empty stack is initialized before every permitted dependent preview. A
   real scoped read that fails preview on an absent resource stays red and is recorded as a defect:
   ordinary CI decides the merge, and only a repair that previews with the resource still absent

@@ -16,10 +16,13 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const rootMarker = ".bazelversion"
-const installHint = "Use the Bazel target with the declared Quint tool, or supply Quint, QUINT_HOME, QUINT_ROW and QUINT_EVALUATOR_ROW."
+const installHint = "Use the Bazel target with the declared Quint tool. For a direct run, use " +
+	"`bash .github/actions/install-model-tools/install.sh <tools dir>`, put the printed QUINT on PATH, and export QUINT_HOME."
 
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
@@ -49,7 +52,7 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, err
 	}
-	version, evaluator, err := readQuintPins()
+	version, evaluator, err := readQuintPins(root)
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -135,11 +138,16 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
+// repoRoot looks for the workspace marker, but does not climb from a Bazel test's
+// runfiles into the live checkout. Nested Go tests outside the runfiles use the
+// marker copied into their own source tree.
 func repoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
+	dir = filepath.Clean(dir)
+	top := runfilesRoot(dir)
 	for {
 		if _, err := os.Stat(filepath.Join(dir, rootMarker)); err == nil {
 			return dir, nil
@@ -147,6 +155,9 @@ func repoRoot() (string, error) {
 			return "", err
 		}
 		parent := filepath.Dir(dir)
+		if dir == top {
+			return "", fmt.Errorf("cannot find %s above the test package up to TEST_SRCDIR %s", rootMarker, top)
+		}
 		if parent == dir {
 			return "", fmt.Errorf("cannot find %s above the test package", rootMarker)
 		}
@@ -154,14 +165,60 @@ func repoRoot() (string, error) {
 	}
 }
 
-// readQuintPins reads the two <name> <version> <digest> rows that Bazel fetched with the tools.
-func readQuintPins() (version, evaluator string, err error) {
+// runfilesRoot is TEST_SRCDIR, the root of a Bazel test's runfiles, where dir is inside it, and
+// empty where it is not, or where TEST_SRCDIR is unset or not absolute.
+func runfilesRoot(dir string) string {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	root = filepath.Clean(root)
+	if rel, err := filepath.Rel(root, dir); err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return root
+}
+
+// Bazel replays read their tool rows, not a manifest from the checkout. Direct
+// Go runs and the model runner's installer path still use their tree's pins.
+func readQuintPins(root string) (version, evaluator string, err error) {
+	if os.Getenv("QUINT_ROW") == "" && os.Getenv("QUINT_EVALUATOR_ROW") == "" && runfilesRoot(root) == "" {
+		return readCheckoutQuintPins(filepath.Join(root, ".github", "ci-tools.yaml"))
+	}
 	version, err = readQuintRow("QUINT_ROW", "quint")
 	if err != nil {
 		return "", "", err
 	}
 	evaluator, err = readQuintRow("QUINT_EVALUATOR_ROW", "quint-evaluator")
 	return version, evaluator, err
+}
+
+func readCheckoutQuintPins(path string) (version, evaluator string, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", err
+	}
+	var pins struct {
+		Tools []struct {
+			Name    string `yaml:"name"`
+			Version string `yaml:"version"`
+		} `yaml:"tools"`
+	}
+	if err := yaml.Unmarshal(data, &pins); err != nil {
+		return "", "", fmt.Errorf("read %s: %w", path, err)
+	}
+	for _, tool := range pins.Tools {
+		switch tool.Name {
+		case "quint":
+			version = tool.Version
+		case "quint-evaluator":
+			evaluator = tool.Version
+		}
+	}
+	if version == "" || evaluator == "" {
+		return "", "", fmt.Errorf("%s must pin quint and quint-evaluator", path)
+	}
+	return version, evaluator, nil
 }
 
 func readQuintRow(env, name string) (string, error) {
