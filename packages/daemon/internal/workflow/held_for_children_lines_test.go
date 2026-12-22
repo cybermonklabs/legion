@@ -42,6 +42,8 @@ func seedHeldReviewPlan(t *testing.T, r *retroRig, key string, generation uint64
 	t.Helper()
 	given := ownersPlan(t, key, generation, 2, defaultBlock(t, "Build the widget.", "implementer", "reviewer"))
 	mustTake(t, "the owner's plan", r.apply(planID(key, generation, 2), given))
+	// The default task's integration work: only its issues beneath hold its retro (#11517).
+	useDefaultPlanSource(t, r.pool, key, generation)
 }
 
 // parentInReviewOn creates the reviewing parent used to seed a historical hold or to test
