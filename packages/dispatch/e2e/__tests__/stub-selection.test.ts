@@ -1,4 +1,4 @@
-/** How the Playwright configuration reads project flags to decide whether to start a stack. */
+/** How the Playwright configuration selects stub projects and decides whether to start a stack. */
 import { describe, expect, test } from "bun:test";
 
 import { stubProjectNames } from "../configurations";
@@ -6,9 +6,21 @@ import { stubSelection } from "../stub/selection";
 
 /** The selection for `argv`, read with the stub projects the config passes (`stubProjectNames`),
  *  so a project added to the stubbed layer is read here as the config reads it. */
-function selectionOf(argv: readonly string[]) {
-  return stubSelection({ argv, env: {}, processes: 1, projects: stubProjectNames });
+function selectionOf(argv: readonly string[], env: NodeJS.ProcessEnv = {}, processes = 1) {
+  return stubSelection({ argv, env, processes, projects: stubProjectNames });
 }
+
+describe("which runs hold a stubbed row", () => {
+  test("a deployed run and two-process mode hold none", () => {
+    // `bun run e2e:deployed` names no project and builds no web/dist: given the server it
+    // would either refuse to start or replay these rows against a stale local build rather
+    // than against the deployed image.
+    expect(selectionOf([], { PLAYWRIGHT_BASE_URL: "https://dispatch.example" }).holdsStubRow).toBe(
+      false
+    );
+    expect(selectionOf([], {}, 2).holdsStubRow).toBe(false);
+  });
+});
 
 describe("which runs are the stubbed layer alone", () => {
   test("a run of the stub projects and nothing else, which starts no stack", () => {

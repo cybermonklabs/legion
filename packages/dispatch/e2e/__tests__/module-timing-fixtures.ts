@@ -16,7 +16,7 @@ import {
 import { runBounded } from "./bounded-subprocess";
 
 export const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-export const fixtures = fileURLToPath(new URL("./fixtures/module-timing/", import.meta.url));
+const fixtures = fileURLToPath(new URL("./fixtures/module-timing/", import.meta.url));
 export const preload = fileURLToPath(
   new URL("../tools/module-timing-preload.cjs", import.meta.url)
 );
