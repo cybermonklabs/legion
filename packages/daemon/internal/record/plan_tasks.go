@@ -333,13 +333,20 @@ func RetireTaskRefPullRequests(ctx context.Context, tx pgx.Tx, issue, repo strin
 	return err
 }
 
+type TaskRefPullNoticeKind string
+
+const (
+	TaskRefPullEarlierWork TaskRefPullNoticeKind = "earlier-work"
+	TaskRefPullOpen        TaskRefPullNoticeKind = "open"
+)
+
 // TakeTaskRefPullNotices filters numbers in place. Enqueue the notice in the same transaction
 // so a failed enqueue does not mark a pull request as named.
-func TakeTaskRefPullNotices(ctx context.Context, s Store, tx pgx.Tx, issue string, generation uint64, repo string, numbers []int) ([]int, error) {
+func TakeTaskRefPullNotices(ctx context.Context, s Store, tx pgx.Tx, issue string, generation uint64, repo string, kind TaskRefPullNoticeKind, numbers []int) ([]int, error) {
 	repo = strings.ToLower(repo)
 	fresh := numbers[:0]
 	for _, number := range numbers {
-		key := fmt.Sprintf("pull:%s:%d:%s:%d", issue, generation, repo, number)
+		key := fmt.Sprintf("pull:%s:%d:%s:%d:%s", issue, generation, repo, number, kind)
 		take, err := s.MarkProcessed(ctx, tx, "task-ref-kept", key)
 		if err != nil {
 			return nil, err

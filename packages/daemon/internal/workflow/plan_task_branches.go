@@ -123,12 +123,17 @@ func (e *Engine) readReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.Pl
 }
 
 func (e *Engine) noticeReaddedTask(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, task string, read readdedTask) error {
-	pulls := read.earlier.PullRequests
-	for _, branch := range read.branches {
-		pulls = append(pulls, read.refs[branch].OpenPulls...)
-	}
+	branch := read.branches[0]
+	knownOpen := read.refs[branch].OpenPulls
+	pulls := slices.DeleteFunc(read.earlier.PullRequests, func(number int) bool { return slices.Contains(knownOpen, number) })
 	slices.Sort(pulls)
-	pulls, err := record.TakeTaskRefPullNotices(ctx, e.store, tx, fact.Issue, fact.Generation, read.repository, slices.Compact(pulls))
+	pulls, err := record.TakeTaskRefPullNotices(ctx, e.store, tx, fact.Issue, fact.Generation, read.repository, record.TaskRefPullEarlierWork, slices.Compact(pulls))
+	if err != nil {
+		return err
+	}
+	open := slices.Clone(knownOpen)
+	slices.Sort(open)
+	open, err = record.TakeTaskRefPullNotices(ctx, e.store, tx, fact.Issue, fact.Generation, read.repository, record.TaskRefPullOpen, slices.Compact(open))
 	if err != nil {
 		return err
 	}
@@ -139,14 +144,19 @@ func (e *Engine) noticeReaddedTask(ctx context.Context, tx pgx.Tx, fact *intake.
 	if read.earlier.Started {
 		work = append(work, "a started place")
 	}
-	var open bool
 	for _, number := range pulls {
 		work = append(work, "pull request #"+strconv.Itoa(number))
-		open = open || slices.Contains(read.refs[read.branches[0]].OpenPulls, number)
 	}
 	var reasons []string
 	if len(work) != 0 {
 		reasons = append(reasons, fmt.Sprintf("Its earlier work on %s includes %s.", read.earlier.Branch, strings.Join(work, ", ")))
+	}
+	if len(open) != 0 {
+		named := make([]string, len(open))
+		for i, number := range open {
+			named[i] = "pull request #" + strconv.Itoa(number)
+		}
+		reasons = append(reasons, fmt.Sprintf("Still open on %s: %s.", branch, strings.Join(named, ", ")))
 	}
 	for _, branch := range read.branches {
 		ref := read.refs[branch]
@@ -161,7 +171,7 @@ func (e *Engine) noticeReaddedTask(ctx context.Context, tx pgx.Tx, fact *intake.
 	}
 	reason := fmt.Sprintf("Plan version %d re-added task %s. %s %s",
 		fact.Plan.Version, task, strings.Join(reasons, " "), earlierTaskRemedy)
-	if open {
+	if len(open) != 0 {
 		reason += " Have an agent close the earlier open pull requests when the work is preserved."
 	}
 	return e.notice(ctx, tx, fact.Issue, record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: reason})
