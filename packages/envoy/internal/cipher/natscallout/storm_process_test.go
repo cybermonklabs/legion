@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -36,23 +37,22 @@ func timedDecide(observe func(req Request, err error, took time.Duration)) Decid
 }
 
 // The restart storm (TestACalloutStormAfterAServerRestartAdmitsEveryConnection) runs its hub and
-// its returning service each in a process of its own: this test binary run again as one of the two
-// helper tests below (testnats.Process). Each helper checks its own variable first and skips
-// without it, so a run of the package's tests runs neither as a helper.
+// its returning service each in a process of its own (testnats.Process): the hub as the hubprocess
+// command (stormHub), and the service as this test binary run again as the helper test below,
+// which checks its variable first and skips without it, so a run of the package's tests does not
+// run it as a helper.
 const (
-	stormHubHelper     = "TestHelperProcessStormHub"
 	stormServiceHelper = "TestHelperProcessStormService"
 	// stormServiceEnv names, in the storm service's process, the directory it reads its keys, its
 	// sessions and the hub's URL from, and writes its decisions and its reporter's log to.
 	stormServiceEnv = "NATSCALLOUT_STORM_SERVICE_DIR"
 )
 
-// TestHelperProcessStormHub is no test of its own: it serves the restart storm's hub in the
-// process testnats.StartCalloutHubProcess starts, and skips everywhere else.
-func TestHelperProcessStormHub(t *testing.T) {
-	t.Parallel()
-	testnats.ServeHubProcess(t)
-}
+// stormHub is the storm's hub, testnats's hubprocess command, with no race detector
+// (testnats.HubProcess says why): under Bazel the hubprocess_test_plain binary ENVOY_TEST_BINARIES
+// names, else a host go build. That build runs with this process's environment, so -race=false
+// overrides a GOFLAGS of -race.
+var stormHub = cmdtest.Command{Name: "hubprocess", Dir: "../../testnats/cmd/hubprocess", Flags: []string{"-race=false"}}
 
 // stormServiceFiles is what the storm's service process reads from its directory.
 type stormServiceFiles struct {
