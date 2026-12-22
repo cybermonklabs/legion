@@ -204,6 +204,28 @@ func TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose(t *testing.T) 
 	closeCheckStatus(t, database, issue, "triage", false)
 }
 
+func TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Add a merged pull request and close").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	const url = "https://github.com/acme/gadgets/pull/5"
+	writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+		"status": "done", "external_links": []map[string]string{{"url": url}},
+	}, "alice")
+	closeCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CHANGED")
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1`, issue); got != 0 {
+		t.Fatalf("refused patch stored %d links on %s, want none", got, issue)
+	}
+
+	linkPullRequests(t, handler, issue, url)
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)")
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
 func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -248,17 +270,32 @@ func closeChecksOfChildren(t *testing.T, dryRun bool) {
 	t.Helper()
 	rig := newLegionStatusRig(t)
 	parent := rig.issue(t, nil, "", "in_progress")
+	sibling := rig.issue(t, nil, parent, "todo")
 	child := rig.issue(t, nil, parent, "todo")
+	grandchild := rig.issue(t, nil, child, "todo")
 	closeCheckDocument(t, rig.handler, child, ciCheckBlock("k1", ciCheckOrdinary))
+
+	// Check the route's step order before making the child ineligible. Both eligible
+	// descendants must precede the refused step, not merely exist in the tree.
+	preview := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
+		"status": "done", "include_children": true, "dry_run": true,
+	})
+	requireTaken(t, "preview the close before learning the merge", preview, http.StatusOK)
+	want := []string{grandchild + " done under " + child, sibling + " done under " + parent,
+		child + " done under " + parent, parent + " done under "}
+	if got := changedOf(t, preview); !slices.Equal(got, want) {
+		t.Fatalf("planned steps = %v, want %v", got, want)
+	}
+
 	closeCheckStoredMerge(t, rig.database, child)
-	before := childStatusSnapshotOf(t, rig, parent, child)
+	before := childStatusSnapshotOf(t, rig, parent, sibling, child, grandchild)
 
 	answer := rig.asPerson(t, http.MethodPost, legionStatusChangePath(parent), map[string]any{
 		"status": "done", "include_children": true, "dry_run": dryRun,
 	})
-	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, child+" cannot be done", "k1 (no, no_result)")
+	closeCheckRefusal(t, answer, http.StatusConflict, closeCheckNotPassing, "k1 (no, no_result)", "dispatch results --issue "+child)
 	closeCheckNoChanges(t, answer)
-	requireChildStatusUnchanged(t, rig, before, parent, child)
+	requireChildStatusUnchanged(t, rig, before, parent, sibling, child, grandchild)
 }
 
 func TestAReopenIsNotJudgedByTheChecks(t *testing.T) {
@@ -410,7 +447,7 @@ func TestTheChecksRefusalNamesEachCheckAndTheCommand(t *testing.T) {
 			}
 
 			message := closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), row.status, row.code,
-				"12 of the 12 checks", "and 2 more", "dispatch results --issue "+issue, "remove from its Verification document")
+				"and 2 more", "dispatch results --issue "+issue, "remove from its Verification document")
 			if row.status == http.StatusServiceUnavailable && !strings.Contains(message, "Retry the close") {
 				t.Errorf("503 refusal %q omits the retry instruction", message)
 			}

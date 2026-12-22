@@ -29,7 +29,9 @@ const (
 )
 
 func init() {
-	registerStatesStack(statesDoneOutage, startStatesDoneOutage)
+	registerStatesStack(statesDoneOutage, func(r *statesProof) {
+		r.github.settlementCheckRuns502Path = statesDoneCheckRunsPath()
+	})
 	registerStatesCase(statesCase{
 		Name: statesDoneGroup, Order: 5, Bound: 10 * time.Minute, Project: "ACME", Repo: liveRepo,
 		Stack: []string{statesDoneOutage}, Run: (*statesProof).doneReadsChecks,
@@ -42,34 +44,6 @@ func statesDoneCheckRunsPath() string {
 	return "/repos/" + liveRepo + "/commits/" + statesDoneMergedHead() + "/check-runs"
 }
 
-// The shared stand-in only supports whole-maker failures (500). Answer 502 on the API installation
-// token's check-run read of this fixture head alone; all other requests still use the shared stand-in.
-func startStatesDoneOutage(r *statesProof) {
-	g := r.github
-	path := statesDoneCheckRunsPath()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && req.URL.EscapedPath() == path {
-			token := statesCredential(req.Header.Get("Authorization"))
-			g.mu.Lock()
-			maker := g.makerLocked(token, path)
-			if maker == statesMakerSettlement {
-				g.logged = append(g.logged, statesGitHubRequest{at: time.Now(), method: req.Method, path: path,
-					query: req.URL.RawQuery, token: token, asked: maker, status: http.StatusBadGateway})
-			}
-			g.mu.Unlock()
-			if maker == statesMakerSettlement {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadGateway)
-				_, _ = io.WriteString(w, `{"message":"check runs temporarily unavailable"}`)
-				return
-			}
-		}
-		g.serve(w, req)
-	}))
-	r.t.Cleanup(server.Close)
-	g.url = server.URL
-}
-
 type statesDoneRun struct {
 	*statesProof
 	cli           string
@@ -77,7 +51,9 @@ type statesDoneRun struct {
 	session       statesDoneCaller
 	other         statesDoneCaller
 	front         *statesDoneFront
-	parent, issue *statesIssue
+	parent        *statesIssue
+	sibling       *statesIssue
+	issue         *statesIssue
 	merged        statesPull
 	failID        string
 	passID        string
@@ -152,8 +128,11 @@ func (r *statesProof) doneReadsChecks() {
 		person: statesDoneCaller{name: "P", session: "done-person-shell", token: personToken}}
 	d.session = statesDoneCaller{name: "S", session: "done-assignee-session", token: d.mint(handoffRecordsUser)}
 	d.other = statesDoneCaller{name: "other", session: "done-other-session", token: d.mint(statesDoneOther)}
-	// File these without the legion label or a seeded daemon run: ACME-2 belongs to P.
+	// File these without the legion label or a seeded daemon run. The sibling must have a
+	// lower issue number than the refusing child: closes visit the deepest issues first,
+	// then use issue number to break ties within the project.
 	d.parent = d.create("Parent whose children must pass")
+	d.sibling = d.create("Sibling eligible to close before the refusing child")
 	d.issue = d.create("Merged work whose checks must pass")
 	failed := len(r.failed)
 	for _, row := range []struct {
@@ -278,6 +257,7 @@ func (d *statesDoneRun) verification(issue *statesIssue, checks string) {
 type statesDoneIssueStatus struct {
 	Status   string  `json:"status"`
 	ClosedAt *string `json:"closed_at"`
+	LastSeq  int     `json:"last_seq"`
 }
 
 func (d *statesDoneRun) issueStatus(issue *statesIssue) statesDoneIssueStatus {
@@ -293,7 +273,7 @@ func (d *statesDoneRun) reset() {
 	d.requireStatus("open-before-close", d.issue, false)
 }
 
-func (d *statesDoneRun) requireStatus(assertion string, issue *statesIssue, closed bool) {
+func (d *statesDoneRun) requireStatus(assertion string, issue *statesIssue, closed bool) statesDoneIssueStatus {
 	want := "in_progress"
 	if closed {
 		want = "done"
@@ -302,6 +282,7 @@ func (d *statesDoneRun) requireStatus(assertion string, issue *statesIssue, clos
 	if got.Status != want || (got.ClosedAt != nil) != closed {
 		d.fail(assertion, "%s: status %q, closed_at set = %t; want %q, closed_at set = %t", issue.key, got.Status, got.ClosedAt != nil, want, closed)
 	}
+	return got
 }
 
 func (d *statesDoneRun) readCheck(issue *statesIssue, id, answer, reason string, number int, head string, merged bool) {
@@ -534,6 +515,17 @@ func (d *statesDoneRun) includeChildren() {
 	d.record(d.issue, "k2", "fail", d.merged.head)
 	d.readCheck(d.issue, "k2", "no", "fail", 72, d.merged.head, true)
 	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.issue.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
+	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+d.sibling.key, map[string]string{"parent": d.parent.key}, http.StatusOK, nil)
+	grandchild := d.create("Grandchild eligible to close before its parent")
+	d.dispatch.user(http.MethodPatch, "/api/v1/issues/"+grandchild.key, map[string]string{"parent": d.issue.key}, http.StatusOK, nil)
+	issues := []*statesIssue{grandchild, d.sibling, d.issue, d.parent}
+	before := make([]int, len(issues))
+	for i, issue := range issues {
+		before[i] = d.requireStatus("include-children-setup", issue, false).LastSeq
+		if before[i] <= 0 {
+			d.fail("include-children-setup", "%s: missing last_seq in the issue read", issue.key)
+		}
+	}
 	for _, attempt := range []struct {
 		assertion string
 		dry       bool
@@ -542,7 +534,11 @@ func (d *statesDoneRun) includeChildren() {
 		{"include-children-real", false},
 	} {
 		d.close(attempt.assertion, d.parent, d.person, true, attempt.dry, http.StatusConflict, statesDoneNotPassing,
-			d.issue.key+" cannot be done", "k2 (no, fail)")
-		d.requireStatus(attempt.assertion, d.issue, false)
+			d.issue.key, "k2 (no, fail)")
+		for i, issue := range issues {
+			if after := d.requireStatus(attempt.assertion, issue, false).LastSeq; after != before[i] {
+				d.fail(attempt.assertion, "%s: last_seq changed from %d to %d", issue.key, before[i], after)
+			}
+		}
 	}
 }
