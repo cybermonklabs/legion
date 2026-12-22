@@ -1,6 +1,7 @@
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
+import { writeReferenceText } from "./reference-punctuation";
 
 /** `"page"` ends the task so the browser can lay out the batch just written. `undefined`
  *  lets the scheduler decide when to yield based on the time spent in the task. */
@@ -591,6 +592,8 @@ export function* reconcileMarkdown(
       ) {
         yield* patchChildren(live, fresh);
       }
+    } else if (live instanceof Text && fresh instanceof Text) {
+      if (writeReferenceText(live, fresh.data)) yield* spent(1);
     } else if (live.nodeValue !== fresh.nodeValue) {
       live.nodeValue = fresh.nodeValue;
       yield* spent(1);
