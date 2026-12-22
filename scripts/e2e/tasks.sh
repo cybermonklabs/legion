@@ -214,6 +214,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 controls='c-needs-nothing, rows-deleted, node-task-deleted, y-own-agent, v3-changes-g, cycle-cut, joined-shared-agent, joined-needs-attested, joined-first-need-only, joined-return-both, joined-old-rejoin, joined-tester-new-session, joined-review-early, joined-review-rejoin, joined-stale-evidence, joined-own-pass-is-attested, joined-old-pass-attests, joined-merge-never, joined-merge-rejoin, joined-retro-start-lost, joined-merger-start-lost, joined-replay-state-lost and joined-one-task-replaced'
+export TASKS_CONTROL=${TASKS_CONTROL:-joined-merge-never}
 case "${TASKS_CONTROL:-}" in
   '' | c-needs-nothing | rows-deleted | node-task-deleted | y-own-agent | v3-changes-g | cycle-cut | \
     joined-shared-agent | joined-needs-attested | joined-first-need-only | joined-return-both | joined-old-rejoin | \
