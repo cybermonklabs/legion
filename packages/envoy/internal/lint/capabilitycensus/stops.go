@@ -2449,8 +2449,9 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"which its caller takes before it (writeIssueAttempt, prepareRestoration), and of each one's owner and latest version (lockArtifactOwner, " +
 		"latestVersion): a document's row and its versions are deleted only by its removal (removeArtifact, artifactRemovalClears), which takes that " +
 		"lock first (openArtifactWrite); every document's row is inserted with its first version in one transaction (createIssueFrom, and " +
-		"QueueNewArtifact, whose callers CreateDocument and storeArtifact write that version); and no statement deletes an issue (Census.Undeleted), " +
-		"so each listed document has both until the write ends",
+		"QueueNewArtifact, whose callers CreateDocument and storeArtifact write that version, and the offline seeds of a database the server then " +
+		"serves: dispatch-seed's seedRun.writeDocument, and the eval seed's seedWriter.writeIssues and writeArtifacts, both in the one transaction " +
+		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
 				"api.server.writeIssueAttempt":     "6701e1dc4e32f883",
@@ -2464,8 +2465,9 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "f5b37768affdceeb",
 			},
-			Deleters:  map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
-			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact"}},
+			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
+			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact", "main.seedRun.writeDocument",
+				"eval.seedWriter.writeIssues", "eval.seedWriter.writeArtifacts"}},
 			Callers: map[string][]string{
 				"api.artifactRemovalClears": {"api.server.removeArtifact"},
 				"docs.QueueNewArtifact":     {"api.server.storeArtifact", "docs.CreateDocument"},
