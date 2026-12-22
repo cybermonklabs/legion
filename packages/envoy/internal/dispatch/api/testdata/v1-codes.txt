@@ -17,7 +17,6 @@
 # merge as v1-only-routes.txt is. Last, as comments, each pair of c8a44f97, or added after it,
 # that a later merge on main stopped answering, named on its line, taken out of the list at the
 # forward merge that brings it.
-ACCEPTANCE_UNDO_SUPERSEDED 409
 ACCEPT_ALREADY_ACCEPTED 409
 ACCEPT_FAILED 409
 ACCEPT_FORBIDDEN 403
