@@ -877,9 +877,10 @@ func (h *HandshakeHold) serve() {
 
 // join relays client, a connection the proxy made for one of its clients, to the server, under the
 // hold when one is in force as client arrives, until either side ends; then it closes both, waits
-// for the direction to the client to return, and counts the connection as ended, last. The
-// client's stream is read as NATS protocol (protocolStream) to find its CONNECT, which may come in
-// pieces.
+// for the direction to the client to return, and counts the connection as ended, last. Either
+// direction's end closes both sockets, so a close can find its socket closed already, and its
+// error says nothing. The client's stream is read as NATS protocol (protocolStream) to find its
+// CONNECT, which may come in pieces.
 func (h *HandshakeHold) join(client net.Conn) {
 	defer h.ended.Add(1)
 	// endHeld is set once this connection's CONNECT has reached the server under a hold, and runs
@@ -890,7 +891,6 @@ func (h *HandshakeHold) join(client net.Conn) {
 			endHeld()
 		}
 	}()
-	defer client.Close()
 	h.mu.Lock()
 	release, held, heldOnce, heldEnded, heldEndedOnce := h.release, h.held, h.heldOnce, h.heldEnded, h.heldEndedOnce
 	h.mu.Unlock()
@@ -899,6 +899,7 @@ func (h *HandshakeHold) join(client net.Conn) {
 	}
 	server, err := net.Dial("tcp", h.target)
 	if err != nil {
+		_ = client.Close()
 		return
 	}
 	gone, relayed := make(chan struct{}), make(chan struct{})
@@ -910,8 +911,10 @@ func (h *HandshakeHold) join(client net.Conn) {
 	}()
 	go func() {
 		defer close(relayed)
-		defer client.Close()
-		defer server.Close()
+		defer func() {
+			_ = server.Close()
+			_ = client.Close()
+		}()
 		answers := bufio.NewReader(server)
 		if release != nil {
 			info, err := answers.ReadBytes('\n')
