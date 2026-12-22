@@ -418,6 +418,27 @@ func TestAttestationReplayKeepsTheLastRecordOfEachPullRequest(t *testing.T) {
 				if got := f.takeQueued(); !slices.Equal(got, want) {
 					t.Errorf("%s queued %+v, want the last record for each pull under its new key: %+v", replay, got, want)
 				}
+				if replay != "boot with a sibling pending" {
+					var saved []attestationPublicationEntry
+					must(t, f.tx.QueryRow(ctx, `select publication_pulls from task_attestations
+						where issue = $1 and generation = $2 and task = 'a' and attester = 'c' and position = 1`,
+						key, int64(want[0].Generation)).Scan(&saved))
+					if len(saved) != len(want) {
+						t.Fatalf("%s saved %+v, want two publications", replay, saved)
+					}
+					for _, record := range want {
+						i := slices.IndexFunc(saved, func(p attestationPublicationEntry) bool { return p.Number == record.PullRequest })
+						if i < 0 {
+							t.Errorf("%s saved no publication for pull request %d", replay, record.PullRequest)
+							continue
+						}
+						p := saved[i].LastPublication
+						if p.Generation != record.Generation || p.TaskBlockID != record.TaskBlockID || p.AttesterBlockID != record.AttesterBlockID ||
+							p.Step != record.Step || p.Verdict != record.Verdict || p.ReadHead != record.ReadHead {
+							t.Errorf("%s saved %+v for pull request %d, want the re-keyed record %+v", replay, p, record.PullRequest, record)
+						}
+					}
+				}
 			})
 		})
 	}
@@ -811,10 +832,13 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 	for _, test := range []struct {
 		name, verdict, step string
 		entry               int64
+		noOwnOrInput        bool
 	}{
 		{name: "an earlier adjudicated step", step: stepID, entry: 3, verdict: "read"},
 		{name: "unnamed pass", entry: 2, verdict: "pass"},
 		{name: "unnamed failure", entry: 2, verdict: "fail"},
+		{name: "unknown reported step", step: "b2f976d1-52fa-4b01-ac1f-000000000099", entry: 2, verdict: "pass"},
+		{name: "unnamed failure without own or input pull", entry: 2, verdict: "fail", noOwnOrInput: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			withAttestationPublications(t, func(f *attestationPublicationFixture) {
@@ -827,23 +851,26 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 				f.report("pass", carried)
 				earlier := f.checkQueued("the earlier pass", "pass", carried)
 				a := taskOf(t, f.tx, key, gen, "a").ID
-				var ownRow PullRequest
+				var ownRow *PullRequest
 				for _, task := range []struct {
 					id   TaskID
 					pull AttestationPull
 					head string
 				}{{a, input, input.Head}, {f.attester, own, "stale-c"}} {
+					if test.noOwnOrInput {
+						break
+					}
 					branch, err := f.records.AssignTaskBranch(ctx, f.tx, task.id)
 					must(t, err)
 					pr := PullRequest{Issue: key, Repo: f.issue.GitHubRepo, Number: task.pull.Number,
 						Branch: branch, HeadSHA: task.head, Base: f.issue.DefaultBranch, State: PullRequestOpen}
 					must(t, f.records.PutPullRequest(ctx, f.tx, pr))
-					ownRow = pr
+					ownRow = &pr
 				}
 				run, err := f.records.StartRun(ctx, f.tx, f.attester, TaskPlace{Kind: PlaceStep, Position: 1}, RunStart{
 					Claim: claim.Token("legion-legion-legion-208-reviewer"), StartedAt: planGivenAt, Entry: RunEntry{Entry: 2},
 					Record:          func(StepRef) StepRecord { return StepRecord{ID: stepID, Role: "reviewer"} },
-					PullRequestRead: true, PullRequest: &ownRow, AttestationPulls: []AttestationPull{linked},
+					PullRequestRead: true, PullRequest: ownRow, AttestationPulls: []AttestationPull{linked},
 				})
 				must(t, err)
 				if run.Entry.Entry != 2 || run.Kept.ID != stepID {
@@ -854,12 +881,18 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 					Issue: key, Generation: gen, Task: "a", Attester: "c", Position: 1,
 					Entry: test.entry, Attempt: 1, Step: test.step, SourceHead: input.Head, ReadHead: own.Head, Verdict: test.verdict,
 				}))
-				want := []AttestationPull{input, own}
-				if test.step != "" {
+				var want []AttestationPull
+				if !test.noOwnOrInput {
+					want = []AttestationPull{input, own}
+				}
+				if test.step == stepID {
 					want = append(want, linked)
 				}
 				if test.verdict == "fail" {
 					want = append(want, carried)
+				}
+				if test.noOwnOrInput {
+					want = append(want, AttestationPull{Head: own.Head})
 				}
 				queued := f.checkQueued(test.name, test.verdict, want...)
 				for _, write := range queued {
@@ -867,7 +900,7 @@ func TestAttestationPublicationUsesTheAdjudicatedStepNotTheStandingEntry(t *test
 						t.Errorf("publication for pull %d names step %q, want %q", write.PullRequest, write.Step, stepID)
 					}
 				}
-				if test.step == "" {
+				if test.step != stepID {
 					local, err := f.records.Attestations(ctx, f.tx, key, gen)
 					must(t, err)
 					if len(local) != 1 || local[0].Step != "" || local[0].ReadHead != own.Head || local[0].SourceHead != input.Head {

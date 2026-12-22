@@ -669,7 +669,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 
 // An accepted report behind the standing entry can attest the current head, but it did not
 // read the linked pull request heads of a later launch. The loader reads its own run by entry.
-// If that run is missing, leave the step ID empty: the outbox will not publish the verdict.
+// If that run is missing, leave the reporting step ID empty.
 func attestationStepID(s State, t Task, entry Run, r Report) string {
 	if r.Entry <= 0 || r.Entry >= entry.Entry {
 		return entry.StepID

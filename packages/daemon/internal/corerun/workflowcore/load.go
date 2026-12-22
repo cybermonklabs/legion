@@ -192,7 +192,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 		if err == nil {
-			s.AttestationRun, err = attestationRun(ctx, tx, lines, &s, e.Report)
+			s.AttestationRun, err = c.attestationRun(ctx, tx, lines, &s, e.Report)
 		}
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
@@ -688,7 +688,7 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 
 // attestationRun reads the report's launch, which can predate a carried plan. It does not add
 // that run to the runs that decide where the report stands.
-func attestationRun(ctx context.Context, tx pgx.Tx, lines []line, s *workflow.State, report workflow.Report) (workflow.Run, error) {
+func (c Core) attestationRun(ctx context.Context, tx pgx.Tx, lines []line, s *workflow.State, report workflow.Report) (workflow.Run, error) {
 	if !s.Attests || report.Claim == "" || report.Entry <= 0 {
 		return workflow.Run{}, nil
 	}
@@ -700,7 +700,7 @@ func attestationRun(ctx context.Context, tx pgx.Tx, lines []line, s *workflow.St
 	if !found {
 		return workflow.Run{}, nil
 	}
-	run, found, err := record.AttestationRunOfEntry(ctx, tx, &l.task, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
+	run, found, err := c.store.AttestationRunOfEntry(ctx, tx, &l.task, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
 	if err != nil || !found {
 		return workflow.Run{}, err
 	}

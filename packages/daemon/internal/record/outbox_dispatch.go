@@ -326,8 +326,9 @@ func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 // together. The block IDs scope the verdict to the registered plan blocks. A named pull request
 // further scopes it. When no pull request is known, the write omits both pull request fields.
 // Step is the reporting run where known, or the standing run used only to deliver a verdict of
-// verified heads. Dispatch accepts an equal attempt and entry as a replacement, so the outbox
-// sends writes for the same pull request in order.
+// verified heads. A named record is ordered by its Dispatch write time, then attempt and entry.
+// For an unnamed record, an equal attempt and entry can replace the verdict. The outbox sends
+// writes of one key in order.
 //
 // The older daemon cannot decode pending records with pull request fields. Follow the way back in
 // store/migrations/20261221103934_attestation_pulls.up.sql: drain them before rollback, rather than

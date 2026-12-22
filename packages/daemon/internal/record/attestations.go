@@ -373,7 +373,6 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	}
 	var due time.Time
 	var previous []attestationPublicationEntry
-	reportedStep := a.Step
 	err := tx.QueryRow(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
 			task_block_id, attester_block_id, step_id, publication_pulls)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
@@ -402,10 +401,6 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}
 	noteRecordWrite(ctx)
-	if reportedStep != "" && a.Step == "" {
-		warnUnnamedAttestation(ctx, &a, "")
-		return nil
-	}
 	_, err = s.queueAttestationRecords(ctx, tx, &a, due, previous)
 	return err
 }
@@ -438,10 +433,10 @@ func standingAttestationStep(ctx context.Context, tx pgx.Tx, a *Attestation) (st
 	return step, nil
 }
 
-func warnUnnamedAttestation(ctx context.Context, a *Attestation, wireStep string) {
-	slog.WarnContext(ctx, "attestation names no reporting step",
-		"issue", a.Issue, "generation", a.Generation, "task", a.Task, "attester", a.Attester,
-		"place", a.Position, "verdict", a.Verdict, "wire_step", wireStep)
+func warnUnnamedAttestation(ctx context.Context, a *Attestation) {
+	slog.WarnContext(ctx, "attestation not sent to Dispatch because no step was found",
+		"issue", a.Issue, "generation", a.Generation, "task", a.Task, "task_block_id", a.TaskBlockID,
+		"attester", a.Attester, "attester_block_id", a.AttesterBlockID, "place", a.Position, "verdict", a.Verdict)
 }
 
 // Save exactly what this verdict queues so replays need not infer what it read.
@@ -453,8 +448,8 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a *At
 		if err != nil {
 			return 0, err
 		}
-		warnUnnamedAttestation(ctx, a, wireStep)
 		if wireStep == "" {
+			warnUnnamedAttestation(ctx, a)
 			return 0, nil
 		}
 	}
@@ -625,7 +620,7 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a *Attestation,
 	for _, pull := range launch {
 		add(pull, nil)
 	}
-	unnamed := len(pulls) == 0 && a.Step != ""
+	unnamed := len(pulls) == 0
 	if unnamed {
 		pulls = append(pulls, attestationPublicationEntry{AttestationPull: AttestationPull{Head: a.ReadHead}})
 	}

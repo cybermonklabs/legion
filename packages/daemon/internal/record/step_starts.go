@@ -823,7 +823,7 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 // AttestationRunOfEntry reads the reporting run at the attester's task and place, including runs
 // that started before its plan was carried. It accepts the current block ID or a legacy run that
 // raised an entry. RunOfEntry, for current work and delivery, still reads only the named generation.
-func AttestationRunOfEntry(ctx context.Context, tx pgx.Tx, attester *PlanTask, token claim.Token, role claim.Role, entry int64) (Run, bool, error) {
+func (s *Postgres) AttestationRunOfEntry(ctx context.Context, tx pgx.Tx, attester *PlanTask, token claim.Token, role claim.Role, entry int64) (Run, bool, error) {
 	if attester.Place.Kind != PlaceStep {
 		return Run{}, false, nil
 	}

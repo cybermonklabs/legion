@@ -515,7 +515,7 @@ def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String 
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
   if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
-/-- An earlier report may attest the current head but must not name a later launch's step. -/
+/-- An earlier report uses its own run's step ID. If that run is unknown, the ID is empty. -/
 def attestationStepID (s : State) (t : Task) (entry : Run) (r : Report) : String :=
   if r.entry <= 0 || r.entry >= entry.entry then entry.stepID
   else
