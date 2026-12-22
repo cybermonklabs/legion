@@ -24,7 +24,11 @@ import {
   CATCHUP_CONTEXT_VALUE_VERSION,
   CATCHUP_DAEMON_READ_KIND,
   CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
+  CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
   CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+  CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES,
   CATCHUP_DISPATCH_ASKER_KINDS,
   CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
   CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
@@ -766,6 +770,21 @@ const CatchupAuthorityValidationHeader = ${JSON.stringify(CATCHUP_AUTHORITY_VALI
 const (
 	CatchupDeadLetterNoticeSource = ${JSON.stringify(CATCHUP_DEAD_LETTER_NOTICE_SOURCE)}
 	CatchupDeadLetterDedupePrefix = ${JSON.stringify(CATCHUP_DEAD_LETTER_DEDUPE_PREFIX)}
+)
+
+// The encoded maxima of a dead letter's record, of its notice's payload and of the notice's whole
+// envelope as json.Marshal writes it, past which catch-up refuses to send either; the record's and
+// the payload's decoders refuse an encoding past theirs. CatchupDeadLetterSourceEventIDMaxBytes is
+// the most bytes of a refused copy's event_id that the notice names as its source_event_id, a
+// longer one giving way to the copy's publication digest. Generated from
+// CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES, CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
+// CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES and CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES,
+// whose comments give each derivation; catchup_live_test.go builds the largest of each.
+const (
+	CatchupDeadLetterRecordMaxBytes         = ${CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES}
+	CatchupDeadLetterNoticeMaxBytes         = ${CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES}
+	CatchupDeadLetterNoticeEnvelopeMaxBytes = ${CATCHUP_DEAD_LETTER_NOTICE_ENVELOPE_MAX_BYTES}
+	CatchupDeadLetterSourceEventIDMaxBytes  = ${CATCHUP_DEAD_LETTER_SOURCE_EVENT_ID_MAX_BYTES}
 )
 
 // CatchupExport is one service export of the store account: its subject and the setting that

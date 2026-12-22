@@ -302,6 +302,25 @@ const ReadSettle = readSettle
 // its notice before it answers unavailable (deadLetterOperationWait).
 const DeadLetterOperationWait = deadLetterOperationWait
 
+// StoreDeadLetterForTest stores record on subject as a permanent refusal's dead letter is stored
+// (storeDeadLetter), and answers the sequence it is stored at.
+func StoreDeadLetterForTest(ctx context.Context, s *Service, subject string, record listenerwire.CatchupDeadLetterRecord) (uint64, error) {
+	stored, err := s.storeDeadLetter(ctx, subject, record, "")
+	return stored.seq, err
+}
+
+// PublishNoticeForTest sends record's notice as its sender does (publishNotice), with the refused
+// copy's event id eventID.
+func PublishNoticeForTest(ctx context.Context, s *Service, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
+	return s.publishNotice(ctx, record, eventID)
+}
+
+// NoticeEnvelope is record's notice to its sender at now, with the refused copy's event id eventID
+// (noticeEnvelope).
+func NoticeEnvelope(record listenerwire.CatchupDeadLetterRecord, eventID string, now time.Time) (listenerwire.Envelope, error) {
+	return noticeEnvelope(record, eventID, now)
+}
+
 // ReplyFamily is the reply family of the caller kind that subject names, and whether the service
 // serves that kind (replyFamily).
 func ReplyFamily(subject string) (string, bool) { return replyFamily(subject) }

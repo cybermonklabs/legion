@@ -8,6 +8,8 @@ import {
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
+  CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES,
   CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES,
   CATCHUP_DISPATCH_FOLLOWS_FORMS_MAX,
   CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX,
@@ -1869,7 +1871,8 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDeadLetterRecord: {
     kind: "record",
-    doc: "A dead letter on notifications.envoy.deadletter.<sid>.<ctx>: the refused copy's identity, its recipient, why, and where its sender is told, with no copy of its payload.",
+    maxBytes: CATCHUP_DEAD_LETTER_RECORD_MAX_BYTES,
+    doc: "A dead letter on notifications.envoy.deadletter.<sid>.<ctx>: the refused copy's identity, its recipient, why, and where its sender is told, with no copy of its payload. Its encoding is at most CatchupDeadLetterRecordMaxBytes.",
     fields: [
       {
         name: "recipient_session_id",
@@ -1946,7 +1949,8 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDeadLetterNotice: {
     kind: "record",
-    doc: "The payload of a dead letter's notice to its sender: an envelope from source CatchupDeadLetterNoticeSource on the sender's direct subject, under CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of its payload.",
+    maxBytes: CATCHUP_DEAD_LETTER_NOTICE_MAX_BYTES,
+    doc: "The payload of a dead letter's notice to its sender: an envelope from source CatchupDeadLetterNoticeSource on the sender's direct subject, under CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of its payload. Its encoding is at most CatchupDeadLetterNoticeMaxBytes.",
     fields: [
       {
         name: "recipient_session_id",

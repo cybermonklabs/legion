@@ -1634,6 +1634,96 @@ func sharedKeyNames(n int) []string {
 	return names
 }
 
+// A dead letter's record, its notice's payload and the notice's envelope with every field at its
+// bound encode at their stated maxima, each below ENVOY_NOTIFICATIONS' source limit floor, and a
+// record or a payload one byte past its maximum is refused. The mailbox subject is the longest
+// session mailbox. The record and the payload are largest with a quote at each byte of every other
+// subject and of the detail, which the catch-up codec writes as two bytes; the envelope, which
+// json.Marshal writes, with a `<` there and in source_event_id, which it writes as six.
+// packages/contracts' src/envoy-catchup.test.ts builds the same three.
+func TestTheLargestDeadLetterRecordAndNoticeEncodeAtTheirStatedBytes(t *testing.T) {
+	t.Parallel()
+	sid := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	ctx := strings.Repeat("c", 64)
+	digest := strings.Repeat("d", 64)
+	reason := strings.Repeat("r", listenerwire.CatchupReasonMaxBytes)
+	quotes := strings.Repeat(`"`, native.SubjectMaxBytes)
+	mailbox, err := native.SessionMailboxSubject(sid, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := listenerwire.CatchupDeadLetterNotice{
+		RecipientSessionID: sid,
+		RecipientContextID: ctx,
+		MailboxSubject:     mailbox,
+		MailboxSeq:         native.JSONSequenceMax,
+		PublicationDigest:  digest,
+		OriginSubject:      quotes,
+		Reason:             reason,
+		Detail:             strings.Repeat(`"`, listenerwire.CatchupDetailMaxBytes),
+	}
+	record := listenerwire.CatchupDeadLetterRecord{
+		RecipientSessionID: sid,
+		RecipientContextID: ctx,
+		MailboxStreamID:    strings.Repeat("m", native.StreamIDMaxBytes),
+		MailboxSubject:     mailbox,
+		MailboxSeq:         native.JSONSequenceMax,
+		PublicationDigest:  digest,
+		OriginSubject:      quotes,
+		OriginProject:      "PROJECTKEY",
+		Reason:             reason,
+		Detail:             payload.Detail,
+		NoticeSubject:      quotes,
+		NoticeNonce:        strings.Repeat("f", 32),
+	}
+	largestRecord, err := listenerwire.EncodeCatchup(record)
+	if err != nil || len(largestRecord) != listenerwire.CatchupDeadLetterRecordMaxBytes {
+		t.Fatalf("the largest dead-letter record encodes to %d bytes, %v; want CatchupDeadLetterRecordMaxBytes, %d", len(largestRecord), err, listenerwire.CatchupDeadLetterRecordMaxBytes)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](bytes.Replace(largestRecord, []byte(`,"mailbox_seq"`), []byte(`, "mailbox_seq"`), 1)); err == nil {
+		t.Errorf("a dead-letter record one byte past CatchupDeadLetterRecordMaxBytes decodes")
+	}
+	largestPayload, err := listenerwire.EncodeCatchup(payload)
+	if err != nil || len(largestPayload) != listenerwire.CatchupDeadLetterNoticeMaxBytes {
+		t.Fatalf("the largest notice payload encodes to %d bytes, %v; want CatchupDeadLetterNoticeMaxBytes, %d", len(largestPayload), err, listenerwire.CatchupDeadLetterNoticeMaxBytes)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterNotice](bytes.Replace(largestPayload, []byte(`,"mailbox_seq"`), []byte(`, "mailbox_seq"`), 1)); err == nil {
+		t.Errorf("a notice payload one byte past CatchupDeadLetterNoticeMaxBytes decodes")
+	}
+
+	angles := strings.Repeat("<", native.SubjectMaxBytes)
+	angled := payload
+	angled.OriginSubject = angles
+	angled.Detail = strings.Repeat("<", listenerwire.CatchupDetailMaxBytes)
+	angledPayload, err := listenerwire.EncodeCatchup(angled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := listenerwire.CatchupDeadLetterDedupeKey(sid, ctx, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	largestEnvelope, err := json.Marshal(listenerwire.Envelope{
+		EventID:        strings.Repeat("e", 32),
+		Source:         listenerwire.CatchupDeadLetterNoticeSource,
+		SourceEventID:  strings.Repeat("<", listenerwire.CatchupDeadLetterSourceEventIDMaxBytes),
+		Topic:          angles,
+		DedupeKey:      key,
+		IssuedAt:       native.JSONSequenceMax,
+		PayloadSummary: "Session " + sid + " refused your message for good: " + reason + ".",
+		Payload:        string(angledPayload),
+		TraceID:        strings.Repeat("f", 32),
+	})
+	if err != nil || len(largestEnvelope) != listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes {
+		t.Fatalf("the largest notice envelope encodes to %d bytes, %v; want CatchupDeadLetterNoticeEnvelopeMaxBytes, %d", len(largestEnvelope), err, listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes)
+	}
+	for name, size := range map[string]int{"record": len(largestRecord), "notice payload": len(largestPayload), "notice envelope": len(largestEnvelope)} {
+		if size >= native.NotificationsSourceLimitMinBytes {
+			t.Errorf("the largest dead-letter %s encodes to %d bytes, not below NotificationsSourceLimitMinBytes = %d", name, size, native.NotificationsSourceLimitMinBytes)
+		}
+	}
+}
+
 // The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
 // 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
 // The largest legal record, a predecessor at native.JSONSequenceMax and
