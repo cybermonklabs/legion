@@ -467,7 +467,7 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 // A role the issue's plan defines is stored as the six are: its entry is valid and
 // read back by its role token, and an issue lists its agents after the six, by role name. A token
 // is bounded by the longest role the grammar takes, 32 bytes, not by the longest of the six.
-func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
+func TestAnEntryOfAPlanRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "checker", "ses-checker", "2026-10-26T01:00:00Z")); err != nil {
 		t.Fatalf("put a checker: %v", err)

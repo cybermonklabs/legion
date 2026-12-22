@@ -520,8 +520,6 @@ type CheckedNATS struct {
 // parse is named by its setting alone, with none of pgx's text, since that text quotes the DSN (a
 // keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
 // other refusal names the DSN's address and the driver's detail, never the DSN's password.
-// With dispatch_token_broker, only startup needs identity variables and trades at the secrets
-// broker; a config check reads the transition token file if configured, without making that trade.
 func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, error) {
 	return checkStartWith(cfg, environ, os.Getenv, thisHost())
 }

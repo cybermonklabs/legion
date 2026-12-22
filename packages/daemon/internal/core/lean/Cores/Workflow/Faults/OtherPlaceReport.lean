@@ -15,7 +15,7 @@ Each fault below plants that reading on a task whose own pull request is open, s
   pass raised; the copy refuses it, the state as it was but for the effect allocator. `refutes_other_place`: R9's clause
   3a refuses `byPhase`. `other_place_control`: the tester's fail while `a` stands at the tester's place is taken by the
   copy, which runs that step again with the pass raised, and `byPhase` is the copy there.
-- `custom_place_report_cleared`: `a` walks the deployment's roles `other next`, both at step, and task `z` runs `next` at
+- `custom_place_report_cleared`: `a` walks the plan's roles `other next`, both at step, and task `z` runs `next` at
   its own place, so `runsAt` holds for `next`; `next`'s run of `a`'s second place reports a fail while `a` stands at its
   first. `refutes_custom_place` and `custom_place_control` as above.
 - `waiting_report_cleared`: `a` stands at `next`'s place waiting for its agent, so it has no current run there, while `z`

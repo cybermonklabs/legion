@@ -39,8 +39,8 @@ const (
 // no open of any of the four.
 //
 // The fault: a launch that composes a role's retired prompt in place of its job text, as a daemon
-// that reads role_prompt_files does. Control (the check's own): the test opens a retired file
-// itself, and the watch records that open.
+// that reads role_prompt_files does. Control (the check's own): the test opens each retired file
+// itself, one at a time, and the watch records each open, so no path went unwatched.
 func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -99,13 +99,15 @@ func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *t
 		}
 	}
 
-	file, err := os.Open(retired[0])
-	if err != nil {
-		t.Fatalf("control: open %s: %v", retired[0], err)
-	}
-	_ = file.Close()
-	if seen, err := watch.Opened(); !seen || err != nil {
-		t.Fatalf("control: the watch answered opened %t, %v after the test opened %s; it could not record the daemon's open either", seen, err, retired[0])
+	for _, path := range retired {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatalf("control: open %s: %v", path, err)
+		}
+		_ = file.Close()
+		if seen, err := watch.Opened(); !seen || err != nil {
+			t.Fatalf("control: the watch answered opened %t, %v after the test opened %s; it could not record the daemon's open of it either", seen, err, path)
+		}
 	}
 }
 

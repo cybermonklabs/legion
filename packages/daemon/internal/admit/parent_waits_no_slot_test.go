@@ -294,8 +294,8 @@ type pnHeldStart struct {
 	cause  string
 }
 
-// pnHeldStarts covers today's line. Deployment steps are covered by workflow's
-// TestAnOpenChildHoldsTheStartOfADeploymentStep and TestAParentAtADeploymentStepWaitsForAnOpenChild.
+// pnHeldStarts covers today's line. Steps of a role of the plan are covered by workflow's
+// TestAnOpenChildHoldsTheStartOfAPlanRoleStep and TestAParentAtAPlanRoleStepWaitsForAnOpenChild.
 func pnHeldStarts(t *testing.T) []pnHeldStart {
 	t.Helper()
 	const replan = "the plan missed the empty list"

@@ -27,7 +27,7 @@ func Watch(t testing.TB, paths ...string) *Watcher {
 	t.Cleanup(func() { _ = syscall.Close(fd) })
 	w := &Watcher{fd: fd, paths: map[int32]string{}}
 	for _, path := range paths {
-		wd, err := syscall.InotifyAddWatch(fd, path, syscall.IN_OPEN)
+		wd, err := syscall.InotifyAddWatch(fd, path, syscall.IN_OPEN|syscall.IN_MOVE_SELF)
 		if err != nil {
 			t.Fatalf("watch %s for opens: %v", path, err)
 		}
@@ -38,8 +38,9 @@ func Watch(t testing.TB, paths ...string) *Watcher {
 
 // Opened answers whether any watched path was opened since the watch began or since Opened last
 // answered true. Its error says the watch went blind, where false would otherwise read as no open:
-// a watched path was removed or replaced, or its file system unmounted (IN_IGNORED, IN_UNMOUNT), so
-// a later open of that path is not seen, or the kernel's event queue overflowed and dropped events
+// a watched path was moved (IN_MOVE_SELF), and the watch follows the moved file rather than the
+// path, or it was removed or replaced, or its file system unmounted (IN_IGNORED, IN_UNMOUNT), so a
+// later open of that path is not seen; or the kernel's event queue overflowed and dropped events
 // (IN_Q_OVERFLOW). Once blind, the watch stays so, and every later answer carries the error.
 func (w *Watcher) Opened() (bool, error) {
 	// Room for many events: each is SizeofInotifyEvent bytes and a name of at most 255 bytes and its
@@ -66,6 +67,8 @@ func (w *Watcher) Opened() (bool, error) {
 			switch {
 			case mask&syscall.IN_Q_OVERFLOW != 0:
 				w.lost = errors.New("the inotify queue overflowed and dropped events, so an open may have gone unseen")
+			case mask&syscall.IN_MOVE_SELF != 0 && w.lost == nil:
+				w.lost = fmt.Errorf("the watch of %s went with the file when it was moved, so an open of whatever stands at the path now goes unseen", w.paths[wd])
 			case mask&(syscall.IN_IGNORED|syscall.IN_UNMOUNT) != 0 && w.lost == nil:
 				w.lost = fmt.Errorf("the watch of %s ended: the path was removed or replaced, or its file system unmounted, so a later open of it goes unseen", w.paths[wd])
 			case mask&syscall.IN_OPEN != 0:
