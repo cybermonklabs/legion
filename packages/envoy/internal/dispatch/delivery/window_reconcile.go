@@ -47,6 +47,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -463,7 +464,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	var errs []error
 	var cost windowPassCost
@@ -708,7 +710,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
@@ -890,12 +892,10 @@ type windowGraphQLError struct {
 	Path    []any  `json:"path"`
 }
 
-// query sends one GraphQL query for repo and decodes its data into dest. Cost counts the client's
-// request time and time acquiring the installation's slot separately. It answers when
-// the read began on the database's clock, which fences the writes made from it. A refusal GitHub
-// answers at a status other than 200 is the client's error for it, a rate limit's included. An
-// error GitHub returns beside the data refuses the whole read unless it names one pull request's
-// part of it (acceptWindowErrors).
+// query reads and decodes the GraphQL answer. It counts each attempt's HTTP time and slot wait
+// separately, including for an attempt with no usable answer. The database clock fences the
+// writes from the returned attempt, not an earlier failed one. An error GitHub returns beside
+// the data refuses the whole read unless it names one pull request's part (acceptWindowErrors).
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
@@ -904,23 +904,38 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		}
 		return time.Time{}, err
 	}
-	started, err := r.windowClock(ctx)
+	var started time.Time
+	var localErr error
+	body, status, header, err := askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+		started, localErr = r.windowClock(asked)
+		if localErr != nil {
+			return nil, 0, nil, nil
+		}
+		body, status, header, times, err := r.github.GraphQLTimed(asked, token, query, vars, cost.lane)
+		if times.Sent {
+			cost.queries++
+		}
+		cost.github += times.GitHub
+		cost.wait += times.Wait
+		// GitHub's received charge is evidence even when the data is refused.
+		if points, priced := githubrate.GraphQLCost(body); priced {
+			cost.points += points
+		}
+		if err != nil {
+			err = fmt.Errorf("POST /graphql: %w", err)
+			if !times.Sent {
+				// A local slot failure is not a GitHub timeout. Do not renew its deadline.
+				localErr = err
+				return nil, 0, nil, nil
+			}
+		}
+		return body, status, header, err
+	})
+	if localErr != nil {
+		return started, localErr
+	}
 	if err != nil {
-		return time.Time{}, err
-	}
-	body, status, header, times, err := r.github.GraphQLTimed(ctx, token, query, vars, cost.lane)
-	if times.Sent {
-		cost.queries++
-	}
-	cost.github += times.GitHub
-	cost.wait += times.Wait
-	// GitHub's received charge is evidence even when the data is refused. Never substitute query
-	// counts.
-	if points, priced := githubrate.GraphQLCost(body); priced {
-		cost.points += points
-	}
-	if err != nil {
-		return started, fmt.Errorf("POST /graphql: %w", err)
+		return started, err
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
@@ -989,7 +1004,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	if scope == "" || scope != cached.scope || branch != cached.branch {
 		cached = windowRulesRead{}
 	}
-	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, func() {
+	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, pageRetry(r.clock), func() {
 		r.rulesMu.Lock()
 		delete(r.rulesCache, repo.full)
 		r.rulesMu.Unlock()
@@ -2282,7 +2297,13 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	if err != nil {
 		return err
 	}
-	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
+	var state cistore.State
+	var present bool
+	pr := strconv.Itoa(number)
+	askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+		state, present, err = r.ci.Head(asked, repo.owner, repo.name, pr, head)
+		return nil, 0, nil, err
+	})
 	if err == nil && present {
 		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)
