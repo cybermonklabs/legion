@@ -1367,6 +1367,16 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 	apart := hrefsReadApart(t, writer, reader)
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
 	requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+" rewrote the body", writer.name, reader)
+	// Queue the independent rewrites before waiting. The normal worker pass can drain
+	// them together, and each wait below still reads the edges of its own document.
+	var rewritten documentEdgesWritten
+	var triggers formsTriggerDocuments
+	if writerOnly != "" {
+		rewritten = rewriteWriterOnlyReferences(t, builds, writer, reader, project, writerOnly)
+		if reader.process == builds.previous() && readsTabAddresses(t, writer.fixtures) && !readsTabAddresses(t, reader.fixtures) {
+			triggers = seedFormsTriggerDocuments(t, builds, writer, reader, project, key)
+		}
+	}
 	waitForSettled(t, builds, artifactID)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
@@ -1375,33 +1385,29 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 		t.Logf("the %s's tables hold every reference form of the %s's: no body of forms only the %s reads", reader.name, writer.name, writer.name)
 		return
 	}
-	requireWriterOnlyReferencesBack(t, builds, writer, reader, project, writerOnly)
-	switch {
-	case reader.process != builds.previous():
-		t.Logf("the %s is not the previous build, whose rebuild-refs the trigger rows run", reader.name)
-	case !readsTabAddresses(t, writer.fixtures) || readsTabAddresses(t, reader.fixtures):
-		t.Logf("the tab addresses are not a form only the %s reads: no trigger row", writer.name)
-	default:
-		requireEachTriggerOwesTheDocument(t, builds, writer, reader, project, key)
+	requireWriterOnlyReferencesBack(t, builds, writer, reader, rewritten)
+	if triggers.versionOwed.id != "" {
+		requireEachTriggerOwesTheDocument(t, builds, writer, reader, triggers)
 	}
 }
 
-// requireWriterOnlyReferencesBack creates markdown, the forms only the writer's table holds, on the
-// writer, appends a paragraph on the reader, and waits through the shared wait until the
-// document's edges are the ones the writer wrote again: every refs row back, and no row of a kind
-// the writer wrote that it did not write, which would mean the writer's index of the reader's text
-// read one form as another target, and its blocks' edges as the writer wrote them. Until then the
-// reader's rewrite may have dropped rows of the kinds it extracts, which is logged; the wait runs
-// once the rewrite's settlement has run (waitForSettled), so a settlement that rewrites the
-// document after the edit has dropped them too.
-func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) {
+// rewriteWriterOnlyReferences records the writer's edges before it has the reader edit the text.
+// The reader may drop the edges it cannot read, which this logs before waiting for the writer.
+func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) documentEdgesWritten {
 	_, artifactID := createDocument(t, writer.process, project, "Every reference form only the writer reads", markdown)
-	written, writtenBlocks := documentRefs(t, builds, artifactID), documentBlockEdges(t, builds, artifactID)
+	written := documentEdgesWritten{id: artifactID, refs: documentRefs(t, builds, artifactID), blocks: documentBlockEdges(t, builds, artifactID)}
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
-	if lost, _ := refRowsMoved(documentRefs(t, builds, artifactID), written); len(lost) > 0 {
+	if lost, _ := refRowsMoved(documentRefs(t, builds, artifactID), written.refs); len(lost) > 0 {
 		t.Logf("after the %s rewrote the body of the forms only the %s reads, it dropped %d of the %d rows the %s wrote:\n%s",
-			reader.name, writer.name, len(lost), len(written), writer.name, refRowsText(lost))
+			reader.name, writer.name, len(lost), len(written.refs), writer.name, refRowsText(lost))
 	}
+	return written
+}
+
+// requireWriterOnlyReferencesBack waits until the rewrite has settled and the writer's edges
+// are back, with no new rows of kinds the writer indexed.
+func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
+	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettled(t, builds, artifactID)
 	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
@@ -1481,6 +1487,22 @@ func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 	return owed
 }
 
+type formsTriggerDocuments struct {
+	onlyForms, twice, versionOwed documentEdgesWritten
+}
+
+func seedFormsTriggerDocuments(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) formsTriggerDocuments {
+	t.Helper()
+	_, twin := createDocument(t, writer.process, project, "Forms only the writer reads, written by it", formsOnlyMarkdown(key))
+	onlyForms := writtenEdges(t, builds, twin)
+	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
+	twice := writtenEdges(t, builds, issueTwice)
+	// A version alone: the reader creates the same text the writer indexed in twin.
+	_, readerWrote := createDocument(t, reader.process, project, "Forms only the writer reads, written by the reader", formsOnlyMarkdown(key))
+	versionOwed := documentEdgesWritten{id: readerWrote, refs: onlyForms.refs, blocks: onlyForms.blocks}
+	return formsTriggerDocuments{onlyForms: onlyForms, twice: twice, versionOwed: versionOwed}
+}
+
 // requireEachTriggerOwesTheDocument shows each trigger that owes the writer (X, this build) a
 // document the reader (Y, the previous build, which reads no tab address) re-indexed needed on its
 // own, each through a re-index the other two do not see:
@@ -1500,15 +1522,9 @@ func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
 // X, started again, must then write both documents' edges back. A run with any one of the three
 // triggers removed fails its own step, where today's rewrite row passes with either of the first
 // two removed. The rows stop and restart both builds' processes, and so run last.
-func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) {
-	_, twin := createDocument(t, writer.process, project, "Forms only the writer reads, written by it", formsOnlyMarkdown(key))
-	onlyForms := writtenEdges(t, builds, twin)
-	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
-	twice := writtenEdges(t, builds, issueTwice)
-
-	// A version alone: the reader creates the same text the writer indexed in twin.
-	_, readerWrote := createDocument(t, reader.process, project, "Forms only the writer reads, written by the reader", formsOnlyMarkdown(key))
-	versionOwed := documentEdgesWritten{id: readerWrote, refs: onlyForms.refs, blocks: onlyForms.blocks}
+func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, documents formsTriggerDocuments) {
+	onlyForms, twice, versionOwed := documents.onlyForms, documents.twice, documents.versionOwed
+	twin, issueTwice := onlyForms.id, twice.id
 	// The waits on a build's block index here (this one, the wait for the writer's documents to owe
 	// nothing, the reader's below and the writer's last) wait with Until, which has no minute: a
 	// block index drains every docs.BlockIndexReconcileInterval (30 s), a document owed stays owed
