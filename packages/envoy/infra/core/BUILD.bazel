@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "core",
     srcs = [
@@ -29,6 +31,7 @@ go_test(
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
         "ci_lane_grants_test.go",
+        "clickhouse_permissions_test.go",
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
@@ -50,7 +53,6 @@ go_test(
         "nats_ping_test.go",
         "nats_server_tags_test.go",
         "nkey_test.go",
-        "parallel_rule_test.go",
         "permissions_live_test.go",
         "permissions_test.go",
         "pyfmt_test.go",
@@ -89,7 +91,6 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",

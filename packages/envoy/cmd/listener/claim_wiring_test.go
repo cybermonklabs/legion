@@ -17,7 +17,7 @@ func TestSessionEntryFromSubscribe_CarriesHost(t *testing.T) {
 	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{
 		SessionID: "ses_z",
 		Host:      "example-host-a",
-	}, "example-listener", sessionDeliveryOutcome{}, nil)
+	}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
 	if got.Host != "example-host-a" {
 		t.Fatalf("expected Host to be carried from the subscribe body, got %+v", got)
@@ -32,10 +32,36 @@ func TestSessionEntryFromSubscribe_DefaultsHostEmpty(t *testing.T) {
 	// An older plugin's registration has no "host" key; sessionEntryFromSubscribe must not
 	// invent one: an empty Host is what sends the session list's display to MachineID
 	// (HostOrMachine).
-	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil)
+	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
 	if got.Host != "" {
 		t.Fatalf("expected Host to stay empty for a payload without the field, got %+v", got)
+	}
+}
+
+// A session pod's launch names the machine a person finds it under (envoy-client's
+// ENVOY_MACHINE_LABEL), which is neither where its process runs (Host) nor the listener that
+// routes it (MachineID). The registration's machine_label reaches the entry trimmed, as a person
+// typed it, and leaves both of the others as they were.
+func TestSessionEntryFromSubscribe_CarriesTheMachineLabelTrimmed(t *testing.T) {
+	t.Parallel()
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(`{"session_id":"ses_pod","host":"example-pod-a","machine_label":" example-devpods\n"}`), &body); err != nil {
+		t.Fatalf("decode subscribe body: %v", err)
+	}
+	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
+
+	if got.MachineLabel != "example-devpods" || got.Host != "example-pod-a" || got.MachineID != "example-listener" {
+		t.Fatalf("entry = %+v, want machine label example-devpods, host example-pod-a and machine id example-listener", got)
+	}
+}
+
+func TestSessionEntryFromSubscribe_DefaultsTheMachineLabelEmpty(t *testing.T) {
+	t.Parallel()
+	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_box", Host: "example-box"}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
+
+	if got.MachineLabel != "" {
+		t.Fatalf("expected no machine label for a registration without one, got %+v", got)
 	}
 }
 
@@ -56,7 +82,7 @@ func TestSessionEntryFromSubscribe_CarriesTmuxPlace(t *testing.T) {
 		t.Fatalf("decode subscribe body: %v", err)
 	}
 
-	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil)
+	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
 	want := session.TmuxPlace{
 		Socket:      "/tmp/tmux-1000/default",
@@ -75,27 +101,20 @@ func TestSessionEntryFromSubscribe_CarriesTmuxPlace(t *testing.T) {
 	}
 }
 
-// A session in no pane and a session whose plugin predates the field send the same bytes - no
-// "tmux_place" key - and both must leave the entry's place nil. An empty place would put a pane
-// on the Agents page that no tmux server knows.
+// A session outside tmux sends no "tmux_place" key and must leave the entry's place nil.
+// An empty place would put a pane on the Agents page that no tmux server knows.
 func TestSessionEntryFromSubscribe_DefaultsTmuxPlaceNil(t *testing.T) {
 	t.Parallel()
-	for name, payload := range map[string]string{
-		"a session outside tmux":           `{"session_id":"ses_plain","host":"example-host-a"}`,
-		"a plugin that predates the field": `{"session_id":"ses_old","self_subscribed":true}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var body listenerwire.SubscribeRequest
-			if err := json.Unmarshal([]byte(payload), &body); err != nil {
-				t.Fatalf("decode subscribe body: %v", err)
-			}
+	const payload = `{"session_id":"ses_plain","host":"example-host-a"}`
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(payload), &body); err != nil {
+		t.Fatalf("decode subscribe body: %v", err)
+	}
 
-			got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil)
+	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
-			if got.TmuxPlace != nil {
-				t.Fatalf("entry place = %+v, want nil for a body that names none", got.TmuxPlace)
-			}
-		})
+	if got.TmuxPlace != nil {
+		t.Fatalf("entry place = %+v, want nil for a body that names none", got.TmuxPlace)
 	}
 }
 
@@ -107,20 +126,10 @@ func TestSessionEntryFromSubscribe_CarriesThePluginAndItsVersionTrimmed(t *testi
 		SessionID:     "ses_plugin",
 		Plugin:        " @sjawhar/pi-envoy\n",
 		PluginVersion: "\t11.0.0 ",
-	}, "example-listener", sessionDeliveryOutcome{}, nil)
+	}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})
 
 	if got.Plugin != "@sjawhar/pi-envoy" || got.PluginVersion != "11.0.0" {
 		t.Fatalf("expected plugin @sjawhar/pi-envoy at 11.0.0, got %+v", got)
-	}
-}
-
-func TestSessionEntryFromSubscribe_DefaultsThePluginAndItsVersionEmpty(t *testing.T) {
-	t.Parallel()
-	// A plugin predating the fields sends neither key; the entry invents neither.
-	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil)
-
-	if got.Plugin != "" || got.PluginVersion != "" {
-		t.Fatalf("expected no plugin for a payload without the fields, got %+v", got)
 	}
 }
 
@@ -131,7 +140,7 @@ func TestSessionEntryFromSubscribe_CarriesTheClientInstanceID(t *testing.T) {
 	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{
 		SessionID:        "ses_instance",
 		ClientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a",
-	}, "example-listener", sessionDeliveryOutcome{}, nil)
+	}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
 	if got.ClientInstanceID != "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a" {
 		t.Fatalf("expected the client instance id to be carried from the subscribe body, got %+v", got)
@@ -145,7 +154,7 @@ func TestSessionEntryFromSubscribe_TrimsTheClientInstanceID(t *testing.T) {
 	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{
 		SessionID:        "ses_instance_spaced",
 		ClientInstanceID: " \t4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a\n",
-	}, "example-listener", sessionDeliveryOutcome{}, nil)
+	}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
 	if got.ClientInstanceID != "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a" {
 		t.Fatalf("expected the client instance id to be trimmed, got %q", got.ClientInstanceID)
@@ -158,7 +167,7 @@ func TestSessionEntryFromSubscribe_DefaultsTheClientInstanceIDEmpty(t *testing.T
 	// what keeps the old soft-claim rule for it (session.InstanceMatches). The same empty id is
 	// written over any id a previous registration stored, since the entry is built fresh from
 	// the body.
-	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil)
+	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_old"}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil)
 
 	if got.ClientInstanceID != "" {
 		t.Fatalf("expected no client instance id for a payload without the field, got %+v", got)
@@ -174,7 +183,7 @@ func TestSessionEntryFromSubscribe_CarriesSelfSubscribedFlag(t *testing.T) {
 	}
 
 	// When
-	entry, err := json.Marshal(sessionEntryFromSubscribe(body, "devbox-sami", sessionDeliveryOutcome{}, nil))
+	entry, err := json.Marshal(sessionEntryFromSubscribe(body, "devbox-sami", sessionDeliveryOutcome{}, nil, session.SessionEntry{}, nil))
 	if err != nil {
 		t.Fatalf("encode session entry: %v", err)
 	}

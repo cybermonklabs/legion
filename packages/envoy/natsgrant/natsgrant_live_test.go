@@ -357,12 +357,14 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	})
 }
 
-// edgeOwnLanes exercises agent, role, delivery, receipt, resume and exception publishes. Two
-// project keys show that the listener, not the broker service entry, scopes role requests.
+// edgeOwnLanes uses two project keys to check that the grant's role and report subjects
+// have no fixed project list.
 var edgeOwnLanes = []string{
 	"notifications.agent.x",
 	"notifications.role.PRIV.x",
 	"notifications.role.INFRA.x",
+	"notifications.legion.PRIV.reports",
+	"notifications.legion.INFRA.reports",
 	"notifications.envoy.deliver.x",
 	"notifications.envoy.deliver.token_test.ses_test",
 	"notifications.envoy.relayreply.other.x",
@@ -373,13 +375,14 @@ var edgeOwnLanes = []string{
 }
 
 // edgeRefusedLanes are notification topics the edge's grant does not publish: the kept role lane
-// and its drain cursors, a role in the form that names no project, the Legion wake topic, a Slack
-// topic, and the exception lane of a GitHub topic.
+// and its drain cursors, a projectless role, other Legion subjects, a Slack topic and the
+// exception lane of a GitHub topic.
 var edgeRefusedLanes = []string{
 	"notifications.envoy.kept.role.x",
 	"notifications.envoy.kept.cursor.x",
 	"notifications.role.legion-infra-controller",
 	"notifications.legion.wake",
+	"notifications.legion.INFRA.notice",
 	"notifications.slack.x",
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
 }

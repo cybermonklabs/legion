@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -17,17 +18,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// refusalFieldReader is the session whose broker token reads the lookups of the rows below: a
-// person's agent whose token lists INFRA, the project of the Legion project token infra.
+// refusalFieldReader is the session whose token reads the lookups below.
 const refusalFieldReader = "ses-refusal-reader"
 
-// refusalFieldRig is one listener's /v1 behind apiAuth over the stores of one NATS account
-// (handoffRig: a live window of a nanosecond and a gone horizon of an hour), read by
-// refusalFieldReader's broker token. It is wired as main wires a listener: with the hand-off on
-// every listener but an edge one (main.go builds a legionHandoff only where no edge grant is set),
-// and, for edge, apiAuth admitting the broker token alone and holding every request to its
-// projects, as an edge listener serving INFRA does. So the one difference an edge row makes is the
-// edge itself.
+// The shared listener uses a broker token. The edge listener uses an agent token
+// whose Dispatch answer names the same project.
 type refusalFieldRig struct {
 	*handoffRig
 	handler http.Handler
@@ -38,10 +33,20 @@ type refusalFieldRig struct {
 func newRefusalFieldRig(t *testing.T, edge bool) *refusalFieldRig {
 	t.Helper()
 	rig := newHandoffRig(t, time.Nanosecond)
-	var served []string
+	logger := logging.NewWithWriter("refusal-fields", rig.logs)
 	if edge {
-		served = []string{"INFRA"}
 		rig.deps.handoff = nil
+		token := testAgentToken()
+		dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != bearerPrefix+token {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"kind":"agent","owner":"person","token_id":"lookup-token","projects":["INFRA"]}`)
+		}))
+		t.Cleanup(dispatch.Close)
+		tokens := agenttoken.New(agenttoken.Options{DispatchURL: dispatch.URL, HTTPClient: dispatch.Client()})
+		return &refusalFieldRig{handoffRig: rig, handler: apiAuth(listenerAPIAuth{edgeTokens: tokens, logger: logger}, rig.mux), token: token}
 	}
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
@@ -49,7 +54,7 @@ func newRefusalFieldRig(t *testing.T, edge bool) *refusalFieldRig {
 	answer := sessionAnswer(refusalFieldReader, "outside@example.com", caller.JKT())
 	answer.Projects = []string{"INFRA"}
 	broker.Says(token, answer)
-	auth := listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: served, logger: logging.NewWithWriter("refusal-fields", rig.logs)}
+	auth := listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), logger: logger}
 	return &refusalFieldRig{handoffRig: rig, handler: apiAuth(auth, rig.mux), caller: caller, token: token}
 }
 
@@ -57,7 +62,11 @@ func newRefusalFieldRig(t *testing.T, edge bool) *refusalFieldRig {
 func (r *refusalFieldRig) get(t *testing.T, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	r.handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, http.MethodGet, path, r.token, ""))
+	if r.caller == nil {
+		r.handler.ServeHTTP(recorder, edgeAgentRequest(http.MethodGet, r.token, path, ""))
+	} else {
+		r.handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, http.MethodGet, path, r.token, ""))
+	}
 	return recorder
 }
 

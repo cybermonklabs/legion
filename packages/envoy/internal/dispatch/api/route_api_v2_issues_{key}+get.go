@@ -37,6 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist." +
+			childStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. This read " +

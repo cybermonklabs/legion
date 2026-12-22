@@ -5,15 +5,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // withheldPayloadMark is written into every withheld frame's payload, so a log line that held any
@@ -46,15 +47,6 @@ func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	}
 }
 
-// withheldCount is envoy_edge_github_withheld_total{reason} as met's /metrics renders it, 0 for no
-// series.
-func withheldCount(t *testing.T, met *metrics.Registry, reason string) int64 {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	return max(counterValue(t, recorder.Body.String(), `envoy_edge_github_withheld_total{reason="`+reason+`"}`), 0)
-}
-
 // requireWithheldLine fails the test unless logged holds exactly one line at INFO whose message
 // begins with message, naming session, subject and reason, and unless no line of logged holds
 // withheldPayloadMark: a withheld frame is logged with its subject and reason and none of its
@@ -73,16 +65,7 @@ func requireWithheldLine(t *testing.T, logged, message, subject, reason string) 
 	}
 }
 
-// TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted holds rule 4's trace at the edge: a
-// frame the edge withholds from a session is acknowledged undelivered, logged with the session, its
-// subject and the reason, and none of its payload, and counted in envoy_edge_github_withheld_total
-// under that reason, so a send withheld there leaves a trace the operator can find. It holds both
-// places the edge withholds a frame: the session relay, whose loop answers a dropped frame
-// (frameDrop) with acknowledgeWithheld, and the relay socket (relaySocket.forward). The frames are a
-// Dispatch frame of another project, a Dispatch frame the edge cannot place in a project, and a frame
-// carrying another project's role mark, each with a mark in its payload; the control is a Dispatch
-// frame of the token's project, which passes, unlogged and uncounted.
-func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
+func TestAWithheldFrameIsLoggedWithItsSubjectAndReason(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
 	control := routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", withheldPayloadMark+" PRIV's comment")), own, "")
@@ -90,26 +73,23 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 	t.Run("the session relay", func(t *testing.T) {
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {
-				logs, met := &cmdtest.LockedBuffer{}, metrics.New()
-				m := &sessionRelays{delivery: &sessionDelivery{}, logger: logging.NewWithWriter("test", logs),
-					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
-						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
-				m.delivery.admissions.admit(payloadSession, []string{"PRIV"})
+				rig := newRelaySocketRig(t)
+				m := rig.owner.relays
+				logs := rig.owner.harness.logs
+				token := rig.dispatch.mint(payloadSession, relaySocketPerson, "PRIV")
+				rig.register(t, payloadSession, token)
 
-				if verdict := m.edgeWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}); verdict != framePasses() {
+				if _, verdict := m.edgeWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}); verdict != framePasses() {
 					t.Fatalf("UNKNOWN: the control frame of the token's project = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 				}
 				msg := bus.SessionMessage{Subject: own, Data: tc.data, SessionAcker: nakAcker{}}
-				verdict := m.edgeWithholds(payloadSession, msg)
+				_, verdict := m.edgeWithholds(payloadSession, msg)
 				if verdict.action != frameDrop || verdict.reason != tc.reason {
 					t.Fatalf("UNKNOWN: edgeWithholds = {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, tc.reason)
 				}
 				m.acknowledgeWithheld(payloadSession, "stream-1", msg, verdict.reason)
 
 				requireWithheldLine(t, logs.String(), "edge listener withheld a frame from a session", own, tc.reason)
-				if got := withheldCount(t, met, tc.reason); got != 1 {
-					t.Errorf(`envoy_edge_github_withheld_total{reason=%q} = %d, want 1`, tc.reason, got)
-				}
 			})
 		}
 	})
@@ -123,24 +103,36 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 		t.Cleanup(client.Close)
 		frame := func(data []byte) *natsgo.Msg {
 			return &natsgo.Msg{Subject: "relay." + payloadSession, Reply: bus.RelayReplyPrefix + "m1.n1." + payloadSession + ".t1",
-				Header: natsgo.Header{relayHeaderSubject: []string{own}}, Data: data}
+				Header: natsgo.Header{bus.RelayHeaderSubject: []string{own}}, Data: data}
+		}
+		answer, err := client.Connection().SubscribeSync(frame(nil).Reply)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatal(err)
 		}
 		for _, tc := range withheldFrameCases(t) {
 			t.Run(tc.name, func(t *testing.T) {
-				logs, met := &cmdtest.LockedBuffer{}, metrics.New()
-				socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: payloadSession,
-					admitted: ciphertoken.Caller{Projects: []string{"PRIV"}},
-					repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},
-						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
+				logs := &cmdtest.LockedBuffer{}
+				socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs), now: time.Now}, session: payloadSession,
+					admitted: agenttoken.Caller{Projects: []string{"PRIV"}}}
+				socket.validUntil.Store(time.Now().Add(agenttoken.AnswerLife).UnixMilli())
 
 				socket.forward(1, frame(tc.data))
 
 				requireWithheldLine(t, logs.String(), "listener: the relay socket withheld a frame from its session", own, tc.reason)
-				if line := edgeLogLines(logs.String(), "INFO", "listener: the relay socket withheld a frame from its session"); len(line) == 1 && line[0]["answer"] != relayReplyDone {
-					t.Errorf("the socket answered %v, want %s: a withheld frame is acknowledged undelivered", line[0]["answer"], relayReplyDone)
+				reply, err := answer.NextMsgWithContext(testwait.Context(t))
+				if err != nil || string(reply.Data) != "done" || reply.Header.Get("Envoy-Relay-Withheld") != "true" {
+					t.Fatalf("withheld receipt = %+v (%v), want done marked withheld", reply, err)
 				}
-				if got := withheldCount(t, met, tc.reason); got != 1 {
-					t.Errorf(`envoy_edge_github_withheld_total{reason=%q} = %d, want 1`, tc.reason, got)
+				gap := frame(tc.data)
+				gap.Header.Set(bus.RelayHeaderGap, "true")
+				gap.Header.Set(bus.RelayHeaderGapReason, string(bus.RelayGapRetention))
+				socket.forward(1, gap)
+				reply, err = answer.NextMsgWithContext(testwait.Context(t))
+				if err != nil || string(reply.Data) != "nak" || reply.Header.Get("Envoy-Relay-Withheld") != "" {
+					t.Errorf("withheld retention-gap receipt = %+v (%v), want nak without a withheld mark", reply, err)
 				}
 			})
 		}

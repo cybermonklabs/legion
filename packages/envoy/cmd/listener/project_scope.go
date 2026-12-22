@@ -445,7 +445,9 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 	if h == nil {
 		return nil, nil
 	}
-	released, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.holdsRole)
+	released := release.Released
+	h.scanCause = release.ScanCause
 	for _, role := range released {
 		h.logger.Warn("edge listener released a role claim of a project the session's token does not list",
 			slog.String("session_id", h.sessionID), slog.String("role", role), slog.Any("projects", h.projects))
@@ -470,6 +472,14 @@ type edgeTopicHold struct {
 	projects  []string
 	binding   *session.EdgeBinding
 	logger    *logging.Logger
+	scanCause error
+}
+
+func (h *edgeTopicHold) edgeBinding() *session.EdgeBinding {
+	if h == nil {
+		return nil
+	}
+	return h.binding
 }
 
 func newEdgeTopicHold(r *http.Request, sessionID string) *edgeTopicHold {

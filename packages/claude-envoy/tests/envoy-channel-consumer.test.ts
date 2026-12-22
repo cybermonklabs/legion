@@ -749,6 +749,77 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
   }
 })
 
+test("a deferred registration reports the deferral once and then reports acceptance", async () => {
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const error = "the agent token has made too many requests"
+  const why = `${error} (reason: agent_token_rate_limited)`
+  let deferred = false
+  const { client, registrations } = listener(() => {
+    if (!deferred) return { ...noInterest(), delivery: CONSUMER }
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 429,
+      responseBody: JSON.stringify({ error, reason: "agent_token_rate_limited" }),
+    })
+  })
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+      heartbeatMs: 10,
+    }),
+  )
+  const notices = () => notifier.written.filter((write) => write.eventId === undefined)
+  try {
+    const before = registrations.length
+    deferred = true
+    await waitFor(async () => notices().length === 1, "the deferral notice")
+    expect(notices()[0]?.content).toContain("Envoy registration deferred")
+    expect(notices()[0]?.content).not.toContain("Envoy inbound unavailable")
+    expect(written).toContain(
+      `envoy-channel: registration deferred (${why}); registering again every heartbeat\n`,
+    )
+    await waitFor(async () => registrations.length >= before + 2, "a repeated deferral")
+    expect(notices()).toHaveLength(1)
+    notifier.pending[0]?.reject(new Error("the test notifier did not take the notice"))
+    await waitFor(
+      async () =>
+        written.some((line) =>
+          line.includes("the session could not be told that the listener deferred its registration"),
+        ),
+      "the failed deferral notice on stderr",
+    )
+
+    deferred = false
+    await waitFor(async () => notices().length === 2, "the acceptance notice")
+    expect(notices()[1]?.content).toContain("Envoy registration accepted")
+    expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
+    expect(written).toContain(
+      "envoy-channel: the listener accepted a registration after deferring one\n",
+    )
+    notifier.pending[1]?.reject(new Error("the test notifier did not take the notice"))
+    await waitFor(
+      async () =>
+        written.some((line) =>
+          line.includes("the session could not be told that the listener accepted its registration"),
+        ),
+      "the failed acceptance notice on stderr",
+    )
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+    stderr.mockRestore()
+  }
+})
+
 // R24 of dispatch://INFRA-3589, for this server: a session whose first relay open fails at its
 // start holds no relay subject, and it receives once a later try opens the relay. That start race
 // is held for the bound (`INBOUND_FIRST_OPEN_BOUND_MS`): inside it the session is told nothing.

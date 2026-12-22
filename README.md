@@ -131,7 +131,7 @@ bun run docs:dev
 | `deploy/kubernetes/` | Example files for running Legion on Kubernetes: `legion.yaml`, the controller's file, and a model route. |
 | `docs/site/` | The documentation site, in Astro Starlight. |
 | `STRATEGY.md` | What Legion and Dispatch are for, their key metrics, tracks, commitments, and the boundaries that need the owner's decision; the design principles are the `## Design principles` section of `ARCHITECTURE.md`. |
-| `docs/` | Beside the site: the Kubernetes runtime's reference (`kubernetes.md`), plans and learnings. |
+| `docs/` | Beside the site: Kubernetes runbooks (`docs/kubernetes/`), testing rules (`docs/testing/`), plans and learnings. |
 | `scripts/` | The live end-to-end proofs (`scripts/e2e/`) and repository tooling. |
 | `patches/` | Dependency patches Bun applies at install. The `patchedDependencies` field in [`package.json`](package.json) lists them. |
 | `.github/` | CI and release workflows, and the checks they run. |
@@ -159,13 +159,14 @@ bun install                                                  # every workspace
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
-bun test scripts/<file or directory>                         # scripts/ is no workspace
+bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bunx tsc --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test ./...                             # the Legion daemon
 go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
+go -C packages/envoy run ./cmd/dispatch-modules lint        # the Dispatch boundary lint: check, then golangci-lint (the pinned release, built on each run) with .golangci-boundaries.yml's module rules filled from the notes; CI adds --exact where .github/scripts/dispatch-modules-mode.sh chooses it, and also runs `prove` (.github/scripts/dispatch-boundary.sh)
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
@@ -204,12 +205,12 @@ and the vet out too, those instructions win.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.
-The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
-Give each run its own database.
+`stage1-skeleton.sh` creates and drops its own database on the server `LEGION_E2E_PG_DSN`
+names. It does not migrate or write tables in the supplied database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+container tests in Envoy's `internal/dispatch/files` package.
 
 The Bun test scripts that run a package's files side by side name their worker count, four, one for
 each CPU of CI's runners: `--parallel=4` in `packages/pi-legion`, in `packages/dispatch`'s

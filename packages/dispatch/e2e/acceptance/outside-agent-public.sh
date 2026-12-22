@@ -220,8 +220,7 @@ unknown_of() { json_field unknown "$1"; }
 
 # refused KIND TOPIC CODE: the probe's answer to KIND (interest or publish) of TOPIC, as the session
 # `probe_as` names (the probe's own by default), is 403 and, where CODE is given, its `code` is CODE.
-# A 5xx is the edge not deciding (repositories_unknown), neither a refusal nor an admission, so it
-# is unread, as is no readable answer. Adds to the row's `wrong` or `unread`.
+# A 5xx or an unreadable answer proves neither refusal nor admission.
 refused() {
   local answer status code
   answer=$(probe "$1" "$2")

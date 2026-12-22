@@ -26,11 +26,12 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,47 +42,18 @@ const (
 	relaySocketProject      = "PRIV"
 	relaySocketOtherProject = "INFRA"
 	relaySocketPerson       = "outside@example.com"
-	// relaySocketTestCheck is how often a socket of this file's rig asks the broker again: a
-	// tenth of a second, so a row that waits for a close waits for it within a second of the
-	// answer that ends it.
+	// Relay sockets recheck quickly enough for a test to observe a refusal on the wire.
 	relaySocketTestCheck = 100 * time.Millisecond
 )
 
-// relaySocketClock is the rig's reading of now for the verifier's cache and for the socket's own
-// test of whether a token's expiry has passed, so a row moves past the five seconds a live answer
-// is reused for (ciphertoken.AffirmativeCacheTTL) without sleeping through them. A proof's own
-// window is the library's, on the real clock, which is why this clock starts at the real one and
-// only moves forward.
-type relaySocketClock struct {
-	mu     sync.Mutex
-	offset time.Duration
-}
 
-func (c *relaySocketClock) now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return time.Now().Add(c.offset)
-}
-
-func (c *relaySocketClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.offset += d
-}
-
-// relaySocketRig is two replicas of an edge deployment over the in-process server. The owner is
-// the replica that holds the session's consumer and relays it, as an edge listener's relay runs:
-// its receipts arrive under bus.RelayReplyPrefix. The socket is the other replica's: its /v1
-// behind apiAuth with broker tokens on, on a NATS connection of its own, the broker the stub that
-// answers what each row says each token is.
+// The owner relays frames; the second replica serves the WebSocket.
 type relaySocketRig struct {
 	owner   *relayRig
 	client  *bus.Client
 	sockets *relaySockets
 	server  *httptest.Server
-	broker  *ciphertokentest.StubBroker
-	caller  *ciphertokentest.Caller
-	clock   *relaySocketClock
+	dispatch *relayTestDispatch
 	logs    *cmdtest.LockedBuffer
 	// proxy is the socket replica's way to the server when a row asked for one
 	// (withSocketNATSLatency, withSocketNATSProxy), nil otherwise: a row cuts it to make that
@@ -118,6 +90,10 @@ type relaySocketRigConfig struct {
 	// held, when set, is the gate every connection the replica's server accepts writes through
 	// (heldWrites), which a row holds to hold a socket's writer inside a write.
 	held *heldWrites
+	// connectOptions are options on the socket replica's own NATS connection, such as the max
+	// payload a notice row holds it to (bus.WithMaxPayloadCap); none by default.
+	connectOptions []bus.ConnectOption
+	now func() time.Time
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -130,6 +106,10 @@ func withSocketNATSProxy() relaySocketRigOption {
 
 func withCheckEvery(every time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.checkEvery = every }
+}
+
+func withSocketNow(now func() time.Time) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.now = now }
 }
 
 func withMaxSockets(n int) relaySocketRigOption {
@@ -175,11 +155,12 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	for _, option := range options {
 		option(&config)
 	}
-	grant, err := newEdgeGrant("edge-a", []string{relaySocketProject}, metrics.New())
+	grant, err := newEdgeGrant("edge-a", metrics.New())
 	if err != nil {
 		t.Fatalf("the owner's edge grant: %v", err)
 	}
 	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	owner.deps.delivery.edge = grant
 	owner.relays.setOwned(true)
 
 	url := owner.url
@@ -188,7 +169,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 		proxy = testnats.StartProxy(t, url)
 		url = proxy.URL()
 	}
-	rig := newRelaySocketReplica(t, url, config)
+	rig := newRelaySocketReplica(t, url, owner.relays.sessions, config)
 	// The replica connects (newRelaySocketReplica) before its link slows: through the latency, its
 	// CONNECT would reach nats-server a round trip after the server sent its INFO, against the
 	// server's auth timeout (Proxy.SetLatency).
@@ -199,40 +180,16 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	return rig
 }
 
-// newRelaySocketReplica is the socket's replica of an edge deployment alone, over the server url
-// names, built as config says: its /v1 behind apiAuth with broker tokens on, on a NATS connection
-// of its own, the broker the stub that answers what each row says each token is. The rig it
-// answers holds no owner: whatever publishes on a session's relay subject on that server is what
-// the session's socket is offered.
-func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig) *relaySocketRig {
+func newRelaySocketReplica(t *testing.T, url string, sessions *session.SessionRegistry, config relaySocketRigConfig) *relaySocketRig {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, config.connectOptions...)
 	if err != nil {
 		t.Fatalf("connect the socket's replica: %v", err)
 	}
 	t.Cleanup(client.Close)
 
-	broker := ciphertokentest.NewStubBroker(t)
-	clock := &relaySocketClock{}
-	tokens := newBrokerTokens(listenerBrokerConfig{
-		BrokerURL:        broker.Server.URL,
-		AccountTokenFile: "/var/run/secrets/broker/token",
-		Origin:           listenerBrokerOrigin,
-	})
-	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: broker.Server.URL,
-		Account:   listenerBrokerAccount("listener-account-token"),
-		Origins:   []string{listenerBrokerOrigin},
-		Replay:    &spentProofsInMemory{},
-		Address:   listenerSourceAddress,
-		Now:       clock.now,
-		// The socket's tests read what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
-	})
-	if err != nil {
-		t.Fatalf("build the broker-token verifier: %v", err)
-	}
-	tokens.verifier.Store(verifier)
+	dispatch := newRelayTestDispatch(t)
+	tokens := agenttoken.New(agenttoken.Options{DispatchURL: dispatch.server.URL, HTTPClient: dispatch.server.Client()})
 
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
@@ -241,7 +198,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		}
 	})
 	logger := logging.NewWithWriter("edge-b", logs)
-	sockets := newRelaySockets(client, tokens, logger)
+	sockets := newRelaySockets(client, tokens, sessions, logger)
 	sockets.relaySocketCheckEvery = config.checkEvery
 	if config.maxSockets > 0 {
 		sockets.maxSockets = config.maxSockets
@@ -261,10 +218,12 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	if config.writeWait > 0 {
 		sockets.writeWait = config.writeWait
 	}
-	sockets.now = clock.now
+	if config.now != nil {
+		sockets.now = config.now
+	}
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
-	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{edgeTokens: tokens, logger: logger}, routes))
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}
@@ -273,34 +232,81 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	t.Cleanup(sockets.stop)
 	return &relaySocketRig{
 		client: client, sockets: sockets, server: server,
-		broker: broker, caller: ciphertokentest.NewCaller(t), clock: clock, logs: logs,
+		dispatch: dispatch, logs: logs,
 	}
 }
 
-// relaySocketAnswer is the broker's answer about a token traded for session acting for the rig's
-// person, listing projects and expiring after life: what an outside agent's access token is.
-func relaySocketAnswer(session, jkt string, life time.Duration, projects ...string) ciphertoken.Introspection {
-	return ciphertoken.Introspection{
-		Active:       true,
-		Session:      session,
-		Person:       relaySocketPerson,
-		ProjectScope: ciphertoken.ProjectScopePerson,
-		Projects:     projects,
-		ExpiresAt:    time.Now().Add(life).Unix(),
-		ClientID:     ciphertoken.ExchangeClientID,
-		Thumbprint:   jkt,
+type relayTestDispatch struct {
+	server *httptest.Server
+	mu sync.Mutex
+	answers map[string]edgeTokenAnswer
+	status map[string]int
+}
+
+func newRelayTestDispatch(t *testing.T) *relayTestDispatch {
+	t.Helper()
+	d := &relayTestDispatch{answers: make(map[string]edgeTokenAnswer), status: make(map[string]int)}
+	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/whoami" {
+			http.NotFound(w, r)
+			return
+		}
+		raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
+		d.mu.Lock()
+		answer, ok := d.answers[raw]
+		status := d.status[raw]
+		d.mu.Unlock()
+		switch {
+		case status != 0:
+			w.WriteHeader(status)
+		case !ok:
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			_ = json.NewEncoder(w).Encode(answer)
+		}
+	}))
+	t.Cleanup(d.server.Close)
+	return d
+}
+
+func (d *relayTestDispatch) answer(token string, answer edgeTokenAnswer) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.answers[token] = answer
+	delete(d.status, token)
+}
+
+func (d *relayTestDispatch) refuse(token string, status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.status[token] = status
+}
+
+func (d *relayTestDispatch) mint(session, owner string, projects ...string) string {
+	token := testAgentToken()
+	d.answer(token, edgeTokenAnswer{Kind: "agent", Owner: owner, TokenID: "token-" + session, Projects: append([]string{}, projects...)})
+	return token
+}
+
+func socketTestSubject(session string) string {
+	return "notifications.envoy.deliver.token-" + session + "." + session
+}
+
+func (rig *relaySocketRig) register(t *testing.T, session, token string, topics ...string) {
+	t.Helper()
+	route := apiAuth(listenerAPIAuth{edgeTokens: rig.sockets.tokens, logger: rig.owner.relays.logger}, rig.owner.mux)
+	rr := httptest.NewRecorder()
+	route.ServeHTTP(rr, edgeAgentRequest(http.MethodPost, token, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("register %s: %d %s", session, rr.Code, rr.Body.String())
 	}
 }
 
 // relaySocketPath is session's relay socket.
 func relaySocketPath(session string) string { return "/v1/sessions/" + session + "/relay" }
 
-// upgradeHeader is the upgrade's credential: token under the DPoP scheme and a proof the rig's
-// caller signed for a GET of session's socket at the listener's own origin.
 func (rig *relaySocketRig) upgradeHeader(t *testing.T, session, token string) http.Header {
-	t.Helper()
-	signed := rig.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), token)
-	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+	return http.Header{"Authorization": {bearerPrefix + token}}
 }
 
 // dialAs opens session's relay socket presenting header, offering the subprotocols named, and
@@ -315,8 +321,7 @@ func (rig *relaySocketRig) dialAs(t *testing.T, session string, header http.Head
 	return startRelaySocketClient(t, conn), response, nil
 }
 
-// open is a socket session opened with a fresh token the broker holds live for an hour, listing
-// the rig's project, which it fails the test unless the upgrade admits.
+// open creates a personal credential and opens its socket without registering.
 func (rig *relaySocketRig) open(t *testing.T, session string) (*relaySocketClient, string) {
 	t.Helper()
 	return rig.openAs(t, relaySocketPerson, session)
@@ -325,10 +330,7 @@ func (rig *relaySocketRig) open(t *testing.T, session string) (*relaySocketClien
 // openAs is open for a session of person.
 func (rig *relaySocketRig) openAs(t *testing.T, person, session string) (*relaySocketClient, string) {
 	t.Helper()
-	token := "access-token-of-" + session + "-" + t.Name()
-	answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
-	answer.Person = person
-	rig.broker.Says(token, answer)
+	token := rig.dispatch.mint(session, person, relaySocketProject)
 	return rig.openWith(t, session, token), token
 }
 
@@ -345,11 +347,8 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 	return client
 }
 
-// revoke has the broker hold token live no longer, as a revoke does, and moves the rig's clock past
-// the time its last live answer is reused for (ciphertoken.AffirmativeCacheTTL).
 func (rig *relaySocketRig) revoke(token string) {
-	rig.broker.Says(token, ciphertoken.Introspection{})
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
+	rig.dispatch.refuse(token, http.StatusUnauthorized)
 }
 
 // describeUpgrade is an upgrade's refusal as a failure names it: its status and its body.
@@ -643,9 +642,9 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 		header = natsgo.Header{}
 	}
 	subject := "notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"
-	header.Set(relayHeaderSubject, subject)
+	header.Set(bus.RelayHeaderSubject, subject)
 	msg := &natsgo.Msg{
-		Subject: bus.DeliverSubject(session),
+		Subject: socketTestSubject(session),
 		Reply:   relayFrameReceipt(session),
 		Header:  header,
 		Data:    marshalListenerEnvelope(t, listenerTestEnvelope(subject, "row-"+t.Name())),
@@ -910,9 +909,9 @@ func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	publisher := testnats.Connect(t, url)
 	data := bytes.Repeat([]byte("x"), 512<<10)
-	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
+	header := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
-		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: data}); err != nil {
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: socketTestSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: data}); err != nil {
 			t.Fatalf("publish frame %d: %v", i, err)
 		}
 	}

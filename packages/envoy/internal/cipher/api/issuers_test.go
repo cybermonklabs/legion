@@ -358,3 +358,12 @@ func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 		t.Fatalf("the unread Kubernetes issuer was read %d more times for the Google tokens, want none", after-reads)
 	}
 }
+
+func googleIdentityToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account string) string {
+	t.Helper()
+	claims := issuer.Claims(account, machineAudience)
+	claims["email"], claims["email_verified"] = account, true
+	now := time.Now()
+	claims["iat"], claims["nbf"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(-5*time.Second).Unix(), now.Add(time.Hour).Unix()
+	return issuer.Mint(t, key, claims)
+}

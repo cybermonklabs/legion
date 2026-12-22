@@ -98,4 +98,45 @@ untouched "$base"
 check "a ci-targets download that fails is unknown" "$(is "$status:$verdict" 0:unknown)"
 check "it names the download" "$(contains "$summary" "could not be downloaded")"
 
+# A clone that lacks the base fetches it from origin. A whole clone stays whole (INFRA-2257: a
+# fetch with a depth made a developer's whole clone shallow, so every worktree of it read cut
+# history), and a shallow one, as actions/checkout leaves the runner's, still fetches one commit
+# deep. The origin is a bare copy of the scratch repository with a branch side one commit past
+# base; each clone takes main alone, so it lacks side's tip.
+mv "$work/bin/gh.off" "$work/bin/gh"
+origin=$work/origin.git
+git clone -q --bare "$repo" "$origin"
+git -C "$origin" config uploadpack.allowAnySHA1InWant true
+side_tip=$(git -C "$origin" -c user.name=t -c user.email=t@t commit-tree -p "$base" -m side "$base^{tree}")
+git -C "$origin" update-ref refs/heads/side "$side_tip"
+# clone <name> [git clone option...]: a clone of origin's main alone with this script beside it.
+clone() {
+  local dir=$work/$1
+  shift
+  git clone -q --single-branch --branch "$(git -C "$repo" symbolic-ref --short HEAD)" "$@" "file://$origin" "$dir"
+  mkdir -p "$dir/.github/scripts"
+  cp "$script_dir/ci-ok-untouched.sh" "$script_dir/gh-read.sh" "$dir/.github/scripts/"
+  echo "$dir"
+}
+holds() { git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null && echo true || echo false; }
+
+echo "a whole clone that lacks the base fetches it and stays whole"
+saved_repo=$repo
+repo=$(clone whole)
+check "the clone lacks side's tip before the run" "$(is "$(holds "$repo" "$side_tip")" false)"
+untouched "$side_tip"
+check "the verdict is pass" "$(is "$status:$verdict" 0:pass)"
+check "the base is fetched" "$(is "$(holds "$repo" "$side_tip")" true)"
+check "the clone is still whole" "$(is "$(git -C "$repo" rev-parse --is-shallow-repository)" false)"
+
+echo "a shallow clone that lacks the base still fetches it one commit deep"
+repo=$(clone shallow --depth=1)
+check "the clone is shallow before the run" "$(is "$(git -C "$repo" rev-parse --is-shallow-repository)" true)"
+untouched "$side_tip"
+check "the verdict is pass" "$(is "$status:$verdict" 0:pass)"
+check "the base is fetched" "$(is "$(holds "$repo" "$side_tip")" true)"
+check "the clone is still shallow, its base one commit deep" \
+  "$(is "$(git -C "$repo" rev-parse --is-shallow-repository):$(git -C "$repo" rev-list --count "$side_tip")" true:1)"
+repo=$saved_repo
+
 summary "ci-ok-untouched.sh: its verdicts, its arguments and the reads that fail before it"

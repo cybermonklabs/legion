@@ -6,7 +6,7 @@ import Cores.Workflow.ProgressStalls
 Lines are of this tree: `infra-6532/g1-plants`, the copy of cybermonklabs/legion #10082's workflow core. The stall
 (`ProgressClose.lean:104-114`, `Close.FinishedAttesterUncovered`): an open attesting task `t`'s attestation reaches an
 attester `u` that is finished, does not cover its inputs, and whose every input other than itself passed its steps.
-`taskAttested t` (`Attest.lean:714-715`) stays false, so the finish (`finishPass`, `Attest.lean:857-858`) never makes `t`
+`taskAttested t` (`Attest.lean:714-715`) stays false, so the finish (`finishPass`, `Attest.lean:873-874`) never makes `t`
 done. #10082's core has no rerun of a done attester (b66fed97's `rerunsDone` does not exist here), so the predicate has
 no `rerunsDone s u = false` term: it is wider than b66's, and holds of a finished attester off main too.
 
@@ -37,8 +37,9 @@ therefore starts with `b` done: the close moves no done task (the settle's rejoi
 `Step.lean:482-498`; `returnLacking` reads a passed task or one at the merge's gate, `Step.lean:961-977`), and no task
 attests `b`, so no failure returns it (`returnInputs`, `Step.lean:343-353`). `a` must be done first for `b` to finish,
 and `a` is done only once every attester of it covers it (`taskAttested`), so `c` has an earlier pass of `a` at `h0` in
-the evidence and runs its test again. `c` needs `b` too: so `c` reads `b`, and `c`'s pass is no attestation head `b`'s
-join must hold (`containsAttestationHeads`, `Attest.lean:733-744`), which is what lets `b` finish.
+the evidence and runs its test again. `c` needs `b` too, so `c` reads `b`. `b` neither implements nor merges, so its
+attestation-head fence passes whatever `c` read (`AttestHeadScope.fence_scope`; `containsAttestationHeads`,
+`Attest.lean:759-760`).
 
 Fixture `r0` (three tasks): `a` implements and is done at `h0`, the read of its own head standing; `b` tests `a` (needs
 `a`), is done at `hb` with a pass of `a` at `h0`, its own pull request open at `hb`; `c` tests `a` (needs `a` and `b`),
@@ -51,12 +52,12 @@ report owed (M3). `a` and `b` are finished.
 * Fact 2 (`acts2`): a person merges `b`'s own pull request to main (`EngineWrite.gitHub`, `Fact.lean:297-299`). `b`
   stands on main.
 * Fact 3 (`acts3`): `a`'s run starts, its start is delivered, its implementer passes it at `h1` (`passAttested`,
-  `Attest.lean:919-950`). The close's settle rejoins `c` (its row failed, `Step.lean:495-498`) and passes over `b`, which
+  `Attest.lean:932-963`). The close's settle rejoins `c` (its row failed, `Step.lean:495-498`) and passes over `b`, which
   is done. `a`'s read is due (M4).
 * Fact 4 (`acts4`): the read's answer (main's E1, `EngineWrite.readAnswer`, `Fact.lean:262-264`, under `ReadAnswerOK`):
   `a`'s own head at `h1`, written in place of `a`'s joined inputs with the digest of the inputs the read compared
   (`answeredTask`, `Fact.lean:213-215`). `a` needs nothing, so its read compares no input and stands (`readStands`,
-  `Attest.lean:781-782`). `a` waits for `c` (M6), which waits for its join (M5).
+  `Attest.lean:797-798`). `a` waits for `c` (M6), which waits for its join (M5).
 * Fact 5 (`acts5`): the join's answer, the start of `c`'s run, and `c`'s tester's pass of `a` at `h1`. `c` covers `a`;
   `b` does not, and no rule moves it. `taskAttested a` is false, so `a` is never made done; `returnLacking` does not
   return `a` (its read stands and lacks nothing, `Step.lean:961-964`), and `a` has no next move. `c`, which needs `a`,
@@ -69,7 +70,7 @@ Controls:
   after fact 2) does not stall: fact 3's close rejoins `b` (`Step.lean:477-486`).
 * `control_flag_drops` restates b66's `control_flag_outlives_head` (a copy finding there): where the ancestry write
   marks `a` on main at fact 2, the flag no longer outlives the head it was read for. `passAttested` drops it at a new
-  passed head (`Attest.lean:933-936`, WF-OM1), so `a`, passed at `h1`, is not finished and the stall is not hidden.
+  passed head (`Attest.lean:946-949`, WF-OM1), so `a`, passed at `h1`, is not finished and the stall is not hidden.
 
 ## Go's side
 
@@ -337,13 +338,13 @@ theorem r3_progressing (reaches : Notice → Prop) : Progressing reaches r3 := b
 /-! ## Fact 4: the read of `a`'s head answers (main's E1) -/
 
 def answer : List Input := [{ key := "head:a", head := "h1" }]
-def readOf (s : State) : State := withTask s 0 (answeredTask s (s.tasks.getD 0 default) answer "d-a")
+def readOf (s : State) : State := withTask s 0 (answeredTask s (s.tasks.getD 0 default) answer "d-a" "c-a")
 
 def acts4 (s : State) : List Act := [.write (readOf s)]
 def r4 : State := factOf step r3 (acts4 r3) 500 [] []
 
 theorem acts4_ok : FactActs step 500 [] [] r3 [] (acts4 r3) := by
-  refine ⟨trivial, [], [], .readAnswer r3 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r3 0 answer "d-a" "c-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
@@ -429,7 +430,7 @@ theorem acts3o_ok : FactActs step 420 [] [] r1 [] (acts3 r1) := by
   refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem acts4o_ok : FactActs step 500 [] [] r3o [] (acts4 r3o) := by
-  refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer r3o 0 answer "d-a" "c-a" (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
@@ -483,7 +484,7 @@ def r3Flag : State := factOf step (flagA r2) (acts3 (flagA r2)) 420 [] []
 
 /-- **Restated from b66's `control_flag_outlives_head`** (a copy finding there: the flag outlived the head it was read
 for, so the copy finished `a` as standing on main and hid this stall). On this core `passAttested` drops the flag at a
-new passed head (`Attest.lean:933-936`, WF-OM1): with `a` marked on main at `h0`, `a` passes at `h1` off main and is not
+new passed head (`Attest.lean:946-949`, WF-OM1): with `a` marked on main at `h0`, `a` passes at `h1` off main and is not
 finished, so the route's stall is not hidden. -/
 theorem control_flag_drops :
     (r3Flag.tasks.getD 0 default).passedHead = "h1" ∧ (r3Flag.tasks.getD 0 default).passedHeadOnMain = false ∧

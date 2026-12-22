@@ -13,7 +13,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
@@ -30,6 +29,13 @@ func TestEdgeFrameVerdict(t *testing.T) {
 	const ownIssue = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	const github = "notifications.github.acme.pub.pr.1"
+	// A record of a run (step.recorded, plan.recorded) is no event of its issue, and goes out on a
+	// family of its own, which names the issue's project first as an issue event does. The two rows
+	// are a pair: a family with no row in the subject-project table reads as no project, which the
+	// edge withholds with the reason a project not held gets, so the withheld row stands with or
+	// without the record family's row, and the passing row is the one that row decides.
+	ownRecord := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "step.recorded")
+	otherRecord := contracts.DispatchRecordSubject("PUB", "PUB-1", "step.recorded")
 
 	frame := func(topic, role string) []byte {
 		fields := map[string]string{}
@@ -62,17 +68,19 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"an other-project role-lane forward is withheld", own, contracts.RoleTopicPrefix + pubRole, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on another session's agent subject is withheld", otherAgent, otherAgent, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the own subject with no envelope topic is withheld", own, "", "", frameDrops(withheldProjectNotHeld)},
-		{"a non-role forward of a GitHub event on the own subject is withheld", own, github, "", frameDrops(withheldProjectNotHeld)},
+		{"a non-role forward of a GitHub event on the own subject is withheld", own, github, "", frameDrops(edgeGitHubNotServed)},
 		{"a non-role forward of another agent subject on the own subject is withheld", own, otherAgent, "", frameDrops(withheldProjectNotHeld)},
 		{"the wildcard own subject is no one's and is withheld", contracts.AgentTopicPrefix + "*." + session, contracts.AgentTopicPrefix + "*." + session, "", frameDrops(withheldProjectNotHeld)},
-		{"a GitHub header whose envelope names a topic that is no GitHub event's is withheld", github, ownIssue, "", frameDrops(withheldProjectNotHeld)},
-		{"a GitHub header with no reader stands answer_unknown", github, "", "", frameAnswerUnknownVerdict()},
+		{"a GitHub header whose envelope names an allowed topic is withheld", github, ownIssue, "", frameDrops(edgeGitHubNotServed)},
+		{"a GitHub header without an envelope topic is withheld", github, "", "", frameDrops(edgeGitHubNotServed)},
 		{"a topic of the token's project passes", ownIssue, ownIssue, "", framePasses()},
 		{"a topic of a project the token does not list is withheld", otherIssue, otherIssue, "", frameDrops(withheldProjectNotHeld)},
 		{"a relay header of the token's project whose envelope names another project is withheld", ownIssue, otherIssue, "", frameDrops(withheldProjectNotHeld)},
+		{"a record of a run of the token's project passes", ownRecord, ownRecord, "", framePasses()},
+		{"a record of a run of a project the token does not list is withheld", otherRecord, otherRecord, "", frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, session, projects, tc.subject, frame(tc.topic, tc.role))
+			verdict := edgeFrameVerdict(session, projects, tc.subject, frame(tc.topic, tc.role))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, topic=%q, role=%q) = {action %d, reason %q}, want {action %d, reason %q}",
 					tc.subject, tc.topic, tc.role, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -106,9 +114,6 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	const github = "notifications.github.acme.pub.pr.1"
 	projects := []string{"PRIV"}
-	repositories := &edgeRepositories{now: time.Now, answers: map[string]repositoryAnswer{
-		"PRIV": {repositories: []string{"acme/pub"}, readAt: time.Now()},
-	}}
 
 	// object writes a JSON object of fields in order, each a key's text as it sits between its
 	// quotes and a raw JSON value, so a row can repeat a key or write one with an escape.
@@ -139,9 +144,8 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 	// by the rule the row names and not by its payload (dispatchFrameWithheld).
 	privEvent := payload(field{"issue_key", text("PRIV-1")}, field{"project", text("PRIV")}, field{"type", text("comment.created")},
 		field{"actor", `{"kind":"user","id":"alice"}`}, field{"payload", `{"id":"c-1","body":"PRIV's comment"}`})
-	passed := frameVerdict{action: framePass, answered: true}
 	notHeld := frameDrops(withheldProjectNotHeld)
-	notInProject := frameDrops(withheldNotInProject)
+	noGitHub := frameDrops(edgeGitHubNotServed)
 	ambiguous := frameDrops(withheldAmbiguousKey)
 	prototype := frameDrops(withheldPrototypeKey)
 
@@ -201,7 +205,7 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 		{name: "another project's event with text after it, under the token's project", subject: ownIssue,
 			data: []byte(`{"source":"dispatch","topic":"` + otherIssue + `","payload":` + privEvent + `} x`), want: notHeld},
 		{name: "a GitHub event of the token's repository with text after it", subject: github,
-			data: append(object(field{"topic", text(github)}, field{"payload", pubRepo}), " x"...), want: notInProject},
+			data: append(object(field{"topic", text(github)}, field{"payload", pubRepo}), " x"...), want: noGitHub},
 		{name: "control: a frame that is no JSON, under the token's project, passes by its subject as the encoding/json read passed it", subject: ownIssue,
 			data: []byte("xxxxxxxx"), want: framePasses()},
 
@@ -214,22 +218,8 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 		{name: "another project's role mark beside an event id written as a number", subject: own,
 			data: object(field{"topic", text(own)}, field{"role", text(pubRole)}, field{"event_id", "4626"}), want: notHeld},
 
-		{name: "a GitHub event of another repository and a later Payload of the token's", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", secretRepo}, field{"Payload", pubRepo}), want: ambiguous, goRepo: "acme/pub"},
-		{name: "repeated payload keys, the last of the token's repository", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", secretRepo}, field{"payload", pubRepo}), want: ambiguous, goRepo: "acme/pub"},
-		{name: "a GitHub payload naming another repository and a later Repo of the token's", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", payload(field{"repo", text("acme/secret")}, field{"Repo", text("acme/pub")})}), want: ambiguous, goRepo: "acme/pub"},
-		{name: "a GitHub payload with repeated repo keys, the last of the token's repository", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", payload(field{"repo", text("acme/secret")}, field{"repo", text("acme/pub")})}), want: ambiguous, goRepo: "acme/pub"},
-		{name: "a GitHub payload whose __proto__ key holds the token's repository", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", payload(field{"__proto__", string(object(field{"repo", text("acme/pub")}))})}), want: prototype},
-		{name: "a GitHub payload of the token's repository followed by another repository's object", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", text(`{"repo":"acme/pub"} {"repo":"acme/secret","title":"secret"}`)}), want: notInProject},
-		{name: "a GitHub payload of the token's repository with a misspelt literal", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", text(`{"repo":"acme/pub","x":tru}`)}), want: notInProject},
-		{name: "a GitHub payload of the token's repository beside a value nested 10,001 deep", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", text(`{"repo":"acme/pub","deep":` + deep + `}`)}), want: notInProject},
+		{name: "a GitHub payload that names the token's former repository is withheld", subject: github,
+			data: object(field{"topic", text(github)}, field{"payload", pubRepo}), want: noGitHub},
 
 		{name: "control: a topic of the token's project", subject: ownIssue,
 			data: object(field{"topic", text(ownIssue)}), want: framePasses()},
@@ -247,12 +237,10 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 			data: object(field{"topic", text(own)}, field{"role", text(privRole)}), want: framePasses()},
 		{name: "control: another project's role mark", subject: own,
 			data: object(field{"topic", text(own)}, field{"role", text(pubRole)}), want: notHeld},
-		{name: "control: a GitHub event of the token's repository", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", pubRepo}), want: passed},
-		{name: "control: a GitHub event of another repository", subject: github,
-			data: object(field{"topic", text(github)}, field{"payload", secretRepo}), want: frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}},
-		{name: "control: a GitHub header whose envelope names another project's topic", subject: github,
-			data: object(field{"topic", text(otherIssue)}, field{"payload", pubRepo}), want: notHeld},
+		{name: "a GitHub event of another repository is also withheld", subject: github,
+			data: object(field{"topic", text(github)}, field{"payload", secretRepo}), want: noGitHub},
+		{name: "a GitHub header whose envelope names another project's topic is withheld", subject: github,
+			data: object(field{"topic", text(otherIssue)}, field{"payload", pubRepo}), want: noGitHub},
 		{name: "control: brackets, a comma and an escaped quote in a string before another project's topic", subject: ownIssue,
 			data: object(field{"x", text(`]},"{[`)}, field{"topic", text(otherIssue)}), want: notHeld, goTopic: otherIssue},
 		{name: "control: a nested topic naming the token's project beside another project's top-level topic", subject: ownIssue,
@@ -309,10 +297,10 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 					t.Fatalf("encoding/json reads the frame's %s as %q, want %q: the frame does not split the readers as the row says", check.what, check.got, check.want)
 				}
 			}
-			verdict := edgeFrameVerdict(repositories, session, projects, tc.subject, tc.data)
+			verdict := edgeFrameVerdict(session, projects, tc.subject, tc.data)
 			if verdict != tc.want {
-				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q, answered %t}, want {action %d, reason %q, answered %t}",
-					tc.subject, tc.data[:min(len(tc.data), 200)], verdict.action, verdict.reason, verdict.answered, tc.want.action, tc.want.reason, tc.want.answered)
+				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					tc.subject, tc.data[:min(len(tc.data), 200)], verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
 	}
@@ -383,7 +371,7 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 			case tc.role != "" && (err != nil || frame.role != tc.role):
 				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q", frame.role, err, tc.role)
 			}
-			verdict := edgeFrameVerdict(nil, session, projects, own, tc.data)
+			verdict := edgeFrameVerdict(session, projects, own, tc.data)
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -456,7 +444,7 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 		{"another project's issue topic under the token's role mark, its Dispatch payload of the token's project",
 			frame(topic(otherIssue), role(privRole), dispatch, privComment), privKey, notHeld},
 		{"a GitHub event under the token's role mark",
-			frame(topic(github), role(privRole), [2]string{"payload", text(`{"repo":"acme/secret"}`)}), privKey, notHeld},
+			frame(topic(github), role(privRole), [2]string{"payload", text(`{"repo":"acme/secret"}`)}), privKey, frameDrops(edgeGitHubNotServed)},
 		{"another session's agent subject under another project, with the token's role mark",
 			frame(topic(contracts.AgentSubject("PUB", "ses_w")), role(privRole)), privKey, notHeld},
 		{"the wildcard project's agent subject with the token's role mark",
@@ -495,7 +483,7 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 			if got, err := readRoleFrame(tc.data); err != nil || got.role != tc.role {
 				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q: the frame is not the role message the row says", got.role, err, tc.role)
 			}
-			verdict := edgeFrameVerdict(nil, session, projects, own, tc.data)
+			verdict := edgeFrameVerdict(session, projects, own, tc.data)
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)

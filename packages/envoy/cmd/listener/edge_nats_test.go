@@ -1,16 +1,13 @@
 package main
 
 import (
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
@@ -19,31 +16,18 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// edgeProject is the one project this package's edge listeners serve.
 const edgeProject = "PRIV"
 
-// startEdgeListenerProcess starts binary as an edge listener of projects (ENVOY_EDGE_PROJECTS),
-// machine machineID, against the NATS at uri, with env added to its environment: on a loopback port
-// the test holds (startListenerProcess says why), taking broker access tokens from the broker at
-// brokerURL, which it asks with accountToken, and no other credential, as an edge listener takes
-// them.
-func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, brokerURL, accountToken string, env ...string) *listenerProcess {
+func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, dispatchURL string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
-	account := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(account, []byte(accountToken), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cmd := exec.Command(binary)
 	cmd.Env = append([]string{
 		"PORT=" + strconv.Itoa(held.Port),
 		"ENVOY_LISTEN_HOST=127.0.0.1",
 		"ENVOY_MACHINE_ID=" + machineID,
 		"NATS_URLS=" + uri,
-		config.EdgeProjectsEnvVar + "=" + projects,
-		EnvBrokerURL + "=" + brokerURL,
-		EnvBrokerAccountTokenFile + "=" + account,
-		EnvPublicURL + "=http://127.0.0.1:" + strconv.Itoa(held.Port),
+		config.EdgeDispatchURLEnvVar + "=" + dispatchURL,
 	}, env...)
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	return &listenerProcess{Process: cmdtest.Start(t, "the edge listener "+machineID, cmd), port: held.Port}
@@ -56,9 +40,8 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
-	broker := ciphertokentest.NewStubBroker(t)
-
-	refused := startEdgeListenerProcess(t, binary, uri, "edge-no-stream", edgeProject, broker.Server.URL, edgeAccountToken)
+	const dispatchURL = "http://dispatch.example"
+	refused := startEdgeListenerProcess(t, binary, uri, "edge-no-stream", dispatchURL)
 	refused.WaitExit(t, "its start")
 	output := refused.Output.String()
 	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
@@ -73,7 +56,7 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	shared.Terminate(t)
 	shared.WaitExit(t, "SIGTERM")
 
-	started := startEdgeListenerProcess(t, binary, uri, "edge-with-stream", edgeProject, broker.Server.URL, edgeAccountToken)
+	started := startEdgeListenerProcess(t, binary, uri, "edge-with-stream", dispatchURL)
 	started.waitHealthy(t)
 	if output := started.Output.String(); strings.Contains(output, "role lane subscribed") || !strings.Contains(output, "role lane not subscribed") {
 		t.Fatalf("the edge listener opened a role lane, or did not say it opened none:\n%s", output)
@@ -92,7 +75,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 			t.Setenv("ENVOY_MACHINE_ID", "edge-naming-mode")
 			t.Setenv("NATS_URLS", testnats.URL(t))
 			t.Setenv(consumernames.ModeEnvVar, string(mode))
-			t.Setenv(config.EdgeProjectsEnvVar, edgeProject)
+			t.Setenv(config.EdgeDispatchURLEnvVar, "http://dispatch.example")
 			for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar, bus.ListenerRoleEnvVar} {
 				fixtureenv.Unset(t, name)
 			}
@@ -133,13 +116,13 @@ func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 		machineID = "host.example.internal"
 		prefix    = "_INBOX_envoy_edge_host%2Eexample%2Einternal"
 	)
-	edge, err := newEdgeGrant(machineID, []string{edgeProject}, metrics.New())
+	edge, err := newEdgeGrant(machineID, metrics.New())
 	if err != nil {
-		t.Fatalf("newEdgeGrant(%q, [%s]): %v", machineID, edgeProject, err)
+		t.Fatalf("newEdgeGrant(%q): %v", machineID, err)
 	}
-	grant, err := natsgrant.Edge(machineID, []string{edgeProject})
+	grant, err := natsgrant.Edge(machineID)
 	if err != nil {
-		t.Fatalf("natsgrant.Edge(%q, [%s]): %v", machineID, edgeProject, err)
+		t.Fatalf("natsgrant.Edge(%q): %v", machineID, err)
 	}
 	if edge.inboxPrefix != prefix || grant.Subscribe[0] != prefix+".>" {
 		t.Fatalf("the start's inbox prefix is %q and the grant subscribes %q, want %q under both", edge.inboxPrefix, grant.Subscribe[0], prefix)
@@ -155,7 +138,7 @@ func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	if want := "the server holds no " + bus.Stream + " stream"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the edge's start ended with %q, want it to name the missing stream (%q): its read was not answered under %s", err, want, prefix)
 	}
-	if refused, err := newEdgeGrant("host example", []string{edgeProject}, metrics.New()); err == nil || refused != nil || !strings.Contains(err.Error(), "edge mode") {
-		t.Fatalf("newEdgeGrant(host example, [%s]) = %v, %v; want no grant and a refusal naming edge mode", edgeProject, refused, err)
+	if refused, err := newEdgeGrant("host example", metrics.New()); err == nil || refused != nil || !strings.Contains(err.Error(), "edge mode") {
+		t.Fatalf("newEdgeGrant(host example) = %v, %v; want no grant and a refusal naming edge mode", refused, err)
 	}
 }

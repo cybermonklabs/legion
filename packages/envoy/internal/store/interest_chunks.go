@@ -148,7 +148,7 @@ func (r *Registry) malformedRecordAs(msg, sessionID string, revision uint64, err
 // a write deletes and what it leaves to the reaper's collection). The manifest carries row's view
 // for an earlier build (ChunkedRecordView), so a listener of that build serves and counts the
 // session from it. A session id under the chunk keys' prefix is refused (kvchunk.ReservedKey): no
-// record stands there. sent counts each bucket write for the interest reaper.
+// record stands there. sent counts each bucket write the caller sends (kvchunk.Sent).
 func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout, sent kvchunk.Sent) (kvchunk.Written, uint64, error) {
 	return r.putInterestWithMsgID(ctx, sessionID, row, record, revision, replaced, sent, "")
 }
@@ -162,7 +162,7 @@ func (r *Registry) putInterestWithMsgID(ctx context.Context, sessionID string, r
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, head []byte) (uint64, error) {
+	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 		if msgID == "" {
 			return kv.UpdateWithin(ctx, sessionID, head, revision)
 		}

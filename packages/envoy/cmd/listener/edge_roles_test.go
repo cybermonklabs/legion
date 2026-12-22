@@ -1,15 +1,6 @@
 package main
 
-// edge_roles_test.go holds the edge listener's rows for the roles a session brings to the edge
-// and a role read naming a holder of no project of the reader's: the release at the registration
-// of every claim of another project's role, also while the role claim copy refills, the 503 of a
-// registration whose release fails, and the place of an outside holder left out of a read. The
-// other request rules are in edge_mode_test.go, the GitHub rows in edge_repositories_test.go, and
-// the rig every edge row runs on is in edge_rig_test.go.
-//
-// As there, every row reads the projects its listener serves from ENVOY_EDGE_PROJECTS when the
-// test's own environment sets it, and serves PRIV otherwise (edgeTestProjects), so the control
-// every row is run under once is the same command with ENVOY_EDGE_PROJECTS set empty.
+// The no-edge control runs these requests through the shared listener's broker gate.
 
 import (
 	"context"
@@ -99,7 +90,7 @@ func TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject(t *testing.T) {
 	const holder, sender = "ses_edge_ff_holder", "ses_edge_ff_sender"
 	token := rig.personToken(holder, "PRIV")
 	senderToken := rig.namedToken(sender, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+	standIn := rig.standIn(t, holder)
 	requireStatus(t, rig.subscribe(t, token, holder), http.StatusOK, "the holder's registration")
 	requireStatus(t, rig.subscribe(t, senderToken, sender), http.StatusOK, "the sender's registration")
 	requireEdgeRefusal(t, rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"lead-reviewer","soft":true}`, holder)),
@@ -319,7 +310,7 @@ func (kv stalledSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
 // to began, which no stall holds: that item ends the wait for a held read once none can come.
 func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
+	request := rig.request(t, method, token, path, body)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		recorder := httptest.NewRecorder()
@@ -775,7 +766,7 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, privIssues = "ses_edge_role_moved", "notifications.dispatch.issue.PRIV.>"
 	const infraRole, privRole = "legion-infra-infra-9-reviewer", "legion-priv-priv-9-tester"
-	rig.placeElsewhere(t, moved)
+	rig.placeBoundElsewhere(t, moved, []string{"INFRA", "PRIV"})
 	for _, role := range []string{infraRole, privRole} {
 		if _, err := rig.deps.registry.SetRole(moved, "shared-listener", role, false); err != nil {
 			t.Fatalf("claim %s for %s on the other listener: %v", role, moved, err)
@@ -791,7 +782,7 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 		t.Fatalf("UNKNOWN: %s's claim before the registration reads %+v (%v), not %s's", privRole, before, err, moved)
 	}
 
-	standIn := startSessionStandIn(t, rig.url, moved, answerDone)
+	standIn := rig.standIn(t, moved)
 	answer := rig.subscribe(t, rig.personToken(moved, "PRIV"), moved, privIssues)
 	requireStatus(t, answer, http.StatusOK, "the moved session's registration at the edge")
 	warnings := registrationWarnings(t, answer)
@@ -838,7 +829,7 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 	rig := newEdgeRig(t)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const sessionID, infraRole = "ses_edge_forwarded_before", "legion-infra-infra-5-tester"
-	rig.placeElsewhere(t, sessionID, "INFRA")
+	rig.placeBoundElsewhere(t, sessionID, []string{"INFRA"})
 	if _, err := rig.deps.registry.SetRole(sessionID, "shared-listener", infraRole, false); err != nil {
 		t.Fatalf("claim %s for %s on the other listener: %v", infraRole, sessionID, err)
 	}
@@ -855,7 +846,7 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 		t.Fatalf("UNKNOWN: the role lane forwarded INFRA's %s message to no session, so the row has no frame to see", infraRole)
 	}
 
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	standIn := rig.standIn(t, sessionID)
 	requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.dispatch.issue.PRIV.>"), http.StatusOK,
 		"the session's registration at the edge")
 	if claim, err := rig.deps.registry.RoleClaim(t.Context(), infraRole); err != nil || (claim.Revision != 0 && claim.HolderSessionID == sessionID) {
@@ -881,7 +872,7 @@ func TestAnEdgeReleasesAnotherProjectsClaimWhileTheClaimViewRefills(t *testing.T
 	rig := newEdgeRig(t)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_role_refill", "legion-infra-infra-7-reviewer"
-	rig.placeElsewhere(t, moved)
+	rig.placeBoundElsewhere(t, moved, []string{"INFRA"})
 	if _, err := rig.deps.registry.SetRole(moved, "shared-listener", infraRole, false); err != nil {
 		t.Fatalf("claim %s for %s on the other listener: %v", infraRole, moved, err)
 	}
@@ -914,7 +905,7 @@ func TestAnEdgeReleasesAClaimNoRowNamesWhileTheClaimViewRefills(t *testing.T) {
 	rig := newEdgeRig(t)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_role_unnamed", "legion-infra-infra-8-reviewer"
-	rig.placeElsewhere(t, moved)
+	rig.placeBoundElsewhere(t, moved, []string{"INFRA"})
 	// A claim whose lane topic is on no row of the session: written to the role bucket alone, as
 	// a grant through another listener whose row write was lost leaves it.
 	record, err := json.Marshal(store.RoleClaim{HolderSessionID: moved, ClaimedAt: time.Now().UnixMilli()})
@@ -957,7 +948,7 @@ func TestAnEdgeRegistrationWhoseRoleReleaseFailsIsRefused(t *testing.T) {
 	rig := newEdgeRig(t)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_release_fails", "legion-infra-infra-6-reviewer"
-	rig.placeElsewhereFollowing(t, moved, []string{}, contracts.RoleTopicPrefix+infraRole)
+	rig.placeBoundElsewhere(t, moved, []string{"INFRA"}, contracts.RoleTopicPrefix+infraRole)
 	// JSON that is not a claim is a record no read can decode (store.ErrMalformedRoleClaim); a
 	// string that is not JSON would read as an earlier build's bare holder id.
 	if _, err := registryRoleKV(t, rig.deps.registry).Put(infraRole, []byte(`{"holder_session_id":7}`)); err != nil {

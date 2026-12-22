@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2/handler/rfc9449"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -94,9 +95,9 @@ func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStora
 	})
 }
 
-// edgeLBAuth is the edge's admission of edgeLBProject over tokens.
+// Use the explicitly trusted proxy path for the broker-specific rate-limit tests.
 func edgeLBAuth(tokens *brokerTokens, logger *logging.Logger) listenerAPIAuth {
-	return listenerAPIAuth{brokers: tokens, edgeProjects: []string{edgeLBProject}, logger: logger}
+	return listenerAPIAuth{brokers: tokens, trustedProxies: forwardingProxies(true, nil), logger: logger}
 }
 
 // noContent is a route that serves every request it is handed.
@@ -248,6 +249,39 @@ func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 		if recorder := behind.sender.send(edgeLBToken, net.JoinHostPort(behind.peer, "40100"), "203.0.113.9,"+edgeLBAddress); recorder.Code != http.StatusNoContent {
 			t.Errorf("%s, the balancer's own line: status %d body %s, want 204", behind.name, recorder.Code, recorder.Body.String())
 		}
+	}
+}
+
+func TestEdgeAgentTokenChecksTheForwardedAddressBeforeDispatch(t *testing.T) {
+	t.Parallel()
+	token := testAgentToken()
+	calls := 0
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Authorization") != bearerPrefix+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"kind":"agent","owner":"person","token_id":"token-id","projects":["TEST"]}`)
+	}))
+	defer dispatch.Close()
+	admission := agenttoken.New(agenttoken.Options{DispatchURL: dispatch.URL, HTTPClient: dispatch.Client()})
+	handler := apiAuth(listenerAPIAuth{edgeTokens: admission, logger: logging.NewWithWriter("test", io.Discard)}, noContent)
+	send := func(peer, forwarded string) int {
+		rec := httptest.NewRecorder()
+		req := edgeAgentRequest(http.MethodGet, token, "/v1/sessions", "")
+		req.RemoteAddr = peer
+		if forwarded != "" {
+			req.Header.Set("X-Forwarded-For", forwarded)
+		}
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if got := send("35.191.7.7:40001", ""); got != http.StatusBadRequest || calls != 0 {
+		t.Fatalf("request from the proxy without a forwarded address: status=%d, Dispatch calls=%d", got, calls)
+	}
+	if got := send("35.191.7.7:40001", forwardedFor("203.0.113.9")); got != http.StatusNoContent || calls != 1 {
+		t.Fatalf("request with a forwarded address: status=%d, Dispatch calls=%d", got, calls)
 	}
 }
 

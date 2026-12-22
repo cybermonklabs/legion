@@ -37,20 +37,19 @@ func registryBody(t *testing.T, met *metrics.Registry) string {
 // testEdgeGrant is the grant of an edge listener of test-machine serving PRIV, counting on met.
 func testEdgeGrant(t *testing.T, met *metrics.Registry) *edgeGrant {
 	t.Helper()
-	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, met)
+	grant, err := newEdgeGrant("test-machine", met)
 	if err != nil {
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	return grant
 }
 
-// The start's grant refuses a project list natsgrant.Edge refuses, naming edge mode, and counts
-// nothing on it.
-func TestAnEdgeListenerGrantRefusesAListThatIsNoListOfProjectKeys(t *testing.T) {
+// The listener startup reports an invalid machine ID as an edge configuration error.
+func TestAnEdgeListenerGrantRefusesAnInvalidMachineID(t *testing.T) {
 	t.Parallel()
-	grant, err := newEdgeGrant("test-machine", []string{"*"}, metrics.New())
+	grant, err := newEdgeGrant("machine with spaces", metrics.New())
 	if err == nil || grant != nil || !strings.Contains(err.Error(), "edge mode") {
-		t.Fatalf("newEdgeGrant(test-machine, [*]) = %v, %v; want no grant and a refusal naming edge mode", grant, err)
+		t.Fatalf("newEdgeGrant for an invalid machine ID = %v, %v; want no grant and a refusal naming edge mode", grant, err)
 	}
 }
 

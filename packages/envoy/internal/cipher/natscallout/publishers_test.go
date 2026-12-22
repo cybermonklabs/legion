@@ -37,22 +37,13 @@ import (
 // kind the list does not name as unknown.
 const calloutPublishersFile = "../../../scripts/lib/legacy-subjects-gate-callout-publishers.json"
 
-// kindConversion is the one place config makes a NATSServiceKind from a string at run time: the
-// parser's reading of an entry's first field, which its switch then holds to the constants.
-const kindConversion = "parseNATSService: NATSServiceKind(parts[0])"
-
-// noConversion says a package makes no value of a type from a string at run time. natsgrant makes
-// no OperatorPhase so: the hold row's reader makes one (HoldView.verified), and its switch holds it
-// to natsgrant's constants.
-const noConversion = ""
-
 // declaredValues is every value of T, a named string type, that the source of T's package holds as
 // a constant, in any of its files and in any spelling: a typed constant, a conversion of a literal,
 // or an untyped constant a switch case or a composite literal gives the type. It type-checks the
 // package from its source and its imports from their export data, so a value added there is read
-// here with no list of this test's own. A T made from a string at run time anywhere in the package
-// but conversion fails the test, since the value it holds cannot be read.
-func declaredValues[T ~string](t *testing.T, conversion string) []T {
+// here with no list of this test's own. It refuses any conversion of a runtime string to T,
+// since a conversion can make a value the inventory cannot read.
+func declaredValues[T ~string](t *testing.T) []T {
 	t.Helper()
 	named := reflect.TypeFor[T]()
 	path, typeName := named.PkgPath(), named.Name()
@@ -122,7 +113,7 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 				if function, ok := decl.(*ast.FuncDecl); ok {
 					site = function.Name.Name + ": " + types.ExprString(call)
 				}
-				require.Equal(t, conversion, site, "%s makes a value of its type %s from a string at run time at %s, so the values it holds cannot be read from its source", path, typeName, fset.Position(call.Pos()))
+				require.FailNowf(t, "runtime conversion", "%s makes a value of its type %s from a runtime string (%s) at %s, so the values it holds cannot be read from its source", path, typeName, site, fset.Position(call.Pos()))
 				return true
 			})
 		}
@@ -192,11 +183,11 @@ type calloutPublishers struct {
 // any phase, gains or loses such a publish.
 func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
+	kinds := declaredValues[config.NATSServiceKind](t)
 	for _, known := range []config.NATSServiceKind{config.NATSDispatch, config.NATSListener, config.NATSDaemon, config.NATSMeasure, config.NATSJSRead, config.NATSProofFrontier, config.NATSStepDown, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSTopology, config.NATSEdgeListener, config.NATSOperator, config.NATSProbe} {
 		require.Contains(t, kinds, known, "the read of config's source found the kinds %q, and not %s", kinds, known)
 	}
-	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
+	phases := declaredValues[natsgrant.OperatorPhase](t)
 	for _, known := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
 		require.Contains(t, phases, known, "the read of natsgrant's source found the phases %q, and not %s", phases, known)
 	}

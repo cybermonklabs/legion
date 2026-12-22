@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -226,6 +227,13 @@ func TestApprovalRequestsCostAtMostTwentyThreeRoundTrips(t *testing.T) {
 		settle: time.Hour,
 	})
 	issue := createInteractionIssue(t, handler, "APPRC", "Count the request", "A spec")
+	// A booted process has made the text_trees partition of its display-tree version before it
+	// serves a request (cmd/dispatch's ensureTextTreePartitionAtBoot), so its display-tree stores
+	// find that version in its pool's ensured set and send no catalog read. This server did not
+	// boot, so the test makes the partition on the traced pool, before the count.
+	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
+		t.Fatalf("make the partition of display-tree version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
+	}
 	counter.take()
 
 	response := countedApprovalRequest(t, handler, issue.PrimaryArtifactID)

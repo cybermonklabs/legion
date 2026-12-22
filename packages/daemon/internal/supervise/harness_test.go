@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,13 +237,6 @@ func (c *fakeClock) waitingPosts() int {
 	return c.posted
 }
 
-// settlingMoves is how many moves wait for the functions whenStill posted (settlePosts).
-func (c *fakeClock) settlingMoves() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.settling
-}
-
 // dropAll is every armed timer dying with the process that armed it.
 func (c *fakeClock) dropAll() {
 	c.mu.Lock()
@@ -265,28 +257,6 @@ func (c *fakeClock) Live() int {
 		}
 	}
 	return live
-}
-
-// movingClock is the harness's clock moved by step right after each read while moving is set, as
-// another goroutine moves a test's clock between a decision's read of it and its arm. A move fires
-// nothing, so the decision that read the clock still runs; a timer that falls due within a move
-// fires at the next Advance at its own moment, which sets the clock back to that moment.
-type movingClock struct {
-	*fakeClock
-	step   time.Duration
-	moving atomic.Bool
-	moves  atomic.Int32
-}
-
-func (c *movingClock) Now() time.Time {
-	c.fakeClock.mu.Lock()
-	defer c.fakeClock.mu.Unlock()
-	now := c.fakeClock.now
-	if c.moving.Load() {
-		c.moves.Add(1)
-		c.fakeClock.now = now.Add(c.step)
-	}
-	return now
 }
 
 // memStore is the store as a double: what was written, in order, and a way to fail a write.
@@ -966,6 +936,25 @@ func (l *logRecords) of(message string) []loggedRecord {
 	return matched
 }
 
+// since is every record from the from'th on, in the order they were written, as a copy taken
+// under the lock: what one stretch of a run logged, whatever its message, which a test reads
+// without holding the recorder while the machine writes on.
+func (l *logRecords) since(from int) []loggedRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.kept[from:])
+}
+
+// levels is the level of every record whose message is exactly message (of), in the order they
+// were written: what a test of the level a line is logged at compares whole.
+func (l *logRecords) levels(message string) []slog.Level {
+	var got []slog.Level
+	for _, r := range l.of(message) {
+		got = append(got, r.level)
+	}
+	return got
+}
+
 func (l *logRecords) add(r loggedRecord) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1065,6 +1054,26 @@ func queuedClaim() Claim {
 		Role:    claim.RoleImplementer,
 		State:   StateQueued,
 	}
+}
+
+// testerToken and testerClaim name the tester of the implementer's issue (queuedClaim).
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
+	return Claim{
+		Token:   testerToken,
+		Project: "legion",
+		Tree:    "LEGION-208",
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
+		State:   StateQueued,
+	}
+}
+
+// controllerClaim is the project controller's claim, queued: the controller role, its token, and no
+// issue and no tree.
+func controllerClaim() Claim {
+	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
 }
 
 // rootClaim is the tree's root claim: the architect of the issue the tree is named for.
@@ -1575,13 +1584,13 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 
 var errBoom = errors.New("boom")
 
-// adoptRefusal is the shim answering an adoption `ok: false`, as that answer reaches the machine
-// from the stream: an error that is runtime.ErrAdoptRefused (stream.RefusedError.Is) and carries
-// the shim's own words, which the refusal's log line names. The sentinel is passed in from here
-// rather than scripted on the runtime double, so what a test drives is the error the connection
-// really returns.
-func adoptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
+// promptRefusal is the agent answering a prompt `success: false`, as that answer reaches the
+// machine from the stream: an error that is runtime.ErrPromptRefused (stream.RefusedError.Is) and
+// carries the agent's own words, which the refusal's log line names. The sentinel is passed in
+// from here rather than scripted on the connection double, so what a test drives is the error the
+// connection really returns.
+func promptRefusal(reason string) error {
+	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
 }
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,

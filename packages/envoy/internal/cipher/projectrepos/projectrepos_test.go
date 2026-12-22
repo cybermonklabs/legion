@@ -186,7 +186,7 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 		}
 		<-r.Context().Done()
 	}))
-	// Close alone stops it (docs/testing.md, "A fake HTTP server whose client gives up on
+	// Close alone stops it (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP server whose client gives up on
 	// requests"): its handler reads no body and fails the test on nothing. Close waits for the
 	// handler, which returns once the read hangs up; the read runs under t.Context(), which ends
 	// before the cleanups run, so a test that failed before the read ended does not hold Close.
@@ -214,6 +214,37 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 	r := testwait.Receive(t, "the read, once the fake clock reached its timeout", done)
 	if r.got != nil || !errors.Is(r.err, dispatchread.ErrNoAnswer) {
 		t.Fatalf("Repositories(PRIV) from a Dispatch that never answers = %q, %v; want dispatchread.ErrNoAnswer and no list", r.got, r.err)
+	}
+}
+
+type repoRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock(t *testing.T) {
+	t.Parallel()
+	server := standIn(t)
+	var calls int
+	transport := repoRoundTripper(func(req *http.Request) (*http.Response, error) {
+		calls++
+		deadline, ok := req.Context().Deadline()
+		if !ok {
+			t.Fatalf("outbound request carried no context deadline, want one within %s", projectrepos.Timeout)
+		}
+		if left := time.Until(deadline); left <= 0 || left > projectrepos.Timeout {
+			t.Fatalf("outbound request had deadline in %s, want (0, %s]", left, projectrepos.Timeout)
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})
+	client := projectrepos.New(server.URL, server.Account, &http.Client{Transport: transport})
+	got, err := client.Repositories(t.Context(), "PRIV")
+	if err != nil || !reflect.DeepEqual(got, []string{"acme/pub", "acme/two"}) {
+		t.Fatalf("Repositories(PRIV) = %q, %v; want [acme/pub acme/two], nil", got, err)
+	}
+	if calls != 1 {
+		t.Fatalf("saw %d outbound requests to Dispatch, want 1", calls)
 	}
 }
 

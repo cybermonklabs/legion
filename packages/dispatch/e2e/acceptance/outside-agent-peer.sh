@@ -10,7 +10,7 @@
 #   peer_seen      a file with one line per ping and reply the peer was shown, `<word> <nonce>
 #                  <sender's stamp> <this box's clock when it was first seen>`, in Unix ms.
 #   peer_tmux      the tmux socket the Oh My Pi peer runs under.
-#   foreign_problem, foreign_in_project   see foreign_start.
+#   foreign_problem, foreign_broker_admitted   see foreign_start.
 #
 # The peer uses its own personal agent token file at the edge. The Oh My Pi peer runs with an
 # isolated HOME for its model settings, no OUTSIDE_* variables, and no built-in tools.
@@ -94,12 +94,7 @@ peer_home_make() {
     peer_problem="OUTSIDE_PEER_AGENT_DIR ($source) holds none of ${OUTSIDE_PEER_AGENT_FILES:-config.yml models.yml agent.db}, the model's configuration and credential the peer runs on"
 }
 
-# peer_env_make: peer_vars, the Oh My Pi peer's whole environment: its HOME, the edge listener,
-# the project its token names, and the broker client's identity settings of this box (every
-# AGENT_SECRETS_* but the projects, GCE_METADATA_HOST and XDG_RUNTIME_DIR), with the directory the
-# client reads a person's sign-in from pinned to this box's own, since the peer's HOME is another.
-# OUTSIDE_PEER_ENV names any other variable the model needs, such as a provider's key, passed as
-# it is.
+# OUTSIDE_PEER_ENV names extra model settings, not the Envoy credential.
 peer_env_make() {
   local name
   peer_vars=(
@@ -111,17 +106,7 @@ peer_env_make() {
     "ENVOY_URL=${OUTSIDE_LISTENER_URL:-}"
     "ENVOY_INBOUND=listener"
     "ENVOY_TOKEN_FILE=$peer_token_file"
-    "AGENT_SECRETS_SIGNIN_DIR=${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}"
-    "AGENT_SECRETS_PROJECTS=$project"
   )
-  while IFS= read -r name; do
-    case $name in
-      AGENT_SECRETS_PROJECTS | AGENT_SECRETS_SIGNIN_DIR) ;;
-      AGENT_SECRETS_* | GCE_METADATA_HOST | XDG_RUNTIME_DIR) peer_vars+=("$name=${!name}") ;;
-    esac
-  done <<EOF
-$(compgen -e)
-EOF
   for name in ${OUTSIDE_PEER_ENV:-}; do
     case $name in ENVOY_URL | ENVOY_INBOUND | ENVOY_CONFIG_FILE | ENVOY_TOKEN | ENVOY_TOKEN_FILE) continue ;; esac
     [ -z "${!name:-}" ] || peer_vars+=("$name=${!name}")
@@ -240,19 +225,12 @@ peer_stop() {
   PATH="${tools:+$tools:}$PATH" stop_tmux "$peer_tmux"
 }
 
-# foreign_start: the session outside the project, `<peer>-foreign`, which P6 must not find on the
-# edge's list, registered at the private listener OUTSIDE_INTERNAL_LISTENER_URL. Its token names
-# OUTSIDE_FOREIGN_PROJECT alone, a project of this box's person other than the edge's: a token
-# naming none carries every project of the person, the edge's among them. That holds only where
-# this box's clients trade as its person (a sign-in or a device login); a machine trading for
-# itself names the projects its entry decides. So the probe also presents that token to the edge,
-# whose admission (E1) is a check apart from the session list P6 reads: an edge that admits it
-# holds that session in the project, and then P6's absence cannot be asked (foreign_in_project).
-# Sets foreign_problem, empty when the session is listed at the private listener and refused at
-# the edge, and foreign_in_project.
+# P6 needs a real session the private listener lists. The edge must refuse that
+# session's broker credential; the public leg checks listing, sends and relay
+# subjects using its own Dispatch agent token.
 foreign_start() {
   local deadline
-  foreign_in_project=''
+  foreign_broker_admitted=''
   foreign_problem=$(lacking OUTSIDE_INTERNAL_LISTENER_URL OUTSIDE_FOREIGN_PROJECT OUTSIDE_LISTENER_URL)
   [ -n "$foreign_problem" ] || [ "${OUTSIDE_FOREIGN_PROJECT:-}" != "$project" ] ||
     foreign_problem="OUTSIDE_FOREIGN_PROJECT names $project, the edge's own project"
@@ -273,11 +251,11 @@ foreign_start() {
     pause
   done
   case $(cat "$work/foreign.log") in
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":false'*) ;;
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":true'*)
-      foreign_in_project="the edge admits the token of $peer-foreign ($(text_of "$work/foreign.log")), so that session is in $project, and its absence from the list cannot be asked: its token names ${OUTSIDE_FOREIGN_PROJECT:-} only where this box trades as its person, not as a machine whose entry decides its projects"
-      foreign_problem=$foreign_in_project
+    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits_broker":false'*) ;;
+    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits_broker":true'*)
+      foreign_broker_admitted="the edge accepted the broker credential of $peer-foreign ($(text_of "$work/foreign.log")), so P6's control did not establish that it is private"
+      foreign_problem=$foreign_broker_admitted
       ;;
-    *) foreign_problem="the session $peer-foreign was not registered and listed at $OUTSIDE_INTERNAL_LISTENER_URL, with the edge's answer to its token read: $(text_of "$work/foreign.log")" ;;
+    *) foreign_problem="the session $peer-foreign was not registered and listed at $OUTSIDE_INTERNAL_LISTENER_URL or the edge did not answer 401 agent_token_required for its broker credential: $(text_of "$work/foreign.log")" ;;
   esac
 }

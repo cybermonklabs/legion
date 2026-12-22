@@ -10,11 +10,13 @@ body: |-
   theirs they write only a project that credential's own list names, and they read a private
   project's record only where it names it, as every full member's credential does.
   Administrators, signed in as themselves, list the members (`GET /api/v2/members`) and make a
-  person full or restricted (`PUT /api/v2/members/{email}`); a person who owns a project or a
-  group is not made restricted. A project's create makes its default assignee its owner, so a
-  create whose default assignee is a restricted member is refused `400 ASSIGNEE_NOT_ALLOWED`, with
-  the one message a login nobody has signed in with gets, which names nobody; a key a project
-  already holds is answered `409 PROJECT_EXISTS` before the default is read, whoever it names.
+  person full (`PUT /api/v2/members/{email}`). Making a person restricted is refused `409
+  RESTRICTED_MEMBER_UNAVAILABLE` in this release, before anything is written; a later release
+  lifts it, and from then a person who owns a project or a group is not made restricted. A
+  project's create makes its default assignee its owner, so a create whose default assignee is a
+  restricted member is refused `400 ASSIGNEE_NOT_ALLOWED`, with the one message a login nobody
+  has signed in with gets, which names nobody; a key a project already holds is answered `409
+  PROJECT_EXISTS` before the default is read, whoever it names.
   A personal agent token's mint takes `projects`, the projects it lists, each one its maker sees: a
   restricted member's token lists at least one, and a full member's token reads a private project
   only where it lists it. `GET /api/v1/whoami` and `GET /api/v2/me` answer the caller's

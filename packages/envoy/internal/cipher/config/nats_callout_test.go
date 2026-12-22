@@ -104,7 +104,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 	})
 	t.Run("edge listener service takes no project scope", func(t *testing.T) {
 		e := full()
-		e["BROKER_K8S_OIDC_ISSUER"] = "https://issuer.example"
+		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
 		e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
 		const account = "system:serviceaccount:example-ns:example-edge-listener"
 		const replacement = "edge-listener/edge-a=" + account

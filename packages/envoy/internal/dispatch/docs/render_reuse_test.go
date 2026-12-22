@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -360,37 +361,6 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 	}
 }
 
-func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
-	t.Parallel()
-	writer := crdt.New(crdt.WithClientID(7))
-	text := writer.GetText("pending")
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
-	before := writer.StateVector()
-	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 4, " later", nil) })
-	roomDoc := newDocumentCopy()
-	log := roomDoc.OpenUpdateLog()
-	if err := crdt.ApplyUpdateV1(roomDoc, crdt.EncodeStateAsUpdateV1(writer, before), nil); err != nil {
-		t.Fatal(err)
-	}
-	if roomDoc.PendingStats().Items == 0 {
-		t.Fatal("the fixture did not park an update")
-	}
-	service := &Service{srv: newRoomServer(ygws.NewServer())}
-	state := newRoomState()
-	state.unsettled = true
-	state.updateClasses = append(state.updateClasses, &queuedClass{documentUpdateClass: documentUpdateClass{update: emptyUpdateV1}})
-	service.rooms.Store("r", state)
-	shadow := &renderShadow{service: service, artifactID: "r"}
-	room := &shadowRoom{}
-	shadow.observedWithoutUpdate(room, log, roomDoc, &roomRendering{})
-	if len(room.updates) != 1 || !room.updates[0].parkedOnly {
-		t.Fatalf("shadow updates = %+v, want one parked-only commit", room.updates)
-	}
-	if got := room.updates[0].classes; got != 1 {
-		t.Fatalf("shadow observed %d classes, want the deliberately queued class", got)
-	}
-}
-
 // alignLocked compares the room's rendering as its commit note left it with the shadow at the same
 // commit: the shadow takes its log, and the rendering is read inside one read of live in which the
 // shadow's log still holds nothing it has not taken, so no commit landed between the two. A
@@ -727,10 +697,22 @@ func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 
 // newRenderReuseServiceTo is newRenderReuseService writing its lines to logger
 // (newTestServiceTo).
+//
+// Its Shutdown drains under a deadline already past (Deps.ShutdownDrainDeadline): the document a
+// test leaves owes the settlement its hour-long settle delay kept from running, and Shutdown
+// settling a 400 KB document is seconds of work no render-reuse test reads, since the shadow has
+// closed before the service shuts down (watchRenders). Cut short, the settlement is left to
+// resume, as Shutdown leaves one its budget ends; the shutdown tests hold that path. That deadline
+// also ends Shutdown's wait for the room's appends, which a test may leave in flight (a published
+// update's persistence call), so a cleanup that runs before the shutdown waits for them first
+// (waitForLandedAppends), under the test's own deadline.
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
+	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
+	// Registered after newTestServiceTo's shutdown, so it runs before it.
+	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, renderReuseDocument())

@@ -163,8 +163,8 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 
 func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 	t.Parallel()
-	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
-	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
+	kinds := declaredValues[config.NATSServiceKind](t)
+	phases := declaredValues[natsgrant.OperatorPhase](t)
 	want := map[config.NATSServiceKind]bool{
 		config.NATSDispatch:          true,
 		config.NATSListener:          false,
@@ -179,6 +179,8 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		config.NATSOSSVFindConsumers: false,
 		config.NATSTopology:          false,
 		config.NATSConsumerAge:       false,
+		config.NATSConsumerDrill:     false,
+		config.NATSCaptureRead:       false,
 		config.NATSOperator:          false,
 		config.NATSProbe:             false,
 		config.NATSEdgeListener:      false,

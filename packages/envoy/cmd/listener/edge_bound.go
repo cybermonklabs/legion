@@ -116,6 +116,13 @@ func requestChangeCheck(r *http.Request, sessions *session.SessionRegistry, id s
 func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request, id, machine string) (uint64, *edgeRefusal, error) {
 	caller, ok := agentCallerOf(r)
 	if !ok {
+		entry, found, err := d.sessions.StoredByWriter(ctx, id)
+		if err != nil {
+			return 0, nil, err
+		}
+		if found && entry.Edge != nil {
+			return 0, wrongEdgeBinding(), nil
+		}
 		return 0, nil, nil
 	}
 	if !bus.SubjectToken(id) {
@@ -133,7 +140,7 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 		return nil
 	})
 	if errors.Is(err, session.ErrEdgeNotBound) || (err == nil && !stored.BoundTo(caller.TokenID)) {
-		return 0, refuseEdge(http.StatusForbidden, edgeSessionNotBoundReason, "this session belongs to a different credential", "session_id"), nil
+		return 0, wrongEdgeBinding(), nil
 	}
 	if err != nil {
 		return 0, nil, err
@@ -157,6 +164,10 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request
 		}
 	}
 	return created, nil, nil
+}
+
+func wrongEdgeBinding() *edgeRefusal {
+	return refuseEdge(http.StatusForbidden, edgeSessionNotBoundReason, "this session belongs to a different credential", "session_id")
 }
 
 func (d *listenerDeps) releaseEdgeBinding(ctx context.Context, id string, revision uint64) {

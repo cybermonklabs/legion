@@ -682,6 +682,24 @@ describe("the NATS seed in envoy.json", () => {
     }
   });
 
+  test("binds a file seed to the WSS default port 443, not port 4222", async () => {
+    const config = await configFrom({
+      envoy: { natsUrls: ["wss://hub.internal.example"], natsSeed: "SUFILESEED" },
+    });
+    expect(
+      await envoySettings({ ENVOY_NATS_URL: "wss://hub.internal.example:443/" }, config)
+    ).toMatchObject({
+      enabled: true,
+      inbound: { natsCredential: { seed: { value: "SUFILESEED" } } },
+    });
+    expect(
+      await envoySettings({ ENVOY_NATS_URL: "wss://hub.internal.example:4222" }, config)
+    ).toMatchObject({
+      enabled: true,
+      inbound: { off: expect.stringContaining("ENVOY_NATS_URL names other servers") },
+    });
+  });
+
   test("a seed from the variables goes with whatever servers ENVOY_NATS_URL names", async () => {
     const config = await configFrom({
       envoy: { enabled: true, natsUrls: fileServers, natsSeed: "SUFILESEED" },
@@ -942,6 +960,7 @@ describe("which inbound a session takes", () => {
       ...pod(),
       ENVOY_INBOUND: "listener",
       ENVOY_TOKEN: AGENT_TOKEN,
+      ENVOY_NATS_URL: "nats://nats.internal.example:4222",
       ENVOY_URL: "http://envoy.example:9020",
     };
     const off = {
@@ -1018,7 +1037,7 @@ describe("which inbound a session takes", () => {
           enabled: true,
           url,
           inbound: "listener",
-          token: `!echo run >> ${shellQuote(runs)}; echo ${FILE_TOKEN}`,
+          token: `!echo run >> ${shellQuote(runs)}; echo ${AGENT_TOKEN}`,
         },
       });
     expect(
@@ -1033,9 +1052,11 @@ describe("which inbound a session takes", () => {
     ).toMatchObject({ enabled: false });
     expect(existsSync(runs)).toBe(false);
     const local = await withListener("http://127.0.0.1:9020");
-    await onHeldClock(() =>
-      envoySettings({ PATH: process.env.PATH }, local, { nats: false, session: "ses_a" })
-    );
+    expect(
+      await onHeldClock(() =>
+        envoySettings({ PATH: process.env.PATH }, local, { nats: false, session: "ses_a" })
+      )
+    ).toMatchObject({ enabled: true, credential: { scheme: "Bearer" } });
     expect(existsSync(runs)).toBe(true);
   });
 

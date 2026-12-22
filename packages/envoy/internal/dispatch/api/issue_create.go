@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -270,7 +270,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := itemblocks.Units16(input.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -418,6 +418,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if rule := s.deps.ParentStatusRule; rule.On() {
+			chain, err := readRuleChain(r.Context(), tx, parentKey)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if conflict := createParentConflict(chain, rule); conflict != nil {
+				s.writeHandlerError(w, r, conflict)
+				return
+			}
+		}
 	}
 	// Take the project owner lock before authorizing against its controller row. A
 	// publication or clear takes these locks in the same order.
@@ -523,30 +534,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
+	// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
+	// seed, its version, its task count off the tree the seed stored,
+	// and its references. documentReadBack is the rendering the seed stored, read back by its own
+	// parse, which the advice's blocks read in place of parsing the same markdown again
+	// (documentBlocksFor).
+	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// documentReadBack is the rendering the seed stored, read back by its own parse (docs'
-	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
-	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
-	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
-	// The count is queued after the version's insert, so it names that version (LEGION-542).
-	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, artifactID, documentReadBack, markdown); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	specChanges, specBlocks, err := s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	markdown = spec.Markdown
+	documentReadBack := spec.ReadBack
+	specChanges, specBlocks := spec.Changes, spec.Blocks
 	var parentRef *string
 	if parentKey != "" {
 		parentRef = &parentKey
@@ -598,26 +598,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// R24 with the rule on: a new issue is in triage, so only a done parent holds the rule
-	// against it (createParentConflict). A create holds no owner lock of its parent, so the
-	// parent's row is read `for share`, as the statement just before the insert. A close of the
-	// parent whose update ran first makes this read wait for its commit and read done. A close
-	// whose update comes after this read waits for this create to commit, and its second read
-	// sees the new child (openChildrenOfAClose). With the rule off the create reads nothing here.
-	if parentKey != "" && s.deps.ParentStatusRule.On() {
-		var parentTitle, parentStatus string
-		if err := tx.QueryRow(r.Context(), `
-			select title, status from issues where key = $1 for share
-		`, parentKey).Scan(&parentTitle, &parentStatus); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if conflict := createParentConflict(parentKey, parentTitle, parentStatus); conflict != nil {
-			s.writeHandlerError(w, r, conflict)
-			return
-		}
-	}
-
 	// The issue's node and its spec's node go in before the two rows, in one write that takes
 	// them in the store's order, each in the issue's project; what that write states waits for
 	// the issue.created event below (graphstore.QueueCaused). It is one of the create's inline

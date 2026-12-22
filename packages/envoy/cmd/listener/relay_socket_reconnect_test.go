@@ -19,9 +19,9 @@ func TestAReceiptARelaySocketPublishesWhileNATSReconnectsFailsByName(t *testing.
 	const closed = "listener: the relay socket could not reach NATS; it is closed"
 	rig := newRelaySocketRig(t, withSocketNATSProxy())
 	const session = "ses_edge_receipt_reconnect"
-	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
-	client, _ := rig.open(t, session)
+	client, token := rig.open(t, session)
 	client.subscribeOwn(session)
+	rig.register(t, session, token)
 	rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
 	frame := client.next(testwait.UntilGiveUp(t))
 	if frame.Op != "msg" {

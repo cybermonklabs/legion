@@ -2,15 +2,9 @@
 
 package main
 
-// edge_frame_rule_test.go holds the edge's per-frame rule (edge_frames.go) to what an outside
-// session receives through its relay socket: a frame reaches the socket only for a project its
-// live token lists, as the session's own message, or as a GitHub event of one of its projects'
-// repositories, whatever a stored record, a role claim or the session's consumer says. Each
-// attack row first shows the channel it uses is live (a frame of the token's own project sent the
-// same way arrives), then that the other project's frame does not, and that it was counted.
+// Exercise the owner relay and the WebSocket independently of user-facing topic admission.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,7 +17,6 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -40,10 +33,7 @@ const (
 	scopeOtherProject = "PUB"
 )
 
-// scopeRig is one edge replica as a deployment runs it: its routes behind the broker-token
-// credential (edgeRig, built here with the edge relay main starts in edge mode, whose receipts
-// are under bus.RelayReplyPrefix), and the same replica's relay socket route, so a session's
-// frames reach the socket the row reads.
+// The owner and the socket use the same Dispatch answers and separate NATS connections.
 type scopeRig struct {
 	*edgeRig
 	socketServer *httptest.Server
@@ -51,76 +41,32 @@ type scopeRig struct {
 
 func newScopeRig(t *testing.T) *scopeRig {
 	t.Helper()
-	rig, _ := newScopeRigSocketReader(t, false)
-	return rig
-}
-
-// newScopeRigSocketReader is newScopeRig whose socket route, when cold is set, judges GitHub
-// frames by a repository reader of its own that has read no answer yet: the other replica of a
-// deployment, before its first read. It returns that reader, the relay's own when cold is unset.
-func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositories) {
-	t.Helper()
-	projects := []string{scopeProject}
-	met := metrics.New()
-	grant, err := newEdgeGrant("edge-a", projects, met)
+	grant, err := newEdgeGrant("test-machine", metrics.New())
 	if err != nil {
-		t.Fatalf("the edge's grant: %v", err)
+		t.Fatal(err)
 	}
 	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
-	// The routes are put back on the real clock, which the relay rig holds: a session here holds
-	// its relay subject through a socket that answers no connection probe, so a send to it reads
-	// connected only once the probe's second has passed (connectionProbeTimeout), which only the
-	// clock ends.
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
-	withPublishRoute(t, rig.deps)
-	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
-	clock := &edgeClock{}
-	logger := rig.harness.config.logger
-	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
-	reader.now = clock.now
-	edge := &edgeRig{relayRig: rig, projects: projects, met: met, repositories: stand, reader: reader, clock: clock, ticks: make(chan time.Time)}
-	rig.deps.repositories = reader
-	rig.relays.repositories = reader
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runEdgeRepositories(ctx, rig.deps, "test-machine", edge.ticks)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the edge repository loop to return once its context ended", done)
-	})
-	rig.relays.setOwned(true)
-	edge.broker = ciphertokentest.NewStubBroker(t)
-	edge.caller = ciphertokentest.NewCaller(t)
-	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeProjects: projects, logger: logger}, rig.mux)
-
-	socketReader := reader
-	if cold {
-		socketReader = newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(metrics.New()), logger)
-		socketReader.now = clock.now
+	edge := newEdgeRigServingOn(t, []string{scopeProject}, rig)
+	socketBus, err := bus.Connect([]string{rig.url})
+	if err != nil {
+		t.Fatal(err)
 	}
-	tokens := listenerBrokerTokens(t, edge.broker)
-	sockets := newRelaySockets(rig.harness.client, tokens, logger)
-	sockets.repositories = socketReader
+	logger := rig.harness.config.logger
+	sockets := newRelaySockets(socketBus, edge.admit, rig.relays.sessions, logger)
 	routes := http.NewServeMux()
-	registerV1Routes(routes, &listenerDeps{client: rig.harness.client, relaySockets: sockets, repositories: socketReader}, "test-machine", logger)
-	server := httptest.NewServer(apiAuth(listenerAPIAuth{brokers: tokens, edgeProjects: projects, logger: logger}, routes))
+	registerV1Routes(routes, &listenerDeps{client: socketBus, relaySockets: sockets}, "test-machine", logger)
+	server := httptest.NewServer(apiAuth(listenerAPIAuth{edgeTokens: edge.admit, logger: logger}, routes))
 	t.Cleanup(server.Close)
 	t.Cleanup(sockets.stop)
-	// One whole pass of the repository refresh, so a GitHub frame of the project's repository
-	// meets a fresh answer.
-	edge.tick(t)
-	return &scopeRig{edgeRig: edge, socketServer: server}, socketReader
+	return &scopeRig{edgeRig: edge, socketServer: server}
 }
 
 // openSocket opens session's relay socket with token, subscribes its relay subject and returns
 // once the replica holds that subscription (the pong after the sub).
 func (r *scopeRig) openSocket(t *testing.T, session, token string) *relaySocketClient {
 	t.Helper()
-	signed := r.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), token)
-	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+	header := http.Header{"Authorization": {bearerPrefix + token}}
 	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
 	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(r.socketServer.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
@@ -158,7 +104,7 @@ func takeScopeFrames(t *testing.T, client *relaySocketClient, n int, within time
 				t.Fatalf("the socket sent %s, want a msg frame", frame.raw)
 			}
 			read := scopeFrame{raw: frame.raw}
-			if subjects := frame.Headers[relayHeaderSubject]; len(subjects) > 0 {
+			if subjects := frame.Headers[bus.RelayHeaderSubject]; len(subjects) > 0 {
 				read.subject = subjects[0]
 			}
 			_ = json.Unmarshal(frame.data(t), &read.item)
@@ -226,9 +172,9 @@ func publishScopeFrame(t *testing.T, conn *natsgo.Conn, session, subject string)
 	t.Helper()
 	item := listenerTestEnvelope(subject, "edge-scope-forged-"+id.New())
 	header := natsgo.Header{}
-	header.Set(relayHeaderSubject, subject)
-	header.Set(relayHeaderStreamSeq, "1")
-	msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: marshalListenerEnvelope(t, item)}
+	header.Set(bus.RelayHeaderSubject, subject)
+	header.Set(bus.RelayHeaderStreamSeq, "1")
+	msg := &natsgo.Msg{Subject: socketTestSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: marshalListenerEnvelope(t, item)}
 	if err := conn.PublishMsg(msg); err != nil {
 		t.Fatalf("publish a frame on %s: %v", msg.Subject, err)
 	}
@@ -245,7 +191,7 @@ func watchRelay(t *testing.T, rig *scopeRig, session string) *natsgo.Subscriptio
 	t.Helper()
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
-	sub, err := conn.SubscribeSync(bus.DeliverSubject(session))
+	sub, err := conn.SubscribeSync(socketTestSubject(session))
 	if err != nil {
 		t.Fatalf("watch %s: %v", bus.DeliverSubject(session), err)
 	}
@@ -276,26 +222,26 @@ func relayTopics(t *testing.T, sub *natsgo.Subscription) []string {
 	}
 }
 
-// requireWithheld fails the test unless the edge counted want frames withheld for a project its
-// token does not list.
-func requireWithheld(t *testing.T, rig *scopeRig, want int64) {
+func requireScopeRefusal(t *testing.T, rig *scopeRig, sessionID, reason string) {
 	t.Helper()
-	if got := rig.withheld(t, "project_not_held"); got != want {
-		t.Fatalf(`envoy_edge_github_withheld_total{reason="project_not_held"} = %d, want %d`, got, want)
+	for _, record := range edgeSessionLogLines(rig.harness.logs.String(), "INFO", "", sessionID) {
+		if record["reason"] == reason {
+			return
+		}
 	}
+	t.Fatalf("session %s has no refusal logged for %s:\n%s", sessionID, reason, rig.harness.logs.String())
 }
 
 // The edge relays a session only the frames of the projects its live token lists. Its own
 // traffic arrives: a send in each agent-subject form the edge accepts, a role message of its
-// project forwarded to it as the holder, an event of its project, and a GitHub event of its
-// project's repository. Three paths that put another project's frame in front of the session are
+// project forwarded to it as the holder, and an event of its project.
+// Three paths that put another project's frame in front of the session are
 // each closed at the frame: a frame another NATS user publishes on the session's relay subject, a
 // role claim naming the session as the holder of another project's role, and another project's
 // subject added to the session's own consumer.
+//
+//nolint:paralleltest // it holds quiet windows: no further frame reaches the socket within 1 s (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none (relayTopics).
 func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
-	// Not parallel: it holds quiet windows: no further frame reaches the socket within 1 s
-	// (noScopeFrame), and the relay's own publishes are read until 200 ms pass with none
-	// (relayTopics).
 	const ownIssue = "notifications.dispatch.issue." + scopeProject + ".PRIV-1.comment.created"
 	const otherIssue = "notifications.dispatch.issue." + scopeOtherProject + ".PUB-1.comment.created"
 
@@ -304,7 +250,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		const session, peer = "ses_scope_own", "ses_scope_peer"
 		newForm := contracts.AgentSubject(scopeProject, session)
 		client, token := registerScopeSession(t, rig, session,
-			"notifications.github.acme.pub.>", newForm, "notifications.dispatch.issue."+scopeProject+".>")
+			newForm, "notifications.dispatch.issue."+scopeProject+".>")
 		peerToken := rig.namedToken(peer, scopeProject)
 		requireStatus(t, rig.subscribe(t, peerToken, peer), http.StatusOK, "the peer's registration")
 		const role = "legion-priv-priv-1-tester"
@@ -326,15 +272,14 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		direct := storeScopeEvent(t, rig, newForm, "")
 		issue := storeScopeEvent(t, rig, ownIssue, "")
-		github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)
 
-		frames := takeScopeFrames(t, client, 5, testwait.UntilGiveUp(t))
+		frames := takeScopeFrames(t, client, 4, testwait.UntilGiveUp(t))
 		var events, topics []string
 		for _, frame := range frames {
 			events = append(events, frame.item.EventID)
 			topics = append(topics, frame.item.Topic)
 		}
-		for _, want := range []contracts.Envelope{send.Envelope, direct, issue, github} {
+		for _, want := range []contracts.Envelope{send.Envelope, direct, issue} {
 			if !slices.Contains(events, want.EventID) {
 				t.Errorf("the message on %s (%s) never reached the socket; it received %v", want.Topic, want.EventID, scopeFrameTopics(frames))
 			}
@@ -342,8 +287,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		if !slices.Contains(topics, roleSubject) {
 			t.Errorf("the role message on %s never reached its holder's socket; it received %v", roleSubject, scopeFrameTopics(frames))
 		}
-		noScopeFrame(t, client, time.Second, "after its own five messages")
-		requireWithheld(t, rig, -1)
+		noScopeFrame(t, client, time.Second, "after its own four messages")
 	})
 
 	t.Run("a message on its own agent subject of no project its token lists", func(t *testing.T) {
@@ -375,7 +319,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 			t.Fatalf("the socket's first frame is %s, want the message %s to the session: a frame stored before it reached the socket", frames[0].raw, direct.EventID)
 		}
 		noScopeFrame(t, client, time.Second, "after the message to the session")
-		requireWithheld(t, rig, 5)
+		requireScopeRefusal(t, rig, session, edgeGitHubNotServed)
 		// The relay withheld them itself: it published the message to the session alone.
 		if published := relayTopics(t, relay); !slices.Equal(published, []string{own}) {
 			t.Fatalf("the relay published frames of %v on the relay subject, want only the message to the session on %s", published, own)
@@ -398,7 +342,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 				frames[0].item.EventID, frames[0].subject, scopeProject, own.EventID, other.Topic)
 		}
 		noScopeFrame(t, client, time.Second, "after the frame of "+scopeProject)
-		requireWithheld(t, rig, 1)
+		requireScopeRefusal(t, rig, session, withheldProjectNotHeld)
 	})
 
 	t.Run("a frame whose envelope names another project than its relay header", func(t *testing.T) {
@@ -411,9 +355,9 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// another project: both are what a publisher on the relay subject writes.
 		relabelled := listenerTestEnvelope(otherIssue, "edge-scope-relabelled-"+id.New())
 		header := natsgo.Header{}
-		header.Set(relayHeaderSubject, ownIssue)
-		header.Set(relayHeaderStreamSeq, "1")
-		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: marshalListenerEnvelope(t, relabelled)}); err != nil {
+		header.Set(bus.RelayHeaderSubject, ownIssue)
+		header.Set(bus.RelayHeaderStreamSeq, "1")
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: socketTestSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: marshalListenerEnvelope(t, relabelled)}); err != nil {
 			t.Fatalf("publish the relabelled frame: %v", err)
 		}
 		own := publishScopeFrame(t, publisher, session, ownIssue)
@@ -423,7 +367,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 				frames[0].item.EventID, frames[0].item.Topic, frames[0].subject, scopeProject, own.EventID, scopeOtherProject, scopeProject)
 		}
 		noScopeFrame(t, client, time.Second, "after the frame of "+scopeProject)
-		requireWithheld(t, rig, 1)
+		requireScopeRefusal(t, rig, session, withheldProjectNotHeld)
 	})
 
 	t.Run("a role claim naming it for another project's role", func(t *testing.T) {
@@ -461,7 +405,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 				frames[0].item.Topic, want, contracts.RoleSubject(scopeOtherProject, other))
 		}
 		noScopeFrame(t, client, time.Second, "after the role message of "+scopeProject)
-		requireWithheld(t, rig, 1)
+		requireScopeRefusal(t, rig, session, withheldProjectNotHeld)
 		if published := relayTopics(t, relay); !slices.Equal(published, []string{contracts.RoleSubject(scopeProject, own)}) {
 			t.Fatalf("the relay published frames of %v on the relay subject, want only the role message of %s", published, contracts.RoleSubject(scopeProject, own))
 		}
@@ -490,7 +434,6 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 				frames[0].item.EventID, frames[0].subject, frames[0].item.Topic, scopeProject, own.EventID, other)
 		}
 		noScopeFrame(t, client, time.Second, "after the event of "+scopeProject)
-		requireWithheld(t, rig, 1)
 		if published := relayTopics(t, relay); !slices.Equal(published, []string{ownIssue}) {
 			t.Fatalf("the relay published frames of %v on the relay subject, want only %s's event", published, scopeProject)
 		}
@@ -516,29 +459,20 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 	t.Run("E a role message of another project forwarded while it was away, then its registration here", func(t *testing.T) {
 		rig := newScopeRig(t)
 		const session, infraRole = "ses_scope_backlog", "legion-infra-infra-7-reviewer"
-		tokenOf := func(token string, projects ...string) string {
-			answer := sessionAnswer(session, "outside@example.com", rig.caller.JKT())
-			answer.Projects = projects
-			rig.broker.Says(token, answer)
-			return token
+		rig.placeBoundElsewhere(t, session, []string{"INFRA"})
+		if _, err := rig.deps.registry.SetRole(session, "shared-listener", infraRole, false); err != nil {
+			t.Fatal(err)
 		}
-		// A listener in no edge mode, as the session's earlier process registered through: its
-		// registration and its claim of an INFRA role under a token listing INFRA.
-		plain := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), logger: rig.harness.config.logger}, rig.mux)
-		infraToken := tokenOf("scope-infra-token", "INFRA")
-		for _, call := range []struct{ path, body string }{
-			{"/v1/interests/subscribe", consumerRegistration(session, "epoch-1")},
-			{"/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, infraRole)},
-		} {
-			recorder := httptest.NewRecorder()
-			plain.ServeHTTP(recorder, brokerTokenRequest(t, rig.caller, http.MethodPost, call.path, infraToken, call.body))
-			requireStatus(t, recorder, http.StatusOK, "the earlier process's "+call.path)
+		agent := contracts.LegacyAgentSubject(session)
+		if _, err := rig.consumers.Ensure(t.Context(), session, []string{agent}, 0); err != nil {
+			t.Fatal(err)
 		}
-		// The role's message is forwarded to the session's own subject while no process of it
-		// reads its consumer, which holds the forward for its next registration.
-		publishInfraRole(t, rig, infraRole)
+		forward := listenerTestEnvelope(contracts.RoleSubject("INFRA", infraRole), "scope-backlog-"+id.New())
+		if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, forward)); err != nil {
+			t.Fatal(err)
+		}
 
-		privToken := tokenOf("scope-priv-token", scopeProject)
+		privToken := rig.personToken(session, scopeProject)
 		client := rig.openSocket(t, session, privToken)
 		relay := watchRelay(t, rig, session)
 		requireStatus(t, rig.call(t, http.MethodPost, privToken, "/v1/interests/subscribe",
@@ -587,7 +521,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 				frames[0].item.EventID, frames[0].subject, scopeProject, own.EventID, scopeOtherProject, other.EventID)
 		}
 		noScopeFrame(t, client, time.Second, "after the event of "+scopeProject)
-		requireWithheld(t, rig, 1)
+		requireScopeRefusal(t, rig, session, withheldProjectNotHeld)
 		if published := relayTopics(t, relay); !slices.Equal(published, []string{ownIssue}) {
 			t.Fatalf("the relay published frames of %v on the relay subject, want only %s's event", published, scopeProject)
 		}
@@ -653,45 +587,37 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		if !got[ownForward.EventID] {
 			t.Errorf("its own project's role-lane forward (%s) never reached the socket", ownForward.EventID)
 		}
-		requireWithheld(t, rig, 2)
+		requireScopeRefusal(t, rig, session, withheldProjectNotHeld)
 	})
 }
 
-// A relay socket on a replica that has read no repository answer yet cannot say whether a GitHub
-// event is its session's, so it answers the frame nak and the relay sends it again: once the
-// socket's replica reads the answer, the event reaches the session. Acking it away instead, as a
-// done answer does, loses it with no gap mark. The control is the socket whose replica has the
-// answer from the start: the event reaches it at once, ahead of the event stored after it.
-func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.T) {
+func TestAnEdgeSocketRefusesGitHubCopiesAndMarkers(t *testing.T) {
 	t.Parallel()
-	const ownIssue = "notifications.dispatch.issue." + scopeProject + ".PRIV-1.comment.created"
-	for _, cold := range []bool{false, true} {
-		name := "the socket's replica has the answer (control)"
-		if cold {
-			name = "the socket's replica has read no answer yet"
-		}
-		t.Run(name, func(t *testing.T) {
-			rig, socketReader := newScopeRigSocketReader(t, cold)
-			const session = "ses_scope_cold_socket"
-			client, _ := registerScopeSession(t, rig, session, "notifications.github.acme.pub.>", "notifications.dispatch.issue."+scopeProject+".>")
-			github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)
-			issue := storeScopeEvent(t, rig, ownIssue, "")
-			if !cold {
-				requireFrames := takeScopeFrames(t, client, 2, testwait.UntilGiveUp(t))
-				if requireFrames[0].item.EventID != github.EventID || requireFrames[1].item.EventID != issue.EventID {
-					t.Fatalf("the socket received %v, want the GitHub event %s and then the issue event %s", scopeFrameTopics(requireFrames), github.EventID, issue.EventID)
-				}
-				return
-			}
-			first := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
-			if first[0].item.EventID != issue.EventID {
-				t.Fatalf("the cold socket's first frame is %s, want the issue event %s: it judged the GitHub event with no answer", first[0].raw, issue.EventID)
-			}
-			socketReader.refresh(context.Background())
-			again := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
-			if again[0].item.EventID != github.EventID {
-				t.Fatalf("after the socket's replica read the answer, the socket received %s, want the GitHub event %s sent again", again[0].raw, github.EventID)
-			}
-		})
+	rig := newScopeRig(t)
+	const session = "ses_edge_ci"
+	token := rig.personToken(session, scopeProject)
+	refused := rig.subscribe(t, token, session, "notifications.github.acme.a_b.ci.>")
+	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "github_not_served") {
+		t.Fatalf("GitHub subscription = %d %s, want 403 github_not_served", refused.Code, refused.Body.String())
 	}
+	client, _ := registerScopeSession(t, rig, session)
+	publisher := testnats.Connect(t, rig.url)
+	t.Cleanup(publisher.Close)
+	const ci = "notifications.github.acme.a_b.ci.workflow_job.completed"
+	for _, payload := range []string{
+		`{"repository":{"full_name":"acme/a.b"},"action":"completed","workflow_job":{"id":2}}`,
+		`{"repository":"acme/a.b","body_omitted":"too_large","event":"workflow_job","object_id":"3"}`,
+	} {
+		header := natsgo.Header{bus.RelayHeaderSubject: {ci}}
+		item := listenerTestEnvelope(ci, "edge-scope-ci-"+id.New())
+		item.Source, item.Payload = "github", payload
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: socketTestSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: marshalListenerEnvelope(t, item)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allowed := publishScopeFrame(t, publisher, session, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
+	if got := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))[0].item; got.EventID != allowed.EventID {
+		t.Fatalf("first frame is %s, want allowed project event %s", got.Topic, allowed.EventID)
+	}
+	requireScopeRefusal(t, rig, session, edgeGitHubNotServed)
 }

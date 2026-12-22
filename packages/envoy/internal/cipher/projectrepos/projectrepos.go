@@ -51,10 +51,7 @@ func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *
 	return NewOn(nil, baseURL, account, httpClient)
 }
 
-// NewOn is New whose reads' Timeout is armed on clk, and a nil clk is clock.Real()
-// (dispatchread.NewOn). The clock is there for a test that asserts the read gives up at Timeout:
-// it passes a clocktest.Fake and moves it past Timeout, rather than waiting the two seconds out on
-// the wall clock. Production passes none: cmd/cipherd makes its client with New.
+// NewOn is New with an injected timeout clock. A nil clk uses clock.Real().
 func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return &Client{read: dispatchread.NewOn(clk, program, baseURL, account, httpClient, Timeout, MaxAnswerBytes)}
 }

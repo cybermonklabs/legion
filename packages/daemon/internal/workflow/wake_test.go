@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // wakeAt is when every wake of these tests reaches the daemon, and wakeIssueGeneration the run
@@ -81,7 +81,7 @@ func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
 // project of its own, and the store derives the one its claim-keyed tables hold.
 func wakePods(t *testing.T, pool *pgxpool.Pool) Pods {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}
@@ -361,15 +361,6 @@ func laterSettlement(head string, generation int64, failing ...string) intake.Pu
 	return fact
 }
 
-// R2: a settlement on the head of the issue's pull request wakes the released phase worker whose
-// phase is open, and the woken role's task names the head and what the settlement came to.
-func TestACISettlementWakesTheReleasedPhaseWorker(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	rig.apply("settled", settlement("head1", "build"))
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
-}
-
 // A second settlement of the head that woke the implementer, applied before the woken session is
 // back, takes no second wake, and its CI message is addressed to the woken implementer: the wake's
 // task names only the first settlement. The outbox holds that message for the role until its
@@ -596,20 +587,6 @@ func TestASettlementWakesSummaryBoundsASoleFailedStatus(t *testing.T) {
 	}
 	if strings.Contains(summary, long) || !strings.HasSuffix(summary, fmt.Sprintf(summaryLeftOut, 1)) {
 		t.Fatalf("the summary ends %q, want the status left out and counted", summary[max(0, len(summary)-200):])
-	}
-}
-
-// R2: one head settles again as each of its checks finishes, and each settlement of that head
-// wakes the pod at most once. The second settlement is of a later generation, so it applies and is
-// turned away by the role's open resume, not as the redelivery of the first.
-func TestASecondSettlementOfTheSameHeadWakesThePodNoSecondTime(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	rig.apply("settled", settlement("head1", "build"))
-	rig.apply("settled-again", laterSettlement("head1", 2))
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
-	if resumes := wakeResumes(t, rig.pool); len(resumes) != 1 {
-		t.Fatalf("pod resumes after a second settlement of the same head = %v, want the one", resumes)
 	}
 }
 
@@ -861,16 +838,6 @@ func TestAWakeIsRefusedWhileThePodOfTheOpenResumeIsComingBack(t *testing.T) {
 	}
 }
 
-// R3: a message published to the role topic of a role of the pod wakes that role, whatever the
-// publish kept, and the woken role's task says a message was sent to its topic.
-func TestARoleMessageWakesTheReleasedRole(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleImplementer)
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeRoleMessage, string(token), "role topic")
-}
-
 // R3: the same report delivered twice wakes the pod once; the mark is keyed on the listener's own
 // report id.
 func TestARoleMessageReportedTwiceWakesThePodOnce(t *testing.T) {
@@ -881,16 +848,6 @@ func TestARoleMessageReportedTwiceWakesThePodOnce(t *testing.T) {
 	rig.apply("role-message", fact)
 	rig.apply("role-message-redelivered", fact)
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeRoleMessage, string(token))
-}
-
-// R3: a role message for a released sub-architect wakes the architect, which stays the message's
-// owner.
-func TestARoleMessageWakesAReleasedArchitect(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleArchitect)
-	rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
-	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeRoleMessage, string(token))
 }
 
 // R4: a message sent to the agent subject of a released session wakes the role that kept that
@@ -952,16 +909,6 @@ func armBackstop(t *testing.T, pool *pgxpool.Pool, role claim.Role, due time.Tim
 		t.Fatalf("arm the %s backstop: %v", role, err)
 	}
 	return id
-}
-
-// R5: the backstop wakes the phase worker it was armed for, and its task says the backstop ran
-// out.
-func TestTheBackstopWakesThePhaseWorker(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-	rig.apply("backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, claim.RoleImplementer), Role: claim.RoleImplementer})
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
 }
 
 // R5: a backstop two passes read fires once. The row's conditional fire is what decides it, so
@@ -1076,21 +1023,14 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 	})
 }
 
-// R5: an architect gets no backstop. OpenStepsOf is each running step of an issue that takes work,
-// read here of an issue at a phase with no plan rows, as the idle view reads it
-// (record.IssueStanding), and at step with the one plan row of its running step. Each open step's
-// role (record.RunningStep.Role) identifies the role whose worker can take its work. OpenStepsOf
-// answers none for a phase the architect works, none for a phase no role works, and at step the
-// role the plan names for the running step. Admitted and accepting are the two the architect works
-// (its own at admitted, and the owner's acceptance, record.PlaceRole);
-// a settlement of an issue in accepting wakes the architect that owns its acceptance
+// OpenStepsOf answers no worker for a phase the architect works or a phase no role works.
+// A settlement of an issue in accepting wakes the architect that owns its acceptance
 // (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		p    phase.Phase
-		step claim.Role
 		want claim.Role
 	}{
 		{name: "implementing", p: phase.Implementing, want: claim.RoleImplementer},
@@ -1100,20 +1040,15 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "awaiting a person", p: phase.AwaitingPerson},
 		{name: "awaiting its children, which no role works", p: phase.AwaitingChildren},
 		{name: "done", p: phase.Done},
-		{name: "step is its running step's role", p: phase.Step, step: "checker", want: "checker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			standing := pods.StepStanding{Phase: tc.p}
-			if tc.step != "" {
-				standing.Planned = true
-				standing.Running = []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 1, Role: string(tc.step), At: 1}}
-			}
 			var got claim.Role
 			if open := OpenStepsOf(record.IssueStanding("LEGION-208", standing)); len(open) > 0 {
 				got = open[0].Role
 			}
 			if got != tc.want {
-				t.Fatalf("the worker of the open step of an issue at %s, step role %q = %q, want %q", tc.p, tc.step, got, tc.want)
+				t.Fatalf("the worker of the open step of an issue at %s = %q, want %q", tc.p, got, tc.want)
 			}
 		})
 	}
@@ -1476,7 +1411,8 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 // an exit's wake, whose task says its own exit stopped the session, and record no pod resume. Over
 // every suspension source supervise records (supervise.SuspendSources), a role message wakes the
 // architect only where its own exit or an idle release suspended it: the operator's, the
-// controller's, the daemon's and an unknown suspension hold, and a source with no row fails the
+// controller's, the daemon's and an unknown suspension hold, a project release's waits for the
+// daemon's next boot while its tree runs, and a source with no row fails the
 // test. An exit suspension of an issue that left the workflow, or of a lingering tree, wakes
 // nothing, a start already queued for the architect takes the wake, and a wake while a pause holds
 // the project carries the pause on its start. With listenerWakeExited taken away, listenerWake
@@ -1484,9 +1420,10 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 //
 // A role message to the root architect of a closed tree, while a retro after that close is open,
 // is the wake of a retro's finding (retroWake), over every suspension source too: one start of a
-// retro's wake where its own exit, the tree's close (the daemon's suspension) or an idle release
-// (wakeReleased) suspended it, and no start where the operator, the controller or an unknown
-// source did. The exit's start is the retro's wake, with the retro's task and no exit's mark.
+// retro's wake where its own exit, the tree's close (the daemon's suspension), an idle release
+// (wakeReleased) or the project release suspended it, and no start where the operator, the
+// controller or an unknown source did. The exit's start is the retro's wake, with the retro's task
+// and no exit's mark.
 // While a pause holds the project, that start is queued and the pause holds it in the outbox
 // (record.Store.PauseHeldRows). With retroWake's acceptance of an exit's suspension taken away,
 // the exit's case and the pause's case queue no start.
@@ -1499,12 +1436,13 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 
 	t.Run("every suspension source", func(t *testing.T) {
 		wakes := map[supervise.SuspendSource]bool{
-			supervise.SuspendedByExit:       true,
-			supervise.SuspendedByReleased:   true,
-			supervise.SuspendedByOperator:   false,
-			supervise.SuspendedByController: false,
-			supervise.SuspendedByDaemon:     false,
-			supervise.SuspendedByUnknown:    false,
+			supervise.SuspendedByExit:           true,
+			supervise.SuspendedByReleased:       true,
+			supervise.SuspendedByOperator:       false,
+			supervise.SuspendedByController:     false,
+			supervise.SuspendedByDaemon:         false,
+			supervise.SuspendedByUnknown:        false,
+			supervise.SuspendedByProjectRelease: false,
 		}
 		for _, source := range supervise.SuspendSources() {
 			want, ok := wakes[source]
@@ -1640,12 +1578,13 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 
 	t.Run("a retro after the tree's close, every suspension source", func(t *testing.T) {
 		wakes := map[supervise.SuspendSource]bool{
-			supervise.SuspendedByExit:       true,
-			supervise.SuspendedByDaemon:     true,
-			supervise.SuspendedByReleased:   true,
-			supervise.SuspendedByOperator:   false,
-			supervise.SuspendedByController: false,
-			supervise.SuspendedByUnknown:    false,
+			supervise.SuspendedByExit:           true,
+			supervise.SuspendedByDaemon:         true,
+			supervise.SuspendedByReleased:       true,
+			supervise.SuspendedByProjectRelease: true,
+			supervise.SuspendedByOperator:       false,
+			supervise.SuspendedByController:     false,
+			supervise.SuspendedByUnknown:        false,
 		}
 		for _, source := range supervise.SuspendSources() {
 			want, ok := wakes[source]

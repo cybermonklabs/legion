@@ -52,21 +52,16 @@ var (
 // writer, a cancel or the window's end - with the sum of the usage the provider reported for each
 // model call that ended, and the run's steps line spends the same tokens, so no path counts a
 // call twice or tells the caller twice.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	never := make(chan struct{})
 	t.Cleanup(func() { close(never) })
 	noAnswer := "Dispatch holds no answer to that question."
 	long := "The route answers one question from what Dispatch holds and from nothing else at all, in words."
 	progress := []goingtest.Reply{
-		{ToolCalls: []goingtest.ToolCall{{ID: "call_progress", Name: going.ReadProgress, Arguments: `{"project":"DEMO"}`}}, Usage: reportedUsage(1000, 100)},
-		{Final: &goingtest.Final{Answer: "DEMO has 42 issues in progress."}, Usage: reportedUsage(2000, 200)},
-		{Final: &goingtest.Final{Answer: "DEMO has 8 issues in progress."}, Usage: reportedUsage(3000, 300)},
-	}
-	progressRead := func(r *going.Request, _ *answerStream) {
-		r.Reads = map[string]going.ReadFunc{going.ReadProgress: func(context.Context, json.RawMessage) (going.Read, error) {
-			return going.Read{Tables: map[string][]map[string]any{"statuses": {{"status": "in_progress", "count": 8}}}}, nil
-		}}
+		{Final: &goingtest.Final{Answer: "DEMO has 42 issues in progress."}, Usage: reportedUsage(1000, 100)},
+		{Final: &goingtest.Final{Answer: "The items describe DEMO's progress."}, Usage: reportedUsage(2000, 200)},
 	}
 	withUsage := func(reply goingtest.Reply, prompt, completion int) goingtest.Reply {
 		reply.Usage = reportedUsage(prompt, completion)
@@ -98,12 +93,11 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 		pace      *modelpace.Caller
 	}{
 		{name: "answered, one call", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, wantIn: 1200, wantOut: 40, calls: 1},
-		{name: "tool call then answer", replies: []goingtest.Reply{withUsage(searchCall("c1", "route"), 1000, 100), withUsage(answer("The route answers one question."), 2000, 200)}, wantIn: 3000, wantOut: 300, calls: 2},
-		{name: "check refused, asked again", replies: progress, words: "how many DEMO issues are in progress", setup: progressRead, wantIn: 6000, wantOut: 600, calls: 3},
+		{name: "check refused, asked again", replies: progress, words: "how many DEMO issues are in progress", wantIn: 3000, wantOut: 300, calls: 2},
 		{name: "structured refused with a 400, prose answers", replies: []goingtest.Reply{{RefuseFormat: true, Final: &goingtest.Final{Answer: "The route answers one question."}, Usage: reportedUsage(500, 50)}}, wantIn: 500, wantOut: 50, calls: 2},
 		{name: "writer fails on the withheld answer's first frame", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1200, 40)}, reads: func() *reads { return &reads{} },
 			setup: func(_ *going.Request, s *answerStream) { s.failName = contracts.GoingEventText }, wantErr: errStreamWriter, wantIn: 1200, wantOut: 40, calls: 1, noOutcome: true},
-		{name: "writer fails mid-stream of the second call", replies: []goingtest.Reply{withUsage(searchCall("c1", "route"), 1000, 100), {Final: &goingtest.Final{Answer: long}, Chunk: 60, Hold: never, HoldAfter: 1, Usage: reportedUsage(2000, 200)}},
+		{name: "writer fails mid-stream of the second call", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Final: &goingtest.Final{Answer: long}, Chunk: 60, Hold: never, HoldAfter: 1, Usage: reportedUsage(2000, 200)}},
 			setup: func(_ *going.Request, s *answerStream) { s.failName = contracts.GoingEventText }, wantErr: errStreamWriter, wantIn: 1000, wantOut: 100, calls: 2, noOutcome: true},
 		{name: "OnOutcome fails", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)},
 			setup: func(r *going.Request, _ *answerStream) {
@@ -113,16 +107,18 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 			setup: func(_ *going.Request, s *answerStream) { s.failName = contracts.GoingEventEnd }, wantErr: errStreamWriter, wantIn: 1200, wantOut: 40, calls: 1},
 		{name: "seeding search fails", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)},
 			reads: func() *reads { r := testReads(); r.err, r.served = errStoreRefused, 0; return r }, wantCode: contracts.GoingErrorAnswerFailed, calls: 0, noOutcome: true},
-		{name: "read fails after a tool call", replies: []goingtest.Reply{withUsage(searchCall("c1", "route"), 1000, 100), withUsage(answer("The route answers one question."), 2000, 200)},
-			reads: func() *reads { r := testReads(); r.err, r.served = errStoreRefused, 1; return r }, wantCode: contracts.GoingErrorAnswerFailed, wantIn: 1000, wantOut: 100, calls: 1},
-		{name: "context canceled while the second call is out", replies: []goingtest.Reply{withUsage(searchCall("c1", "route"), 1000, 100), {Silent: true}}, ending: byCancel, wantIn: 1000, wantOut: 100, calls: 2},
-		{name: "window ends while the second call is out", replies: []goingtest.Reply{withUsage(searchCall("c1", "route"), 1000, 100), {Silent: true}}, ending: byDeadline, wantCode: contracts.GoingErrorAnswerDidNotArrive, wantIn: 1000, wantOut: 100, calls: 2},
+		{name: "body read fails", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 2000, 200)},
+			setup: func(r *going.Request, _ *answerStream) {
+				r.Bodies = func(context.Context, []going.Hit) (map[string]going.Body, error) { return nil, errStoreRefused }
+			}, wantCode: contracts.GoingErrorAnswerFailed, calls: 0, noOutcome: true},
+		{name: "context canceled while the second call is out", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Silent: true}}, ending: byCancel, wantIn: 1000, wantOut: 100, calls: 2},
+		{name: "window ends while the second call is out", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Silent: true}}, ending: byDeadline, wantCode: contracts.GoingErrorAnswerDidNotArrive, wantIn: 1000, wantOut: 100, calls: 2},
 		{name: "emit panics on the terminal frame", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, panicky: true, wantIn: 1200, wantOut: 40, calls: 1},
 		{name: "429 then the retry answers", replies: []goingtest.Reply{{Status: 429, RetryAfter: "1"}, withUsage(answer("The route answers one question."), 1200, 40)}, wantIn: 1200, wantOut: 40, calls: 2},
 		{name: "pacer refuses the only call", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, pace: testPace(10, nil), wantCode: contracts.GoingErrorServerBusy, calls: 0},
-		{name: "provider 500 on the second call, and on its retry", replies: []goingtest.Reply{withUsage(searchCall("c1", "route"), 1000, 100), {Status: 500}}, wantIn: 1000, wantOut: 100, calls: 3},
-		{name: "server's rules refuse the reply to the ask again", replies: []goingtest.Reply{progress[0], progress[1], withUsage(answer("DEMO has 42 issues in progress."), 3000, 300)}, words: "how many DEMO issues are in progress", setup: progressRead, wantIn: 6000, wantOut: 600, calls: 3},
-		{name: "the reply to the ask again is refused with a 400", replies: []goingtest.Reply{progress[0], progress[1], {Status: 400}}, words: "how many DEMO issues are in progress", setup: progressRead, wantIn: 3000, wantOut: 300, calls: 3},
+		{name: "provider 500 on the second call, and on its retry", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Status: 500}}, wantIn: 1000, wantOut: 100, calls: 3},
+		{name: "server's rules refuse the reply to the ask again", replies: []goingtest.Reply{progress[0], withUsage(answer("DEMO has 42 issues in progress."), 2000, 200)}, words: "how many DEMO issues are in progress", wantIn: 3000, wantOut: 300, calls: 2},
+		{name: "the reply to the ask again is refused with a 400", replies: []goingtest.Reply{progress[0], {Status: 400}}, words: "how many DEMO issues are in progress", wantIn: 1000, wantOut: 100, calls: 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var logged logtest.Buffer
@@ -219,7 +215,7 @@ func stillPacer(perMinute int) *modelpace.Caller {
 	return modelpace.New(modelpace.Config{
 		Now:   func() time.Time { return frozen },
 		Sleep: func(context.Context, time.Duration) error { return errors.New("this pacer never waits") },
-	}).Join(modelpace.Share{TokensPerMinute: perMinute, StatesQuota: true})
+	}).Join(modelpace.Share{TokensPerMinute: perMinute})
 }
 
 // heldBy is the most tokens pace serves at once: what its share holds. Each reservation it makes
@@ -247,8 +243,9 @@ func heldBy(t *testing.T, pace *modelpace.Caller, perMinute int) int {
 // provider reported, to which the last attempt's reservation settles. Settling both attempts, or
 // neither, leaves a different count. Settling the first in place of the last leaves the same one,
 // since both were charged alike: TestEachCallSettlesItsOwnLastReservation tells those apart.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	const perMinute = 100_000
@@ -282,19 +279,13 @@ func TestARetriedCallKeepsItsFirstAttemptsChargeAndSettlesItsLast(t *testing.T) 
 	}
 }
 
-// TestEachCallSettlesItsOwnLastReservation: a loop that keeps agentloop's order (a model call
-// starts only after the call before it called a tool, and OnStep is given that call before the
-// next is paced; a call given no OnStep is the last in Result.Steps) makes call 1 twice, a retry,
-// runs the search tool, so the prompt grows, then makes call 2. In the first case it gives call 2
-// no OnStep, so the attempt's tail settles it; in the second call 2 calls the tool too, is given
-// its OnStep, and call 3 starts and is still out as the attempt ends, leaving no step. Each call
-// settles its own last reservation and no other: the share then holds its whole less call 1's
-// first charge, less the 730 and 1,650 tokens calls 1 and 2 used, less call 3's charge where it
-// was made.
+// TestEachCallSettlesItsOwnLastReservation gives the structured and prose attempts different
+// prompt sizes. The structured call is retried; the prose call either reports usage or stays out.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestEachCallSettlesItsOwnLastReservation(t *testing.T) {
-	// Not parallel: it swaps the default logger.
-	for _, thirdOut := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a third call out %t", thirdOut), func(t *testing.T) {
+	for _, secondOut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a second call out %t", secondOut), func(t *testing.T) {
 			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 			const perMinute = 1_000_000
@@ -303,6 +294,7 @@ func TestEachCallSettlesItsOwnLastReservation(t *testing.T) {
 			var charges []int
 			s1 := agentloop.Step{Usage: agentloop.Usage{Input: 700, Output: 30, Metered: true}}
 			s2 := agentloop.Step{Usage: agentloop.Usage{Input: 1500, Output: 150, Metered: true}}
+			loops := 0
 			loop := func(ctx context.Context, req agentloop.Request) (agentloop.Result, error) {
 				attempt := func() {
 					before := heldBy(t, pace, perMinute)
@@ -311,25 +303,23 @@ func TestEachCallSettlesItsOwnLastReservation(t *testing.T) {
 					}
 					charges = append(charges, before-heldBy(t, pace, perMinute))
 				}
-				attempt() // call 1
-				attempt() // call 1's retry
-				req.Tools[0].Run(ctx, agentloop.ToolCall{Index: 1, ID: "c1", Input: json.RawMessage(`{"q":"route"}`)})
-				if err := req.OnStep(s1); err != nil {
-					return agentloop.Result{}, err
-				}
-				attempt() // call 2
-				if thirdOut {
-					req.Tools[0].Run(ctx, agentloop.ToolCall{Index: 2, ID: "c2", Input: json.RawMessage(`{"q":"plan"}`)})
-					if err := req.OnStep(s2); err != nil {
+				loops++
+				if loops == 1 {
+					attempt()
+					attempt()
+					if err := req.OnStep(s1); err != nil {
 						return agentloop.Result{}, err
 					}
-					attempt() // call 3, out as the attempt ends, which agentloop ends on a fault
-					return agentloop.Result{Steps: []agentloop.Step{s1, s2}, Fault: agentloop.FaultTime, Detail: "the window ended"}, nil
+					return agentloop.Result{Steps: []agentloop.Step{s1}, Fault: agentloop.FaultProviderError, Status: 400}, nil
 				}
-				return agentloop.Result{
-					Steps: []agentloop.Step{s1, s2},
-					Value: json.RawMessage(`{"answer":"The route answers one question.","block":{"kind":"none","title":"","spec":""}}`),
-				}, nil
+				attempt()
+				if secondOut {
+					return agentloop.Result{Fault: agentloop.FaultTime, Detail: "the window ended"}, nil
+				}
+				if err := req.OnText("The route answers one question."); err != nil {
+					return agentloop.Result{}, err
+				}
+				return agentloop.Result{Steps: []agentloop.Step{s2}}, nil
 			}
 			answerer := testAnswerer(t, model, going.AnswererConfig{Pace: pace, Loop: loop})
 			stream := &answerStream{}
@@ -340,24 +330,25 @@ func TestEachCallSettlesItsOwnLastReservation(t *testing.T) {
 				t.Fatalf("Run: %v", err)
 			}
 			held := heldBy(t, pace, perMinute)
-			if charges[0] != charges[1] || charges[2] <= charges[0] {
-				t.Fatalf("charges %v, want call 1's two attempts equal and call 2's larger", charges)
+			if len(charges) != 3 || charges[0] != charges[1] || charges[2] >= charges[0] {
+				t.Fatalf("charges %v, want two equal structured attempts and a smaller prose call", charges)
 			}
 			want := perMinute - charges[0] - 730 - 1650
 			drew := charges[0] + charges[1] + charges[2]
-			if thirdOut {
-				want -= charges[3]
-				drew += charges[3]
+			wantInput, wantOutput := 2200, 180
+			if secondOut {
+				want = perMinute - charges[0] - 730 - charges[2]
+				wantInput, wantOutput = 700, 30
 			}
 			line := stepsRecord(t, logged.String())
 			if held != want {
 				t.Errorf("the share holds %d, want %d (charges %v)", held, want, charges)
 			}
-			if told := spy.told(); len(told) != 1 || told[0].Input != 2200 || told[0].Output != 180 {
-				t.Errorf("OnUsage was told %+v, want once with 2200 and 180", told)
+			if told := spy.told(); len(told) != 1 || told[0].Input != wantInput || told[0].Output != wantOutput {
+				t.Errorf("OnUsage was told %+v, want once with %d and %d", told, wantInput, wantOutput)
 			}
-			if spent, _ := line["spent"].(float64); int(spent) != 2380 {
-				t.Errorf("the steps line spent %v, want 2380", line["spent"])
+			if spent, _ := line["spent"].(float64); int(spent) != wantInput+wantOutput {
+				t.Errorf("the steps line spent %v, want %d", line["spent"], wantInput+wantOutput)
 			}
 			if got, _ := line["drew"].(float64); int(got) != drew {
 				t.Errorf("the steps line drew %v, want the pacer's charges %d (steps %v)", line["drew"], drew, line["steps"])

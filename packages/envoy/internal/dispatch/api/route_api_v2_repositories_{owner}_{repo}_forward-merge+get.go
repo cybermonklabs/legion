@@ -16,6 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"base_merges_only is true when from is an ancestor of to and every commit from..to adds that base lacks is a two-parent merge of base, whatever tree it records; a commit beside a base commit the branch already holds counts only where it records the branch's own tree, so it hides no edit. forward_merge_only also requires each merge to re-merge cleanly to its recorded tree. " +
 			"With a worker built before base_merges_only was added, base_merges_only is false. " +
 			"read=false with reason means access, resolution or worker failure, including an older worker with no inventory; a valid false verdict is read=true. " +
+			"from and to are whole commits of 40 hex digits, or 64 for a SHA-256 repository, whose clone the worker makes in that object format. " +
 			"This read retries nothing and changes no approval or workflow state.",
 		Handler:  s.getForwardMerges,
 		Resource: "forward-merge", Kind: kindSingleton,

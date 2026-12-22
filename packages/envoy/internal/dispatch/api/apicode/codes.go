@@ -86,7 +86,7 @@ var (
 	// until a project is private (sightUntilPrivate), a person's read state of a document and the
 	// target of a document mark, are held behind the gate by a check of their own, on the viewer
 	// the gate resolved: a route that reads the document by its id runs its handler marked
-	// (markDocumentHidden), whose read by id gives the 404 of an id no document has, and the other
+	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
 	// is answered from the caller's own spelling of the path (withinSeenDocument,
 	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
 	// (hiddenDocumentRefs, all in api's document_project.go). A short id that only such items carry
@@ -394,7 +394,33 @@ var (
 	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
-	IssueNotFound  = both("ISSUE_NOT_FOUND", http.StatusNotFound)
+	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
+	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
+	// of a row that does not exist, with nothing written (withinSeenTarget in api's
+	// seen_target.go). Each route whose path names an ask by its id is held to it (every route
+	// under /api/v1/asks/{id}, /api/v2/asks/{id} and /api/v1/me/asks/{id}, the marks of an ask and
+	// of its thread at /api/v2/me/marks/ask/{id} and /api/v2/me/marks/thread/{id}, and
+	// PUT /api/v1/me/threads/{id}/read), as is a comment's create on an issue (POST
+	// /api/v1/issues/{key}/comments and its /api/v2 path), a reply in an ask's thread among them.
+	// Who can see an ask or an issue is the access package's rule of that row
+	// (access.ItemOwnerClause, access.IssueProjectClause): an ask by the project of its issue or
+	// its document, and an ask on a file of an agent's conversation, which no project owns, by
+	// that conversation's session. The check marks the request just inside the prefix layer and
+	// runs the route as before; each read of the marked ask or issue by its id or key answers it
+	// as one no row has, so every refusal made before that read is the missing one's, and the
+	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
+	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
+	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
+	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
+	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
+	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
+	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
+	// answer that token gets for an ask or an issue that does not exist. The lists are not held
+	// to this check yet: the Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads) still
+	// show a person who once wrote in a private ask's thread that thread, with the ask's subject
+	// and the first line of each later reply, and GET /api/v2/me/marks still lists that person's
+	// marks on the ask and its thread, until row security covers those lists.
+	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
@@ -403,6 +429,7 @@ var (
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
@@ -454,10 +481,11 @@ var (
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
-	ParentContended      = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput    = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
-	StatusWriteInput     = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
+	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
+	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
@@ -509,6 +537,12 @@ var (
 	// see and no rule of its own for them, among them every route whose rows are not yet held to
 	// what its caller sees (holdToSight, sightUntilPrivate), which admits every full member.
 	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
+	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
+	// record a broker token's proof, or not answering within its bound: the request was never
+	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
+	// proof store rather than the secrets broker, whose answer about the token was already in
+	// hand (brokerTokenActor).
+	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
@@ -601,6 +635,7 @@ var (
 	ThreadForbidden   = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput     = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput      = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired      = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked      = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput  = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	TurnRequiresAsk   = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
@@ -682,7 +717,11 @@ var (
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
 	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
 	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
-	ApproveOnlyToken    = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	// DelegationOnlyToken is a delegated token's call of a route its delegation does not admit
+	// (delegationAdmits, refuseLimitedToken), or its write of a body, anchor, target or delivery
+	// outside its operation and project (gateDelegatedWrite, projectScopeRefusal); the message
+	// names the reason (delegationRefusal in api/delegation_policy.go).
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
 	// to another person or the close of another session's approval request, under a token the
@@ -810,6 +849,9 @@ var (
 	// PrivateSwitchUnavailable refuses every switch of a project to private, which no release
 	// before E6b's makes.
 	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict)
+	// RestrictedMemberUnavailable refuses every making of a person into a restricted member, which
+	// no release before E6b's makes.
+	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict)
 )
 
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
@@ -940,7 +982,8 @@ var (
 
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
-	// ids answer the broker's own 404 as one of these.
+	// ids answer the broker's own 404 as one of these. AskNotFound also answers an ask its caller
+	// cannot see ([IssueNotFound] says which routes and how).
 	AskNotFound               = v2Only("ASK_NOT_FOUND", http.StatusNotFound)
 	AgentTokenNotFound        = v2Only("AGENT_TOKEN_NOT_FOUND", http.StatusNotFound)
 	DeliveryNotFound          = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
@@ -949,7 +992,8 @@ var (
 	MachineLoginNotFound      = v2Only("MACHINE_LOGIN_NOT_FOUND", http.StatusNotFound)
 	SigninNotFound            = v2Only("SIGNIN_NOT_FOUND", http.StatusNotFound)
 	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
-	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204.
+	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204. It also answers the
+	// thread of an ask its caller cannot see ([IssueNotFound]).
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
 	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
 	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
@@ -1175,6 +1219,15 @@ var (
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
+	// DocSocketCredentialRefused refuses a request of the document socket, GET /ws/doc/{room},
+	// that presents no broker-issued token and whose sign-in does not resolve, with an
+	// Authorization header that is not blank beside it: the shared bearer, a personal token, a
+	// service-account token or any other scheme, none of which the socket reads
+	// (refuseDocumentSocketCredential). The socket is a mount beside the route table that no
+	// /api/v2 path serves, so the version its refusals answer for is /api/v1's
+	// (requestAPIVersion), and /api/v2 never answers the code.
+	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
+
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
 	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
 	// those routes land.
@@ -1201,4 +1254,11 @@ var (
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
 	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
+
+	// AnswersCursorStale refuses a read of a session's answers after a cursor the event log no
+	// longer holds (sessionanswers.ErrCursorStale): its event is gone or the id names another
+	// event, as it does once the log is reset, or the log's events after it reach back past the
+	// oldest window an answers read renders. The caller reads the whole list again, which answers
+	// a cursor of its own. The ?after= read is one a merge on main added after /api/v2's freeze.
+	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
 )

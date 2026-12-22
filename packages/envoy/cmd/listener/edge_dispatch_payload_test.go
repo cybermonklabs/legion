@@ -111,11 +111,17 @@ func routed(t *testing.T, event model.Event, destination, dedupeKey string) []by
 // message Dispatch's client builds), with role as its role mark when the send is for a role.
 func sent(t *testing.T, event model.Event, delivery map[string]any, key, role string) []byte {
 	t.Helper()
+	return edgeDispatchPayloadTo(t, payloadSession, event, delivery, key, role)
+}
+
+// edgeDispatchPayloadTo is sent to session.
+func edgeDispatchPayloadTo(t *testing.T, session string, event model.Event, delivery map[string]any, key, role string) []byte {
+	t.Helper()
 	frame := payloadJSON(t, struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{event, delivery})
-	item := contracts.AgentSendEnvelope(payloadSession, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
+	item := contracts.AgentSendEnvelope(session, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
 	item.Role = role
 	return []byte(payloadJSON(t, item))
 }
@@ -372,7 +378,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 	// A listener that is no edge one runs no frame rule (sessionRelays.edgeWithholds).
 	t.Run("control: a message on no issue aimed at another session, at a listener that is no edge one", func(t *testing.T) {
 		msg := bus.SessionMessage{Subject: own, Data: sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")), targeted, "m-1:steer", "")}
-		if verdict := (&sessionRelays{}).edgeWithholds(payloadSession, msg); verdict != framePasses() {
+		if _, verdict := (&sessionRelays{}).edgeWithholds(payloadSession, msg); verdict != framePasses() {
 			t.Fatalf("edgeWithholds at a listener that is no edge one = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 		}
 	})

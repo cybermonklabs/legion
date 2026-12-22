@@ -450,7 +450,7 @@ async function foreignSession(): Promise<void> {
             body: String(error),
           }))
         );
-  const edgeAdmits =
+  const edgeAdmitsBroker =
     atEdge === undefined
       ? undefined
       : atEdge.status === 401 && atEdge.code === "agent_token_required"
@@ -464,23 +464,23 @@ async function foreignSession(): Promise<void> {
     listed: named,
     ...(atEdge === undefined
       ? {}
-      : { edge_admits: edgeAdmits, edge_status: atEdge.status, edge_detail: atEdge.detail }),
+      : { edge_admits_broker: edgeAdmitsBroker, edge_status: atEdge.status, edge_detail: atEdge.detail }),
   });
   setInterval(() => void register().catch(() => undefined), 30_000);
 }
 
 async function peer(): Promise<void> {
   await foreignSession();
-  const registered = await subscribe([]);
-  if (registered.status >= 300) {
-    throw new Unreadable(`the peer's registration answered ${registered.status}`);
-  }
   const relay = await openRelay();
   if (!("socket" in relay))
     throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
   const granted = await ask(relay, `${deliverPrefix}${session()}`);
   if (!granted.granted)
     throw new Unreadable(`the relay socket refused the peer's own subject (${granted.code})`);
+  const registered = await subscribe([]);
+  if (registered.status >= 300) {
+    throw new Unreadable(`the peer's registration answered ${registered.status}`);
+  }
   print({ peer: session(), ready: true });
   // The registration is kept fresh as a session's heartbeat keeps it.
   const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
@@ -688,18 +688,18 @@ async function main(): Promise<void> {
     case "relay-sub": {
       const subject = args[0] ?? "";
       if (subject === "") throw new Unreadable("relay-sub needs a subject");
-      const registered = await subscribe([]);
-      if (registered.status >= 300) {
-        print(flat(registered));
-        return;
-      }
       const relay = await openRelay();
       if (!("socket" in relay)) {
         print(relay);
         return;
       }
-      print(await ask(relay, subject));
-      relay.socket.close(1000, "the probe is done");
+      try {
+        const result = await ask(relay, subject);
+        const registered = await subscribe([]);
+        print(registered.status >= 300 ? flat(registered) : result);
+      } finally {
+        relay.socket.close(1000, "the probe is done");
+      }
       return;
     }
     case "relay-broker-control": {
@@ -758,13 +758,16 @@ async function main(): Promise<void> {
       // when <seconds> have passed with it open (code null).
       const holdMs = Number(args[0] ?? "") * 1000;
       if (!(holdMs > 0)) throw new Unreadable("hold needs the seconds to hold the socket");
-      const registered = await subscribe([]);
-      if (registered.status >= 300) {
-        throw new Unreadable(`the socket session's registration answered ${registered.status}`);
-      }
       const relay = await openRelay();
       if (!("socket" in relay)) {
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
+      }
+      const own = await ask(relay, `${deliverPrefix}${session()}`);
+      if (!own.granted)
+        throw new Unreadable(`the relay socket refused the held session's own subject (${own.code})`);
+      const registered = await subscribe([]);
+      if (registered.status >= 300) {
+        throw new Unreadable(`the socket session's registration answered ${registered.status}`);
       }
       const openedAt = Date.now();
       print({ opened_at: openedAt });
@@ -842,16 +845,16 @@ async function main(): Promise<void> {
       const waitMs = Number(seconds) * 1000;
       const wanted = words.join(" ");
       if (!(waitMs > 0) || wanted === "") throw new Unreadable("receive needs seconds and a text");
-      const registered = await subscribe([]);
-      if (registered.status >= 300) {
-        throw new Unreadable(`the receiver's registration answered ${registered.status}`);
-      }
       const relay = await openRelay();
       if (!("socket" in relay))
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
       const own = await ask(relay, `${deliverPrefix}${session()}`);
       if (!own.granted)
         throw new Unreadable(`the relay socket refused the receiver's own subject (${own.code})`);
+      const registered = await subscribe([]);
+      if (registered.status >= 300) {
+        throw new Unreadable(`the receiver's registration answered ${registered.status}`);
+      }
       print({ ready: true });
       // The registration is kept fresh as a session's heartbeat keeps it.
       const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);

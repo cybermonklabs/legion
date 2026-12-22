@@ -2,17 +2,15 @@ package main
 
 // relay_socket.go is an edge listener's relay socket: GET /v1/sessions/{session}/relay, a
 // WebSocket on which a session that holds no NATS connection of its own (an outside person's
-// agent, reaching the edge over HTTPS) receives its relay frames and answers them, for as long as
-// the broker still holds the token that opened it live. Only a listener in edge mode
-// (ENVOY_EDGE_PROJECTS) serves it; every other listener answers the path 404 (relaySocketRoute),
-// so no shared listener's NATS grant has to cover it.
+// agent, reaching the edge over HTTPS) receives its relay frames and answers them while
+// Dispatch's answer for its personal agent token is current.
 //
 // The wire is the subprotocol envoy-relay.v1, text frames of JSON (a frame the server sends past
 // relaySocketWriteFragment comes as one message in fragments of that size, write):
 //
 //   - the client's {"op":"sub","sid":<int>,"subject":<s>} subscribes, on the sockets' own NATS
-//     connection, exactly the socket's own relay subject (bus.DeliverSubject), and is answered
-//     {"op":"err","sid":<int>,"code":"subject_not_granted"} for any other subject, the agent
+//     connection, the token-specific subject for the session. On the wire the client names
+//     bus.DeliverSubject; any other subject is answered {"op":"err","sid":<int>,"code":"subject_not_granted"}, the agent
 //     stream's included; a sub past relaySocketMaxSubscriptions (one) is answered that sid's err
 //     subscription_limit and the socket stays open; a sub that succeeds is answered nothing;
 //   - {"op":"unsub","sid":<int>} ends that subscription;
@@ -45,15 +43,12 @@ package main
 // receipt naming the session) is not forwarded either, and neither is a frame the edge's rule
 // withholds (edgeFrameVerdict, edge_frames.go): one the relay's Envoy-Subject header and its
 // envelope give no project of the token the socket was opened with, whatever published it. Such
-// a frame is answered done on its receipt subject, so the relay that sent it acknowledges its
-// message undelivered, and counted in envoy_edge_github_withheld_total under the verdict's reason.
-// A GitHub frame this replica has no fresh repository answer to judge by is answered nak instead,
-// so the relay sends it again after the nak delay and, when its own answer is no fresher, withholds
-// it itself with the gap mark (sessionRelays.edgeWithholds).
+// a frame is answered without a delivery receipt. A claimed too-large notice is checked against
+// the stored original; an unverified notice is retried rather than acknowledged.
 //
-// While a socket is open it asks the broker again every relaySocketCheckEvery, on its ping tick,
-// and once at its token's expiry (watch), and closes with the code its client reopens by
-// (verdict). The socket's queue bounds what it holds for a client that reads slower than its
+// The socket rechecks its bearer with Dispatch on the ping tick and stops using any answer at
+// its deadline, even while Dispatch is unavailable.
+// The socket's queue bounds what it holds for a client that reads slower than its
 // frames come, at relaySocketPendingMsgs frames and relaySocketPendingBytes, what all of one
 // caller's sockets on a replica hold together, at relaySocketCallerPendingBytes, and what all of a
 // replica's sockets hold together, at relaySocketReplicaPendingBytes (relay_socket_queue.go); the
@@ -90,10 +85,7 @@ const (
 	// relaySubprotocol is the one subprotocol the socket speaks; an upgrade that offers none of
 	// it is refused 400.
 	relaySubprotocol = "envoy-relay.v1"
-	// relaySocketCheckDefault is how often an open socket pings its client and asks the broker
-	// about its token: inside the 120 s backend timeout of the edge's load balancer, and the 20 s
-	// of a revoke's 25 s bound (the broker's answer is reused for at most
-	// ciphertoken.AffirmativeCacheTTL more).
+	// Check well before AnswerLife so an unanswered recheck can be retried before expiry.
 	relaySocketCheckDefault = 20 * time.Second
 	// relaySocketReadLimit is the largest frame a client may send; a larger one closes the socket
 	// 1009, which gorilla/websocket writes.
@@ -160,7 +152,7 @@ const (
 	relaySocketWriteFragment = 4 << 10
 	// relaySocketFlushWait bounds the flush that makes the server hold a sub, an unsub or a pub.
 	relaySocketFlushWait = 5 * time.Second
-	// relaySocketCheckWait bounds one ask of the broker.
+	// relaySocketCheckWait bounds the Dispatch read and the binding refresh together.
 	relaySocketCheckWait = 10 * time.Second
 	// relaySocketCloseGrace is how long a socket the server closed waits for its close frame to be
 	// written and its client's answer before it drops the connection, so the close frame is read
@@ -171,18 +163,14 @@ const (
 	relaySocketPongFloor = 10 * time.Second
 )
 
-// The close codes and reasons an open socket ends with, and what its client does on each: 4401
-// reopens at once with a fresh trade; 4403 reopens with a fresh trade after 1 s, doubling to 60 s;
-// 1013 after 5 s, doubling to 60 s; 1012 at once.
+// A refused credential and an unanswered check have different retry behavior on the wire.
 const (
-	relaySocketCloseExpired = 4401
 	relaySocketCloseRefused = 4403
 
-	relaySocketReasonExpired           = "credential_expired"
 	relaySocketReasonRefused           = "credential_refused"
 	relaySocketReasonMembershipHeld    = "membership_held"
 	relaySocketReasonDeadlinePassed    = "deadline_passed"
-	relaySocketReasonBrokerUnavailable = "broker_unavailable"
+	relaySocketReasonUnanswered = "agent_token_unanswered"
 	relaySocketReasonNATSUnavailable   = "nats_unavailable"
 	relaySocketReasonSlowConsumer      = "slow_consumer"
 	relaySocketReasonStopping          = "listener_stopping"
@@ -219,8 +207,7 @@ type relaySockets struct {
 	sessions  *session.SessionRegistry
 	logger    *logging.Logger
 	upgrader  websocket.Upgrader
-	// relaySocketCheckEvery is how often an open socket pings its client and asks the broker
-	// about its token: relaySocketCheckDefault, which only a test lowers.
+	// relaySocketCheckEvery bounds how often a socket pings and rechecks its bearer.
 	relaySocketCheckEvery time.Duration
 	// closeGrace is how long a socket the server closed waits for its close frame to be written
 	// and its client's answer before it drops the connection: relaySocketCloseGrace, which only a
@@ -241,8 +228,7 @@ type relaySockets struct {
 	// buffered is the bytes every socket of the replica holds for its client, which budget
 	// bounds (relaySocket.enqueue).
 	buffered atomic.Int64
-	// now is the clock a socket judges its token's expiry by; a test moves it with the
-	// verifier's.
+	// now is the clock used for the Dispatch answer's deadline.
 	now func() time.Time
 
 	mu   sync.Mutex
@@ -265,9 +251,7 @@ func newRelaySockets(client *bus.Client, tokens *agenttoken.Admission, sessions 
 			WriteBufferSize:  relaySocketWriteFragment,
 			// CheckOrigin is gorilla's own: an upgrade that carries no Origin, as a client
 			// outside a browser sends none, or an Origin of the request's own host is taken, and
-			// any other Origin refused 403. The socket is admitted by a DPoP-bound token and its
-			// proof, which a page of another origin cannot present, so this fences nothing
-			// today; it keeps the socket safe should a cookie ever admit it.
+			// any other Origin refused 403.
 		},
 		relaySocketCheckEvery: relaySocketCheckInterval(),
 		closeGrace:            relaySocketCloseGrace,
@@ -284,9 +268,7 @@ func newRelaySockets(client *bus.Client, tokens *agenttoken.Admission, sessions 
 }
 
 // relaySocketRoute is the handler of relaySocketPattern: the sockets' own on an edge listener, and
-// on every other listener the 404 /v1 answers a path it serves nothing at. The GitHub frames a
-// socket forwards are held to the listener's repository reader (relaySockets.repositories), set
-// once where main builds both.
+// on every other listener a 404.
 func relaySocketRoute(sockets *relaySockets) http.Handler {
 	if sockets == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -296,13 +278,8 @@ func relaySocketRoute(sockets *relaySockets) http.Handler {
 	return http.HandlerFunc(sockets.serve)
 }
 
-// serve opens one socket. The token was verified by apiAuth with its proof, as every /v1 request's
-// is, and held to the edge's projects there; here the session the path names is refused 400 unless
-// it is one NATS subject token (natsgrant.SessionToken), since its relay subject would otherwise be
-// a wildcard, or reach under another session's, on this replica's connection; then it is held to
-// the token's session, and the upgrade is refused 400 without the subprotocol, 429 past
-// relaySocketMaxPerSession or relaySocketMaxPerCaller, and 503 past the replica's cap of sockets or
-// once the listener is stopping (admit).
+// The upgrade may precede registration, but it must not use a session already bound to
+// another token. Its session ID will be a NATS subject token.
 func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -443,10 +420,8 @@ type relaySocket struct {
 	// strayLogged is set once this socket has logged a message on its relay subject that was no
 	// relay frame.
 	strayLogged atomic.Bool
-	// unknownNaks counts the GitHub frames this socket has answered nak for want of a fresh
-	// repository answer since a fresh answer last decided one (withhold, endUnknownNaks), so a run
-	// of them is logged when it starts and when it ends, not at every delivery the relay makes again.
-	unknownNaks atomic.Int64
+	// noticeHolds counts unverified notices until the socket verifies one.
+	noticeHolds atomic.Int64
 
 	endOnce sync.Once
 	done    chan struct{}
@@ -649,7 +624,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 // the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
 // a client publishes nothing but receipts.
 func (socket *relaySocket) publish(frame relayClientFrame) {
-	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
+	if !socket.liveAnswer() || !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
 		socket.refuse(nil, relayErrPublishNotGranted)
 		return
 	}
@@ -692,29 +667,38 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	if !socket.liveAnswer() {
 		return
 	}
-	subject := msg.Header.Get(relayHeaderSubject)
-	verdict := edgeFrameVerdict(socket.session, socket.admitted.Projects, subject, msg.Data)
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
+	verdict, cause := socket.frameVerdict(subject, msg)
+	if !socket.liveAnswer() {
+		return
+	}
 	if verdict.action != framePass {
-		socket.withhold(msg, subject, verdict)
+		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
 	socket.enqueue(sid, msg)
 }
 
 // withhold answers a frame the edge's rule withholds on its receipt subject, and logs it. A frame
-// withheld for want of a fresh repository answer (withheldAnswerUnknown), and any frame that carries
-// a repository gap mark (relayHeaderGap), is answered nak, so the relay that sent it delivers it
-// again after the nak delay, when this replica may have the answer, and re-marks the session's gap
-// itself (onReply); neither is counted, since it is not yet withheld for good, and a done would clear
-// a gap mark on a frame that never reached the client. Every other is answered done, so the relay
-// acknowledges its message undelivered, and counted under reason. A frame no relay sent has a receipt
-// no relay awaits, and that answer reaches nobody. A frame withheld for want of an answer is logged
-// only when it starts a run of them (unknownNaks): the relay delivers it again at each nak, 1 s
-// rising to 30 s apart, for as long as this replica has no fresh answer.
-func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict) {
-	socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
-		slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason))
-	if err := socket.sockets.client.Connection().Publish(msg.Reply, []byte(relayReplyDone)); err != nil {
+// that carries a retention gap, or a notice that cannot be verified, is retried.
+// Other withheld frames settle without a receipt to the sender.
+func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
+	answer := relayReplyDone
+	if verdict.action == frameHold || msg.Header.Get(bus.RelayHeaderGap) == "true" {
+		answer = relayReplyNak
+	}
+	if verdict.action == frameHold {
+		socket.logNoticeHold(msg, subject, verdict.reason, answer, cause)
+	} else {
+		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
+			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
+	}
+	reply := nats.NewMsg(msg.Reply)
+	reply.Data = []byte(answer)
+	if answer == relayReplyDone {
+		reply.Header.Set(relayHeaderWithheld, "true")
+	}
+	if err := socket.sockets.client.Connection().PublishMsg(reply); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}
@@ -796,7 +780,15 @@ func (socket *relaySocket) write(frame any) error {
 	if socket.ended.Load() {
 		return errRelaySocketEnded
 	}
-	if err := socket.conn.SetWriteDeadline(time.Now().Add(socket.sockets.writeWait)); err != nil {
+	wait := socket.sockets.writeWait
+	if _, delivery := frame.(relayMsgFrame); delivery {
+		remaining := socket.answerRemaining()
+		if remaining <= 0 {
+			return errRelaySocketEnded
+		}
+		wait = min(wait, remaining)
+	}
+	if err := socket.conn.SetWriteDeadline(time.Now().Add(wait)); err != nil {
 		return err
 	}
 	if err := writeFragments(socket.conn, frame); err != nil {
@@ -898,18 +890,11 @@ func (socket *relaySocket) end(code int, reason string) {
 	})
 }
 
-// watch is the socket's tick: every relaySocketCheckEvery, and once at the token's expiry, it asks
-// the broker about the socket's token and closes it on the verdict; it closes it 1013
-// nats_unavailable once a subscription has ended under it (its connection closed and was
-// replaced); and otherwise pings the client (ping). It writes nothing itself, so a write blocked on
-// a client that reads nothing never holds back a check. One ask is in flight at a time: a tick's
-// ask that is still waiting on the broker when the token's expiry passes holds the expiry's check
-// back until it returns, up to relaySocketCheckWait, so the 4401 can come that much after the
-// expiry.
+// Rechecks run off the writer so a slow client cannot delay an admission decision.
 func (socket *relaySocket) watch() {
 	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
 	defer ticker.Stop()
-	expiry := time.NewTimer(time.Until(time.UnixMilli(socket.validUntil.Load())))
+	expiry := time.NewTimer(socket.answerRemaining())
 	defer expiry.Stop()
 	for {
 		select {
@@ -918,7 +903,7 @@ func (socket *relaySocket) watch() {
 		case <-ticker.C:
 		case <-expiry.C:
 			if !socket.liveAnswer() {
-				socket.end(websocket.CloseTryAgainLater, "agent_token_unanswered")
+				socket.end(websocket.CloseTryAgainLater, relaySocketReasonUnanswered)
 				return
 			}
 		}
@@ -926,7 +911,7 @@ func (socket *relaySocket) watch() {
 			socket.end(code, reason)
 			return
 		}
-		expiry.Reset(time.Until(time.UnixMilli(socket.validUntil.Load())))
+		expiry.Reset(socket.answerRemaining())
 		if !socket.subscribed() {
 			socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 			return
@@ -964,12 +949,21 @@ func (socket *relaySocket) subscribed() bool {
 	return true
 }
 
-func (socket *relaySocket) liveAnswer() bool {
-	return socket.sockets.now().UnixMilli() < socket.validUntil.Load()
+func (socket *relaySocket) answerRemaining() time.Duration {
+	return time.UnixMilli(socket.validUntil.Load()).Sub(socket.sockets.now())
 }
 
+func (socket *relaySocket) liveAnswer() bool {
+	return socket.answerRemaining() > 0
+}
+
+// A failed Dispatch read cannot extend the last affirmative answer.
 func (socket *relaySocket) verdict() (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
+	remaining := socket.answerRemaining()
+	if remaining <= 0 {
+		return websocket.CloseTryAgainLater, relaySocketReasonUnanswered
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), min(relaySocketCheckWait, remaining))
 	defer cancel()
 	caller, err := socket.sockets.tokens.Admit(ctx, socket.raw)
 	var unavailable *agenttoken.UnavailableError
@@ -978,21 +972,29 @@ func (socket *relaySocket) verdict() (int, string) {
 		if socket.liveAnswer() {
 			return 0, ""
 		}
-		return websocket.CloseTryAgainLater, "agent_token_unanswered"
+		return websocket.CloseTryAgainLater, relaySocketReasonUnanswered
 	case err != nil, caller.TokenID != socket.admitted.TokenID, caller.Owner != socket.admitted.Owner:
+		socket.validUntil.Store(0)
 		return relaySocketCloseRefused, relaySocketReasonRefused
 	}
-	if err := socket.sockets.checkBinding(ctx, socket.session, caller, true); err != nil {
+	changed := !slices.Equal(caller.Projects, socket.admitted.Projects)
+	if changed {
+		// Stop forwarding on the old scope while the new answer is written to the registry.
+		socket.validUntil.Store(0)
+	}
+	bindingErr := socket.sockets.checkBinding(ctx, socket.session, caller, true)
+	if changed {
+		return relaySocketCloseRefused, relaySocketReasonRefused
+	}
+	if err := bindingErr; err != nil {
 		if errors.Is(err, session.ErrEdgeNotBound) {
+			socket.validUntil.Store(0)
 			return relaySocketCloseRefused, relaySocketReasonRefused
 		}
 		if socket.liveAnswer() {
 			return 0, ""
 		}
-		return websocket.CloseTryAgainLater, "agent_token_unanswered"
-	}
-	if !slices.Equal(caller.Projects, socket.admitted.Projects) {
-		return relaySocketCloseRefused, relaySocketReasonRefused
+		return websocket.CloseTryAgainLater, relaySocketReasonUnanswered
 	}
 	socket.validUntil.Store(agenttoken.AnswerEnds(caller.AskedAt).UnixMilli())
 	return 0, ""

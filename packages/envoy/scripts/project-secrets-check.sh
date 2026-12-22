@@ -68,6 +68,8 @@ PRINT_TRADE="$REPO_ROOT/packages/cipher-client/scripts/print-trade.ts"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
+. "$REPO_ROOT/scripts/e2e/lib/host-tools.sh"
 
 # The two people of the rows besides PRIV's owner: bob, on PRIV's access list, and alice, who
 # cannot see PRIV. Both are in the stack's sign-in domain (BROKER_SIGNIN_DOMAIN, example.com).
@@ -180,6 +182,9 @@ for tool in "${tools[@]}"; do
     exit 1
   }
 done
+# Each trade and the metadata stand-in run under a HOME of their own, or none, so bun and python3
+# go by their own paths (host_tool).
+BUN_BIN="$(host_tool bun)" || exit 1
 [ -f "$PRINT_TRADE" ] || {
   echo "project-secrets-check: the one-shot trade $PRINT_TRADE is missing" >&2
   exit 1
@@ -268,7 +273,7 @@ said() { tr '\n' ' ' <"$ERR" | sed 's/ *$//'; }
 trade() { # <name> <env assignments...>
   local name="$1"
   shift
-  capture "$name" env -i "$@" bun "$PRINT_TRADE"
+  capture "$name" env -i "$@" "$BUN_BIN" "$PRINT_TRADE"
 }
 trade_field() { jq -r "$1" "$OUT" 2>/dev/null || true; }
 describe_trade() { printf 'exit %s, answer %s, stderr %s' "$RC" "$(tr -d '\n' <"$OUT")" "$(said)"; }
@@ -540,8 +545,9 @@ note "made $PRIV_PROJECT private with owner $PRIV_OWNER and $BOB listed by writi
 # while a person's sign-in is queued could take that person's place; after this one, none runs
 # during the sign-ins. ---
 METADATA_PORT_FILE="$WORK_DIR/metadata-port"
+PYTHON3_BIN="$(host_tool python3)" || exit 1
 env -i PATH="$PATH" HOME="$WORK_DIR" DEV_STACK_METADATA_PORT_FILE="$METADATA_PORT_FILE" \
-  python3 "$METADATA_SCRIPT" >"$WORK_DIR/metadata.log" 2>&1 &
+  "$PYTHON3_BIN" "$METADATA_SCRIPT" >"$WORK_DIR/metadata.log" 2>&1 &
 PIDS+=("$!")
 for _ in $(seq 120); do
   [ -s "$METADATA_PORT_FILE" ] && break

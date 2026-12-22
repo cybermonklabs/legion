@@ -562,7 +562,7 @@ var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results")},
 	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
-	})},
+	}), window: answersCursorWindow},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
@@ -1555,6 +1555,25 @@ func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 		dropMember(doc, []string{asOfParameter})
 		eachParent(doc, []string{"asks", "*"}, "", func(_ string, ask map[string]any) { delete(ask, "age_seconds") })
 	}
+	return problems
+}
+
+// answersCursorWindow holds GET /api/v1/agents/{session_id}/answers to its cursor at the cut: the
+// read at the cut, a read of the present that names no max_chars, carries the position of the
+// event log at its own horizon, and the as_of answer carries none, since nothing changes after any
+// point of a cut (an after read there answers no change). cursor is then taken out of the answer
+// at the cut, which must hold one.
+func answersCursorWindow(_ asof.Cut, then, asOf any) []string {
+	var problems []string
+	asOfRoot, _ := asOf.(map[string]any)
+	if cursor, held := asOfRoot["cursor"]; held {
+		problems = append(problems, fmt.Sprintf("/cursor is %s as of the cut, want none: a read at a cut answers no cursor", abbreviateValue(cursor)))
+	}
+	thenRoot, _ := then.(map[string]any)
+	if _, held := thenRoot["cursor"]; !held {
+		problems = append(problems, "/cursor is not in the answer at the cut, a read of the present that names no max_chars, which carries one")
+	}
+	dropMember(then, []string{"cursor"})
 	return problems
 }
 

@@ -19,6 +19,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -74,17 +75,23 @@ func newRelayRigPatient(t *testing.T) *relayRig {
 	return newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, math.MaxInt64)
 }
 
+func shortenEdgeNakLadder(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond }
+
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
-// for the wall clock. Only the test advances the clock.
+// for the wall clock. Only the test advances the clock. Each of configureRelay changes the relay
+// before it starts, as a row that shortens its nak ladder does (shortenEdgeNakLadder).
 //
 // Its routes' bounds and its consumer calls' bounds are held as well (holdRouteBounds): the
 // budget each registration runs within (sendRequestBudget), the confirm and the settle that budget
 // is armed again for at its end (withoutCancel), and the bound of each consumer call would
 // otherwise end on the machine's clock, and a row on this rig asserts what the relay does, not how
 // soon a route answers.
-func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
+func newRelayRigOnFakeClock(t *testing.T, configureRelay ...func(*sessionRelays)) (*relayRig, *clocktest.Fake) {
 	t.Helper()
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	for _, configure := range configureRelay {
+		configure(rig.relays)
+	}
 	rig.relays.setOwned(true)
 	return rig, fake
 }
@@ -284,9 +291,9 @@ func startSessionStandInSubject(t *testing.T, conn *natsgo.Conn, sessionID, subj
 			t.Errorf("decode a frame for %s: %v", sessionID, err)
 			return
 		}
-		seq, err := strconv.ParseUint(msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, err := strconv.ParseUint(msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		if err != nil {
-			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(relayHeaderStreamSeq), err)
+			t.Errorf("frame for %s carries stream sequence %q: %v", sessionID, msg.Header.Get(bus.RelayHeaderStreamSeq), err)
 		}
 		frame.seq = seq
 		if !standIn.silent.Load() && answer != nil {
@@ -589,26 +596,26 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
 	header := frame.msg.Header
-	if got := header.Get(relayHeaderSubject); got != contracts.LegacyAgentSubject(sessionID) {
-		t.Errorf("%s = %q, want the stored subject", relayHeaderSubject, got)
+	if got := header.Get(bus.RelayHeaderSubject); got != contracts.LegacyAgentSubject(sessionID) {
+		t.Errorf("%s = %q, want the stored subject", bus.RelayHeaderSubject, got)
 	}
-	if got := header.Get(relayHeaderStreamID); got != rig.streamID(t) {
-		t.Errorf("%s = %q, want the stream's identity %q", relayHeaderStreamID, got, rig.streamID(t))
+	if got := header.Get(bus.RelayHeaderStreamID); got != rig.streamID(t) {
+		t.Errorf("%s = %q, want the stream's identity %q", bus.RelayHeaderStreamID, got, rig.streamID(t))
 	}
-	if got := header.Get(relayHeaderDelivered); got != "1" {
-		t.Errorf("%s = %q, want 1", relayHeaderDelivered, got)
+	if got := header.Get(bus.RelayHeaderDelivered); got != "1" {
+		t.Errorf("%s = %q, want 1", bus.RelayHeaderDelivered, got)
 	}
 	raw, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
 	if err != nil {
 		t.Fatalf("read the stored message at seq %d: %v", seq, err)
 	}
-	storedAt, err := time.Parse(time.RFC3339Nano, header.Get(relayHeaderStoredAt))
-	if err != nil || !strings.HasSuffix(header.Get(relayHeaderStoredAt), "Z") || !storedAt.Equal(raw.Time) {
+	storedAt, err := time.Parse(time.RFC3339Nano, header.Get(bus.RelayHeaderStoredAt))
+	if err != nil || !strings.HasSuffix(header.Get(bus.RelayHeaderStoredAt), "Z") || !storedAt.Equal(raw.Time) {
 		t.Errorf("%s = %q, want the stream's stored time %s in RFC 3339 with nanoseconds, UTC: %v",
-			relayHeaderStoredAt, header.Get(relayHeaderStoredAt), raw.Time.UTC().Format(time.RFC3339Nano), err)
+			bus.RelayHeaderStoredAt, header.Get(bus.RelayHeaderStoredAt), raw.Time.UTC().Format(time.RFC3339Nano), err)
 	}
-	if got := header.Get(relayHeaderGap); got != "" {
-		t.Errorf("%s = %q on a restart that lost nothing", relayHeaderGap, got)
+	if got := header.Get(bus.RelayHeaderGap); got != "" {
+		t.Errorf("%s = %q on a restart that lost nothing", bus.RelayHeaderGap, got)
 	}
 
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
@@ -670,6 +677,82 @@ func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID stri
 		}
 		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == pending && info.AckFloor.Stream >= floor
 	})
+}
+
+// requireSettledBefore requires the answer to sessionID's frame of seq to have settled its message,
+// read off the consumer once it processed the done of a later frame, the fence at fenceSeq, and then
+// waits for the fence to be acknowledged too (awaitAcked). The caller delivers the fence, so it
+// awaits an acknowledgement until its done, and answers it after seq's frame, on the connection that
+// answered seq's. Answers published in order on one connection reach the relay in that order, on its
+// one reply subscription, whose callback (sessionRelays.onReply) runs one at a time and acknowledges
+// a frame on its done. So once the consumer processed the fence's done it holds at most seq's message
+// for an acknowledgement, which the wait for at most one pending takes; and an answer that settles
+// seq's message is processed first, so while that message awaits an acknowledgement the fence does
+// too, and the wait ends with the ack floor past seq. An answer that settled nothing therefore fails
+// on what the consumer holds, at once, not at the shared give-up.
+func requireSettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
+	t.Helper()
+	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(testwait.Context(t), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info, info.NumAckPending <= 1
+	})
+	if info.AckFloor.Stream < seq {
+		t.Fatalf("the answer to the frame of %d settled nothing: once the consumer of %s processed the done of the frame after it (%d), %d messages await an acknowledgement and the ack floor is %d, want everything through %d acknowledged",
+			seq, sessionID, fenceSeq, info.NumAckPending, info.AckFloor.Stream, seq)
+	}
+	awaitAcked(t, consumers, sessionID, fenceSeq)
+}
+
+// requireUnsettledBefore requires sessionID's message of seq to await an acknowledgement still, read
+// off the consumer once it processed the done of a later frame, the fence at fenceSeq: the mirror of
+// requireSettledBefore, for a message whose frame the session has answered nothing that settles it.
+// The caller delivers the fence, so it awaits an acknowledgement until its done, and answers it done
+// while seq's frame holds no done or nak, with nothing else of the session awaiting an
+// acknowledgement. So while seq's message awaits one, the consumer holds at most one message for an
+// acknowledgement only once it processed the fence's done, and the wait ends then, with the ack
+// floor short of seq. A relay that acknowledged seq's message itself as it sent seq's frame did so
+// before it sent the fence's, which comes after it in stream order, and on the connection it
+// acknowledges the fence on at its done (sessionRelays.onReply), so the server processed that
+// acknowledgement first: the wait ends with the ack floor at seq or past it, which fails at once,
+// not at the shared give-up.
+func requireUnsettledBefore(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq, fenceSeq uint64) {
+	t.Helper()
+	info := testwait.Until(t, fmt.Sprintf("the consumer of %s to hold at most one message for an acknowledgement, as it does once it processed the done of the frame of %d", sessionID, fenceSeq), func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(testwait.Context(t), sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", sessionID, err)
+		}
+		return info, info.NumAckPending <= 1
+	})
+	if info.AckFloor.Stream >= seq {
+		t.Fatalf("the relay acknowledged the message of %d before the session answered its frame anything that settles it: once the consumer of %s processed the done of the frame after it (%d), %d messages await an acknowledgement and the ack floor is %d, want the message of %d still awaiting one",
+			seq, sessionID, fenceSeq, info.NumAckPending, info.AckFloor.Stream, seq)
+	}
+}
+
+// requireSettledBeforeFence requires standIn's answer to sessionID's frame of seq, given before the
+// call, to have settled its message, behind a fence of its own (requireSettledBefore): a message
+// stored on the session's agent subject, which every consumer of the session captures
+// (bus.SessionConsumerFilters), whose frame must be standIn's next and which it answers received
+// and done on standIn's connection, so after its answer to seq's frame. standIn answers no frame by
+// itself (a nil answer), so the fence awaits an acknowledgement until this done.
+func (rig *relayRig) requireSettledBeforeFence(t *testing.T, standIn *sessionStandIn, sessionID string, seq uint64) {
+	t.Helper()
+	fence, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, fence)
+	standIn.reply(frame, relayReplyReceived)
+	standIn.reply(frame, relayReplyDone)
+	requireSettledBefore(t, rig.consumers, sessionID, seq, fenceSeq)
 }
 
 // A frame the session holds unwritten (received and progress, no done, as a side question held
@@ -1135,7 +1218,7 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 			testPausedRelayProbeRewinds(t, resume)
 		})
 	}
-	for _, change := range []string{"removed", "stream identity", "unfollowed", "admission", "consumer removed", "consumer replaced"} {
+	for _, change := range []string{"removed", "stream identity", "unfollowed", "expired edge answer", "consumer removed", "consumer replaced"} {
 		t.Run(change, func(t *testing.T) {
 			testPausedRelayProbeRevalidates(t, change)
 		})
@@ -1259,12 +1342,23 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 	sessionID := "ses_probe_revalidate_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	topic := "notifications.dispatch.issue.PROBE.comment"
-	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
-	if change == "admission" {
-		rig.relays.repositories = &edgeRepositories{}
-		rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+	relaySubject := bus.DeliverSubject(sessionID)
+	if change == "expired edge answer" {
+		relaySubject = socketTestSubject(sessionID)
 	}
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	standIn := startSessionStandInSubject(t, testnats.Connect(t, rig.url), sessionID, relaySubject, nil)
+	if change == "expired edge answer" {
+		edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+		requireStatus(t, edge.subscribe(t, edge.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "register the edge session")
+		entry, found, err := rig.relays.sessions.StoredByWriter(t.Context(), sessionID)
+		if err != nil || !found || entry.Edge == nil {
+			t.Fatalf("read the edge binding: found=%t, err=%v", found, err)
+		}
+		deadline := agenttoken.AnswerEnds(time.UnixMilli(entry.Edge.CheckedAt()))
+		fake.Set(deadline.Add(-relayReceiptWait - relayPauseFirst))
+	} else {
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	}
 	subject := agent
 	if change == "unfollowed" {
 		subject = topic
@@ -1308,8 +1402,6 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		}
 	case "unfollowed":
 		rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+topic+`"]}`)
-	case "admission":
-		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 	}
 	marker, _ := rig.storeEvent(t, agent)
 	fake.Set(backoff)
@@ -1317,7 +1409,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 	case "stream identity":
 		replayed := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{replayed}, old)
-		if got := replayed.msg.Header.Get(relayHeaderStreamID); got != "probe-replacement" {
+		if got := replayed.msg.Header.Get(bus.RelayHeaderStreamID); got != "probe-replacement" {
 			t.Fatalf("the probe sent the remembered stream identity %q after replacement", got)
 		}
 		standIn.noneBefore(t, marker)
@@ -1328,13 +1420,18 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 			t.Fatal("the probe reused a reply token and acker from the replaced consumer")
 		}
 		standIn.noneBefore(t, marker)
-	case "admission", "consumer removed":
-		testwait.Receive(t, "the relay without admission or a consumer to end", run.done)
-		// This marker uses the relay's own connection, after that run ended, so any
-		// leaked probe precedes it even if the server has not flushed that frame yet.
+	case "expired edge answer", "consumer removed":
+		if change == "consumer removed" {
+			testwait.Receive(t, "the relay without a consumer to end", run.done)
+		} else {
+			testwait.Eventually(t, "the pause probe to rewind after the Dispatch answer expired", func() bool {
+				lines := edgeSessionLogLines(rig.harness.logs.String(), "INFO", "session relay ends its pause probe", sessionID)
+				return len(lines) == 1 && lines[0]["cause"] == "edge_withheld"
+			})
+		}
 		if err := rig.relays.delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{
-			Subject: bus.DeliverSubject(sessionID),
-			Header:  natsgo.Header{relayHeaderStreamSeq: []string{"0"}},
+			Subject: relaySubject,
+			Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 			Data:    marshalListenerEnvelope(t, marker),
 		}); err != nil {
 			t.Fatal(err)
@@ -1419,7 +1516,7 @@ func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
 		t.Fatalf("old probe done acknowledged incarnation B seq 1 (%s): next frame was seq %d (%s), consumer=%+v",
 			msgB.EventID, first.seq, first.item.EventID, info)
 	}
-	if got := first.msg.Header.Get(relayHeaderStreamID); got != newStreamID {
+	if got := first.msg.Header.Get(bus.RelayHeaderStreamID); got != newStreamID {
 		t.Fatalf("replayed msgB carried stream id %q, want %q", got, newStreamID)
 	}
 	second := standIn.receive(t, 1)[0]
@@ -2248,10 +2345,9 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // The pull request was sent after the session's registration, so no tick comes sooner than 15 s
 // after it. The row therefore stores the message only within 15 s of the registration: a run that
 // took longer fails as one that did not hold the order, rather than passing a control.
+//
+//nolint:paralleltest // the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and the row must store its second message within 15 s of the registration.
 func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait(t *testing.T) {
-	// Not parallel: the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server
-	// holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and
-	// the row must store its second message within 15 s of the registration.
 	url := testnats.URL(t)
 	// The main connection and the session-consumer connection each go through a proxy of their
 	// own. The session's stand-in, the row's view of the consumers and the row's own stores reach
@@ -3169,8 +3265,8 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		if frame.item.EventID != stored.EventID || frame.seq != seq {
 			t.Fatalf("frame %d carries %d:%s, want the one refused frame %d:%s", i+1, frame.seq, frame.item.EventID, seq, stored.EventID)
 		}
-		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(i+1) {
-			t.Fatalf("frame %d carries %s = %q, want %d", i+1, relayHeaderDelivered, got, i+1)
+		if got := frame.msg.Header.Get(bus.RelayHeaderDelivered); got != strconv.Itoa(i+1) {
+			t.Fatalf("frame %d carries %s = %q, want %d", i+1, bus.RelayHeaderDelivered, got, i+1)
 		}
 		standIn.reply(frame, relayReplyReceived)
 		standIn.reply(frame, relayReplyNak)
@@ -3244,7 +3340,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	for delivery := range 3 {
 		frame = standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, first)
-		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(delivery+1) {
+		if got := frame.msg.Header.Get(bus.RelayHeaderDelivered); got != strconv.Itoa(delivery+1) {
 			t.Fatalf("frame has delivery %q, want %d", got, delivery+1)
 		}
 		if delivery < 2 {
@@ -3362,4 +3458,18 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		standIn.reply(replayed, relayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
+}
+
+// decodeStoredEnvelope reads a stored body with no format member as it read it before the envelope
+// had one: a member whose name differs from "format" only in case is no format, as the TypeScript
+// decoder passes over it as an unknown key, so encoding/json must not fold it onto Envelope.Format.
+func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
+	t.Parallel()
+	for _, member := range []string{`"Format":"x"`, `"FORMAT":0`, `"fOrMaT":null`} {
+		body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1",` + member + `}`)
+		var item contracts.Envelope
+		if err := decodeStoredEnvelope(body, &item); err != nil {
+			t.Errorf("%s: decodeStoredEnvelope = %v; want the envelope decoded with no format", member, err)
+		}
+	}
 }

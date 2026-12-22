@@ -678,16 +678,9 @@ func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
 			destination := destinationAt(t, fixture, seed, base+":"+heldMain, later+":"+laterRef)
 			head := commitHeldFile(t, fixture, repo, "notes.md", heldLine)
 
-			bin, log := t.TempDir(), filepath.Join(t.TempDir(), "upload-pack.log")
-			uploadPack := filepath.Join(fixture.Run(repo, "git", "--exec-path"), "git-upload-pack")
-			writeProgram(t, bin, "upload-pack", "echo called >> "+shQuote(log)+"\nexec "+shQuote(uploadPack)+" \"$@\"\n")
-			fixture.Run(repo, "git", "config", "remote.origin.uploadpack", shQuote(filepath.Join(bin, "upload-pack")))
-			lacks := func() bool {
-				_, err := fixture.With("GIT_NO_LAZY_FETCH=1").Try(repo, "git", "cat-file", "-e", later)
-				return err != nil
-			}
+			log := recordingPromisor(t, fixture, repo)
 			objects := func() string { return fixture.Run(repo, "git", "count-objects", "-v") }
-			if !lacks() {
+			if !lacks(fixture, repo, later) {
 				t.Fatalf("the clone has %s before the push is read", short(later))
 			}
 			before := objects()
@@ -697,7 +690,7 @@ func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
 			}
 			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 			err := guard.Push(bound(t), req)
-			missingAfter := lacks()
+			missingAfter := lacks(fixture, repo, later)
 			if !missingAfter {
 				t.Errorf("the read of the push fetched %s into the clone", short(later))
 			}

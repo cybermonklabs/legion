@@ -91,8 +91,10 @@ const (
 	identityDeviceLogin = "device-login"
 )
 
-// callTimeout bounds one call a client of this package makes to the broker, including the dial.
-const callTimeout = 30 * time.Second
+// callTimeout bounds one call a client of this package makes to the broker, including the dial,
+// and tradeTimeout one trade, the token endpoint being one request. They are variables only so
+// agent-secrets' test-only build can raise them (StretchTimeoutsForTest).
+var callTimeout, tradeTimeout = 30 * time.Second, 30 * time.Second
 
 // clientTransport is the transport HTTPClient's clients send over (SetTransport), nil for
 // http.DefaultTransport.
@@ -264,9 +266,12 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 // a read's failure by the system's reason alone (redact.File), never the directory's path, as
 // SignInFlow names its file and `agent-secrets` names this directory (cmd/cipher, keyDirName); a
 // key that does not parse is refused in fixed words, with none of the parser's. It reaches the
-// daemon's boot refusal (daemon.go). Every other machine proves a fresh key of this process's own,
-// as each always has. The TypeScript client keeps the same key rule
-// (packages/cipher-client/src/environment.ts, brokerTokenClient).
+// daemon's boot refusal (daemon.go). Every other machine proves a fresh key of this process's own.
+// The TypeScript client keeps the same rule for a pod role (packages/cipher-client/src/environment.ts,
+// machineKey), and proves the directory's key for the metadata identity too, which an agent box's
+// trade needs. This one does not: a Go caller run in an agent box, such as `legion controller
+// start`, inherits the box's AGENT_SECRETS_KEY_DIR and proves a fresh key, so the broker refuses it
+// a session name the box's person holds, and it trades only under a name of its own.
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	dir := strings.TrimSpace(getenv(KeyDirVar))
 	if strings.TrimSpace(getenv(IdentityVar)) != IdentityKubernetes || dir == "" {

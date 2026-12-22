@@ -331,6 +331,52 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "a deferred registration preserves delivery and reports acceptance on the next successful heartbeat",
+    inRow(async () => {
+      const logged: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
+      });
+      const session = await bootConsumer("consumer-registration-deferred");
+      const error = "the agent token has made too many requests";
+      const why = `${error} (reason: agent_token_rate_limited)`;
+      try {
+        session.refuse({ status: 429, reason: "agent_token_rate_limited", error });
+        await session.tick();
+        expect(session.cards("Envoy registration deferred")).toHaveLength(1);
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
+        expect(session.notifications).toContain(
+          `envoy: registration deferred (${why}); registering again every heartbeat`
+        );
+        expect(logged).toContain(
+          `warn envoy: the listener deferred this session's registration: ${why}`
+        );
+
+        const inbox = session.relay(1, peer("during-deferral"));
+        await until(
+          "delivery during registration deferral",
+          rowProbe(() => session.replies(inbox).includes("done"))
+        );
+        expect(session.cards("evt-during-deferral")).toHaveLength(1);
+        await session.tick();
+        expect(session.cards("Envoy registration deferred")).toHaveLength(1);
+
+        session.accept();
+        await session.tick();
+        expect(session.cards("Envoy registration accepted")).toHaveLength(1);
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
+        expect(session.notifications).toContain("envoy: registration accepted");
+        expect(logged).toContain(
+          "info envoy: the listener accepted a registration after deferring one"
+        );
+      } finally {
+        await session.stop();
+        stopSink();
+      }
+    })
+  );
+
   // The rows named (e): the listener answers its bus-outage 503 to a registration whose
   // known-session record did not land, after it made the session's consumer, so what the stream
   // stores still reaches the session. Such a refusal is held as the start race is: no notice

@@ -98,7 +98,7 @@ func forwardingProxies(edge bool, trusted []netip.Prefix) []netip.Prefix {
 // describeForwardingProxies names, for the boot log, the peers whose X-Forwarded-For /v1 reads its
 // caller from (forwardingProxies), so an operator sees whether ENVOY_TRUSTED_PROXY_RANGES took.
 func describeForwardingProxies(auth listenerAPIAuth) string {
-	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
+	proxies := forwardingProxies(auth.edgeTokens != nil, auth.trustedProxies)
 	if len(proxies) == 0 {
 		return "none (each caller is its connection's address)"
 	}

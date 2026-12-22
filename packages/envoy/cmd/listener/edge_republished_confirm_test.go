@@ -257,7 +257,7 @@ func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	token := rig.personToken(sender, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
 	holderToken := rig.personToken(holder, "PRIV")
-	startSessionStandIn(t, rig.url, holder, answerDone)
+	rig.standIn(t, holder)
 	requireStatus(t, rig.subscribe(t, holderToken, holder), http.StatusOK, "the holder's registration")
 	requireStatus(t, rig.call(t, http.MethodPost, holderToken, "/v1/roles/set",
 		fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, holder, role)), http.StatusOK, "the holder's claim")
@@ -373,30 +373,3 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	}
 }
 
-// R10: pruneEdgeInterests judges a session's GitHub topics by the token this replica admitted it on,
-// not by its stored record, and skips a session this replica admitted no registration of. A record
-// and interest row at the edge's own machine for a session the edge never admitted, following a
-// GitHub topic of a repository no served project's answer names: the prune leaves the topic, because
-// nothing here registered the session. A revert to the stored record's projects would read PRIV's
-// answer and remove the topic.
-func TestPruneEdgeInterestsSkipsAnUnadmittedSession(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	rig.tick(t)
-	const unadmitted = "ses_prune_unadmitted"
-	const githubTopic = contracts.GithubTopicPrefix + "acme.zzz.>"
-	if err := rig.deps.sessions.Put(unadmitted, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-		t.Fatalf("store %s's record: %v", unadmitted, err)
-	}
-	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: unadmitted, MachineID: "test-machine"}, []string{githubTopic}); err != nil {
-		t.Fatalf("store %s's interest row: %v", unadmitted, err)
-	}
-	pruneEdgeInterests(context.Background(), rig.deps, "test-machine")
-	row, _, err := rig.deps.registry.RefreshAt(context.Background(), unadmitted)
-	if err != nil {
-		t.Fatalf("read %s's row after the prune: %v", unadmitted, err)
-	}
-	if !slices.Contains(row.Topics, githubTopic) {
-		t.Errorf("the prune removed %s's GitHub topic %q, though this replica admitted no registration of it: it judged the stored record's projects, not the admitted token (%v)", unadmitted, githubTopic, row.Topics)
-	}
-}

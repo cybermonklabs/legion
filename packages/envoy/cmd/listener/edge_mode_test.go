@@ -1,21 +1,9 @@
 package main
 
-// edge_mode_test.go holds the edge listener's request rules on a real bus: the admission, the
-// topics a session follows and the stored topics a plan brings in, the roles a session claims,
-// the sends and publishes, the reads, the start, and the record of the registering token's
-// projects on each session. The rows of the roles a session brings to the edge and of a role read
-// naming an outside holder are in edge_roles_test.go, the GitHub rows in
-// edge_repositories_test.go, and the rig every one of them runs on is in edge_rig_test.go.
-//
-// Every row reads the projects its listener serves from ENVOY_EDGE_PROJECTS when the test's own
-// environment sets it, and serves PRIV otherwise (edgeTestProjects). So the control every row is
-// run under once is the same command with ENVOY_EDGE_PROJECTS set empty: the listener is in no
-// edge mode, answers as every listener does today, and each row fails naming the call it expected
-// refused.
+// The no-edge control runs the same requests through the shared listener's broker gate.
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,7 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,114 +28,43 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The admission: an edge listener admits a broker token alone, and only one whose projects are
-// all among the ones it serves, of project scope named or person; every other caller is refused
-// before any handler runs, and a refusal names what the token carries and never a project the
-// edge serves that the token does not list, which may be another customer's private project. A
-// job's named token is admitted for its one project as a person's is, and a job's public token is
-// refused naming its scope, whatever it lists: no edge's list bounds the public projects it
-// reaches. The exported admission (EdgeAdmits) is the very rule apiAuth asks.
 func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	t.Parallel()
-	projects := edgeTestProjects(t)
-	broker := ciphertokentest.NewStubBroker(t)
-	caller := ciphertokentest.NewCaller(t)
-	reached := 0
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reached++
-		w.WriteHeader(http.StatusNoContent)
-	})
-	logger := logging.NewWithWriter("test-machine", io.Discard)
-	handler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: projects, logger: logger}, next)
-	answer := func(session, scope string, projects ...string) ciphertoken.Introspection {
-		got := sessionAnswer(session, "outside@example.com", caller.JKT())
-		got.ProjectScope, got.Projects = scope, projects
-		return got
-	}
-	service := serviceAnswer("ses_service", "example-fleet", caller.JKT())
-	consented := answer("ses_consented", ciphertoken.ProjectScopeConsented, "PRIV")
-	consented.Scope, consented.SignIn = "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 	for _, tc := range []struct {
-		name   string
-		answer *ciphertoken.Introspection
-		header string
-		admit  bool
+		name string
+		body string
 		status int
-		// names is what the refusal's text says of the token, where the row holds it.
-		names string
 	}{
-		{name: "a named token of the project it serves", answer: new(answer("ses_named", ciphertoken.ProjectScopeNamed, "PRIV")), admit: true},
-		{name: "a person token listing only that project", answer: new(answer("ses_person", ciphertoken.ProjectScopePerson, "PRIV")), admit: true},
-		{name: "a consented token listing only that project", answer: &consented, admit: true},
-		{name: "a person token listing a project it does not serve beside it", answer: new(answer("ses_two", ciphertoken.ProjectScopePerson, "INFRA", "PRIV")), status: http.StatusForbidden},
-		{name: "a named token of another project", answer: new(answer("ses_other", ciphertoken.ProjectScopeNamed, "INFRA")), status: http.StatusForbidden},
-		{name: "a person token listing no project", answer: new(answer("ses_none", ciphertoken.ProjectScopePerson)), status: http.StatusForbidden},
-		{name: "a service's token, which lists none", answer: &service, status: http.StatusForbidden},
-		{name: "a job's named token of the project it serves", answer: new(jobAnswer("ses_job_named", ciphertoken.ProjectScopeNamed, caller.JKT(), "PRIV")), admit: true},
-		{name: "a job's named token of another project", answer: new(jobAnswer("ses_job_other", ciphertoken.ProjectScopeNamed, caller.JKT(), "ACME")), status: http.StatusForbidden},
-		{name: "a job's public token listing only the project it serves", answer: new(jobAnswer("ses_job_public", ciphertoken.ProjectScopePublic, caller.JKT(), "PRIV")), status: http.StatusForbidden, names: `project scope is "public"`},
-		{name: "a read-only token", answer: new(readOnlyAnswer("ses_reader", "example-reader", caller.JKT())), status: http.StatusUnauthorized},
-		{name: "no credential at all", status: http.StatusUnauthorized},
-		{name: "a shared bearer", header: "Bearer some-shared-token", status: http.StatusUnauthorized},
+		{"a listed project", `{"kind":"agent","owner":"outside@example.com","token_id":"token-one","projects":["FIRST"]}`, http.StatusNoContent},
+		{"two listed projects", `{"kind":"agent","owner":"outside@example.com","token_id":"token-two","projects":["FIRST","SECOND"]}`, http.StatusNoContent},
+		{"no project", `{"kind":"agent","owner":"outside@example.com","token_id":"token-none","projects":[]}`, http.StatusForbidden},
+		{"missing projects", `{"kind":"agent","owner":"outside@example.com","token_id":"token-incomplete"}`, http.StatusServiceUnavailable},
+		{"missing token id", `{"kind":"agent","owner":"outside@example.com","projects":["FIRST"]}`, http.StatusForbidden},
+		{"read-only token", `{"kind":"agent","owner":"outside@example.com","token_id":"token-read","scopes":["read"],"projects":["FIRST"]}`, http.StatusForbidden},
+		{"broker answer", `{"kind":"agent","owner":"outside@example.com","token_id":"token-other","session":"some-session","projects":["FIRST"]}`, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reached = 0
-			var request *http.Request
-			switch {
-			case tc.answer != nil:
-				token := "token-" + tc.answer.Session
-				broker.Says(token, *tc.answer)
-				request = brokerTokenRequest(t, caller, http.MethodGet, "/v1/sessions", token, "")
-			default:
-				request = httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
-				request.Host = "127.0.0.1:9020"
-				if tc.header != "" {
-					request.Header.Set("Authorization", tc.header)
+			token := testAgentToken()
+			dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/whoami" || r.Header.Get("Authorization") != bearerPrefix+token {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
 				}
-			}
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, request)
-			if tc.admit {
-				if recorder.Code != http.StatusNoContent || reached != 1 {
-					t.Fatalf("GET /v1/sessions under %s: status %d, reached the handler %d times (%s), want it admitted", tc.name, recorder.Code, reached, recorder.Body.String())
-				}
-				return
-			}
-			if recorder.Code != tc.status || reached != 0 {
-				t.Fatalf("GET /v1/sessions under %s: status %d, reached the handler %d times (%s), want %d before any handler", tc.name, recorder.Code, reached, recorder.Body.String(), tc.status)
-			}
-			if tc.names != "" {
-				var refusal listenerwire.EdgeRefusal
-				if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || !strings.Contains(refusal.Error, tc.names) {
-					t.Fatalf("the refusal of %s reads %s (%v), want it to name %s", tc.name, recorder.Body.String(), err, tc.names)
-				}
-			}
-			if tc.answer != nil {
-				requireNoServedProjectNamed(t, recorder.Body.String(), projects, tc.answer.Projects, "the refusal of "+tc.name)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer dispatch.Close()
+			admission := agenttoken.New(agenttoken.Options{DispatchURL: dispatch.URL, HTTPClient: dispatch.Client()})
+			reached := false
+			handler := apiAuth(listenerAPIAuth{edgeTokens: admission, logger: logging.NewWithWriter("test-machine", io.Discard)}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached = true
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, edgeAgentRequest(http.MethodGet, token, "/v1/sessions", ""))
+			if rec.Code != tc.status || reached != (tc.status == http.StatusNoContent) {
+				t.Errorf("status %d reached=%t, want %d (%s)", rec.Code, reached, tc.status, rec.Body.String())
 			}
 		})
-	}
-	// The exported rule, as apiAuth asks it of each request's caller.
-	for _, tc := range []struct {
-		caller ciphertoken.Caller
-		admit  bool
-	}{
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"PRIV"}}, true},
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"INFRA", "PRIV"}}, false},
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: ciphertoken.ProjectScopePerson}, false},
-		{ciphertoken.Caller{Session: "s", Service: "f", ProjectScope: ciphertoken.ProjectScopeNone, ReadOnly: true}, false},
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: "elsewhere", Projects: []string{"PRIV"}}, false},
-	} {
-		err := EdgeAdmits(projects, tc.caller)
-		if tc.admit != (err == nil) {
-			t.Errorf("EdgeAdmits(%v, %+v) = %v, want admitted %t", projects, tc.caller, err, tc.admit)
-		}
-		if err != nil && !errors.Is(err, ErrEdgeNotAdmitted) {
-			t.Errorf("EdgeAdmits(%v, %+v) = %v, which is not ErrEdgeNotAdmitted", projects, tc.caller, err)
-		}
-		if err != nil {
-			requireNoServedProjectNamed(t, err.Error(), projects, tc.caller.Projects, fmt.Sprintf("EdgeAdmits(%+v)", tc.caller))
-		}
 	}
 }
 
@@ -160,7 +79,7 @@ func TestEdgeModeRefusesABrokerToken(t *testing.T) {
 	})
 	auth := listenerAPIAuth{
 		brokers:      listenerBrokerTokens(t, broker),
-		edgeProjects: []string{"PRIV"},
+		edgeTokens: agenttoken.New(agenttoken.Options{DispatchURL: "http://dispatch.example"}),
 		logger:       logging.NewWithWriter("test-machine", io.Discard),
 	}
 	call := func() *httptest.ResponseRecorder {
@@ -169,25 +88,71 @@ func TestEdgeModeRefusesABrokerToken(t *testing.T) {
 		return w
 	}
 	requireEdgeRefusal(t, call(), http.StatusUnauthorized, "agent_token_required", "broker token at the edge")
-	auth.edgeProjects = nil
+	auth.edgeTokens = nil
 	requireStatus(t, call(), http.StatusNoContent, "the same broker token at a shared listener")
 }
 
-// requireNoServedProjectNamed fails the test when text, an admission refusal's, names a project
-// of served that listed, the refused token's own projects, does not hold: the edge tells a token
-// it refuses nothing of the projects it serves.
-func requireNoServedProjectNamed(t *testing.T, text string, served, listed []string, what string) {
-	t.Helper()
-	for _, project := range served {
-		if !slices.Contains(listed, project) && strings.Contains(text, project) {
-			t.Errorf("%s reads %q: it names %s, a project the edge serves and the token does not list", what, text, project)
+func TestAPersonHoldsSixteenLiveEdgeSessions(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	const candidates = 18
+	var answers [candidates]*httptest.ResponseRecorder
+	var group sync.WaitGroup
+	for i := range answers {
+		group.Go(func() {
+			id := fmt.Sprintf("ses_cap_%02d", i)
+			answers[i] = rig.subscribe(t, rig.personToken(id, "PRIV"), id)
+		})
+	}
+	group.Wait()
+	accepted, refused := 0, 0
+	for i, answer := range answers {
+		switch answer.Code {
+		case http.StatusOK:
+			accepted++
+		case http.StatusTooManyRequests:
+			requireEdgeRefusal(t, answer, http.StatusTooManyRequests, "edge_sessions_at_bound", "registration over the cap")
+			refused++
+		default:
+			t.Errorf("registration %d: unexpected status %d (%s)", i, answer.Code, answer.Body.String())
 		}
+	}
+	if accepted != 16 || refused != 2 {
+		t.Fatalf("the same person registered %d sessions with %d refused, want 16 registered and 2 refused", accepted, refused)
+	}
+	if got := rig.deps.sessions.LiveEdgeSessionsOf("outside@example.com"); got != 16 {
+		t.Fatalf("the registry holds %d live edge sessions, want 16", got)
 	}
 }
 
-// Every subject of no project but GitHub's is refused 403 topic_not_in_project: the
-// intakes, the shared wake, the listener's own lanes.
-func TestAnEdgeRefusesEverySubjectOfNoProjectButGitHub(t *testing.T) {
+func TestAnotherCredentialCannotReplaceAnActiveEdgeSession(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	const id = "ses_bound_to_one_token"
+	owner := rig.personToken(id, "PRIV")
+	other := rig.personToken("ses_different_token", "PRIV")
+	standIn := rig.standIn(t, id)
+	requireStatus(t, rig.subscribe(t, owner, id, "notifications.dispatch.issue.PRIV.>"), http.StatusOK, "initial registration")
+	requireEdgeRefusal(t, rig.subscribe(t, other, id, "notifications.dispatch.issue.PRIV.>"), http.StatusForbidden, "session_not_bound", "another token of the same person")
+
+	for _, action := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "replacement", "notifications.dispatch.issue.PRIV.>")},
+		{http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"PRIV.edge-reviewer"}`, id)},
+		{http.MethodDelete, "/v1/sessions/" + id, ""},
+	} {
+		request := httptest.NewRequest(action.method, action.path, strings.NewReader(action.body))
+		request.Header.Set("Content-Type", "application/json")
+		result := httptest.NewRecorder()
+		rig.mux.ServeHTTP(result, request)
+		requireEdgeRefusal(t, result, http.StatusForbidden, "session_not_bound", action.method+" "+action.path+" without the bound token")
+	}
+	requireStatus(t, rig.subscribe(t, owner, id, "notifications.dispatch.issue.PRIV.>"), http.StatusOK, "renewal with the bound token")
+	frame, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(id))
+	requireFrames(t, standIn.collect(t, 1, 10*time.Second), frame)
+}
+
+
+func TestAnEdgeRefusesEverySubjectOfNoProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
 	const sessionID = "ses_edge_no_project"
@@ -287,7 +252,7 @@ func TestEdgePublishesOnlyRoleSubjectsOfItsProjects(t *testing.T) {
 		requireEdgeRefusal(t, rig.call(t, http.MethodPost, token, "/v1/messages/publish", body), http.StatusForbidden, "topic_not_published", "a publish to "+topic)
 	}
 	holderToken := rig.personToken(holder, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+	standIn := rig.standIn(t, holder)
 	requireStatus(t, rig.subscribe(t, holderToken, holder), http.StatusOK, "the holder's registration")
 	var published []contracts.Envelope
 	for _, held := range []struct{ claim, topic string }{
@@ -422,7 +387,7 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 		http.StatusForbidden, "legion_registry_not_written", "PUT /v1/legion/projects/priv")
 
 	requireEdgeRefusal(t, rig.call(t, http.MethodGet, token, "/v1/interests/", ""), http.StatusForbidden, "session_not_in_project", "GET /v1/interests/")
-	requireEdgeRefusal(t, rig.call(t, http.MethodGet, token, "/v1/interests/ses_infra_agent", ""), http.StatusForbidden, "session_not_in_project", "GET /v1/interests/ses_infra_agent")
+	requireEdgeRefusal(t, rig.call(t, http.MethodGet, token, "/v1/interests/ses_infra_agent", ""), http.StatusForbidden, "session_not_bound", "GET /v1/interests/ses_infra_agent")
 	requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/interests/"+reader, ""), http.StatusOK, "GET /v1/interests/"+reader)
 	for _, path := range []string{"/v1/interests/ses_infra_agent", "/v1/sessions/ses_infra_agent"} {
 		if recorder := rig.call(t, http.MethodDelete, token, path, ""); recorder.Code != http.StatusForbidden {
@@ -447,6 +412,9 @@ func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 	if !slices.Equal(entry.Projects, []string{"PRIV"}) {
 		t.Fatalf("%s's entry records projects %v, want [PRIV]", sessionID, entry.Projects)
 	}
+	if !entry.BoundTo("token-"+sessionID) || entry.Edge.Owner() != "outside@example.com" || entry.Edge.CheckedAt() == 0 {
+		t.Fatalf("registration stored no binding to the registering token: %+v", entry.Edge)
+	}
 	open := httptest.NewRecorder()
 	rig.mux.ServeHTTP(open, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration("ses_edge_k6_open", "epoch-1"))))
 	requireStatus(t, open, http.StatusOK, "a registration with no broker token")
@@ -467,49 +435,38 @@ func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 	}
 }
 
-// The start rule: an edge listener refuses to start beside any credential that admits a caller by
-// something other than a broker token, beside webhooks, and without the whole broker-token group;
-// each refusal names the variable. The last row starts the built binary that way.
+// The binary's startup fence runs before it connects to NATS.
 func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 	t.Parallel()
-	projects := edgeTestProjects(t)
-	broker := []string{
+	const dispatchURL = "http://dispatch.example"
+	for _, input := range []string{
+		"ENVOY_API_TOKEN=shared",
+		"ENVOY_OIDC_ISSUER=https://issuer.example",
+		"ENVOY_OIDC_ACCOUNTS=system:serviceaccount:a:b",
+		"ENVOY_OIDC_GOOGLE_AUDIENCE=envoy",
+		"ENVOY_WEBHOOKS=github",
+		"ENVOY_GITHUB_WEBHOOK_SECRET=s",
+		"ENVOY_SLACK_SIGNING_SECRET=s",
 		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
-		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
-		"ENVOY_PUBLIC_URL=https://edge.example",
-	}
-	for _, tc := range []struct {
-		extra []string
-		drop  string
-		names string
-	}{
-		{extra: []string{"ENVOY_API_TOKEN=shared"}, names: "ENVOY_API_TOKEN"},
-		{extra: []string{"ENVOY_OIDC_ISSUER=https://issuer.example", "ENVOY_OIDC_AUDIENCE=envoy"}, names: "ENVOY_OIDC_ISSUER"},
-		{extra: []string{"ENVOY_OIDC_ACCOUNTS=system:serviceaccount:a:b"}, names: "ENVOY_OIDC_ACCOUNTS"},
-		{extra: []string{"ENVOY_OIDC_GOOGLE_AUDIENCE=envoy"}, names: "ENVOY_OIDC_GOOGLE_AUDIENCE"},
-		{extra: []string{"ENVOY_WEBHOOKS=github"}, names: "ENVOY_WEBHOOKS"},
-		{extra: []string{"ENVOY_GITHUB_WEBHOOK_SECRET=s"}, names: "ENVOY_GITHUB_WEBHOOK_SECRET"},
-		{extra: []string{"ENVOY_SLACK_SIGNING_SECRET=s"}, names: "ENVOY_SLACK_SIGNING_SECRET"},
-		{drop: "ENVOY_AGENT_SECRETS_URL", names: "ENVOY_AGENT_SECRETS_URL"},
-		{drop: "ENVOY_PUBLIC_URL", names: "ENVOY_PUBLIC_URL"},
 	} {
-		env := slices.DeleteFunc(slices.Clone(broker), func(entry string) bool { return tc.drop != "" && strings.HasPrefix(entry, tc.drop+"=") })
-		env = append(env, tc.extra...)
-		err := validateEdgeMode(projects, env)
-		if err == nil || !strings.Contains(err.Error(), tc.names) {
-			t.Errorf("an edge listener of %v with %v: %v, want a refusal naming %s", projects, env, err, tc.names)
+		name, _, _ := strings.Cut(input, "=")
+		if err := validateEdgeMode(dispatchURL, []string{input}); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("edge listener beside %s: %v, want a refusal naming %s", input, err, name)
+		}
+		if err := validateEdgeMode("", []string{input}); err != nil {
+			t.Errorf("listener outside edge mode beside %s: %v", input, err)
 		}
 	}
-	if err := validateEdgeMode(projects, broker); err != nil {
-		t.Fatalf("an edge listener with the broker-token group alone: %v, want it to start", err)
+	if err := validateEdgeMode(dispatchURL, nil); err != nil {
+		t.Fatalf("edge with no competing credentials: %v", err)
 	}
 
 	binary := cmdtest.Build(t, "envoy-listener")
 	listener := startListenerProcess(t, binary, testnats.URL(t), "edge-refused",
-		"ENVOY_EDGE_PROJECTS="+strings.Join(projects, ","))
-	listener.WaitExit(t, "it was started with ENVOY_EDGE_PROJECTS="+strings.Join(projects, ",")+" beside ENVOY_API_TOKEN, which it must refuse")
-	if out := listener.Output.String(); listener.Cmd.ProcessState.Success() || !strings.Contains(out, "ENVOY_API_TOKEN") || !strings.Contains(out, "ENVOY_EDGE_PROJECTS") {
-		t.Fatalf("the listener with ENVOY_EDGE_PROJECTS beside ENVOY_API_TOKEN exited %v, want a refusal naming both:\n%s", listener.Cmd.ProcessState, out)
+		"ENVOY_EDGE_DISPATCH_URL="+dispatchURL)
+	listener.WaitExit(t, "the edge's startup beside ENVOY_API_TOKEN")
+	if out := listener.Output.String(); listener.Cmd.ProcessState.Success() || !strings.Contains(out, "ENVOY_API_TOKEN") || !strings.Contains(out, "ENVOY_EDGE_DISPATCH_URL") {
+		t.Fatalf("the conflicting edge listener exited %v, want a refusal naming both settings:\n%s", listener.Cmd.ProcessState, out)
 	}
 }
 
@@ -519,20 +476,15 @@ func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 // role mark. A value of white space alone names no principal, and the edge starts.
 func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 	t.Parallel()
-	projects := edgeTestProjects(t)
-	broker := []string{
-		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
-		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
-		"ENVOY_PUBLIC_URL=https://edge.example",
-	}
+	const dispatchURL = "http://dispatch.example"
 	for _, principal := range []string{"system:serviceaccount:dispatch:example-dispatch", "dispatch@example.iam.gserviceaccount.com"} {
-		env := append(slices.Clone(broker), "ENVOY_DISPATCH_PRINCIPAL="+principal)
-		err := validateEdgeMode(projects, env)
-		if err == nil || !strings.Contains(err.Error(), "ENVOY_DISPATCH_PRINCIPAL") || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS") {
-			t.Errorf("an edge listener of %v with ENVOY_DISPATCH_PRINCIPAL=%s: %v, want a refusal naming ENVOY_DISPATCH_PRINCIPAL and ENVOY_EDGE_PROJECTS", projects, principal, err)
+		env := []string{"ENVOY_DISPATCH_PRINCIPAL="+principal}
+		err := validateEdgeMode(dispatchURL, env)
+		if err == nil || !strings.Contains(err.Error(), "ENVOY_DISPATCH_PRINCIPAL") || !strings.Contains(err.Error(), "ENVOY_EDGE_DISPATCH_URL") {
+			t.Errorf("edge listener beside ENVOY_DISPATCH_PRINCIPAL=%s: %v, want a refusal naming both settings", principal, err)
 		}
 	}
-	if err := validateEdgeMode(projects, append(slices.Clone(broker), "ENVOY_DISPATCH_PRINCIPAL= ")); err != nil {
+	if err := validateEdgeMode(dispatchURL, []string{"ENVOY_DISPATCH_PRINCIPAL= "}); err != nil {
 		t.Fatalf("an edge listener whose ENVOY_DISPATCH_PRINCIPAL is white space alone: %v, want it to start", err)
 	}
 }
@@ -545,8 +497,8 @@ func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 	rig := newEdgeRig(t)
 	const sessionID = "ses_edge_mixed"
 	token := rig.personToken(sessionID, "PRIV")
-	const refused, allowed = "notifications.github.acme.priv.>", "notifications.github.acme.pub.>"
-	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, refused, allowed), "repository_not_in_project", refused)
+	const refused, allowed = "notifications.github.acme.priv.>", "notifications.dispatch.issue.PRIV.>"
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, refused, allowed), "github_not_served", refused)
 	if _, err := rig.deps.registry.Get(t.Context(), sessionID); err == nil {
 		t.Fatalf("a refused registration stored %s's interest record", sessionID)
 	}
@@ -576,27 +528,30 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 		privRepo   = "notifications.github.acme.pub.>"
 		privIssues = "notifications.dispatch.issue.PRIV.>"
 	)
-	rig.placeElsewhereFollowing(t, moved, []string{}, slack, infra, infraRepo, privRepo)
-	standIn := startSessionStandIn(t, rig.url, moved, answerDone)
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: moved, MachineID: "shared-listener"}, []string{slack, infra, infraRepo, privRepo}); err != nil {
+		t.Fatal(err)
+	}
+	standIn := rig.standIn(t, moved)
 	answer := rig.subscribe(t, rig.personToken(moved, "PRIV"), moved, privIssues)
 	requireStatus(t, answer, http.StatusOK, "the moved session's registration at the edge")
 	warnings := registrationWarnings(t, answer)
-	for _, dropped := range []string{slack, infra, infraRepo} {
+	for _, dropped := range []string{slack, infra, infraRepo, privRepo} {
 		requireWarning(t, warnings, dropped+" was removed")
 	}
 	row := bucketInterestRow(t, rig.harness.client, moved)
-	for _, dropped := range []string{slack, infra, infraRepo} {
+	for _, dropped := range []string{slack, infra, infraRepo, privRepo} {
 		if slices.Contains(row.Topics, dropped) {
 			t.Errorf("after the registration at the edge %s's row still holds %s: %v", moved, dropped, row.Topics)
 		}
 	}
-	if !slices.Contains(row.Topics, privRepo) || !slices.Contains(row.Topics, privIssues) {
-		t.Errorf("after the registration at the edge %s's row is %v, want it to keep %s and %s", moved, row.Topics, privRepo, privIssues)
+	if !slices.Contains(row.Topics, privIssues) {
+		t.Errorf("after the registration at the edge %s's row is %v, want it to keep %s", moved, row.Topics, privIssues)
 	}
 
 	rig.storeEvent(t, "notifications.slack.T1.C1.message")
 	rig.storeEvent(t, "notifications.dispatch.issue.INFRA.INFRA-7.comment.created")
 	rig.storeGithubEvent(t, "acme/priv", "pr.8")
+	rig.storeGithubEvent(t, "acme/pub", "pr.9")
 	priv, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
 	// The frames go in stream order, so PRIV's event arriving first is the proof that none of
 	// the three before it was relayed.
@@ -609,7 +564,7 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 
 	token := rig.namedToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	shown := requireTopicsHidden(t, rig, token, moved, slack, infra, infraRepo)
+	shown := requireTopicsHidden(t, rig, token, moved, slack, infra, infraRepo, privRepo)
 	if !slices.Contains(shown, privIssues) {
 		t.Errorf("GET /v1/registry/%s shows %v, want it to show %s, a topic of PRIV", moved, shown, privIssues)
 	}
@@ -674,12 +629,18 @@ func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 		privRepo   = "notifications.github.acme.pub.>"
 		privIssues = "notifications.dispatch.issue.PRIV.>"
 	)
-	rig.placeElsewhereFollowing(t, elsewhere, []string{"PRIV"}, slack, infra, infraRepo, privRepo, privIssues)
-	rig.tick(t)
+	if rig.edgeOn() {
+		requireStatus(t, rig.subscribe(t, rig.personToken(elsewhere, "PRIV"), elsewhere, privIssues), http.StatusOK, "the reader's peer registration")
+		if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: elsewhere, MachineID: "test-machine"}, []string{slack, infra, infraRepo, privRepo}); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		rig.placeElsewhereFollowing(t, elsewhere, []string{"PRIV"}, slack, infra, infraRepo, privRepo, privIssues)
+	}
 	token := rig.namedToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	shown := requireTopicsHidden(t, rig, token, elsewhere, slack, infra, infraRepo)
-	for _, kept := range []string{privRepo, privIssues, contracts.LegacyAgentSubject(elsewhere)} {
+	shown := requireTopicsHidden(t, rig, token, elsewhere, slack, infra, infraRepo, privRepo)
+	for _, kept := range []string{privIssues, contracts.LegacyAgentSubject(elsewhere)} {
 		if !slices.Contains(shown, kept) {
 			t.Errorf("GET /v1/registry/%s shows %v, want it to show %s", elsewhere, shown, kept)
 		}
@@ -690,7 +651,7 @@ func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	if err := json.Unmarshal(own.Body.Bytes(), &record); err != nil {
 		t.Fatalf("decode %s: %v", own.Body.String(), err)
 	}
-	for _, hidden := range []string{slack, infra, infraRepo} {
+	for _, hidden := range []string{slack, infra, infraRepo, privRepo} {
 		if slices.Contains(record.Topics, hidden) {
 			t.Errorf("the session's own GET /v1/interests/%s shows %s: %v", elsewhere, hidden, record.Topics)
 		}
@@ -710,7 +671,7 @@ func TestAnEdgeSendNamesItsOwnSession(t *testing.T) {
 	const sender, peer = "ses_edge_send_sender", "ses_edge_send_peer"
 	senderToken := rig.personToken(sender, "PRIV")
 	requireStatus(t, rig.subscribe(t, senderToken, sender), http.StatusOK, "the sender's registration")
-	standIn := startSessionStandIn(t, rig.url, peer, answerDone)
+	standIn := rig.standIn(t, peer)
 	requireStatus(t, rig.subscribe(t, rig.namedToken(peer, "PRIV"), peer), http.StatusOK, "the peer's registration")
 	payload := `{"event":{"type":"comment.created","actor":{"kind":"person","id":"owner@example.com"},"issue":"PRIV-1"}}`
 	for _, refused := range []struct{ source, sourceSession string }{
@@ -740,7 +701,7 @@ func TestAnEdgePublishNamesItsOwnSession(t *testing.T) {
 	token := rig.personToken(sender, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
 	holderToken := rig.personToken(holder, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, holder, answerDone)
+	standIn := rig.standIn(t, holder)
 	requireStatus(t, rig.subscribe(t, holderToken, holder), http.StatusOK, "the holder's registration")
 	requireStatus(t, rig.call(t, http.MethodPost, holderToken, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, holder, role)),
 		http.StatusOK, "the holder's claim of "+role)
@@ -810,7 +771,7 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	}
 	requireUnknownSession(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+gone, ""), "GET /v1/registry/"+gone)
 
-	if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: stopped, Title: "elsewhere", LastSeen: time.Now().UnixMilli()}); err != nil {
+	if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: stopped, Title: "elsewhere", LastSeen: time.Now().UnixMilli()}, nil); err != nil {
 		t.Fatalf("record %s as a known session: %v", stopped, err)
 	}
 	if _, ok := known.Get(stopped); !ok {

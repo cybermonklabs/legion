@@ -48,23 +48,18 @@ func frameKeyWithheld(err error) frameVerdict {
 	return frameDrops(withheldAmbiguousKey)
 }
 
-// withheldNotAdmitted is why the relay withholds, unacknowledged and uncounted, a frame of a
-// session this listener admitted no registration of (sessionRelays.edgeWithholds).
+// The relay holds frames when there is no current Dispatch answer for the session.
 const withheldNotAdmitted = "not_admitted"
 
-// frameAction is what the edge does with a frame (edgeFrameVerdict): the control flow its callers
-// switch on, so a new mode is a value they must handle rather than a reason string that falls
-// through to acknowledge-and-count. The metric label a counted drop or a withhold carries is
-// frameVerdict.reason, a field apart from the action.
+// Callers switch on the action, not the reason recorded in logs.
 type frameAction uint8
 
 const (
 	// framePass delivers the frame.
 	framePass frameAction = iota
-	// frameDrop acknowledges the frame undelivered and counts it under its reason.
+	// frameDrop acknowledges the frame undelivered.
 	frameDrop
-	// frameHold withholds the frame unacknowledged, for the consumer to deliver again
-	// (withheldNotAdmitted); the relay alone reaches it, and it is never counted.
+	// frameHold leaves the original pending, including when a notice cannot be verified.
 	frameHold
 )
 
@@ -168,7 +163,7 @@ func edgeFrameVerdict(sessionID string, projects []string, subject string, data 
 		if ownFrameAgentSubject(sessionID, projects, topic) {
 			return framePasses()
 		}
-		if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+		if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		subject = topic

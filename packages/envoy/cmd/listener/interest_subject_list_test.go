@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,7 +39,8 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 	// The edge refuses before it checks whether the copy can be served.
 	for _, path := range []string{route, pathFor(legacy + ".marker")} {
 		response := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(withEdgeHold(t.Context(), logging.New("test")), http.MethodGet, path, nil)
+		context := withEdgeHold(t.Context(), agenttoken.Caller{TokenID: "test-token", Projects: []string{"TEST"}}, logging.New("test"))
+		request := httptest.NewRequestWithContext(context, http.MethodGet, path, nil)
 		rig.handler.ServeHTTP(response, request)
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
 	}

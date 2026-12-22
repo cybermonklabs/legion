@@ -72,7 +72,15 @@ func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*
 // (newRelayRigUnownedWith).
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
-	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
+	return newEdgeRigServingOn(t, projects, newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...), configureRelay...)
+}
+
+// newEdgeRigServingOn adds the edge's real admission and repository reader to a relay rig whose
+// connections the caller opened: so its interest registry can use a proxy separate from its
+// client, its relay can start with an edge grant's receipt family, so a relay socket answers its
+// frames, or its session-consumer connection can take options of its own (relayRigOver).
+func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configureRelay ...func(*sessionRelays)) *edgeRig {
+	t.Helper()
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
@@ -204,6 +212,29 @@ func (r *edgeRig) standIn(t *testing.T, sessionID string) *sessionStandIn {
 		t.Fatal(err)
 	}
 	return startSessionStandInSubject(t, testnats.Connect(t, r.url), sessionID, subject, answerDone)
+}
+
+func (r *edgeRig) placeBoundElsewhere(t *testing.T, id string, projects []string, topics ...string) {
+	t.Helper()
+	if !r.edgeOn() {
+		r.placeElsewhereFollowing(t, id, projects, topics...)
+		return
+	}
+	r.personToken(id, projects...)
+	entry := session.SessionEntry{
+		MachineID: "shared-listener", Projects: projects, SelfSubscribed: true, Title: id,
+		Edge: session.NewEdgeBinding("token-"+id, "outside@example.com", time.Now().UnixMilli()),
+	}
+	if _, revision, err := r.deps.sessions.BindEdgeWithin(t.Context(), id, entry, func() error { return nil }); err != nil || revision == 0 {
+		t.Fatalf("bind previous session %s: revision %d, error %v", id, revision, err)
+	}
+	entry.Delivery = session.DeliveryConsumer
+	if _, _, err := r.deps.sessions.PutWithin(t.Context(), id, entry, nil); err != nil {
+		t.Fatalf("settle previous session %s: %v", id, err)
+	}
+	if _, err := r.deps.registry.Upsert(store.Interest{SessionID: id, MachineID: entry.MachineID}, append(topics, contracts.LegacyAgentSubject(id))); err != nil {
+		t.Fatalf("store previous interests %s: %v", id, err)
+	}
 }
 
 // subscribe registers session under token for consumer delivery, following topics.

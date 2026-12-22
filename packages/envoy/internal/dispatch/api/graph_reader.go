@@ -150,15 +150,23 @@ func viewerReads(viewer model.Viewer, project string) bool {
 // callerViewer is the projects the caller of a request a gate already admitted may read now
 // (viewerAt), for a helper that writes no refusal of its own: the request's one read where the
 // request carries it. It resolves that caller again on a context its access-log line is masked
-// from (accesslog.Detached), as a socket's heartbeat does (whileCallerResolves): the line names the
-// caller the request was admitted as, and a bearer's second resolution would otherwise replace the
-// session its write named with the token alone.
+// from (accesslog.Detached), as a socket's credential check does (whileCallerResolves): the line
+// names the caller the request was admitted as, and a bearer's second resolution would otherwise
+// replace the session its write named with the token alone.
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
 	if err != nil {
 		return model.Viewer{}, err
 	}
 	return s.viewerAt(r.Context(), caller)
+}
+
+func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return nil, err
+	}
+	return access.CredentialArgument(caller)
 }
 
 // viewerOf resolves the caller's present access, and a request's one read of it (requestViewer)
@@ -196,9 +204,9 @@ type lazyViewer struct {
 	hold   atomic.Pointer[model.Viewer]
 }
 
-// errNoRequestViewer is the failure of a read of the caller's projects on a context no layer put
-// them on (withRequestViewer): a fault of the code, answered 500 rather than read as a caller who
-// reads nothing.
+// errNoRequestViewer means the context lacks the viewer (requestViewer) or the authenticated
+// caller needed to resolve it (conversationVisibility). Return 500 rather than treating the
+// caller as someone who reads nothing.
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
 // errViewerCallerMismatch is the failure of a read of the caller's projects on a context that

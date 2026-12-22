@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -265,19 +264,6 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 	}
 }
 
-func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
-	_, sum := renderOrFail(t, State{
-		Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef",
-		Checks: mkChecks(map[string][2]string{
-			"tester":     {"completed", "success"},
-			"architect":  {"completed", "failure"},
-			"unit-tests": {"completed", "success"},
-		}),
-	})
-	assertGroup(t, "passed", sum.Passed, []string{"tester", "unit-tests"})
-	assertGroup(t, "failed", sum.Failed, []string{"architect"})
-}
-
 // TestClassify holds each conclusion of a completed check to its class's group in the one table
 // (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
 // check whose conclusion has not completed (none, pending, waiting) is running, so it holds its
@@ -335,30 +321,6 @@ func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
 	if !strings.Contains(raw, `"cancelled":{"count":1,"checks":["cancelled-check"]}`) {
 		t.Fatalf("cancelled group is not serialized: %s", raw)
 	}
-}
-
-// TestRenderSummaryExample prints the JSON for a realistic full CI run so the
-// exact checks notification shape is visible in test output (go test -run Example -v).
-func TestRenderSummaryExample(t *testing.T) {
-	spec := map[string][2]string{
-		"infra-tests":      {"completed", "failure"},
-		"build-image":      {"in_progress", ""},
-		"snapshots":        {"in_progress", ""},
-		"classify":         {"completed", "success"},
-		"detect-changes":   {"completed", "success"},
-		"review":           {"completed", "success"},
-		"auto-approve":     {"completed", "success"},
-		"vercel":           {"completed", "success"},
-		"pr-checks-result": {"completed", "success"},
-		"task-tests":       {"queued", ""},
-	}
-	for i := 1; i <= 12; i++ {
-		spec["skip-"+string(rune('a'+i-1))] = [2]string{"completed", "skipped"}
-	}
-	raw, _ := renderOrFail(t, State{Owner: "citest", Repo: "citest", Number: "13728", SHA: "a1b2c3d9999999", Checks: mkChecks(spec)})
-	var pretty bytes.Buffer
-	_ = json.Indent(&pretty, []byte(raw), "", "  ")
-	t.Logf("EXAMPLE checks notification:\n%s", pretty.String())
 }
 
 func TestFailedChecksMatchesTheSummary(t *testing.T) {

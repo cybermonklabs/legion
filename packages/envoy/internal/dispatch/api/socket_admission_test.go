@@ -113,16 +113,16 @@ const (
 // A browser opens a document's socket on every page load and every reconnect, and an eviction or a
 // deploy reconnects every browser of a room at once. Admitting one reads what it needs once: the
 // document's issue once, whether the room is warm or cold and with the Hocuspocus authentication
-// frame the provider sends once the socket is open, the caller once for the document service and
-// once for the sight gate in front of it, which refuses a restricted member at the upgrade, and
-// what that caller sees once for both, since the check behind the gate reads the viewer the gate
-// carried (browserViewer, roomReadBy, viewerAt).
+// frame the provider sends once the socket is open, the caller once, by the socket's credential
+// rule, whose caller the sight gate behind it reads to refuse a restricted member at the upgrade,
+// and what that caller sees once, since the check behind the gate reads the viewer the gate
+// carried (documentSocketViewer, roomReadBy, viewerAt).
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	counter := &statementCounter{}
 	counted := storetest.TracedStore(t, storetest.Open(t), counter)
-	// No heartbeat resolves the caller again while the test counts.
+	// No check resolves the caller again while the test counts (CredentialCheck an hour).
 	handler, _, cookie, request, documentService := newCookieServerOn(t, counted, time.Hour)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -168,11 +168,10 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 		if reads := counter.count(since, issueReadText, room); reads != 1 {
 			t.Errorf("%s read the document's issue %d times, want once", open, reads)
 		}
-		// The document service resolves the cookie's person once to admit the socket, and the sight
-		// gate before it once more (browserViewer, holdUntilPrivate), to judge whether that person
-		// is a restricted member while what the socket relays is held to no viewer yet.
-		if reads := counter.count(since, actorReadText, signedInLogin); reads != 2 {
-			t.Errorf("%s resolved the caller %d times, want twice: the sight gate's and the document service's", open, reads)
+		// The credential rule resolves the cookie's person once to admit the socket; the sight gate
+		// behind it reads that caller (documentSocketViewer) and resolves no person again.
+		if reads := counter.count(since, actorReadText, signedInLogin); reads != 1 {
+			t.Errorf("%s resolved the caller %d times, want once: the credential rule's", open, reads)
 		}
 		// The gate resolves what the caller sees once, and the check of the room's document behind
 		// it reads that viewer rather than resolve a second time.
