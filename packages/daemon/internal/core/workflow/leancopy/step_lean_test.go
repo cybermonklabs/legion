@@ -6212,6 +6212,52 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
+	t.Run("ci_repair_keeps_primary_review", func(t *testing.T) {
+		for _, ended := range []bool{false, true} {
+			start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true,
+				Tasks: []workflow.Task{{ID: "a", State: workflow.TaskRunning, At: 2, BranchHead: "current",
+					Line: []workflow.LineStep{
+						{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+						{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)},
+					}}},
+				Tested: []workflow.TestedStates{{Task: "a", Head: "current", SetKnown: true, Checks: []string{"unit"},
+					States: []workflow.CheckState{{Check: "unit", State: "no", CICase: "failure", Ended: ended, Seq: 19}}}}}
+			events := []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(301)}
+			states, _ := goAnswers(start, events)
+			if got := states[0].Tasks[0]; got.At != 2 || (got.CIFix != nil) != ended {
+				t.Fatalf("ended=%t: primary step or repair differs: %+v", ended, got)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("ended=%t: disagreement=%v error=%v", ended, d, err)
+			}
+		}
+	})
+	t.Run("ci_attester_verdict_with_and_without_mark", func(t *testing.T) {
+		for _, marked := range []bool{false, true} {
+			start := integrationWithD()
+			start.Tasks[0].PullState = workflow.PullRequestOpen
+			start.LeavesCI = true
+			if marked {
+				start.Told = []workflow.Told{{Kind: workflow.ToldCIAttester, Key: "LEG-7:3:t:t1:unit"}}
+			}
+			report := integrationFails()
+			report.Serial, report.SerialKnown = 10, true
+			events := []workflow.Event{workflow.NewReport(300, report)}
+			states, _ := goAnswers(start, events)
+			found := slices.ContainsFunc(states[0].Rows, func(r workflow.Row) bool {
+				return r.Task == "t" && r.SerialKnown != marked &&
+					((marked && r.Verdict == workflow.VerdictFail) || (!marked && r.Verdict == ""))
+			})
+			if !found {
+				t.Fatalf("marked=%t: no tester row with expected verdict: %+v", marked, states[0].Rows)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+			if err != nil || d != nil {
+				t.Fatalf("marked=%t: disagreement=%v error=%v", marked, d, err)
+			}
+		}
+	})
 	for _, c := range stepCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

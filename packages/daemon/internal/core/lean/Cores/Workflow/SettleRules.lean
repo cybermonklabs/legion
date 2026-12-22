@@ -34,13 +34,15 @@ def Restarts (starting : Option StartPlace) (r : OpenRun) : Prop :=
 instance (starting : Option StartPlace) (r : OpenRun) : Decidable (Restarts starting r) := by
   cases starting <;> unfold Restarts <;> infer_instance
 
-/-- doc.go: of a run of the issue's Generation, its task is no task of the state, stands in no step at its Place, or
-stands there while Lingers, unless that step is the task's merge and MergeCannotLand is false. -/
+/-- `settle.go:192-208`: a matching active CI repair keeps running before the primary cursor is read.
+Otherwise an absent task or a task not standing at the run's place has left it; while lingering only a
+merge that can land stays. -/
 def LeftItsStep (s : State) (r : OpenRun) : Prop :=
   match taskWithId s r.task with
   | none => True
-  | some t => ¬ StandsAt t r.place ∨
-      s.lingers = true ∧ ¬ ((stepAt t r.place).1.phase = Merging ∧ s.mergeCannotLand = false)
+  | some t => if activeCIRun s t r then False else
+      ¬ StandsAt t r.place ∨
+        s.lingers = true ∧ ¬ ((stepAt t r.place).1.phase = Merging ∧ s.mergeCannotLand = false)
 
 instance (s : State) (r : OpenRun) : Decidable (LeftItsStep s r) := by
   unfold LeftItsStep; split <;> infer_instance
@@ -172,6 +174,9 @@ theorem runOver_true_iff (s : State) (r : OpenRun) (starting : Option StartPlace
         · simp
         · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
           generalize s.tasks.getD (taskIndex s.tasks r.task).1 default = T
+          by_cases hc : activeCIRun s T r = true
+          · simp [hc]
+          simp only [hc, Bool.false_eq_true, ↓reduceIte]
           rw [← stepStanding_iff]
           rcases hst : stepStanding T with ⟨place, stands⟩
           simp only
