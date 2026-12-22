@@ -44,7 +44,10 @@ go_test(
     embed = [":driver"],
     env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
     services = ["postgres"],
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    visibility = [
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",

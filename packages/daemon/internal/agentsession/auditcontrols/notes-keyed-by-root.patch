@@ -1,11 +1,12 @@
 diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -4,6 +4,7 @@
+@@ -4,7 +4,8 @@
  	"context"
  	"errors"
  	"fmt"
 +	"math"
+ 	"slices"
  	"strings"
  	"sync/atomic"
  	"time"

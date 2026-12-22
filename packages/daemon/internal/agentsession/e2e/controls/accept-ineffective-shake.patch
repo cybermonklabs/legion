@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -272,6 +272,6 @@
+ 		size := base + sizing.itemTokens(items)
+ 		current := candidate{method, items, usage, size, len(attempts)}
+-		if at <= 0 || size <= at {
++		if true || at <= 0 || size <= at {
+ 			best, haveCheckpoint = current, true
+ 			break
+ 		}

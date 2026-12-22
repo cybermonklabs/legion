@@ -1,17 +1,28 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/png"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
 
 // request is the part of an Anthropic Messages request the mock reads.
 type request struct {
-	Model    string    `json:"model"`
-	Stream   bool      `json:"stream"`
-	Messages []message `json:"messages"`
+	Model     string          `json:"model"`
+	Stream    bool            `json:"stream"`
+	Messages  []message       `json:"messages"`
+	System    json.RawMessage `json:"system"`
+	MaxTokens int             `json:"max_tokens"`
+	Tools     []struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Schema      json.RawMessage `json:"input_schema"`
+	} `json:"tools"`
 }
 
 type message struct {
@@ -20,8 +31,12 @@ type message struct {
 }
 
 type block struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type   string `json:"type"`
+	Text   string `json:"text"`
+	Source struct {
+		Data string `json:"data"`
+	} `json:"source"`
+	Content json.RawMessage `json:"content"`
 }
 
 // blocks is a message's content as blocks: a plain string is one text block.
@@ -44,6 +59,81 @@ func (m message) text() string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+func (r request) contextFault(window int) string {
+	if window == 0 {
+		return ""
+	}
+	system := (message{Content: r.System}).text()
+	n := utf8.RuneCountInString(system)
+	for _, m := range r.Messages {
+		n += utf8.RuneCountInString(m.text())
+	}
+	tokens := (n + 3) / 4
+	for _, m := range r.Messages {
+		tokens += imageTokens(m.blocks())
+	}
+	for _, tool := range r.Tools {
+		tokens += (utf8.RuneCountInString(tool.Name) + utf8.RuneCountInString(tool.Description) + utf8.RuneCount(tool.Schema) + 3) / 4
+	}
+	if strings.HasPrefix(system, "You write the summary") {
+		tokens += r.MaxTokens
+	}
+	if tokens > window {
+		return fmt.Sprintf("prompt is too long: %d tokens for a window of %d", tokens, window)
+	}
+	return ""
+}
+
+func imageTokens(blocks []block) int {
+	var tokens int
+	for _, b := range blocks {
+		switch b.Type {
+		case "image":
+			tokens += 800
+		case "tool_result":
+			tokens += imageTokens((message{Content: b.Content}).blocks())
+		}
+	}
+	return tokens
+}
+
+// imageFault models the provider's limits on a complete Messages request, including history.
+func (r request) imageFault(limits map[string]int) string {
+	var count int
+	var wide bool
+	var visit func([]block)
+	visit = func(blocks []block) {
+		for _, b := range blocks {
+			switch b.Type {
+			case "image":
+				count++
+				cfg, _, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(b.Source.Data)))
+				if err == nil && (cfg.Width > 3000 || cfg.Height > 3000) {
+					wide = true
+				}
+			case "tool_result":
+				visit((message{Content: b.Content}).blocks())
+			}
+		}
+	}
+	for _, m := range r.Messages {
+		visit(m.blocks())
+	}
+	if limit, ok := limits[r.Model]; ok && count > limit {
+		return fmt.Sprintf("image count %d exceeds this model's limit of %d", count, limit)
+	}
+	if count > 20 && wide {
+		return "an image exceeds 3000 pixels in a many-image request"
+	}
+	return ""
+}
+
+func invalidRequest(w http.ResponseWriter, detail string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": detail}})
 }
 
 // promptAndStep is the request's prompt, the text of its newest user message that holds text, and

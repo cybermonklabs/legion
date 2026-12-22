@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
 
@@ -126,7 +127,8 @@ const toolOutputLimit = 2048
 // Soft is the window items a soft compaction at coversTo opens the next window with: a summary
 // that sum writes, from the previous summary and the covered range, and then the latest notes
 // revision. The events after coversTo follow the checkpoint word for word.
-func Soft(ctx context.Context, w Window, coversTo int64, sum Summarizer) ([]event.Item, error) {
+// maxInputTokens is the budget for the summary input, including its instructions; zero leaves it unbounded.
+func Soft(ctx context.Context, w Window, coversTo int64, maxInputTokens int, sum Summarizer) ([]event.Item, error) {
 	part := covered(w, coversTo)
 	items, err := Items(part, Target{})
 	if err != nil {
@@ -156,10 +158,28 @@ func Soft(ctx context.Context, w Window, coversTo int64, sum Summarizer) ([]even
 			notes = doc.Text
 		}
 	}
+	const prefix = "The conversation to summarize:\n\n"
+	text := transcript.String()
+	if maxInputTokens > 0 && modelcall.TextTokens(summaryInstructions)+modelcall.TextTokens(prefix)+modelcall.TextTokens(text) > maxInputTokens {
+		// Match the route estimate for ASCII, and leave the original text in the log.
+		const omitted = "\n[… transcript shortened to fit; original entries remain in the session log …]\n"
+		budget := 4*(maxInputTokens-modelcall.TextTokens(summaryInstructions)) - len(prefix) - len(omitted)
+		if budget < 0 {
+			return nil, errors.New("soft compaction: no route can fit the summary instructions")
+		}
+		left, right := budget/2, len(text)-(budget-budget/2)
+		for left > 0 && !utf8.RuneStart(text[left]) {
+			left--
+		}
+		for right < len(text) && !utf8.RuneStart(text[right]) {
+			right++
+		}
+		text = text[:left] + omitted + text[right:]
+	}
 	summary, err := sum(ctx, modelcall.Request{
 		System: summaryInstructions,
 		Input: []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock,
-			Text: "The conversation to summarize:\n\n" + transcript.String()}}}},
+			Text: prefix + text}}}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("soft compaction: %w", err)

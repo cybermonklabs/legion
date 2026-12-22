@@ -38,11 +38,18 @@ func init() {
 	registerHarnessCommand(newHarnessMigrateCommand)
 }
 
+// routeFlags are shared by the driver and the separate gateway.
+type routeFlags struct {
+	modelsFile string
+	agentsDir  string
+	skillDirs  []string
+	// models is harness.models of --config, which --models-file overrides.
+	models *agentdef.ModelTable
+}
+
 // driverFlags are the flags of every harness command that drives sessions.
 type driverFlags struct {
-	modelsFile          string
-	agentsDir           string
-	skillDirs           []string
+	routeFlags
 	owner               string
 	lease, renew, stop  time.Duration
 	executorCallTimeout time.Duration
@@ -50,14 +57,16 @@ type driverFlags struct {
 	compactAt           int
 	outputTokens        int
 	costLimit           float64
-	// models is harness.models of --config, which --models-file overrides.
-	models *agentdef.ModelTable
 }
 
-func (f *driverFlags) register(cmd *cobra.Command) {
+func (f *routeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.modelsFile, "models-file", "", "the YAML model table: providers (api, base_url, token_file, account, api_version, models with price, vision, image_limit, remote_compaction, context_window, tool_changes) and roles")
 	cmd.Flags().StringVar(&f.agentsDir, "agents-dir", "", "the directory of agent definitions, one <name>.md each")
 	cmd.Flags().StringArrayVar(&f.skillDirs, "skills-dir", nil, "a directory of skills, one <name>/SKILL.md each; repeatable, and the first that holds a skill wins")
+}
+
+func (f *driverFlags) register(cmd *cobra.Command) {
+	f.routeFlags.register(cmd)
 	cmd.Flags().StringVar(&f.owner, "owner", "", "the name this driver takes leases under; <host>-<pid> when empty")
 	cmd.Flags().DurationVar(&f.lease, "lease", sessionlog.DefaultLease, "how long a lease lasts, by the database's clock")
 	cmd.Flags().DurationVar(&f.renew, "renew", driver.DefaultRenew, "how often the driver renews each lease it holds")
@@ -117,7 +126,7 @@ func definitionsIn(dir string) func(string) ([]byte, string, error) {
 }
 
 // deployment is the model table of --models-file, else the one under harness.models of --config.
-func (f driverFlags) deployment() (agentdef.Deployment, error) {
+func (f routeFlags) deployment() (agentdef.Deployment, error) {
 	if f.modelsFile != "" {
 		t, err := agentdef.ReadModelTable(f.modelsFile)
 		if err != nil {
@@ -417,14 +426,15 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		case <-ctx.Done():
 		}
 	}()
-	g, err := gateway.New(ctx, log, gateway.Options{
-		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
-	})
+	cached, current := executors(log, ex, hf.executorID, df.executorCallTimeout)
+	cfg, err := df.config(log, cached, current, logger)
 	if err != nil {
 		return err
 	}
-	cached, current := executors(log, ex, hf.executorID, df.executorCallTimeout)
-	cfg, err := df.config(log, cached, current, logger)
+	g, err := gateway.New(ctx, log, gateway.Options{
+		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
+		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
+	})
 	if err != nil {
 		return err
 	}

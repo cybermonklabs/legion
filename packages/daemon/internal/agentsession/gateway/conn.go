@@ -511,7 +511,7 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 		return acp.PromptResponse{}, logError(sid, err)
 	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendRequest(c.ctx, sid, actor, event.KindInput, in, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendPrompt(c.ctx, sid, actor, in, sessionlog.AppendOpts{})
 	c.committed(string(params.SessionId), arrival)
 	if err != nil {
 		return acp.PromptResponse{}, err

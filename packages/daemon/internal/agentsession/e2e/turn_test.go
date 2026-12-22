@@ -175,7 +175,7 @@ func TestEveryTurnEndCode(t *testing.T) {
       costly:
         price: {input: 1000000}
       tiny:
-        context_window: 64
+        context_window: 8192
 `, r.model.url, filepath.Join(r.dir, "model-token")))
 	for _, name := range []string{"costly", "tiny"} {
 		r.file("agents/"+name+".md", fmt.Sprintf("---\nname: %s\nmodel: mock/%s\ncompaction: []\n---\nTest turn outcomes.\n", name, name))
@@ -489,6 +489,367 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 				t.Error("the model request did not carry the note with its URI")
 			}
 		})
+	})
+}
+
+func TestAcceptedInputsStaySendable(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.startAll()
+		c := r.dial()
+		openSession := func(t *testing.T, model, frontmatter string) uuid.UUID {
+			t.Helper()
+			req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+			definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\n" + frontmatter + "---\nAnswer briefly.\n"}
+			if err := req.Meta.Set(legionacp.KeyAgentDefinition, definition); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.conn.NewSession(r.ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sid := uuid.MustParse(string(resp.SessionId))
+			r.sessions = append(r.sessions, sid)
+			return sid
+		}
+		session := func(t *testing.T, model string, order ...string) uuid.UUID {
+			t.Helper()
+			compaction := "compaction: [shake]\n"
+			if len(order) != 0 {
+				compaction = order[0]
+			}
+			return openSession(t, model, "tools: []\n"+compaction)
+		}
+		send := func(t *testing.T, sid uuid.UUID, content ...acp.ContentBlock) (legionacp.TurnEnded, error) {
+			t.Helper()
+			resp, err := c.conn.Prompt(r.ctx, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: content})
+			var end legionacp.TurnEnded
+			if err == nil {
+				if err := resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Turn == 0 {
+					t.Fatalf("prompt has no turn end: %+v (%v)", resp, err)
+				}
+			}
+			return end, err
+		}
+		follow := func(t *testing.T, sid uuid.UUID, wantTurn int) {
+			t.Helper()
+			for i := range 2 {
+				got, err := send(t, sid, acp.TextBlock("An ordinary follow-up prompt."))
+				if err != nil || got.Code != string(event.CodeDone) || got.Turn != wantTurn+i {
+					t.Errorf("follow-up %d ended %+v (%v), want done on turn %d", i+1, got, err, wantTurn+i)
+				}
+			}
+		}
+		smallPNG := base64.StdEncoding.EncodeToString(pngFixture(t, 2, 1))
+		t.Run("unshrinkable text", func(t *testing.T) {
+			sid := session(t, "[mock/small-window, mock/large-window]")
+			huge := strings.Repeat("oversized body ", 2400)
+			end, err := send(t, sid, acp.TextBlock(huge))
+			refused := func(where string, err error) {
+				t.Helper()
+				var refusal *acp.RequestError
+				var data legionacp.ErrorData
+				if !errors.As(err, &refusal) || refusal.Code != -32602 ||
+					json.Unmarshal(refusal.Data, &data) != nil || data.Code != "prompt_too_large" {
+					t.Errorf("%s answered %v, want prompt_too_large (prompt turn: %+v)", where, err, end)
+				}
+			}
+			refused("over-window prompt", err)
+			blocks := []acp.ContentBlock{acp.TextBlock(huge)}
+			_, err = c.conn.CallExtension(r.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+				SessionID: sid.String(), DeliveryID: "fresh-oversized-input",
+				Prompt: []acp.ContentBlock{acp.TextBlock(strings.Repeat("text", 8190))},
+			})
+			refused("over-window submit", err)
+			_, err = c.conn.CallExtension(r.ctx, legionacp.MethodSteering, legionacp.SteeringParams{
+				SessionID: sid.String(), Prompt: blocks,
+			})
+			refused("over-window steering", err)
+			if n := len(ofKind(r.events(sid), event.KindInput)); n != 0 {
+				t.Errorf("refused prompt committed %d inputs, want zero", n)
+			}
+			follow(t, sid, 1)
+			first := c.submit(t, sid, "A sendable prompt.", "repeated-input")
+			raw, duplicateErr := c.conn.CallExtension(r.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+				SessionID: sid.String(), DeliveryID: "repeated-input",
+				Prompt: blocks,
+			})
+			var duplicate legionacp.SubmitResult
+			if duplicateErr != nil || json.Unmarshal(raw, &duplicate) != nil || !duplicate.Dup || duplicate.Seq != first.Seq {
+				t.Errorf("repeated delivery answered %s (%v), want duplicate seq %d", raw, duplicateErr, first.Seq)
+			}
+			if n := len(ofKind(r.events(sid), event.KindInput)); n != 3 {
+				t.Errorf("the duplicate appended an input: got %d, want the two follow-ups and one submit", n)
+			}
+		})
+		t.Run("text fits the larger fallback", func(t *testing.T) {
+			sid := session(t, "[mock/small-window, mock/large-window]")
+			end, err := send(t, sid, acp.TextBlock(strings.Repeat("fits the larger fallback ", 200)))
+			if err != nil || end.Code != string(event.CodeDone) || end.Model != "large-window" {
+				t.Errorf("prompt ended %+v (%v), want done by the larger fallback", end, err)
+			}
+		})
+		for _, tc := range []struct {
+			model string
+			want  int
+		}{{"plain", 0}, {"limited", 1}} {
+			t.Run(tc.model, func(t *testing.T) {
+				sid := session(t, "mock/"+tc.model)
+				label := "Read pictures on " + tc.model
+				end, err := send(t, sid, acp.TextBlock(label), acp.ImageBlock(smallPNG, "image/png"), acp.ImageBlock(smallPNG, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("image prompt ended %+v (%v), want done", end, err)
+				}
+				follow(t, sid, 2)
+				request := inputModelRequest(t, r, tc.model, label)
+				if got := bytes.Count(request, []byte(`"type":"image"`)); got != tc.want {
+					t.Errorf("model received %d images, want %d", got, tc.want)
+				}
+				if got := bytes.Count(request, []byte("[Image not sent:")); got != 2-tc.want {
+					t.Errorf("model received %d omission markers, want %d", got, 2-tc.want)
+				}
+				input := decode[event.Input](t, ofKind(r.events(sid), event.KindInput)[0])
+				if len(input.Items) != 1 || len(input.Items[0].Content) != 3 {
+					t.Fatalf("the log did not keep the prompt and both images: %+v", input.Items)
+				}
+				for _, block := range input.Items[0].Content[1:] {
+					if block.ImageURL != "data:image/png;base64,"+smallPNG {
+						t.Error("the log did not retain the client image")
+					}
+				}
+			})
+		}
+		t.Run("text-only window counts an image marker as text", func(t *testing.T) {
+			sid := session(t, "mock/tight-plain")
+			var b bytes.Buffer
+			if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 768, 768))); err != nil {
+				t.Fatal(err)
+			}
+			data := base64.StdEncoding.EncodeToString(b.Bytes())
+			label := "The image itself exceeds this model's context window."
+			end, err := send(t, sid, acp.TextBlock(label), acp.ImageBlock(data, "image/png"))
+			if err != nil || end.Code != string(event.CodeDone) {
+				t.Errorf("prompt with an image marker ended %+v (%v), want done", end, err)
+			}
+			follow(t, sid, 2)
+			for _, ev := range r.events(sid) {
+				if ev.Kind == event.KindCompactionFailed ||
+					(ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen) {
+					t.Fatalf("a prompt with a text marker triggered unnecessary compaction at seq %d", ev.Seq)
+				}
+			}
+		})
+		for _, tc := range []struct {
+			name, model, order, first, second string
+		}{
+			{"shake leaves the request too large", "mock/large-window", "", strings.Repeat("alpha part ", 1640), strings.Repeat("bravo part ", 1640)},
+			{"summary fits the larger fallback", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("fallback text ", 450), "Trigger soft compaction."},
+			{"summary leaves room for output", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("short text ", 75), strings.Repeat("fallback text ", 220)},
+			{"summary bounds the covered transcript", "mock/large-window", "compaction: [soft]\n", strings.Repeat("long supplied context ", 1380), "Trigger soft compaction."},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sid := session(t, tc.model, tc.order)
+				for i, text := range []string{tc.first, tc.second} {
+					end, err := send(t, sid, acp.TextBlock(text))
+					if err != nil || end.Code != string(event.CodeDone) {
+						t.Errorf("prompt %d ended %s (%v), want done", i+1, end.Code, err)
+					}
+				}
+				follow(t, sid, 3)
+				var summarized bool
+				for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
+					summarized = summarized || decode[event.Checkpoint](t, ev).Method == event.MethodSoft
+				}
+				if !summarized {
+					t.Error("no soft checkpoint kept the session sendable")
+				}
+			})
+		}
+		t.Run("tools count toward the model window", func(t *testing.T) {
+			for _, image := range []bool{false, true} {
+				sid := openSession(t, "[mock/tool-narrow, mock/large-window]", "compaction: [shake]\n")
+				label := fmt.Sprintf("A short request with the built-in tools (image=%t).", image)
+				blocks := []acp.ContentBlock{acp.TextBlock(label)}
+				if image {
+					data := base64.StdEncoding.EncodeToString(pngFixture(t, 768, 768))
+					blocks = append(blocks, acp.ImageBlock(data, "image/png"))
+				}
+				got, err := send(t, sid, blocks...)
+				if err != nil || got.Code != string(event.CodeDone) || got.Model != "large-window" {
+					t.Errorf("request with image=%t ended %s on %q (%v), want the larger fallback", image, got.Code, got.Model, err)
+				}
+				if image && got.Code == string(event.CodeDone) && got.Model == "large-window" {
+					request := inputModelRequest(t, r, "large-window", label)
+					if n := bytes.Count(request, []byte(`"type":"image"`)); n != 1 {
+						t.Errorf("the vision fallback received %d images, want 1", n)
+					}
+				}
+			}
+		})
+		t.Run("tools count toward compaction", func(t *testing.T) {
+			sid := openSession(t, "mock/tool-compaction", "")
+			for i, text := range []string{strings.Repeat("abcd", 1000), strings.Repeat("efgh", 970)} {
+				got, err := send(t, sid, acp.TextBlock(text))
+				if err != nil || got.Code != string(event.CodeDone) {
+					t.Errorf("prompt %d ended %s (%v), want done", i+1, got.Code, err)
+				}
+			}
+			follow(t, sid, 3)
+			for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
+				if cp := decode[event.Checkpoint](t, ev); cp.Method == event.MethodSoft {
+					return
+				}
+			}
+			t.Error("the tools-sized margin stopped compaction before soft")
+		})
+		t.Run("no compaction fits the first route", func(t *testing.T) {
+			sid := session(t, "[mock/small-window, mock/large-window]", "")
+			for i, text := range []string{strings.Repeat("Ordinary prompt. ", 40), strings.Repeat("fallback text ", 450)} {
+				got, err := send(t, sid, acp.TextBlock(text))
+				if err != nil || got.Code != string(event.CodeDone) || (i == 1 && got.Model != "large-window") {
+					t.Errorf("prompt %d ended %s on %q (%v), want done, with the second on the larger fallback", i+1, got.Code, got.Model, err)
+				}
+			}
+			checkpoints := ofKind(r.events(sid), event.KindCheckpoint)
+			if len(checkpoints) < 2 {
+				t.Fatalf("found %d checkpoints, want the opening and a compacted window", len(checkpoints))
+			}
+			last := decode[event.Checkpoint](t, checkpoints[len(checkpoints)-1])
+			if last.Method != event.MethodSoft {
+				t.Fatalf("kept %s checkpoint, want the shorter soft checkpoint", last.Method)
+			}
+			var ineffectiveShake bool
+			for _, attempt := range last.Attempts {
+				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake && strings.Contains(attempt.Reason, "left the request"))
+				if attempt.Method == event.MethodSoft {
+					t.Error("the chosen soft method also appears as a rejected attempt")
+				}
+			}
+			if !ineffectiveShake {
+				t.Error("the checkpoint does not explain why shake was skipped")
+			}
+			follow(t, sid, 3)
+		})
+		t.Run("fallback uses its own image token cost", func(t *testing.T) {
+			sid := session(t, "[mock/plain, mock/image-window, mock/large-window]")
+			const label = "Try the image fallback."
+			data := base64.StdEncoding.EncodeToString(pngFixture(t, 768, 768))
+			got, err := send(t, sid, acp.TextBlock(label), acp.ImageBlock(data, "image/png"))
+			if err != nil || got.Code != string(event.CodeDone) || got.Model != "large-window" {
+				t.Fatalf("image fallback ended %s on %q (%v), want done on large-window", got.Code, got.Model, err)
+			}
+			req := inputModelRequest(t, r, "large-window", label)
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 1 {
+				t.Errorf("the larger fallback got %d images, want 1", n)
+			}
+		})
+		t.Run("provider image count across turns", func(t *testing.T) {
+			sid := session(t, "mock/provider-count")
+			for i, count := range []int{50, 50, 1} {
+				blocks := []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Count batch %d.", i+1))}
+				for range count {
+					blocks = append(blocks, acp.ImageBlock(smallPNG, "image/png"))
+				}
+				end, err := send(t, sid, blocks...)
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("batch %d ended %s (%v), want done", i+1, end.Code, err)
+				}
+			}
+			follow(t, sid, 4)
+			req := inputModelRequest(t, r, "provider-count", "Count batch 3.")
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 100 || !bytes.Contains(req, []byte("provider's image count")) {
+				t.Errorf("third request had %d images; want 100 images and a provider count marker", n)
+			}
+		})
+		t.Run("Anthropic many-image history", func(t *testing.T) {
+			sid := session(t, "mock/mock-model")
+			wide := base64.StdEncoding.EncodeToString(pngFixture(t, 3001, 1))
+			for i := range 21 {
+				data := smallPNG
+				if i == 0 {
+					data = wide
+				}
+				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Read picture %02d.", i+1)), acp.ImageBlock(data, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("image %d ended %+v (%v), want done", i+1, end, err)
+				}
+			}
+			follow(t, sid, 22)
+			req := inputModelRequest(t, r, "mock-model", "Read picture 21.")
+			if count := bytes.Count(req, []byte(`"type":"image"`)); count != 20 || !bytes.Contains(req, []byte(wide)) ||
+				!bytes.Contains(req, []byte("many-image")) {
+				t.Errorf("the 21st request carried %d images; want the original wide image among 20 images, and an omission marker", count)
+			}
+			inputs := ofKind(r.events(sid), event.KindInput)
+			if len(inputs) != 23 {
+				t.Fatalf("the log has %d inputs, want 21 image prompts and two follow-ups", len(inputs))
+			}
+			input := decode[event.Input](t, inputs[0])
+			if input.Items[0].Content[1].ImageURL != "data:image/png;base64,"+wide {
+				t.Error("the log did not retain the original wide image")
+			}
+			lastImage := decode[event.Input](t, inputs[20])
+			if lastImage.Items[0].Content[1].ImageURL != "data:image/png;base64,"+smallPNG {
+				t.Error("the log did not retain the image that was replaced by a marker")
+			}
+		})
+		t.Run("Anthropic small images past twenty", func(t *testing.T) {
+			sid := session(t, "mock/mock-model")
+			for i := range 21 {
+				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Small picture %02d.", i+1)), acp.ImageBlock(smallPNG, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("small image %d ended %s (%v), want done", i+1, end.Code, err)
+				}
+			}
+			req := inputModelRequest(t, r, "mock-model", "Small picture 21.")
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 21 || bytes.Contains(req, []byte("[Image not sent:")) {
+				t.Errorf("the 21st small-image request carried %d images; want 21 images and no marker", n)
+			}
+		})
+		t.Run("provider request bytes across turns", func(t *testing.T) {
+			sid := session(t, "azure/claude-byte-budget")
+			// Four accepted 8.3 MB images cross the Foundry request cap, but not its image count cap.
+			data := base64.StdEncoding.EncodeToString(pngFixture(t, 2500, 2500))
+			for i := range 4 {
+				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Read large picture %d.", i+1)), acp.ImageBlock(data, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("large image %d ended %s (%v), want done", i+1, end.Code, err)
+					if end.InputSeq > 0 {
+						evs, readErr := r.log.Range(r.ctx, sid, end.InputSeq+1, end.Seq)
+						if readErr == nil {
+							for _, ev := range ofKind(evs, event.KindModelReply) {
+								t.Logf("large image %d provider fault: %+v", i+1, decode[event.ModelReply](t, ev).Fault)
+							}
+						}
+					}
+				}
+			}
+			follow(t, sid, 5)
+			marked := false
+			for _, ev := range ofKind(r.events(sid), event.KindModelReply) {
+				reply := decode[event.ModelReply](t, ev)
+				for _, item := range reply.Items {
+					for _, part := range item.Content {
+						marked = marked || strings.Contains(part.Text, "provider's request size limit")
+					}
+				}
+			}
+			if !marked {
+				t.Error("the provider did not read a request size marker")
+			}
+		})
+	})
+}
+
+func inputModelRequest(t *testing.T, r *rig, model, prompt string) json.RawMessage {
+	t.Helper()
+	return testwait.Until(t, "the model to record the prompt", func() (json.RawMessage, bool) {
+		for _, req := range r.model.requests(t) {
+			if req.Model == model && strings.HasPrefix(req.Prompt, prompt) {
+				return req.Request, true
+			}
+		}
+		return nil, false
 	})
 }
 

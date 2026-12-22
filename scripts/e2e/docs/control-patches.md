@@ -58,6 +58,17 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `driver-ignores-gone-executors` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_ignores_gone_executors` |
 | | `executor-ignores-lost-records` | `//packages/daemon/internal/agentsession/e2e:control_e2e_executor_ignores_lost_records` |
 | | `authenticate-first-caller`, `log-permits-every-actor` | `//packages/daemon/internal/agentsession/e2e:control_e2e_authenticate_first_caller`, `//packages/daemon/internal/agentsession/e2e:control_e2e_log_permits_every_actor` |
+| | `accept-oversized-prompt`, `ignore-route-image-limits`, `ignore-anthropic-many-image-limit` | `//packages/daemon/internal/agentsession/e2e:control_e2e_accept_oversized_prompt`, `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_route_image_limits`, `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_anthropic_many_image_limit` |
+| | `accept-ineffective-shake` | `//packages/daemon/internal/agentsession/e2e:control_e2e_accept_ineffective_shake` |
+| | `ignore-summary-size` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_summary_size` |
+| | `unbound-summary-transcript` | `//packages/daemon/internal/agentsession/e2e:control_e2e_unbound_summary_transcript` |
+| | `ignore-provider-image-budgets` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_provider_image_budgets` |
+| | `ignore-tool-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_tool_tokens` |
+| | `fail-when-no-compaction-fits` | `//packages/daemon/internal/agentsession/e2e:control_e2e_fail_when_no_compaction_fits` |
+| | `treat-all-images-as-wide` | `//packages/daemon/internal/agentsession/e2e:control_e2e_treat_all_images_as_wide` |
+| | `ignore-summary-output-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_summary_output_tokens` |
+| | `ignore-fallback-image-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_fallback_image_tokens` |
+| | `measure-tail-by-index` | `//packages/daemon/internal/agentsession/e2e:control_e2e_measure_tail_by_index` |
 
 The harness's patches sit beside `controls.sh` under `packages/daemon/internal/agentsession/e2e/controls/`, outside the directories the inventory reads, so the inventory does not count them; each has its control test all the same.
 

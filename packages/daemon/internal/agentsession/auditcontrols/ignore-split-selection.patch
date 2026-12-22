@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/cmd/legion/harness.go b/packages/daemon/cmd/legion/harness.go
 --- a/packages/daemon/cmd/legion/harness.go
 +++ b/packages/daemon/cmd/legion/harness.go
-@@ -162,19 +162,5 @@
+@@ -162,21 +162,5 @@
  func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 -	cmd := &cobra.Command{
 -		Use:   "gateway",
@@ -10,10 +10,12 @@ diff --git a/packages/daemon/cmd/legion/harness.go b/packages/daemon/cmd/legion/
 -	}
 -	var flags harnessFlags
 -	flags.register(cmd)
--	registerHarnessConfig(cmd, nil, &flags)
+-	var routes routeFlags
+-	routes.register(cmd)
+-	registerHarnessConfig(cmd, &routes.models, &flags)
 -	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 -		logger := slog.New(slog.NewTextHandler(stderr, nil))
--		if err := runHarnessGateway(ctx, flags, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
+-		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
 -			fmt.Fprintf(stderr, "legion harness gateway: %v\n", err)
 -			return 1
 -		}

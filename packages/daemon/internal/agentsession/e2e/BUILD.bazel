@@ -124,7 +124,10 @@ go_test_part(
     ],
     deadline = 2400,
     # Process memory and the idle-session preload must not compete with other test binaries.
-    tags = ["exclusive", "x86_64"],
+    tags = [
+        "exclusive",
+        "x86_64",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
@@ -201,6 +204,110 @@ go_control_test(
 )
 
 # keep
+go_control_test(
+    name = "control_e2e_accept_oversized_prompt",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/accept-oversized-prompt.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_route_image_limits",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-route-image-limits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_anthropic_many_image_limit",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-anthropic-many-image-limit.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_accept_ineffective_shake",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/accept-ineffective-shake.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_summary_size",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/ignore-summary-size.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_unbound_summary_transcript",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/reqctx",
+    patch = "controls/unbound-summary-transcript.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_provider_image_budgets",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-provider-image-budgets.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_tool_tokens",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-tool-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_fail_when_no_compaction_fits",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/fail-when-no-compaction-fits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_treat_all_images_as_wide",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/treat-all-images-as-wide.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_summary_output_tokens",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/ignore-summary-output-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_fallback_image_tokens",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-fallback-image-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_measure_tail_by_index",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/measure-tail-by-index.patch",
+)
+
+# keep
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
     deadline = 900,
@@ -210,7 +317,10 @@ go_control_run_test(
     message = "the peer must not read the owner's session",
     patch = "controls/authenticate-first-caller.patch",
     services = ["postgres"],
-    tags = ["nightly-harness-control", "x86_64"],
+    tags = [
+        "nightly-harness-control",
+        "x86_64",
+    ],
     test = ":e2e_test",
 )
 
@@ -218,4 +328,66 @@ go_control_run_test(
 exports_files(
     ["controls/driver-ignores-record.patch"],
     visibility = ["//bazel/controltest:__pkg__"],
+)
+
+# keep
+_A18_CONTROLS = [
+    ("accept-oversized-prompt", "gateway", "unshrinkable_text", "^unshrinkable_text$", "refused prompt committed"),
+    ("ignore-route-image-limits", "modelcall", "plain", "^(plain|limited)$", "model received 2 images, want 0"),
+    ("ignore-anthropic-many-image-limit", "modelcall", "Anthropic_many-image_history", "^Anthropic_many-image_history$", "image 21 ended"),
+    ("accept-ineffective-shake", "driver", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$", "prompt 2 ended context_overflow"),
+    ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$", "prompt 2 ended context_overflow"),
+    ("unbound-summary-transcript", "reqctx", "summary_bounds_the_covered_transcript", "^summary_bounds_the_covered_transcript$", "prompt 2 ended context_overflow"),
+    ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_(image_count|request_bytes)_across_turns$", "third request had 101 images"),
+    ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$", "request with image=false ended context_overflow"),
+    ("fail-when-no-compaction-fits", "driver", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$", "prompt 2 ended context_overflow"),
+    ("treat-all-images-as-wide", "modelcall", "Anthropic_small_images_past_twenty", "^Anthropic_small_images_past_twenty$", "the 21st small-image request carried 20 images"),
+    ("ignore-summary-output-tokens", "driver", "summary_leaves_room_for_output", "^summary_leaves_room_for_output$", "prompt 2 ended context_overflow"),
+    ("ignore-fallback-image-tokens", "modelcall", "fallback_uses_its_own_image_token_cost", "^fallback_uses_its_own_image_token_cost$", "image fallback ended context_overflow on \"image-window\""),
+]
+
+# Rebuild each end-to-end mutant only in the nightly job. The compile checks above stay in ordinary CI.
+# keep
+[
+    go_control_run_test(
+        name = "control_e2e_" + patch.replace("-", "_") + "_run",
+        deadline = 900,
+        env = E2E_ENV,
+        filter = "TestAcceptedInputsStaySendable/run/" + witness,
+        library = "//packages/daemon/internal/agentsession/" + library,
+        message = message,
+        patch = "controls/" + patch + ".patch",
+        services = ["postgres"],
+        tags = [
+            "nightly-harness-control",
+            "x86_64",
+        ],
+        test = ":e2e_test",
+        test_args = [
+            "-test.run=^TestAcceptedInputsStaySendable$/^(run|split)$/" + cases,
+            "-test.v",
+            "-test.count=1",
+        ],
+    )
+    for patch, library, witness, cases, message in _A18_CONTROLS
+]
+
+# This package test does not rebuild the end-to-end binary.
+# keep
+go_control_run_test(
+    name = "control_e2e_measure_tail_by_index_run",
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    filter = "TestMeteredSizeCountsInputCommittedDuringTheCall",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "the metering-gap request went to \"small\", want big",
+    patch = "controls/measure-tail-by-index.patch",
+    services = ["postgres"],
+    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+)
+
+# keep
+filegroup(
+    name = "a18_control_patches",
+    srcs = ["controls/" + item[0] + ".patch" for item in _A18_CONTROLS] + ["controls/measure-tail-by-index.patch"],
+    visibility = ["//scripts:__pkg__"],
 )

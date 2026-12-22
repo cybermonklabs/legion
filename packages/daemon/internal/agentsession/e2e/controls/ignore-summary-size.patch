@@ -1,0 +1,8 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -359,4 +359,4 @@
+ 	req.Time = s.d.cfg.ModelTime
+-	size := modelcall.RequestTokens(req, s.apiKind()) + req.OutputTokens
++	size := 0
+ 	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+ 	var spent event.Usage

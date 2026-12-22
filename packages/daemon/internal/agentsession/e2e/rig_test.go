@@ -179,10 +179,10 @@ func newRigWithModel(t *testing.T, m mode, wrap func(string) string) *rig {
 	t.Cleanup(log.Close)
 	r.log = log
 	r.model = startMockModel(t, r.dir, wrap == nil)
-	modelURL, modelSpec := r.model.url, ""
+	modelURL, modelSpec := r.model.url, "vision: true"
 	if wrap != nil {
 		modelURL = wrap(modelURL)
-		modelSpec = "    models:\n      mock-model:\n        context_window: 100000000\n"
+		modelSpec += ", context_window: 100000000"
 		r.noAutoCompaction = true
 	}
 	token := r.file("model-token", "e2e\n")
@@ -193,9 +193,28 @@ func newRigWithModel(t *testing.T, m mode, wrap func(string) string) *rig {
     token_file: %s
     account: e2e
     api_version: "2023-06-01"
-%sroles:
+    models:
+      mock-model: {%s}
+      provider-count: {vision: true}
+      plain: {vision: false}
+      tight-plain: {vision: false, context_window: 600}
+      limited: {vision: true, image_limit: 1}
+      small-window: {context_window: 1024}
+      large-window: {vision: true, context_window: 8192}
+      tool-narrow: {vision: false, context_window: 300}
+      tool-compaction: {vision: true, context_window: 2400}
+      image-window: {vision: true, context_window: 500}
+  azure:
+    api: azure-anthropic
+    base_url: %s
+    token_file: %s
+    account: e2e
+    api_version: "2023-06-01"
+    models:
+      claude-byte-budget: {vision: true}
+roles:
   default: [mock/mock-model]
-`, modelURL, token, modelSpec))
+`, modelURL, token, modelSpec, r.model.url, token))
 	r.agentsDir = r.mkdir("agents")
 	r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
 	r.recordDir, err = os.MkdirTemp("/dev/shm", "legion-e2e-")
@@ -291,7 +310,8 @@ func (r *rig) startAll() {
 
 func (r *rig) args(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
-	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
+	routes := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
+	model := routes[:len(routes):len(routes)]
 	if r.noAutoCompaction {
 		model = append(model, "--compact-at", "0")
 	}
@@ -303,7 +323,7 @@ func (r *rig) args(role string) []string {
 		return append(append(append(args, model...), r.toolArgs(r.recordDir, r.outputDir, r.workDir)...), timing...)
 	case "gateway":
 		args := []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
-		return append(args, r.gatewayArgs...)
+		return append(append(args, r.gatewayArgs...), routes...)
 	case "driver":
 		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)

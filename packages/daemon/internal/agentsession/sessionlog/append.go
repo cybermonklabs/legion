@@ -417,6 +417,11 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if opts.IfBusy && !busy {
 		return 0, false, ErrIdle
 	}
+	if ev.Kind == event.KindInput && opts.ValidateInput != nil {
+		if err := opts.ValidateInput(); err != nil {
+			return 0, false, err
+		}
+	}
 	wake := b.Wake
 	if ev.Kind == event.KindInput && len(opts.WakeWhenAllOf) > 0 {
 		wake = true
