@@ -1,20 +1,13 @@
 kind: Fixed
 body: |-
     The start of a next change's working copy at its branch now fits the checkout of a large
-    repository on a slow filesystem. Before the first task of an issue's next change, the daemon
-    has the role's shim fetch the issue's branch and start the working copy there. That start had
-    a fixed budget of 2 minutes for all its jj commands, and its first read, its fetch, its track
-    of a recreated branch and its `jj new` each snapshotted the working copy, which on such a
-    checkout takes about a minute: the start failed, and the task waited unsent. The fetch and the
-    track now leave the working copy alone, so a start snapshots only to read the working copy
-    and, where it moves, to write it with `jj new`. The fetch also keeps the commits it leaves
-    unreachable whatever the clone's configuration says, so it never rewrites the working-copy
-    commit. The start now has the budget of the adoption of a working copy,
-    `slow_command_timeout_seconds` (300 s by default). The daemon sends that budget to the shim, so
-    a pod of an earlier worker image gets it at the daemon's release, though that shim still
-    snapshots for its fetch and its track: a start there that also tracks a recreated branch can
-    need `slow_command_timeout_seconds` raised. A command that a budget ends now reports how much
-    of the budget it ran itself, beside how long the budget ran.
+    repository on a slow filesystem. Its first read, its fetch, its track of a recreated branch and
+    its `jj new` each snapshotted the working copy, which on such a checkout takes about a minute.
+    The fetch and the track now leave the working copy alone, so a start snapshots only to read the
+    working copy and, where it moves, to write it with `jj new`. The fetch also keeps the commits it
+    leaves unreachable whatever the clone's configuration says, so it never rewrites the
+    working-copy commit. A command that a budget ends now reports how much of the budget it ran
+    itself, beside how long the budget ran.
 time: 2026-12-19T16:31:52Z
 custom:
     Issue: start-at-branch-slow-checkout
