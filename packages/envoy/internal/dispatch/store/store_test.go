@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"math"
 	"net/url"
 	"os"
@@ -826,7 +827,10 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 // the runner's next check does not read it. Exec pins the transaction again after
 // the migration's statements (pgmigrate.Pin), so the version lands in public.schema_migrations and
 // other_1792.schema_migrations stays empty. The value that sp_local's row holds is the control:
-// the default ran, and set_config gave the search_path the value it returned.
+// the default ran, and set_config gave the search_path the value it returned. The guard refuses
+// such a migration at any size (pgmigrate.AnySizeRefusal), so the test applies the set below it
+// (applyBelowGuard): the pin is what still holds where stored code the guard never read, such as a
+// function replaced by hand, moves the search_path.
 func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -837,9 +841,7 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 			create table sp_local (id int, sp text default set_config('search_path', 'other_1792, public', true));`)},
 		"migrations/0002_sp_local.up.sql": {Data: []byte("insert into sp_local (id) values (1)")},
 	}
-	if err := store.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyBelowGuard(t, store, set)
 	var searchPath string
 	if err := store.Pool.QueryRow(ctx, "select sp from public.sp_local").Scan(&searchPath); err != nil || searchPath != "other_1792, public" {
 		t.Fatalf("sp_local holds %q, %v; want \"other_1792, public\": the default that moves the search_path did not run, so the row proves nothing", searchPath, err)
@@ -946,7 +948,9 @@ func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
-// row proves the reset did the clearing.
+// row proves the reset did the clearing. The guard refuses a schema outside public and a change of
+// search_path at any size (pgmigrate.AnySizeRefusal), so the test applies the set below it
+// (applyBelowGuard).
 //
 // Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
 // the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
@@ -961,9 +965,7 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 		"migrations/0001_schema.up.sql": {Data: []byte("create schema " + schema)},
 		"migrations/0002_leak.up.sql":   {Data: []byte("set statement_timeout = '77s'; set search_path = " + schema + ", public")},
 	}
-	if err := store.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyBelowGuard(t, store, set)
 
 	// The values a fresh connection reads are the reset values every pooled connection must show.
 	fresh := connectForTest(t, ctx, store)
@@ -1298,6 +1300,18 @@ func applyAbove(t *testing.T, store *Store, migrations []pgmigrate.Migration, af
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+}
+
+// applyBelowGuard applies each migration of fsys through applyMigration, whose path holds no guard
+// (guardRun): for a test of the runner's own handling of a migration that the guard refuses at any
+// size.
+func applyBelowGuard(t *testing.T, store *Store, fsys fs.FS) {
+	t.Helper()
+	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+	if err != nil {
+		t.Fatalf("load the set: %v", err)
+	}
+	applyAbove(t, store, migrations, 0, math.MaxInt, nil)
 }
 
 // shipped is the shipped set as pgmigrate.Load reads it, read once by this test binary: the

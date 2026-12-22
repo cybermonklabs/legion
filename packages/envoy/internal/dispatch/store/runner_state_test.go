@@ -36,7 +36,9 @@ func schemaVersion(t *testing.T, store *Store) int {
 }
 
 // After 0002 sets standard_conforming_strings off for the session, the runner still reads 0003
-// with it on, so 0003 is one alter table and updates no row.
+// with it on, so 0003 is one alter table and updates no row. The guard refuses a set of
+// standard_conforming_strings at any size (pgmigrate.AnySizeRefusal), so the test applies the set
+// below it (applyBelowGuard).
 func TestRunnerPinsStringSyntaxAfterAnEarlierMigrationChangesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,9 +53,7 @@ func TestRunnerPinsStringSyntaxAfterAnEarlierMigrationChangesIt(t *testing.T) {
 		"migrations/0003_things_note.up.sql": note,
 	}
 	runner := storeWithPool(t, url, poolOf(1))
-	if err := runner.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate the set: %v", err)
-	}
+	applyBelowGuard(t, runner, set)
 	var updated int
 	if err := store.Pool.QueryRow(ctx, "select count(*) from things where id < 0").Scan(&updated); err != nil {
 		t.Fatal(err)

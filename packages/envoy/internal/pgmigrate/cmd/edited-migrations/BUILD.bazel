@@ -24,6 +24,8 @@ go_test(
         "main_test.go",
         "statement_rule_test.go",
     ],
+    # statement_rule_test.go reads the store's text_trees down files.
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":edited-migrations_lib"],
     deps = [
         "//packages/envoy/internal/fixtureenv",

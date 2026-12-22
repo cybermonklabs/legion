@@ -227,8 +227,8 @@ const (
 // statement runs a function it does not name (functionObjectRefusal).
 const fixNamedCall = "call the function by its name in the statement that needs it, and use pg_catalog's operators, operator classes and families, casts, aggregates and types"
 
-// functionObjectRefusal is the refusal of a statement that what says it does: it makes or changes
-// an operator, an operator class or family, a cast, an aggregate or a type that names a function.
+// functionObjectRefusal is the refusal of a statement that, as what says, makes or changes an
+// operator, an operator class or family, a cast, an aggregate or a type that names a function.
 // A later statement then runs that function without naming it, inside the statement and before
 // its build, where CheckAdded asks no reviewer to read it (Placed.NamedFunctions) and the guard's
 // measure before the statement cannot see what it writes.

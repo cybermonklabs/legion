@@ -1187,8 +1187,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
 		// A migration with a statement the guard admitted by its table's size at the step runs with
-		// a measure of that table right before the statement (guardPlan.text), which reads only
-		// pg_catalog, so ExecText reads the first locks from the migration's own text.
+		// a measure of that table right before the statement (guardPlan.text), whose size read takes
+		// ACCESS SHARE on the table after the first locks ExecText takes from the migration's own
+		// text.
 		plan := guardPlanOf(ctx)
 		if err := locking.ExecText(ctx, tx, migration, plan.text(migration), s.Pool.Config().BeforeConnect); err != nil {
 			if refusal := plan.refusal(migration, err); refusal != nil {

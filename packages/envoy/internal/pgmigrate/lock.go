@@ -1021,9 +1021,12 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 }
 
 // ExecText is Exec of migration that runs text in place of migration's own text: the same
-// statements with others among them that read only pg_catalog, such as a measure of a table right
-// before a statement. It reads the first locks from migration's own text (takeFirstLocks), since
-// those statements take none, and a read of each would cost every migration of a run a scan of it.
+// statements with others among them that read pg_catalog and the size of a table a statement of
+// the migration changes, such as a measure of that table right before the statement. It takes the
+// first locks from migration's own text (takeFirstLocks) before any statement of text runs, so the
+// ACCESS SHARE lock such a read takes on its table comes after the stronger lock the migration
+// holds on it already; a first-lock read of text would cost each migration a scan of every added
+// statement.
 func (l Locking) ExecText(ctx context.Context, tx pgx.Tx, migration Migration, text string, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
