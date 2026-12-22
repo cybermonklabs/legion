@@ -3,14 +3,18 @@ body: |-
   A document write spells its tree before its issue's owner lock, within one of a limited number
   of places (half the container's CPU limit, at least one), and makes no search under the lock: a
   write that finds its tree changed under the lock spells again, at most three times, after which a
-  request spells once under the lock and a settlement defers its version and loses no edit.
+  request spells once under the lock and a settlement defers its version and loses no edit. A
+  settlement versions the tree it read, so edits that land in the room while it spells go to the
+  next settlement rather than start it again.
   A spelling stops at its work bound, 112 times its first choice's bytes plus 16 KiB, and stores each
   block it cut in its nearest spelling; one still running at the hold bound, 21.1 s, takes the hold
-  path and is stored. A room's commit note, its load and a socket's admission run no search, and a
-  read of a room that keeps no rendering spells it once for its version within a place.
+  path and is stored, or, where none of the hold path's renderings reads back, takes the release
+  before's outcome: its bytes, which a settlement stores unread and any other write reads back once,
+  or its refusal. A room's commit note, its load and a socket's admission run no search, and a read
+  of a room that keeps no rendering spells it once for its version within a place.
   `dispatch_document_spelling_events_total{event}` counts `work-bound`, `hold-bound`, `retry`,
-  `under-lock` and `deferral`, and a write stopped at the work bound, a write that took the hold
-  path and a request spelled under its lock each log a line of their own.
+  `under-lock` and `deferral`, and a write stopped at the work bound, a write that reached the hold
+  bound, a refused one included, and a request spelled under its lock each log a line of their own.
 time: 2026-12-21T10:00:00Z
 custom:
   Issue: spelling-work-bound
