@@ -75,3 +75,76 @@ func TestEachSweepCountsUnderItsResult(t *testing.T) {
 		t.Fatalf("the failed sweep moved complete to %d, want it left at 1", got)
 	}
 }
+
+// sweepLine is the one summary line (`webhook redelivery sweep`) logged after mark
+// (logtest.Buffer.Len), failing the test when there is not exactly one.
+func (h *harness) sweepLine(what string, mark int) string {
+	h.t.Helper()
+	var lines []string
+	for line := range strings.Lines(h.logs.String()[mark:]) {
+		if strings.Contains(line, `msg="webhook redelivery sweep"`) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		h.t.Fatalf("%s logged %d summary lines, want one:\n%s", what, len(lines), h.logs.String()[mark:])
+	}
+	return lines[0]
+}
+
+// A sweep the gate stops (Sweeper.Gate) asks GitHub nothing, and no later sweep asks anything
+// either until a Dispatch of this release holds the lease of the sweep an earlier Dispatch ran: it
+// is not a listing a later sweep takes up, as a cut_short sweep is. So it counts under a result of
+// its own, gated, declared at 0 with the others (checkpoint gated-declared, gated-counted), and its
+// summary line says gated=true and since when; once the sweeps have found the gate closed for more
+// than five minutes, from the first of them on the sweeper's clock, that line is a WARN. Here one
+// sweeper that waits for the gate sweeps with no gate written, two minutes later, and five minutes
+// and a second after the first (checkpoint gated-warns); then with the gate open (checkpoint
+// gate-open-sweeps), and once more after the gate closes, the first sweep of a new run of them
+// (checkpoint gated-run-restarts).
+func TestASweepTheGateStopsCountsAsGated(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	if count := h.sweepCount("gated"); count != 0 {
+		t.Fatalf("checkpoint gated-declared: before any sweep, gated counts %d, want 0 from the counter's start", count)
+	}
+	h.fail("guid-behind-the-gate", http.StatusServiceUnavailable, time.Second)
+	sweeper := h.sweeper()
+	sweeper.Gate = true
+	first := h.clock.Now()
+	for i, after := range []time.Duration{0, 2 * time.Minute, 5*time.Minute + time.Second} {
+		h.clock.Set(first.Add(after))
+		mark := h.logs.Len()
+		sweeper.SweepAndReport(context.Background())
+		if gated, cut := h.sweepCount("gated"), h.sweepCount("cut_short"); gated != int64(i+1) || cut != 0 {
+			t.Fatalf("checkpoint gated-counted: %d sweeps the gate stopped counted gated=%d cut_short=%d, want %d and 0", i+1, gated, cut, i+1)
+		}
+		line := h.sweepLine(fmt.Sprintf("the sweep %s after the first the gate stopped", after), mark)
+		level := "level=INFO"
+		if after > 5*time.Minute {
+			level = "level=WARN"
+		}
+		if !strings.Contains(line, level) || !strings.Contains(line, " gated=true") || !strings.Contains(line, "gated_since="+first.Format(time.RFC3339)) {
+			t.Fatalf("checkpoint gated-warns: the sweep %s after the first the gate stopped logged %q, want %s with gated=true gated_since=%s", after, line, level, first.Format(time.RFC3339))
+		}
+	}
+	if got := h.requests(); len(got) != 0 {
+		t.Fatalf("the sweeps the gate stopped asked GitHub to redeliver %v, want nothing", got)
+	}
+
+	open := h.writeGate(h.clock.Now().Add(time.Hour), 0)
+	mark := h.logs.Len()
+	sweeper.SweepAndReport(context.Background())
+	if line := h.sweepLine("the sweep with the gate open", mark); h.sweepCount("gated") != 3 || h.sweepCount("complete") != 1 || strings.Contains(line, "gated") || !strings.Contains(line, "level=INFO") {
+		t.Fatalf("checkpoint gate-open-sweeps: the sweep with the gate open counted gated=%d complete=%d and logged %q, want 3, 1 and an INFO line with no gated", h.sweepCount("gated"), h.sweepCount("complete"), line)
+	}
+
+	h.writeGate(time.Time{}, open)
+	h.clock.Advance(redeliver.Interval)
+	again := h.clock.Now()
+	mark = h.logs.Len()
+	sweeper.SweepAndReport(context.Background())
+	if line := h.sweepLine("the sweep after the gate closed again", mark); h.sweepCount("gated") != 4 || !strings.Contains(line, "level=INFO") || !strings.Contains(line, "gated_since="+again.Format(time.RFC3339)) {
+		t.Fatalf("checkpoint gated-run-restarts: the sweep after the gate closed again counted gated=%d and logged %q, want 4 and an INFO line with gated_since=%s", h.sweepCount("gated"), line, again.Format(time.RFC3339))
+	}
+}

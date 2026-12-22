@@ -187,6 +187,10 @@ type Report struct {
 	// RateLimitedUntil is set when GitHub rate-limited the App: the sweep stopped, and no sweep
 	// sends GitHub anything before it.
 	RateLimitedUntil time.Time
+	// Gated is a sweep the gate stopped (Sweeper.Gate, limitHeld): it sends GitHub nothing more,
+	// and no sweep sends anything while no Dispatch of this release holds the lease of the sweep an
+	// earlier Dispatch ran. It is never Complete.
+	Gated bool
 }
 
 // costAttrs are the attributes that say what one sweep cost: its listing requests and the
@@ -273,7 +277,19 @@ type Sweeper struct {
 	// budgetUnknownSaid is whether the sweeper has said an answer named no App budget
 	// (sweepRun.observe), which it says once.
 	budgetUnknownSaid atomic.Bool
+	// gatedSince is when the first of the running loop's latest sweeps the gate stopped began, on
+	// the sweeper's clock: zero once a sweep the gate did not stop ends, and kept over a sweep that
+	// failed, which says nothing of the gate (sweepAndReport). Only Run's loop touches it.
+	gatedSince time.Time
 }
+
+// gateWarnAfter is how long the running loop's sweeps must have found the gate closed, from the
+// first of them, before a sweep it stops logs at WARN. A rollout of Dispatch closes the gate for
+// about half a minute: the hand-back's drain, then up to cmd/dispatch's gateTakeRetry before the
+// next process takes the lease and opens the gate (gateDrain, gateTakeRetry). Five minutes, two and
+// a half sweep intervals, is no rollout: no Dispatch of this release holds the lease, and the sweep
+// asks GitHub for nothing until one takes it.
+const gateWarnAfter = 5 * time.Minute
 
 // jittered is the wait Run leaves after each sweep: interval less up to a tenth of it, drawn
 // afresh each time, so the wait never passes the interval and two processes started together
@@ -307,28 +323,33 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 
 // SweepsMetric counts the sweeps of the running loop (Run) by result: complete, a sweep that read
 // its whole listing; cut_short, one a cap, a rate limit or a failed page left unfinished, which
-// the next sweep takes up; and failed, one that asked GitHub nothing or stopped at an error. It is
-// the one series that says the sweep is alive: a sweep failing every run, on a NATS refusal or a
-// key GitHub turns down, redelivers nothing and loses every delivery it has not asked for within
-// GitHub's 72 hours.
+// the next sweep takes up; gated, one the gate stopped (Sweeper.Gate), which asks GitHub nothing,
+// and no sweep after it anything, until a Dispatch of this release holds the lease of the sweep an
+// earlier Dispatch ran; and failed, one that stopped at an error. It is the one series that says
+// the sweep is alive: a sweep failing every run, on a NATS refusal or a key GitHub turns down, or
+// gated every run, redelivers nothing and loses every delivery it has not asked for within GitHub's
+// 72 hours.
 const SweepsMetric = "envoy_webhook_redelivery_sweeps_total"
 
 // sweepResults are the values of SweepsMetric's result label, each declared at 0 so a reader sees
 // the series from the listener's start rather than from its first sweep of that result.
-var sweepResults = []string{"complete", "cut_short", "failed"}
+var sweepResults = []string{"complete", "cut_short", "gated", "failed"}
 
 // NewSweepsCounter registers SweepsMetric on met, for Sweeper.Sweeps.
 func NewSweepsCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(SweepsMetric,
-		"Sweeps of the webhook redelivery loop, by result (complete, cut_short, failed)")
+		"Sweeps of the webhook redelivery loop, by result (complete, cut_short, gated, failed)")
 	for _, result := range sweepResults {
 		counter.Declare([2]string{"result", result})
 	}
 	return counter
 }
 
-// sweepAndReport is one sweep of the running loop, its log line and its count (SweepsMetric).
+// sweepAndReport is one sweep of the running loop, its log line and its count (SweepsMetric). A
+// sweep the gate stopped says gated=true and gated_since, the start of the first of the loop's
+// latest sweeps it stopped, and logs at WARN once that is more than gateWarnAfter before its own.
 func (s *Sweeper) sweepAndReport(ctx context.Context) {
+	started := s.now()
 	report, err := s.Sweep(ctx)
 	if err != nil {
 		s.Sweeps.Inc([2]string{"result", "failed"})
@@ -337,8 +358,17 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 		return
 	}
 	result := "cut_short"
-	if report.Complete {
+	switch {
+	case report.Gated:
+		result = "gated"
+		if s.gatedSince.IsZero() {
+			s.gatedSince = started
+		}
+	case report.Complete:
 		result = "complete"
+	}
+	if !report.Gated {
+		s.gatedSince = time.Time{}
 	}
 	s.Sweeps.Inc([2]string{"result", result})
 	attrs := append([]any{
@@ -355,7 +385,14 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	if !report.RateLimitedUntil.IsZero() {
 		attrs = append(attrs, "rate_limited_until", report.RateLimitedUntil.Format(time.RFC3339))
 	}
-	s.Logger.Info("webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
+	level := slog.LevelInfo
+	if report.Gated {
+		attrs = append(attrs, "gated", true, "gated_since", s.gatedSince.Format(time.RFC3339))
+		if started.Sub(s.gatedSince) > gateWarnAfter {
+			level = slog.LevelWarn
+		}
+	}
+	s.Logger.Log(ctx, level, "webhook redelivery sweep", append(s.hookAttrs(), attrs...)...)
 }
 
 // Sweep lists the hook's newest attempts page by page and decides each page's deliveries before it
@@ -539,7 +576,7 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 	limited, isLimit := githubapp.AsRateLimit(err)
 	switch {
 	case errors.As(err, &held):
-		report.Complete, report.RateLimitedUntil = false, held.until
+		report.Complete, report.RateLimitedUntil, report.Gated = false, held.until, held.gateClosed
 	case isLimit:
 		s.rateLimited(ctx, report, limited)
 	default:
