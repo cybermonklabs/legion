@@ -23,7 +23,9 @@ The catch-up reads the event again at each boot, so deploy a daemon that reads a
 **At the rollback**, stop every daemon of the database.
 Run the ways back in the headers of the three migrations, newest first, in their place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image starts.
 The way back of `20261220145250_phase_verdict_gone` reopens each completed tester whose own task still runs at that tester's step, or whose issue without plan rows stands in `testing`, so the earlier release prompts that tester again; every other row keeps its handoff.
-It also takes the testing move's keys off each queued notice and gives a deployment step's `step_verdict` back as that release's `verdict`.
+A tester whose task waits at that step for its attestation or for a verifying is left as it is: the check states decided its report, and the task's gate opens only for a completed row.
+The way back also raises the entry of each reopened tester's open run above every entry the issue's tester holds, so the earlier release sends that tester its start again, and its retest at the same head with the same verdict takes a completion key that was never spent instead of being answered `HANDOFF_ALREADY_RECORDED`.
+It takes the testing move's keys off each queued notice and gives a deployment step's `step_verdict` back as that release's `verdict`.
 After a roll forward, a completed tester whose named return step the rollback dropped goes back on failure to the first implementation step before it, and its failure fails every input of its attestation.
 
 The migration headers are the authoritative executable ways back; this page keeps no SQL copy.

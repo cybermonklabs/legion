@@ -40,21 +40,35 @@
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
 -- ON_ERROR_STOP=1. It keeps every verdict the release before reads. It reopens each tester's row
 -- that waits on the check states: one that holds a serial, whose completion stands (a handoff commit
--- or a handoff record), and whose own task is running at that tester's step, or, for an issue
--- without plan rows, whose issue stands in testing. Such a row holds no verdict, and the release
--- before moves a tested step only at a completion with one and owes a completed row nothing
--- (record.PhaseOwed), so without the reopening nothing would move the issue or prompt its tester
--- under that release. The reopening empties the handoff that completion recorded — its commit, its
--- record, that record's version, report and session, its summary, its review decision and its
--- completion time — so that release owes the tester its phase again and the tester tests and
--- completes again under it, with a verdict. Every other row keeps its handoff. The release before's
--- core owes a task only through a step obligation of its own, which a reopened row does not open,
--- so the same statement puts the reopened tester's claim one entry behind the tester's open run
--- (claims.given_entry): the release before's admission pass sends a claim behind its run's entry
--- that entry's task again (workflow's OwedEntry and SendOwedEntry), so the tester is owed its start
--- again. The reopening runs only where a tester's row still holds a serial, read through the row's
--- JSON, so a second run, after the drop, runs none of it, and none of its reads of the plan and the
--- step runs is parsed where no row could be reopened.
+-- or a handoff record), and whose own task is running at that tester's step and waits neither for
+-- its attestation nor for a verifying, or, for an issue without plan rows, whose issue stands in
+-- testing. Such a row holds no verdict, and the release before moves a tested step only at a
+-- completion with one and owes a completed row nothing (record.PhaseOwed), so without the reopening
+-- nothing would move the issue or prompt its tester under that release. A task that waits for its
+-- attestation or for a verifying at its tester's step holds a report the check states decided: its
+-- gate opens only for a completed row, and a waiting step is no running step, so a reopened row
+-- there would hold the task at its gate with nothing to send that tester its start again; its row
+-- is kept, as the core's StandingTester leaves such a task out. The reopening empties the handoff
+-- that completion recorded — its commit, its record, that record's version, report and session, its
+-- summary, its review decision and its completion time — so that release owes the tester its phase
+-- again and the tester tests and completes again under it, with a verdict. Every other row keeps
+-- its handoff. The same statement raises the entry of the reopened tester's open run
+-- (step_starts.entry) above every entry the issue's tester holds on its runs and its phases rows, as
+-- a start raises it (workflow's enter), one number for each such run of the issue. The release
+-- before's core owes a task only through a step obligation of its own, which a reopened row does not
+-- open, and its admission pass sends a claim given an entry below its run's that entry's task again
+-- (workflow's OwedEntry and SendOwedEntry), so the raise owes the tester its start again. The raise
+-- also gives the retest a completion key of its own. The completion route keys a completion by the
+-- entry its claim serves, beside its commit and verdict (api's answerCompletion); the completion
+-- this release took keeps that key spent in processed_events and core_events, and Dispatch keeps the
+-- test record written under it. At the entry it was taken at, the retest at the same head with the
+-- same verdict is that key again, which the route answers HANDOFF_ALREADY_RECORDED, or
+-- HANDOFF_RETRY_CHANGED for another report, before any core reads it. The resent task carries the
+-- raised entry, so the retest's key is one nothing spent, while a retry of the completion this
+-- release took, sent while its claim serves the entry it was taken at, still finds its key spent and
+-- applies nothing twice. The reopening runs only where a tester's row still holds a serial, read
+-- through the row's JSON, so a second run, after the drop, runs none of it, and none of its reads of
+-- the plan and the step runs is parsed where no row could be reopened.
 -- It drops states_serial, so that the roll-forward adds it again, null on every row, and no row the release
 -- before completed carries a serial of this release's. It deletes the keys head, waits_for, waiting
 -- and failing from each queued notice: this release's tester's phase-finished notice of the testing
@@ -80,12 +94,20 @@
 --           or exists (select 1 from plan_tasks t
 --             join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
 --             where t.issue = i.key and t.generation = i.generation and t.task = p.step_task
---             and t.state = 'running' and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester')))
---         returning p.issue, p.claim)
---       update claims c set given_entry = least(coalesce(c.given_entry, 0), run.entry - 1)
---         from reopened r, lateral (select max(s.entry) as entry from step_starts s
---           where s.issue = r.issue and s.claim = r.claim and s.run = 'open') run
---         where c.token = r.claim and c.role = 'tester' and run.entry > 0
+--             and t.state = 'running' and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester'
+--             and t.step_wait not in ('attestation', 'verifying'))))
+--         returning p.issue, p.claim, p.step_task, p.step_place),
+--       raised as (select s.issue, s.generation, s.task, s.kind, s.place, s.starts,
+--           row_number() over (partition by s.issue order by s.task collate "C", s.place) as rank
+--         from step_starts s join reopened r on s.issue = r.issue and s.claim = r.claim
+--         where s.run = 'open' and s.role = 'tester' and s.kind = 'step' and s.entry > 0
+--           and (r.step_task = '' or s.task = r.step_task and s.place = r.step_place))
+--       update step_starts s set entry = top.entry + raised.rank
+--         from raised, lateral (select greatest(
+--             (select coalesce(max(e.entry), 0) from step_starts e where e.issue = raised.issue and e.role = 'tester'),
+--             (select coalesce(max(q.entry), 0) from phases q where q.issue = raised.issue and q.role = 'tester')) as entry) top
+--         where s.issue = raised.issue and s.generation = raised.generation and s.task = raised.task
+--           and s.kind = raised.kind and s.place = raised.place and s.starts = raised.starts
 --     $reopen$;
 --   end if;
 -- end

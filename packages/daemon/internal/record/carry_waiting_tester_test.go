@@ -12,11 +12,15 @@ import (
 // A hand-over that carries its run reopens the report of each tester that waits on Dispatch's check
 // states where the carried plan runs its task at that tester's step: the row reads no report, no
 // serial, no return step, no failed task and no tested head, so the new generation runs the step
-// again and its report is owed again. A tester's row that a verdict decided, and a tester's row with
-// a serial whose task stands at another step, are carried as they were.
+// again and its report is owed again. A tester's row that a verdict decided, a tester's row with a
+// serial whose task stands at another step, and a tester's row with a serial whose task waits at
+// that step for its attestation, which the check states decided and whose gate opens only for a
+// completed row, are carried as they were.
 //
-// The fault it catches is a carry that keeps a waiting report (its control: the reopening statement
-// left out of CarryPlan, which fails on task a's row).
+// The faults it catches are a carry that keeps a waiting report (its control: the reopening
+// statement left out of CarryPlan, which fails on task a's row) and a carry that reopens a report
+// the check states decided (the step_wait guard left out of reopenCarriedWaitingTesters, which fails
+// on task e's row).
 func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -30,6 +34,7 @@ func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 			{Issue: planIssue, Generation: gen, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 2}},
 			{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: 1, BlockText: "Do c.", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 2}},
 			{Issue: planIssue, Generation: gen, Task: "d", PlanVersion: 1, BlockText: "Do d.", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}},
+			{Issue: planIssue, Generation: gen, Task: "e", PlanVersion: 1, BlockText: "Do e.", State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 2}},
 		}
 		var steps []PlanStep
 		for _, task := range tasks {
@@ -47,6 +52,9 @@ func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 		must(t, NewStore().PutPhase(ctx, tx, report("a", &serial, "")))
 		must(t, NewStore().PutPhase(ctx, tx, report("c", nil, "pass")))
 		must(t, NewStore().PutPhase(ctx, tx, report("d", &serial, "")))
+		must(t, NewStore().PutPhase(ctx, tx, report("e", &serial, "")))
+		since := planGivenAt
+		must(t, NewStore().SetStepWait(ctx, tx, planIssue, gen, "e", StepWaitAttestation, &since))
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
 
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
@@ -67,6 +75,14 @@ func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 		}
 		if d := byTask["d"]; d.HandoffRecord != "rec-d" || d.StatesSerial == nil || *d.StatesSerial != serial || d.TestedHead != "hd" {
 			t.Fatalf("task d's tester row, whose task stands at its implementer's step, after the carry = %+v, want it as it was", d)
+		}
+		carried := readPlan(t, tx, planIssue, gen+1)
+		if task, ok := carried.TaskOf("e"); !ok || task.State != TaskRunning || task.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) ||
+			task.StepWait != StepWaitAttestation {
+			t.Fatalf("the carried plan holds task e as %+v (found %t), want it running at its tester's step and waiting for its attestation: this case proves nothing", task, ok)
+		}
+		if e := byTask["e"]; e.HandoffRecord != "rec-e" || !e.Completed() || e.StatesSerial == nil || *e.StatesSerial != serial || e.TestedHead != "he" {
+			t.Fatalf("task e's tester row, whose task waits at its tester's step for its attestation, after the carry = %+v, want it as it was, completed for its gate", e)
 		}
 	})
 }

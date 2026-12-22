@@ -1660,7 +1660,10 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 
 // reopenCarriedWaitingTesters reopens, for issue ($1), each tester's phase row that waits on the
 // check states (a serial, a record, no verdict) where generation $2's plan runs that row's task at
-// that row's step: the row is written back to no report, as the next phase's start writes it.
+// that row's step: the row is written back to no report, as the next phase's start writes it. A task
+// that waits there for its attestation or for a verifying holds a report the check states decided,
+// as the core's StandingTester reads it: its gate opens only for a completed row, and a waiting step
+// is no running step that a start reaches, so its row is carried as it was.
 const reopenCarriedWaitingTesters = `update phases p set handoff_commit = '', handoff_record = '', handoff_version = 0,
 	handoff_report = '', handoff_session = '', summary = '', decision = null, completed_at = '0001-01-01 00:00:00+00',
 	states_serial = null, return_to = 0, failed_tasks = '{}', tested_head = ''
@@ -1668,7 +1671,8 @@ const reopenCarriedWaitingTesters = `update phases p set handoff_commit = '', ha
 	and exists (select 1 from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
 		where t.issue = p.issue and t.generation = $2 and t.task = p.step_task and t.state = 'running'
-		and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester')`
+		and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester'
+		and t.step_wait not in ('` + string(StepWaitAttestation) + `', '` + string(StepWaitVerifying) + `'))`
 
 // DeletePlan deletes the plan of issue at generation, every row of it in each of the four tables
 // (the tasks, the steps and the roles go with their versions, on delete cascade).
