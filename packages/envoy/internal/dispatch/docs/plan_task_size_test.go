@@ -104,8 +104,9 @@ func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 // size, a stored size="90m" stays in that form; in this build, which creates size, a stored count
 // of 0, which a version-16 build stored as 0m and no write may set, stays as size="0". Each upload
 // changes another paragraph, and the comment's mark stands on its quote again.
+//
+//nolint:paralleltest // a case installs the process-wide manifest of the build before the raise.
 func TestAnUploadOverAnOpenAnchorKeepsTheSizeItsTaskHolds(t *testing.T) {
-	// Not parallel: a case installs the process-wide manifest of the build before the raise.
 	for _, test := range []struct {
 		name        string
 		minutes     float64
@@ -188,8 +189,9 @@ func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T
 // repeats another's and keeps both sizes: the stamp changes block ids alone and is judged against
 // the tree it stamped (writeJudged), so the id it mints names no size the write sets. The room
 // stays up, and the settlement's version holds each task with its size in the stored form.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise.
 	useTheBuildBeforeTheRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -215,8 +217,9 @@ func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
 // starts from (stampAskBlockIDs), and its write is judged against that stamped tree (finishBatch).
 // Both sizes are kept. An edit that then changes a task's size is taken too, as the version-16
 // build of the release before takes it, and the size is written in the stored form.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise.
 	useTheBuildBeforeTheRaise(t)
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("with a precondition %t", conditional), func(t *testing.T) {
@@ -264,8 +267,9 @@ func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
 // of its own (ReplaceText's parse, its scratch copy and its write). An upload that then changes both
 // sizes is taken, as the version-16 build of the release before takes it, and writes them in the
 // stored form.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise.
 	useTheBuildBeforeTheRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -317,8 +321,9 @@ func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
 // raise that creates size, an upload giving the first the copy's size is taken, as the version-16
 // build of the release before takes it: each task holds 45, written in the stored form, and the
 // copy has an id of its own.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise.
 func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise.
 	useTheBuildBeforeTheRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -344,10 +349,9 @@ func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
 // copy of a sized task, which repeats the task's id and size, is taken. The parse's id repair keeps
 // the id for the first block in document order, and the upload's write keeps the copy's size under
 // the id it gives the copy (writeJudged).
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in installCounterIDs), and it installs the process-wide manifest of the build before the raise.
 func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
-	// (pmdoc.SetBlockIDGenerator in installCounterIDs), and it installs the process-wide manifest of
-	// the build before the raise.
 	useTheBuildBeforeTheRaise(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -379,8 +383,9 @@ const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"
 // taken, as is the same split of a task that holds no size, and both are taken by this build, which
 // creates size. A rewrite spelling a size no build takes (1d) is refused there as markdown outside
 // the schema, which the route answers 400 INVALID_MARKDOWN, and leaves the document as it was.
+//
+//nolint:paralleltest // a case installs the process-wide manifest of the build before the raise.
 func TestAnAcceptThatSetsOrChangesASizeIsTakenBeforeAndAfterTheRaise(t *testing.T) {
-	// Not parallel: a case installs the process-wide manifest of the build before the raise.
 	splitTask := func(minutes any) func(*testing.T, *Service, string) {
 		return func(t *testing.T, service *Service, artifactID string) {
 			seedServiceText(t, service, artifactID, splitPlan)
