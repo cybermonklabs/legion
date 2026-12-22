@@ -18,6 +18,60 @@ func TestAFaultIsRecordedOncePerNoticeRow(t *testing.T) {
 	testFaultDuplicates(t, true)
 }
 
+func TestANewFaultIsQueuedOnceForTheOperatorRole(t *testing.T) {
+	st, records := migratedStore(t), NewStore()
+	ctx := context.Background()
+	at := time.Unix(600, 0).UTC()
+	fault := OperatorFault{Kind: "workspace-no-reader", Issue: "LEGION-208", Dedupe: "workspace:one", OpenedAt: at,
+		Evidence: ControllerNotice{Kind: WorkspaceNoReaderNotice, Reason: "No reader for pod A."}}
+	inTx(t, st, func(tx pgx.Tx) {
+		for i := range 2 {
+			inserted, err := records.RecordOperatorFault(ctx, tx, fault, false)
+			must(t, err)
+			if inserted != (i == 0) {
+				t.Fatalf("record attempt %d: inserted=%t", i, inserted)
+			}
+		}
+		var copies int
+		must(t, tx.QueryRow(ctx, `select count(*) from outbox where kind = 'operator_notice'`).Scan(&copies))
+		if copies != 1 {
+			t.Fatalf("queued %d operator notices, want one", copies)
+		}
+		var issue string
+		var id int64
+		var due time.Time
+		must(t, tx.QueryRow(ctx, `select issue, (payload->>'faultId')::bigint, next_at from outbox where kind = 'operator_notice'`).Scan(&issue, &id, &due))
+		var faultID int64
+		must(t, tx.QueryRow(ctx, `select id from operator_faults where dedupe = 'workspace:one'`).Scan(&faultID))
+		if issue != fault.Issue || id != faultID || !due.Equal(at) {
+			t.Fatalf("operator row = %s, fault %d, due %s; want %s, fault %d, due %s", issue, id, due, fault.Issue, faultID, at)
+		}
+	})
+}
+
+func TestIntakeOperatorNoticeWaitsForTheWholeMinute(t *testing.T) {
+	st, records := migratedStore(t), NewStore()
+	ctx := context.Background()
+	at := time.Unix(600, 0).UTC()
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.CountIntakeGiveUpFault(ctx, tx, "LEGION", NoticeGiveUp{ID: 1}, at.Add(time.Second)))
+		must(t, records.CountIntakeGiveUpFault(ctx, tx, "LEGION", NoticeGiveUp{ID: 2}, at.Add(37*time.Second)))
+		var copies int
+		must(t, tx.QueryRow(ctx, `select count(*) from outbox where kind = 'operator_notice'`).Scan(&copies))
+		if copies != 1 {
+			t.Fatalf("queued %d operator notices for one intake window, want one", copies)
+		}
+		var count int
+		var due time.Time
+		must(t, tx.QueryRow(ctx, `select (f.evidence->>'count')::integer, o.next_at
+			from outbox o join operator_faults f on f.id = (o.payload->>'faultId')::bigint
+			where o.kind = 'operator_notice'`).Scan(&count, &due))
+		if count != 2 || !due.Equal(at.Add(time.Minute)) {
+			t.Fatalf("operator row = %d give-ups, due %s; want two, due at %s", count, due, at.Add(time.Minute))
+		}
+	})
+}
+
 func testFaultDuplicates(t *testing.T, byNotice bool) {
 	t.Helper()
 	st, records := migratedStore(t), NewStore()

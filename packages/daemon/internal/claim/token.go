@@ -331,6 +331,9 @@ func (t Token) Slot() (Agent, bool) {
 // (controllerToken in packages/contracts/src/legion-roles.ts). project is already a ProjectToken.
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }
 
+// OperatorToken names an Envoy role, not a daemon claim.
+func OperatorToken(project string) string { return "legion-" + project + "-operator" }
+
 // IsController says whether t is the project controller's token, ControllerToken(p) for a project
 // token p.
 func (t Token) IsController() bool {

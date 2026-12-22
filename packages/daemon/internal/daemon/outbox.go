@@ -1535,6 +1535,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
+	case record.OperatorNotice:
+		return r.operatorNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:

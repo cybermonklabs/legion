@@ -477,5 +477,6 @@
     "consumers": [],
     "newest": []
   },
-  "operatorFaults": []
+  "operatorFaults": [],
+  "operatorNoticesPending": 0
 }

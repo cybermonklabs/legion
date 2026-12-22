@@ -143,8 +143,9 @@ type State struct {
 	// them listed (IntakeGiveUpsView). Always written, its lists empty rather than null; a daemon
 	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
-	IntakeGiveUps  IntakeGiveUpsView   `json:"intakeGiveUps"`
-	OperatorFaults []OperatorFaultView `json:"operatorFaults"`
+	IntakeGiveUps          IntakeGiveUpsView   `json:"intakeGiveUps"`
+	OperatorFaults         []OperatorFaultView `json:"operatorFaults"`
+	OperatorNoticesPending *int                `json:"operatorNoticesPending,omitempty"`
 	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
 	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
 	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely

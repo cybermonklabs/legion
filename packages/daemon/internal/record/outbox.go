@@ -29,6 +29,7 @@ const (
 	OutboxKindPersonAsk        OutboxKind = "person_ask"
 	OutboxKindNotice           OutboxKind = "notice"
 	OutboxKindControllerNotice OutboxKind = "controller_notice"
+	OutboxKindOperatorNotice   OutboxKind = "operator_notice"
 	OutboxKindSupervise        OutboxKind = "supervise"
 	OutboxKindGateSeed         OutboxKind = "gate_seed"
 	OutboxKindLingerClose      OutboxKind = "linger_close"
@@ -154,7 +155,7 @@ const (
 	OutboxKindGatewayClass OutboxKind = "gateway_class"
 )
 
-// OutboxLane is which executor runs a kind. The outbox runs nine lanes side by side, eight per
+// OutboxLane is which executor runs a kind. The outbox runs ten lanes side by side, nine per
 // issue and one per project (LaneState). The lifecycle lane runs the rows that start, stop and
 // tidy the issue's roles and their resources, one at a time in the order they were queued: each
 // assumes the state its predecessor leaves (a start after the branch it waits for, a workspace
@@ -238,15 +239,16 @@ const (
 type OutboxLane string
 
 const (
-	LaneLifecycle    OutboxLane = "lifecycle"
-	LaneBoard        OutboxLane = "board"
-	LaneRoleMessage  OutboxLane = "role_message"
-	LaneClaim        OutboxLane = "claim"
-	LaneDocuments    OutboxLane = "documents"
-	LaneRecord       OutboxLane = "record"
-	LaneState        OutboxLane = "state"
-	LaneCorePoint    OutboxLane = "core_point"
-	LaneGatewayClass OutboxLane = "gateway_class"
+	LaneLifecycle      OutboxLane = "lifecycle"
+	LaneBoard          OutboxLane = "board"
+	LaneRoleMessage    OutboxLane = "role_message"
+	LaneClaim          OutboxLane = "claim"
+	LaneDocuments      OutboxLane = "documents"
+	LaneRecord         OutboxLane = "record"
+	LaneState          OutboxLane = "state"
+	LaneCorePoint      OutboxLane = "core_point"
+	LaneGatewayClass   OutboxLane = "gateway_class"
+	LaneOperatorNotice OutboxLane = "operator_notice"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -254,15 +256,16 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
-	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindPersonAsk},
-	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
-	LaneCorePoint:    {OutboxKindCorePoint},
-	LaneGatewayClass: {OutboxKindGatewayClass},
+	LaneLifecycle:      {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneBoard:          {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
+	LaneRoleMessage:    {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneClaim:          {OutboxKindClaimRelease},
+	LaneDocuments:      {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+	LaneRecord:         {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindPersonAsk},
+	LaneState:          {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneCorePoint:      {OutboxKindCorePoint},
+	LaneGatewayClass:   {OutboxKindGatewayClass},
+	LaneOperatorNotice: {OutboxKindOperatorNotice},
 }
 
 // LaneOf is the lane that runs kind.
@@ -294,15 +297,8 @@ var roleWaitKinds = []OutboxKind{
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
-// WaitsForRole is whether a row of kind publishes a message to one role's Envoy topic: an
-// architect's notice, a controller's notice, the merger's message that its pull request left the
-// merge queue, a merge forward's message, a hook's words, the end of a phase, a review cap's
-// prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
-// other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
-// that run, a row whose message the listener refused for the message itself (messageRefused,
-// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
-// names every kind the lanes run with its answer, so a kind added to a lane fails it until
-// somebody decides which it is.
+// WaitsForRole reports whether the listener's refusal of a role message itself ends the row.
+// An operator notice is excluded: an undelivered fault must stay visible in its own queue.
 func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
 }
@@ -886,6 +882,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindControllerNotice:
 		value := ControllerNotice{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindOperatorNotice:
+		value := OperatorNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

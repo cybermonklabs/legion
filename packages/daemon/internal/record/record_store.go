@@ -1684,6 +1684,7 @@ type Store interface {
 	LinkOperatorFaultNotice(ctx context.Context, tx pgx.Tx, dedupe string, noticeRow int64) error
 	OperatorFaults(ctx context.Context, tx pgx.Tx, project string, limit int) ([]OperatorFault, error)
 	OperatorFaultsSince(ctx context.Context, tx pgx.Tx, project string, since time.Time) ([]OperatorFault, error)
+	PendingOperatorNotices(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// GiveUpGoneKeptReview gives up, in the recording's transaction, a kept review GitHub reports
 	// gone, whole, as given up gone, counted as every give-up is (intake_failures.go); the daemon's
 	// records wake the controller notice's lane once it commits.

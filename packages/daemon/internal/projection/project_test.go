@@ -192,6 +192,10 @@ func (projectionStore) OperatorFaults(context.Context, pgx.Tx, string, int) ([]r
 	return nil, nil
 }
 
+func (projectionStore) PendingOperatorNotices(context.Context, pgx.Tx, string) (int, error) {
+	return 0, nil
+}
+
 func (s projectionStore) OpenProductionChecks(context.Context, pgx.Tx) ([]record.ProductionCheck, error) {
 	return s.checks, nil
 }

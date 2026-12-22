@@ -149,6 +149,11 @@ export function controllerToken(project: string): string {
   return `legion-${project}-controller`;
 }
 
+export function operatorToken(project: string): string {
+  assertLegionProjectToken(project);
+  return `legion-${project}-operator`;
+}
+
 export function roleTopic(token: string): string {
   return `${ROLE_TOPIC_PREFIX}${token}`;
 }

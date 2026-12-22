@@ -200,11 +200,17 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 	var operatorFaults []record.OperatorFault
+	var pendingOperatorNotices *int
 	if in.Issue == "" {
 		operatorFaults, err = in.Store.OperatorFaults(ctx, in.Tx, in.Project, 100)
 		if err != nil {
 			return api.State{}, err
 		}
+		count, err := in.Store.PendingOperatorNotices(ctx, in.Tx, in.Project)
+		if err != nil {
+			return api.State{}, err
+		}
+		pendingOperatorNotices = &count
 	}
 	// The open production checks, by issue: the check is read once for the whole state, since a
 	// closed check shows nothing and the open ones are few.
@@ -864,6 +870,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 	}
 	projected.IntakeGiveUps = intakeGiveUpsView(giveUps)
+	projected.OperatorNoticesPending = pendingOperatorNotices
 	projected.OperatorFaults, err = api.OperatorFaultViews(operatorFaults)
 	if err != nil {
 		return api.State{}, err

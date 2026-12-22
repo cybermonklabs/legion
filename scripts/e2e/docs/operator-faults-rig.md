@@ -8,7 +8,7 @@ An emulator sidecar can run `gcloud beta emulators pubsub start --project=operat
 The driver uses the emulator's HTTP application programming interface with authentication disabled.
 It needs no Google or model credentials and makes no calls to a live Kubernetes cluster.
 
-Run the four controls first, each with its own evidence directory.
+Run the five controls first, each with its own evidence directory.
 Then run the unmodified checkout.
 
 ```sh
@@ -17,6 +17,7 @@ bash scripts/e2e/operator-faults-rig.sh --control give-up
 bash scripts/e2e/operator-faults-rig.sh --control watched-workflow
 bash scripts/e2e/operator-faults-rig.sh --control release-consent
 bash scripts/e2e/operator-faults-rig.sh --control issue-post
+bash scripts/e2e/operator-faults-rig.sh --control operator-route
 bash scripts/e2e/operator-faults-rig.sh
 ```
 
@@ -44,11 +45,21 @@ The driver checks that no controller is registered in Legion, Envoy or Dispatch 
   `legion state --json` names the issue, pod, reader evidence and the consent procedure.
   Dispatch's issue message list contains the daemon's message with the fault's reason.
 
+The public operator holds its role before the faults occur.
+The driver discards one successful publish response after Envoy stores the notice.
+It restarts the daemon, then checks that the retry did not store another copy for that holder.
+The private project first has no operator. The driver sees the three pending notices in `legion state --json`.
+It restarts that daemon before the operator claims the role.
+Both operators receive all three faults with their evidence, and the pending counts return to zero.
+Another restart must not send the settled notices again.
+
 The driver seeds the pod's issue and ended claim, not the release observation or any fault.
 Each control builds from a separate scratch copy.
 The `give-up`, `watched-workflow` and `release-consent` controls remove one fault write.
 The other two faults and both projects' producer checks must still pass.
 The `issue-post` control keeps all faults and suppresses only the Dispatch message on each pod's issue.
+The `operator-route` control keeps all fault records and issue messages but removes the role publish.
+All six deliveries must be absent.
 A build failure, fixture failure or missing output of the wrong kind does not pass a control.
 
 `OPERATOR_FAULTS_EVIDENCE_DIR`, if set, names a fresh directory for one run.

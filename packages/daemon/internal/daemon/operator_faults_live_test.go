@@ -59,8 +59,9 @@ type faultRigState struct {
 	Daemon struct {
 		Project string `json:"project"`
 	} `json:"daemon"`
-	IntakeGiveUps  api.IntakeGiveUpsView `json:"intakeGiveUps"`
-	OperatorFaults []struct {
+	IntakeGiveUps          api.IntakeGiveUpsView `json:"intakeGiveUps"`
+	OperatorNoticesPending *int                  `json:"operatorNoticesPending"`
+	OperatorFaults         []struct {
 		Kind, Issue string
 		Evidence    record.ControllerNotice
 		OpenedAt    time.Time
@@ -75,7 +76,8 @@ func TestOperatorFaultsLive(t *testing.T) {
 
 	var shared *rig
 	var person controllerInboundClient
-	missingFaults, missingPosts := 0, 0
+	missingFaults, missingPosts, missingRoleDeliveries := 0, 0, 0
+	roleMode := os.Getenv("LEGION_OPERATOR_FAULTS_ROLE")
 	for _, project := range []faultRigProject{
 		{key: "OPPUBLIC", file: "public.yaml", run: 101, public: true},
 		{key: "OPPRIVATE", file: "private.yaml", run: 202},
@@ -99,11 +101,16 @@ func TestOperatorFaultsLive(t *testing.T) {
 		}
 		// The route captures this value at boot. Both projects use the same loopback endpoint.
 		t.Setenv(alertline.TopicVariable, alertTopic)
-		r.bootWith(func(o *overrides) {
+		var operator *faultRigOperator
+		if roleMode != "off" {
+			operator = newFaultRigOperator(t, r, project.public, roleMode == "control")
+		}
+		boot := func(o *overrides) {
 			o.runtime = fakeRuntime(podRuntime, r.built).runtime
 			o.idleTick = time.Second
 			o.alertClientOptions = emulator.options
-		})
+		}
+		r.bootWith(boot)
 		requireFaultRigNoController(t, r, person)
 		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
 		if err != nil {
@@ -176,9 +183,15 @@ func TestOperatorFaultsLive(t *testing.T) {
 				missingPosts++
 			}
 		}
+		if operator != nil {
+			missingRoleDeliveries += operator.check(boot, faults)
+		}
 		r.d.stop()
 	}
 	t.Logf("operator fault verification completed: projects=2 missing-faults=%d missing-issue-posts=%d", missingFaults, missingPosts)
+	if roleMode != "off" {
+		t.Logf("operator role verification completed: projects=2 missing-deliveries=%d", missingRoleDeliveries)
+	}
 }
 
 func startFaultRig(t *testing.T, project faultRigProject, shared *rig, person controllerInboundClient) (*rig, controllerInboundClient) {

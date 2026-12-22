@@ -17,10 +17,11 @@ if [ "$#" -eq 2 ] && [ "$1" = --control ]; then
     watched-workflow) kind=workflow-run-failed ;;
     release-consent) kind=workspace-no-reader ;;
     issue-post) kind=workspace-no-reader ;;
+    operator-route) kind=operator-route ;;
   esac
 fi
 if [ "$#" -ne 0 ] && [ -z "$kind" ]; then
-  say 'Usage: operator-faults-rig.sh [--control give-up|watched-workflow|release-consent|issue-post]' >&2
+  say 'Usage: operator-faults-rig.sh [--control give-up|watched-workflow|release-consent|issue-post|operator-route]' >&2
   exit 2
 fi
 if [ -z "${OPERATOR_FAULTS_PUBSUB_EMULATOR_HOST:-}" ]; then
@@ -66,6 +67,10 @@ status=0
     python3 "$root/scripts/e2e/operator-faults-rig/mutate.py" "$kit/source" "$control" >"$results/mutation.diff" &&
     (cd "$kit/source" && bun install --frozen-lockfile) >"$results/install.log" 2>&1 || exit 1
   root=$kit/source
+  export LEGION_OPERATOR_FAULTS_ROLE=off
+  if [ "$control" = operator-route ]; then
+    LEGION_OPERATOR_FAULTS_ROLE=control
+  fi
   export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_CHECKOUT_ROOT="$root"
   # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
   . "$root/scripts/e2e/lib/live-rig.sh"
@@ -82,6 +87,16 @@ if [ "$control" = issue-post ]; then
   public_marker='missing operator fault issue post: OPPUBLIC '
   private_marker='missing operator fault issue post: OPPRIVATE '
   missing_output='workspace-no-reader Dispatch message'
+fi
+if [ "$control" = operator-route ]; then
+  summary='missing-faults=0 missing-issue-posts=0'
+  public_marker='missing operator role delivery: OPPUBLIC '
+  private_marker='missing operator role delivery: OPPRIVATE '
+  missing_output='operator role deliveries'
+  if ! grep -Fq 'operator role verification completed: projects=2 missing-deliveries=6' "$log"; then
+    say 'The operator route control did not lose all three deliveries on both projects.' >&2
+    exit 1
+  fi
 fi
 
 control_verdict() {

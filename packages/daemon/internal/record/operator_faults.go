@@ -20,6 +20,8 @@ type OperatorFault struct {
 	OpenedAt            time.Time
 }
 
+// PostgreSQL queues delivery on insert rather than in this function so an older
+// writer cannot leave an unqueued fault during a rolling upgrade.
 func (s *Postgres) RecordOperatorFault(ctx context.Context, tx pgx.Tx, f OperatorFault, post bool) (bool, error) {
 	isIssue := claim.IsIssueKey(f.Issue)
 	if !isIssue && !claim.IsProjectKey(f.Issue) {

@@ -117,6 +117,10 @@ func TestStateListsTheHundredNewestFaults(t *testing.T) {
 	if len(newest) != 100 || newest[0].Issue != "ACME-310" || newest[99].Issue != "ACME-211" {
 		t.Fatalf("state did not list the 100 newest faults for ACME: %v", newest)
 	}
+	code, text, stderr := legionRun(t, "state", "--port", port, "--operator-token-file", tokenFile)
+	if code != 0 || stderr != "" || !strings.Contains(text, "operator notices pending: 111\n") {
+		t.Fatalf("legion state should count all 111 notices for ACME, not just the 100 listed faults or the other project's fault: exit %d, stdout %q, stderr %q", code, text, stderr)
+	}
 	var evidence struct{ Reason string }
 	if err := json.Unmarshal(newest[0].Evidence, &evidence); err != nil || evidence.Reason != "Read the failed recovery." {
 		t.Fatalf("state fault evidence %s, error %v", newest[0].Evidence, err)

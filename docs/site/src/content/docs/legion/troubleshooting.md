@@ -19,6 +19,16 @@ Each fault names the issue, or the project for a project-wide fault, and include
 The daemon keeps these records even if no controller is registered.
 For an issue fault, Dispatch also keeps a message on the issue.
 
+To receive new faults, choose a session with access to the project.
+In that session, use `envoy_role_set` with `{"role":"legion-example-operator"}` for project `EXAMPLE`.
+The daemon sends each fault and its evidence to the live holder of that role.
+When nobody holds it, the daemon keeps pending notices in its database and retries.
+The first upgrade queues notices for faults already recorded.
+
+Run `legion state` to see how many operator notices still wait for Envoy to accept them.
+The same count is `operatorNoticesPending` in `legion state --json`.
+The daemon sends the intake give-up notice after the one-minute count closes.
+
 ## A task waits while another task runs
 
 Independent tasks can run at the same time in separate working copies of one issue.

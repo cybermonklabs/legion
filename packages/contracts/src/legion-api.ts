@@ -2257,6 +2257,7 @@ export const LegionStateResponse = z.object({
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
   operatorFaults: z.array(legionOperatorFault).optional(),
+  operatorNoticesPending: z.number().int().nonnegative().optional(),
 });
 
 export type LegionState = z.output<typeof LegionStateResponse>;

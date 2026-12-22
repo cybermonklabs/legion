@@ -200,6 +200,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon records faults that need an operator independently of the controller session, so they remain readable after a failed delivery or a process restart.
   An issue fault and the outbox message that records it on the issue commit together when the issue has no message for that fault.
+  The operator notice commits with the fault and reads its evidence at delivery, after any intake count closes.
+  The daemon keeps it on a separate lane until Envoy stores it for the project's live operator role holder.
 
 - A decision the daemon cannot make is a Dispatch ask on the issue.
   The workflow records the episode and queues its ask in one transaction. The outbox sends it independently of any controller.

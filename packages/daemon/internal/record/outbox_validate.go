@@ -44,6 +44,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case PersonAsk:
 		return value.validate(issue)
+	case OperatorNotice:
+		if value.FaultID <= 0 || (!claim.IsIssueKey(issue) && !claim.IsProjectKey(issue)) {
+			return fmt.Errorf("an operator notice needs a fault ID and an issue or project key")
+		}
 	case MessagePost:
 		// Each is a refusal Dispatch would make of the upload on every run, or a link that would
 		// name no document, so the row is refused before it is queued.

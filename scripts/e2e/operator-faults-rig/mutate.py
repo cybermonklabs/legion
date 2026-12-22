@@ -1,4 +1,4 @@
-"""Remove one operator-fault write or its issue message in a scratch checkout."""
+"""Remove one fault write, issue message or operator route in a scratch checkout."""
 
 from difflib import unified_diff
 from pathlib import Path
@@ -61,6 +61,14 @@ def no_issue_post(source: str) -> str:
     )
 
 
+def no_operator_route(source: str) -> str:
+    return cut_once(
+        source,
+        r"^\terr = r\.publish\(ctx, notify\.RoleTopicPrefix\+role, message, evidence, record\.OutboxPublishKey\(row\.ID, row\.CreatedAt\)\)$",
+        "\t_ = message\n\terr = nil",
+    )
+
+
 def main() -> None:
     root, control = sys.argv[1:]
     relative, change = {
@@ -68,6 +76,7 @@ def main() -> None:
         "watched-workflow": ("intake/consume.go", no_workflow_fault),
         "release-consent": ("daemon/workspace_check.go", no_consent_fault),
         "issue-post": ("daemon/workspace_check.go", no_issue_post),
+        "operator-route": ("daemon/outbox_operator_notice.go", no_operator_route),
     }[control]
     path = "packages/daemon/internal/" + relative
     target = Path(root) / path

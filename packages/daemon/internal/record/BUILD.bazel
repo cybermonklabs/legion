@@ -62,6 +62,7 @@ go_library(
         "outbox_messages.go",
         "outbox_notice_kinds.go",
         "outbox_notices.go",
+        "outbox_operator_notice.go",
         "outbox_person_ask.go",
         "outbox_pull_requests.go",
         "outbox_role_messages.go",
