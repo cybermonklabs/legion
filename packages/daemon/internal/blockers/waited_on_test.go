@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -47,7 +48,7 @@ func TestWaitedOnJudgesTheLineOverTheProjectsOwnSlots(t *testing.T) {
 		}
 	})
 	inTx(t, pool, func(tx pgx.Tx) {
-		_, _, facts, line, err := waitedOnJudgement(ctx, tx, records, testProject, nil, now)
+		_, _, facts, line, err := waitedOnJudgement(ctx, tx, records, testProject, nil, ghrepo.Renames{}, now)
 		if err != nil {
 			t.Fatalf("judge what %s waits on: %v", testProject, err)
 		}

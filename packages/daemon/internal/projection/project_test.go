@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -160,7 +161,7 @@ func (s projectionStore) TreeIssuesOf(_ context.Context, _ pgx.Tx, trees []strin
 	return members, nil
 }
 
-func (s projectionStore) CurrentTaskPullRequestRows(_ context.Context, _ pgx.Tx, tasks map[string]string) (map[string]*record.PullRequest, error) {
+func (s projectionStore) CurrentTaskPullRequestRows(_ context.Context, _ pgx.Tx, tasks map[string]string, _ ghrepo.Renames) (map[string]*record.PullRequest, error) {
 	pulls := make(map[string]*record.PullRequest, len(tasks))
 	for key := range tasks {
 		if pr := s.pullRequests[key]; pr != nil {

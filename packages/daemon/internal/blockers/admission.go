@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,7 +47,7 @@ type AdmissionJudgement struct {
 func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
-	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now)
+	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, ghrepo.Renames{}, slots, cap, now)
 }
 
 // JudgeAdmissionUnder is JudgeAdmission for a reader that judges under rule, as
@@ -55,13 +56,13 @@ func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project 
 // judges under the rule it was handed (projection.Inputs.SlotRule), which for the daemon is its
 // own, and JudgeAdmission judges under the daemon's own.
 func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	rule record.SlotRule, slots []record.Slot, cap int, now time.Time,
+	rule record.SlotRule, renames ghrepo.Renames, slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}
-	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule, renames)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}

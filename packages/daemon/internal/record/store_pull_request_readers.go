@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // pullRequestColumns are the columns of a pull request row, with, in place of a task the table
@@ -53,6 +55,7 @@ const pullRequestLinked = `exists (select 1 from pull_request_links l where lowe
 // branch on main), and the issue's merging task (mergeTask, hasMerge).
 type pullRequestRow struct {
 	PullRequest
+	issueRepo             string
 	held, ownRepo, noPlan bool
 	taskBase              string
 	mergeTask             string
@@ -66,6 +69,7 @@ type pullRequestRow struct {
 // generation it leaves (clearedMerge). A generation with no plan rows gives every row the task ""
 // and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
+	row.issueRepo = issue.GitHubRepo
 	row.Task, row.mergeTask, row.hasMerge = "", "", true
 	if plan != nil {
 		row.Task, _ = plan.TaskOfBranch(issue, row.Repo, row.Branch)
@@ -724,7 +728,7 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 	return mergesOf(byIssue), nil
 }
 
-func (s *Postgres) CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string) (map[string]*PullRequest, error) {
+func (s *Postgres) CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string, renames ghrepo.Renames) (map[string]*PullRequest, error) {
 	if len(tasks) == 0 {
 		return nil, nil
 	}
@@ -755,6 +759,12 @@ func (s *Postgres) CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, ta
 	}
 	defer rows.Close()
 	selected := make(map[string]*PullRequest, len(tasks))
+	same := renames.Same
+	keep := func(repo string, pr *PullRequest) {
+		if own := IssuePullRequest(&Issue{GitHubRepo: repo}, pr, same); own != nil {
+			selected[own.Issue] = own
+		}
+	}
 	var fallback []pullRequestRow
 	rankFallback := func() {
 		key := fallback[0].Issue
@@ -764,7 +774,7 @@ func (s *Postgres) CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, ta
 		}
 		if at := ownPullRequest(fallback, task); at >= 0 {
 			pr := fallback[at].PullRequest
-			selected[key] = &pr
+			keep(fallback[at].issueRepo, &pr)
 		}
 		fallback = fallback[:0]
 	}
@@ -776,7 +786,7 @@ func (s *Postgres) CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, ta
 		}
 		row.readBy = "CurrentTaskPullRequestRows"
 		if ran {
-			selected[row.Issue] = &row.PullRequest
+			keep(row.issueRepo, &row.PullRequest)
 			continue
 		}
 		if len(fallback) != 0 && fallback[0].Issue != row.Issue {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/childwait"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -1124,6 +1125,10 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
+	return readLineFacts(ctx, tx, store, project, issues, steps, ghrepo.Renames{})
+}
+
+func readLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep, renames ghrepo.Renames) (LineFacts, error) {
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
@@ -1176,7 +1181,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	}
 	facts.RetroHolds = retroHoldsOf(pass, held, children, resting)
 	accepting := signOffChildCandidates(pass, facts.StartedParentWaits)
-	pulls, err := childHoldPullRequests(ctx, tx, store, pass.own(), held, accepting)
+	pulls, err := childHoldPullRequests(ctx, tx, store, pass.own(), held, accepting, renames)
 	if err != nil {
 		return LineFacts{}, err
 	}
@@ -1245,7 +1250,9 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, started 
 	return candidates, nil
 }
 
-func childHoldPullRequests(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, held []string, accepting map[string][]string) (map[string]*PullRequest, error) {
+func childHoldPullRequests(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, held []string, accepting map[string][]string,
+	renames ghrepo.Renames,
+) (map[string]*PullRequest, error) {
 	if len(accepting) == 0 && len(held) == 0 {
 		return nil, nil
 	}
@@ -1261,7 +1268,7 @@ func childHoldPullRequests(ctx context.Context, tx pgx.Tx, store Store, own map[
 	if len(tasks) == 0 {
 		return nil, nil
 	}
-	return store.CurrentTaskPullRequestRows(ctx, tx, tasks)
+	return store.CurrentTaskPullRequestRows(ctx, tx, tasks, renames)
 }
 
 func ownPullsMerged(own map[string]Issue, held []string, pulls map[string]*PullRequest) map[string]bool {
@@ -1285,9 +1292,9 @@ func ownPullsMerged(own map[string]Issue, held []string, pulls map[string]*PullR
 // its own (workflow's suspendedPhaseOwners), and the state projection with the one it was handed
 // (projection.Inputs.SlotRule), which for the daemon is its own.
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
-	rule SlotRule,
+	rule SlotRule, renames ghrepo.Renames,
 ) (LineFacts, error) {
-	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
+	facts, err := readLineFacts(ctx, tx, store, project, issues, steps, renames)
 	if err != nil {
 		return LineFacts{}, err
 	}

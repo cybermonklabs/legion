@@ -181,7 +181,7 @@ func pnState(t *testing.T, pool *pgxpool.Pool, admission *Admission) api.State {
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
 		if state, err = projection.Project(context.Background(), projection.Inputs{Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow}); err != nil {
+			Steps: admission.engine.GatedSteps(), Renames: admission.engine.RepositoryRenames(), Now: fixedNow}); err != nil {
 			t.Fatalf("project the state: %v", err)
 		}
 	})

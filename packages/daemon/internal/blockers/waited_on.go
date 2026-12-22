@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -57,9 +58,9 @@ const ReadFanout = 25
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
 // caller's own clock.
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time,
+	renames ghrepo.Renames, now time.Time,
 ) (keys, parents []string, err error) {
-	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, now)
+	issues, rows, facts, line, err := waitedOnJudgement(ctx, tx, store, project, steps, renames, now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -97,7 +98,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 // tx, and the mirror rows, the facts and the line JudgeLine answers over those records and the
 // project's own slots (record.OwnSlots).
 func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	now time.Time,
+	renames ghrepo.Renames, now time.Time,
 ) ([]record.Issue, map[string]Row, record.LineFacts, []record.LineEntry, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
@@ -107,7 +108,7 @@ func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, proje
 	if err != nil {
 		return nil, nil, record.LineFacts{}, nil, fmt.Errorf("list the admission slots: %w", err)
 	}
-	facts, err := record.ReadLineFacts(ctx, tx, store, project, issues, steps)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, record.SlotRule{}, renames)
 	if err != nil {
 		return nil, nil, record.LineFacts{}, nil, err
 	}

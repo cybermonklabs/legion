@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -87,6 +88,8 @@ type Inputs struct {
 	// words and the answer of `why` name each issue by the rule that placed it. The zero value is
 	// the daemon's own rule (record.SlotRule.OrMain), the one the daemon reads its state under.
 	SlotRule record.SlotRule
+	// Renames lets admission distinguish a renamed repository from one the issue left.
+	Renames ghrepo.Renames
 	// HolderClaims are the roles of the project's slot holders as a slot holder's state reads them
 	// (each claim with the oldest start of its role the outbox holds and the wake of a released pod
 	// coming back for it, and each role with a start and no claim yet), read by the caller in this
@@ -109,6 +112,7 @@ type ObservedInputs struct {
 	Project string
 	Cap     int
 	Steps   []record.DesignStep
+	Renames ghrepo.Renames
 	Claims  []supervise.Claim
 	Now     time.Time
 }
@@ -290,7 +294,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// cap readers make (record.HoldersOf), so the number the state gives is the number the pass
 	// admitted under. It is read before the claims, since a reader of one issue's claims
 	// (Inputs.ClaimsOf) reads its tree's members only where the judgement names its tree live.
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, in.Renames, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -894,7 +898,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, record.SlotRule{}, in.Renames, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}

@@ -832,12 +832,8 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if _, ok := stored.TaskOf(task); stored != nil && !ok {
 		return nil, nil
 	}
-	pulls, err := c.store.CurrentTaskPullRequestRows(ctx, tx, map[string]string{issue.Key: task})
-	pr := pulls[issue.Key]
-	if pr != nil && c.flow.LeftBehind(&issue, pr) {
-		return nil, err
-	}
-	return pr, err
+	pulls, err := c.store.CurrentTaskPullRequestRows(ctx, tx, map[string]string{issue.Key: task}, c.flow.RepositoryRenames())
+	return pulls[issue.Key], err
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and

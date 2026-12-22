@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -361,8 +362,9 @@ type Store interface {
 	// CurrentTaskPullRequestRows reads one task per issue, from issue key to task name, in one
 	// statement. The latest run of the task's current place wins, including a run that names
 	// no pull request. With no run it ranks the task's own rows; with no plan it reads the
-	// issue's merge pull request. Results are row-only and omit issues with no selected row.
-	CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string) (map[string]*PullRequest, error)
+	// issue's merge pull request. A row the issue left behind is treated as no row, without
+	// another selection.
+	CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string, renames ghrepo.Renames) (map[string]*PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or

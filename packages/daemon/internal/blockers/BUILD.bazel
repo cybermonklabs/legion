@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
@@ -44,6 +45,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",

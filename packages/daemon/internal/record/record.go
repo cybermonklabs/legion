@@ -619,6 +619,15 @@ func LeftBehind(issue *Issue, pr *PullRequest, same func(a, b string) bool) bool
 	return issue != nil && issue.GitHubRepo != "" && !HoldsPullRequest(issue, pr, same)
 }
 
+// IssuePullRequest filters a selected pull request without falling back to a different row
+// when the issue left it behind.
+func IssuePullRequest(issue *Issue, pr *PullRequest, same func(a, b string) bool) *PullRequest {
+	if pr != nil && LeftBehind(issue, pr, same) {
+		return nil
+	}
+	return pr
+}
+
 // RepositoryChange is a repository Dispatch has named for an issue that the daemon has not
 // applied to the record (Pending), and why it has not (Reason). The two are one value because a
 // change waits with its reason or not at all.

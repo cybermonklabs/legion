@@ -918,10 +918,7 @@ func (e *Engine) runPullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) 
 // merge the workflow writes on its row alone and which no reader of the issue's work takes as the
 // issue's.
 func (e *Engine) issuesOwn(s TaskScope, pr *record.PullRequest) *record.PullRequest {
-	if pr != nil && e.LeftBehind(&s.issue, pr) {
-		return nil
-	}
-	return pr
+	return record.IssuePullRequest(&s.issue, pr, e.sameRepository)
 }
 
 // ownAmong is the pull request among prs, the rows of the issue's tasks
