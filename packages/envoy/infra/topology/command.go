@@ -289,6 +289,7 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 				return made, fmt.Errorf("connect: %w", err)
 			}
 			g.held = held
+			g.end = time.Now().Add(g.bound)
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held.conn, topology.Declared(), g.names)
 		made = append(made, changes...)
