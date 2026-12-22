@@ -275,17 +275,16 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows",
-	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary"}, timelineViews, versionsBlockersViews, acceptanceEdgesViews,
-	projectDeploysViews, prerequisiteEdgesObjects)
+	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary"}, timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews,
+	prerequisiteEdgesObjects)
 
-// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, the CI
-// views of 20261222030100_issue_ci_wait, the visit versions of
-// 20261222063453_stage_visit_versions and the visit segments of
-// 20261222084810_stage_visit_segments; each has a public view, <name>_public, that legion_reader
-// reads.
+// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, the
+// visit versions of 20261222063453_stage_visit_versions, the CI views of
+// 20261222110821_issue_ci_wait and the visit segments of 20261222122737_stage_visit_segments; each
+// has a public view, <name>_public, that legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
 	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries",
-	"pull_request_heads", "issue_ci_jobs", "issue_ci_runs", "issue_ci_waits", "issue_ci_totals", "stage_visit_versions",
+	"stage_visit_versions", "pull_request_heads", "issue_ci_jobs", "issue_ci_runs", "issue_ci_waits", "issue_ci_totals",
 	"stage_visit_segments"}
 
 // versionsBlockersViews are the views of the versions, prompts and blockers migration,

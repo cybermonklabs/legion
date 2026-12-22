@@ -112,7 +112,6 @@ CONTAINER_PARTS = {
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
         "TestIssueCIWaitMarksStaleOpenUnknown",
-        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
     ],
     "telemetry_containers_10_test": [
         "TestIssueCIWaitUnsplitOverlap",
@@ -130,6 +129,7 @@ CONTAINER_PARTS = {
         "TestIssueCIWaitReconcilesRunAttemptByStart",
         "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
         "TestIssueCIWaitUnionsManyJobs",
+        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
