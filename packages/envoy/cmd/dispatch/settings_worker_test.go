@@ -219,7 +219,7 @@ func TestS7PublicWorkerAliasAbsent(t *testing.T) {
 	options := routes.AppContextOptions{WebDistDir: filepath.Dir(writeFile(t, "index.html", "<html>Dashboard</html>"))}
 	router := routerFor(t, resolveWith(t, values), options)
 	root := func(next http.Handler) http.Handler {
-		return dispatchHandler(next, metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
+		return dispatchHandler(next, metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	}
 	probe := func(handler http.Handler) int {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"version":"agent/v1","call":"hello","body":{"instance":"private-loopback"}}`))
