@@ -90,6 +90,12 @@ func TestSettleReleasesOnlyTheBlockingAttester(t *testing.T) {
 		starts      int
 	}{
 		{name: "shared agent", wantRelease: true, starts: 1},
+		// While a task verifies nothing rejoins (aTaskVerifies): the shared-agent cycle keeps w's
+		// run, and u stays waiting for k. The case above, with no verifier, is its control.
+		{name: "a task verifies", edit: func(s *State) {
+			s.Tasks = append(s.Tasks, Task{ID: "m", State: TaskVerifying, At: 1, Pass: 1, PassedHead: "m0",
+				Line: []LineStep{{Phase: Merging, Role: Merger, Claim: "cm", Agent: "km"}}})
+		}},
 		{name: "separate agent", edit: func(s *State) {
 			s.Tasks[0].Line[0].Agent = "other"
 			s.AgentWaiters[0].Agent = "other"
