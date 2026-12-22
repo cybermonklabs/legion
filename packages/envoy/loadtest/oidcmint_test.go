@@ -34,10 +34,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain removes the binaries the tests built (cmdtest) and drops the template the list seed's
-// test clones its database from (storetest).
+// TestMain removes the binaries the tests built (cmdtest) and, for the list seed's test
+// (storetest.Open), finds or makes the server's template before the tests and waits for the test
+// database's drop after them (storetest).
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return storetest.Run(m.Run) }))
+	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
 }
 
 // The copy's subjects (manifests/listener.yaml, cluster.sh mint_identity), and one the listener
