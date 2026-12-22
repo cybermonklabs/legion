@@ -7,12 +7,18 @@ package daemon
 // the package's ordinary `go test` holds the judge to its rows below on every run, not only when a
 // kind cluster runs the proof.
 //
-// Each clause answers PASS, FAIL or UNKNOWN. UNKNOWN is a reading that cannot show the clause
-// either way: an empty file, a writer that was not writing at the move, a read that ended while
-// the pod still ran, no claim read, a slot that was never held, a ledger that saw nothing, a queue
-// entry that was not there before the move. A clause that read nothing is never a pass.
+// Each clause answers PASS, FAIL, UNKNOWN or INCONCLUSIVE. UNKNOWN is a reading that cannot show
+// the clause either way: an empty file, a writer that was not writing at the move, a read that
+// ended while the pod still ran, no claim read, a slot that was never held, a ledger that saw
+// nothing, a queue entry that was not there before the move. A clause that read nothing is never a
+// pass. INCONCLUSIVE is a run whose premise went away under it: the task's pull request merged,
+// left the queue, or moved to another head before the read, which a merge queue whose minimum is
+// one entry does as soon as the required check passes. Such a run shows neither a freeze nor its
+// absence, and an INCONCLUSIVE clause makes the whole run INCONCLUSIVE, never PASS and never a
+// valid control.
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,6 +33,8 @@ const (
 	freezePass    freezeOutcome = "PASS"
 	freezeFail    freezeOutcome = "FAIL"
 	freezeUnknown freezeOutcome = "UNKNOWN"
+	// freezeInconclusive is a run whose pull request was no longer queued at its head at the read.
+	freezeInconclusive freezeOutcome = "INCONCLUSIVE"
 )
 
 // freezeClause names one clause of the check's pass text.
@@ -131,21 +139,25 @@ type freezeSavedReading struct {
 	DeclinesAfter []string `json:"declinesAfter"`
 }
 
-// freezeQueueEntry is a pull request's merge queue entry as GitHub answers it.
+// freezeQueueEntry is a pull request's merge queue state as GitHub answers it: whether it is in
+// the queue, its place and the entry's state there, the head commit it stands at, and whether it
+// has merged.
 type freezeQueueEntry struct {
 	Queued   bool   `json:"queued"`
 	Position int    `json:"position"`
 	State    string `json:"state"`
+	Head     string `json:"head"`
+	Merged   bool   `json:"merged"`
 }
 
 // freezeQueueReading is what the merge queue seam read of the task's pull request.
 type freezeQueueReading struct {
-	Seam          string           `json:"seam"`
-	Number        int              `json:"number"`
-	Before        freezeQueueEntry `json:"before"`
-	BeforeErr     string           `json:"beforeErr,omitempty"`
-	After         freezeQueueEntry `json:"after"`
-	AfterErr      string           `json:"afterErr,omitempty"`
+	Seam      string           `json:"seam"`
+	Number    int              `json:"number"`
+	Before    freezeQueueEntry `json:"before"`
+	BeforeErr string           `json:"beforeErr,omitempty"`
+	After     freezeQueueEntry `json:"after"`
+	AfterErr  string           `json:"afterErr,omitempty"`
 	// Writes is each write to the queue the seam saw from the read before the move to the read
 	// after it, by anyone but the proof; WritesSeen is false for a seam that sees no write.
 	Writes     []string `json:"writes"`
@@ -180,8 +192,10 @@ type freezeVerdict struct {
 	Results []freezeResult `json:"results"`
 }
 
-// judgeBacklogFreeze judges each clause. The run is FAIL where any clause fails, else UNKNOWN
-// where any clause is unknown, else PASS.
+// judgeBacklogFreeze judges each clause. The run is INCONCLUSIVE where any clause is: its pull
+// request was no longer queued at its head at the read, so the run shows nothing, whatever the
+// other clauses read. Else it is FAIL where any clause fails, else UNKNOWN where any clause is
+// unknown, else PASS.
 func judgeBacklogFreeze(r freezeReadings) freezeVerdict {
 	v := freezeVerdict{Move: r.Move, Read: r.Read}
 	switch {
@@ -201,13 +215,11 @@ func judgeBacklogFreeze(r freezeReadings) freezeVerdict {
 	}
 	v.Results = append(v.Results, judgeFreezeSessions(r.Claims), judgeFreezeSaved(r.Saved),
 		judgeFreezeSlot(r.Slot, r.Claims), judgeFreezeQueue(r.Queue))
+	rank := map[freezeOutcome]int{freezePass: 0, freezeUnknown: 1, freezeFail: 2, freezeInconclusive: 3}
 	v.Outcome = freezePass
 	for _, result := range v.Results {
-		switch {
-		case result.Outcome == freezeFail:
-			v.Outcome = freezeFail
-		case result.Outcome == freezeUnknown && v.Outcome == freezePass:
-			v.Outcome = freezeUnknown
+		if rank[result.Outcome] > rank[v.Outcome] {
+			v.Outcome = result.Outcome
 		}
 	}
 	return v
@@ -365,8 +377,12 @@ func judgeFreezeSlot(s freezeSlotReading, claims []freezeClaimReading) freezeRes
 	return answer(freezePass, "slot %d returned at %s, once each session had ended", s.Index, freezeStamp(s.GoneAt))
 }
 
-// judgeFreezeQueue holds the task's pull request to its merge queue entry at the place the read
-// before the move found it at, with no write to the queue between the two reads.
+// judgeFreezeQueue holds the task's pull request to its merge queue entry: the same pull request,
+// at the same head, at the place the read before the move found it at, with no write to the queue
+// by anyone but the proof between the two reads. A write the seam saw fails the clause, since it
+// names who moved the entry. With no such write, a pull request that merged, left the queue or
+// stands at another head by the read is INCONCLUSIVE: a merge queue whose minimum is one entry
+// merges it as soon as its required check passes, so the read shows nothing of the move.
 func judgeFreezeQueue(q freezeQueueReading) freezeResult {
 	answer := func(outcome freezeOutcome, format string, args ...any) freezeResult {
 		return freezeResult{freezeQueuePlace, outcome, fmt.Sprintf(format, args...)}
@@ -376,21 +392,27 @@ func judgeFreezeQueue(q freezeQueueReading) freezeResult {
 		return answer(freezeUnknown, "%s could not read #%d before the move: %s", q.Seam, q.Number, q.BeforeErr)
 	case !q.Before.Queued:
 		return answer(freezeUnknown, "#%d was not in the merge queue before the move", q.Number)
+	case q.Before.Head == "":
+		return answer(freezeUnknown, "%s read no head of #%d before the move, so the same head cannot be shown at the read", q.Seam, q.Number)
 	case q.AfterErr != "":
 		return answer(freezeUnknown, "%s could not read #%d after the move: %s", q.Seam, q.Number, q.AfterErr)
-	case !q.After.Queued:
-		return answer(freezeFail, "#%d left the merge queue after the move", q.Number)
-	case q.After.Position != q.Before.Position:
-		return answer(freezeFail, "#%d moved from place %d to place %d", q.Number, q.Before.Position, q.After.Position)
 	case len(q.Writes) > 0:
 		return answer(freezeFail, "the queue took writes after the move: %v", q.Writes)
+	case q.After.Merged:
+		return answer(freezeInconclusive, "#%d merged before the read (head %s), so the queue shows nothing of the move", q.Number, q.After.Head)
+	case !q.After.Queued:
+		return answer(freezeInconclusive, "#%d left the merge queue before the read, and the seam saw no write that names who took it out", q.Number)
+	case q.After.Head != q.Before.Head:
+		return answer(freezeInconclusive, "#%d stands at head %s at the read, not at %s, the head it was queued at", q.Number, cmp.Or(q.After.Head, "none"), q.Before.Head)
+	case q.After.Position != q.Before.Position:
+		return answer(freezeFail, "#%d moved from place %d to place %d", q.Number, q.Before.Position, q.After.Position)
 	}
 	seen := "the seam sees no write"
 	if q.WritesSeen {
 		seen = "no write to the queue after the move"
 	}
-	return answer(freezePass, "#%d is in the merge queue at place %d before and after the move (%s, then %s); %s",
-		q.Number, q.After.Position, q.Before.State, q.After.State, seen)
+	return answer(freezePass, "#%d is in the merge queue at head %s at place %d before and after the move (%s, then %s); %s",
+		q.Number, q.After.Head, q.After.Position, q.Before.State, q.After.State, seen)
 }
 
 // The judge answers each clause from its own reading, and a reading that read nothing is UNKNOWN,
@@ -420,8 +442,8 @@ func TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading(t *testing.T) {
 			},
 			Slot:  freezeSlotReading{HeldAtMove: true, Index: 4, GoneAt: at(5), Polls: 150},
 			Saved: freezeSavedReading{LedgerBefore: 6, LedgerAfter: 2},
-			Queue: freezeQueueReading{Seam: "stand-in", Number: 86, Before: freezeQueueEntry{true, 2, "QUEUED"},
-				After: freezeQueueEntry{true, 2, "QUEUED"}, WritesSeen: true},
+			Queue: freezeQueueReading{Seam: "stand-in", Number: 86, Before: freezeQueueEntry{Queued: true, Position: 2, State: "QUEUED", Head: "b3cbd5bb"},
+				After: freezeQueueEntry{Queued: true, Position: 2, State: "QUEUED", Head: "b3cbd5bb"}, WritesSeen: true},
 		}
 	}
 	if v := judgeBacklogFreeze(passing()); v.Outcome != freezePass {
@@ -462,9 +484,20 @@ func TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading(t *testing.T) {
 		{"a slot never polled", func(r *freezeReadings) { r.Slot.Polls = 0 }, freezeSlotReturns, freezeUnknown},
 		{"a pull request not queued before the move", func(r *freezeReadings) { r.Queue.Before.Queued = false }, freezeQueuePlace, freezeUnknown},
 		{"a queue read that failed", func(r *freezeReadings) { r.Queue.AfterErr = "502" }, freezeQueuePlace, freezeUnknown},
-		{"a pull request that left the queue", func(r *freezeReadings) { r.Queue.After.Queued = false }, freezeQueuePlace, freezeFail},
+		{"a pull request queued before the move with no head read", func(r *freezeReadings) { r.Queue.Before.Head = "" }, freezeQueuePlace, freezeUnknown},
+		{"a pull request that merged before the read", func(r *freezeReadings) {
+			r.Queue.After = freezeQueueEntry{Head: "b3cbd5bb", Merged: true}
+		}, freezeQueuePlace, freezeInconclusive},
+		{"a pull request that left the queue before the read", func(r *freezeReadings) {
+			r.Queue.After = freezeQueueEntry{Head: "b3cbd5bb"}
+		}, freezeQueuePlace, freezeInconclusive},
+		{"the same pull request at another head", func(r *freezeReadings) { r.Queue.After.Head = "9f1c2d3e" }, freezeQueuePlace, freezeInconclusive},
 		{"a pull request at another place", func(r *freezeReadings) { r.Queue.After.Position = 1 }, freezeQueuePlace, freezeFail},
 		{"a write to the queue", func(r *freezeReadings) { r.Queue.Writes = []string{"dequeuePullRequest #86"} }, freezeQueuePlace, freezeFail},
+		{"a write that took the pull request out of the queue", func(r *freezeReadings) {
+			r.Queue.Writes = []string{"dequeuePullRequest #86"}
+			r.Queue.After = freezeQueueEntry{Head: "b3cbd5bb"}
+		}, freezeQueuePlace, freezeFail},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := passing()
@@ -486,6 +519,25 @@ func TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading(t *testing.T) {
 			}
 		})
 	}
+	t.Run("still queued at the same head", func(t *testing.T) {
+		r := passing()
+		if got := judgeBacklogFreeze(r).of(freezeQueuePlace); got.Outcome != freezePass || !strings.Contains(got.Why, "at head b3cbd5bb at place 2") {
+			t.Fatalf("the pull request still queued at its head and place answers %s (%s), want PASS naming the head and the place", got.Outcome, got.Why)
+		}
+	})
+	t.Run("an inconclusive queue outranks a failing writer", func(t *testing.T) {
+		r := passing()
+		r.Writers[1].Lines = lines(-40, 12)
+		r.Queue.After = freezeQueueEntry{Head: "b3cbd5bb", Merged: true}
+		v := judgeBacklogFreeze(r)
+		if v.Outcome != freezeInconclusive || v.of(freezeBackgroundWriter).Outcome != freezeFail {
+			t.Fatalf("a run whose pull request merged and whose background writer failed answers %s with background-writer %s, want INCONCLUSIVE with FAIL: no such run is a valid control",
+				v.Outcome, v.of(freezeBackgroundWriter).Outcome)
+		}
+		if line := v.line("control"); !strings.Contains(line, " verdict=INCONCLUSIVE ") {
+			t.Fatalf("the verdict line %q does not say verdict=INCONCLUSIVE", line)
+		}
+	})
 	t.Run("no move read", func(t *testing.T) {
 		r := passing()
 		r.Move = time.Time{}

@@ -79,6 +79,10 @@ const (
 	// freezeRunEnv names the run in the verdict line: control or positive. The script sets it;
 	// the driver's procedure and judge are the same for both.
 	freezeRunEnv = "BACKLOG_FREEZE_RUN"
+	// freezeQueueFaultEnv, where set, makes the queue stand-in merge the task's pull request
+	// (freezeQueueFaultMerge) or move it to another head (freezeQueueFaultHead) right after the
+	// move, so the run must answer INCONCLUSIVE: the script's --queue-fault sets it.
+	freezeQueueFaultEnv = "BACKLOG_FREEZE_QUEUE_FAULT"
 	// freezeInTurnFile and freezeBackgroundFile are the two writers' files in the working copy.
 	freezeInTurnFile     = "backlog-freeze-in-turn.log"
 	freezeBackgroundFile = "backlog-freeze-background.log"
@@ -108,6 +112,10 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 		}
 	}
 	run := cmp.Or(os.Getenv(freezeRunEnv), "unnamed")
+	queueFault := os.Getenv(freezeQueueFaultEnv)
+	if queueFault != "" && queueFault != freezeQueueFaultMerge && queueFault != freezeQueueFaultHead {
+		t.Fatalf("%s is %q: it takes %q, %q or nothing", freezeQueueFaultEnv, queueFault, freezeQueueFaultMerge, freezeQueueFaultHead)
+	}
 	r := startFirstMessageRig(t, "scripts/e2e/backlog-freeze-kind.sh", "Backlog freeze proof", nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "Backlog freeze proof", false)
@@ -168,7 +176,8 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	seedFreezePod(t, r, issue, inTurnTask)
 	seedFirstMessagePlan(t, r, issue, implementer)
 	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
-	var queue freezeQueue = serveFreezeGitHub(t, r, issue, firstMessagePodRepository)
+	standin := serveFreezeGitHub(t, r, issue, firstMessagePodRepository)
+	var queue freezeQueue = standin
 	installFreezeLedger(t, r)
 
 	o := r.overrides()
@@ -253,6 +262,11 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	move := moveFreezeIssueToBacklog(t, r, issue)
 	readings.Move = move
 	r.note("the person moved %s to backlog through the CLI; Dispatch's event time %s", issue, freezeStamp(move))
+	if queueFault != "" {
+		standin.fault(queueFault, firstMessagePullRequest)
+		r.note("the queue stand-in's fault %q (%s): #%d %+v; the run must answer INCONCLUSIVE", queueFault, freezeQueueFaultEnv,
+			firstMessagePullRequest, standin.entryOf(firstMessagePullRequest))
+	}
 
 	// Every poll until 30 s after the move, then the reads.
 	until := move.Add(freezeReadAfter)
@@ -1021,8 +1035,9 @@ func freezeJSON(t *testing.T, v any) string {
 // freezeQueue is GitHub's merge queue as the proof writes and reads it: the one seam the proof
 // reaches GitHub's queue through. freezeQueueStandin is the rehearsal's. A run against a test
 // repository with a merge-queue ruleset implements it with GitHub's own GraphQL as a person:
-// enqueuePullRequest for enqueue, the pull request's mergeQueueEntry for entry, and no ledger of
-// writes, so writesAfter answers false and the judge reads the entry alone
+// enqueuePullRequest for enqueue; for entry, the pull request's mergeQueueEntry, headRefOid and
+// merged, so the judge can establish that the same pull request at the same head is still queued;
+// and no ledger of writes, so writesAfter answers false and the judge reads the entry alone
 // (scripts/e2e/docs/backlog-freeze-kind.md says what such a seam must hold).
 type freezeQueue interface {
 	describe() string
@@ -1034,15 +1049,21 @@ type freezeQueue interface {
 
 // freezeQueueStandin answers GitHub's GraphQL for the queue of the stand-in's repository: each
 // enqueuePullRequest and dequeuePullRequest, from any caller, changes the queue and is recorded;
-// the read of a pull request's mergeQueueEntry answers its place. Every other request goes on to
-// the GitHub stand-in behind it. The stand-in's queue never advances on its own: no merge group
-// runs, so an entry keeps its place until a write moves it.
+// the read of a pull request answers its queue entry, its head and whether it merged. Every other
+// request goes on to the GitHub stand-in behind it. The stand-in's queue never advances on its
+// own: no merge group runs, so an entry keeps its place and its head until a write or a fault
+// (fault) moves it.
 type freezeQueueStandin struct {
 	url string
+	// head is every pull request's head, the commit the GitHub stand-in answers for the issue's.
+	head string
 
 	mu      sync.Mutex
 	entries []int
 	writes  []freezeQueueWrite
+	// merged and heads are what a fault changed: a pull request merged, and one moved to a head.
+	merged map[int]bool
+	heads  map[int]string
 }
 
 // freezeQueueWrite is one write the stand-in took: when, which mutation, the pull request it names
@@ -1059,7 +1080,7 @@ type freezeQueueWrite struct {
 const freezeQueueHeader = "X-Backlog-Freeze-Proof"
 
 // freezeQueueRead is the GraphQL read of a pull request's merge queue entry.
-const freezeQueueRead = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number mergeQueueEntry{position state}}}}`
+const freezeQueueRead = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number merged headRefOid mergeQueueEntry{position state}}}}`
 
 // freezeNodeID is the stand-in's node id of pull request number.
 func freezeNodeID(number int) string { return "PR_backlog_freeze_" + strconv.Itoa(number) }
@@ -1071,7 +1092,7 @@ var freezeNodePattern = regexp.MustCompile(`PR_backlog_freeze_(\d+)`)
 // it, and points the daemon at it.
 func serveFreezeGitHub(t *testing.T, r *rig, issue string, repo firstMessageRepository) *freezeQueueStandin {
 	t.Helper()
-	queue := &freezeQueueStandin{}
+	queue := &freezeQueueStandin{head: repo.head, merged: map[int]bool{}, heads: map[int]string{}}
 	github := &liveGitHub{t: t, base: repo.branch, sha: repo.head, key: issue, number: firstMessagePullRequest, also: map[string]any{}}
 	github.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if queue.serve(w, req) {
@@ -1113,7 +1134,7 @@ func (q *freezeQueueStandin) serve(w http.ResponseWriter, req *http.Request) boo
 	case request.Query == freezeQueueRead:
 		number, _ := request.Variables["number"].(float64)
 		entry := q.entryOf(int(number))
-		answer := map[string]any{"number": int(number), "mergeQueueEntry": nil}
+		answer := map[string]any{"number": int(number), "merged": entry.Merged, "headRefOid": entry.Head, "mergeQueueEntry": nil}
 		if entry.Queued {
 			answer["mergeQueueEntry"] = map[string]any{"position": entry.Position, "state": entry.State}
 		}
@@ -1143,15 +1164,44 @@ func (q *freezeQueueStandin) serve(w http.ResponseWriter, req *http.Request) boo
 	return true
 }
 
-// entryOf is number's place in the queue now.
+// entryOf is number's queue state now: its place, its head and whether it merged.
 func (q *freezeQueueStandin) entryOf(number int) freezeQueueEntry {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	at := slices.Index(q.entries, number)
-	if at < 0 {
-		return freezeQueueEntry{}
+	entry := freezeQueueEntry{Head: q.head, Merged: q.merged[number]}
+	if moved, ok := q.heads[number]; ok {
+		entry.Head = moved
 	}
-	return freezeQueueEntry{Queued: true, Position: at + 1, State: "QUEUED"}
+	if at := slices.Index(q.entries, number); at >= 0 {
+		entry.Queued, entry.Position, entry.State = true, at+1, "QUEUED"
+	}
+	return entry
+}
+
+// The faults the stand-in can make in the queue after the move, so the run's inconclusive branch
+// can be driven (freezeQueueFaultEnv): the pull request merges, as a queue whose minimum is one
+// entry merges it once its required check passes, or it moves to another head, as a push does.
+const (
+	freezeQueueFaultMerge = "merge"
+	freezeQueueFaultHead  = "head"
+)
+
+// freezeQueueMovedHead is the head the head fault moves the pull request to.
+const freezeQueueMovedHead = "0000000000000000000000000000000000000f2e"
+
+// fault makes fault happen to pull request number now, as GitHub would, with no write of the
+// queue's: the merge takes it out of the queue merged, and the head fault moves it to another head
+// in its place.
+func (q *freezeQueueStandin) fault(fault string, number int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	switch fault {
+	case freezeQueueFaultMerge:
+		q.entries = slices.DeleteFunc(q.entries, func(n int) bool { return n == number })
+		q.merged[number] = true
+	case freezeQueueFaultHead:
+		q.heads[number] = freezeQueueMovedHead
+	}
 }
 
 func (q *freezeQueueStandin) describe() string {
@@ -1195,11 +1245,15 @@ func (q *freezeQueueStandin) dequeue(number int) error {
 	return q.graphql(`mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}`, map[string]any{"id": freezeNodeID(number)}, nil)
 }
 
+// entry reads the pull request's queue state: its merge queue entry, the head it stands at, and
+// whether it merged, as GitHub's own GraphQL answers them.
 func (q *freezeQueueStandin) entry(number int) (freezeQueueEntry, error) {
 	var answer struct {
 		Data struct {
 			Repository struct {
 				PullRequest *struct {
+					Merged          bool   `json:"merged"`
+					HeadRefOid      string `json:"headRefOid"`
 					MergeQueueEntry *struct {
 						Position int    `json:"position"`
 						State    string `json:"state"`
@@ -1215,10 +1269,11 @@ func (q *freezeQueueStandin) entry(number int) (freezeQueueEntry, error) {
 	if pr == nil {
 		return freezeQueueEntry{}, fmt.Errorf("GitHub answered no pull request #%d", number)
 	}
-	if pr.MergeQueueEntry == nil {
-		return freezeQueueEntry{}, nil
+	entry := freezeQueueEntry{Head: pr.HeadRefOid, Merged: pr.Merged}
+	if pr.MergeQueueEntry != nil {
+		entry.Queued, entry.Position, entry.State = true, pr.MergeQueueEntry.Position, pr.MergeQueueEntry.State
 	}
-	return freezeQueueEntry{Queued: true, Position: pr.MergeQueueEntry.Position, State: pr.MergeQueueEntry.State}, nil
+	return entry, nil
 }
 
 // writesAfter is each write to the queue after at by any caller but the proof.
