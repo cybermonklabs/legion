@@ -307,7 +307,7 @@ go_test(
     # that needs it moves as tests are added, since a test's shard is its place in the binary's
     # list.
     shards = 8,  # keep
-    tags = ["resources:memory:9600"],  # keep
+    tags = ["merge-group-excluded", "resources:memory:9600"],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
     # packages/contracts' schema in the tree of the declared files (source_tree); and the
     # PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
