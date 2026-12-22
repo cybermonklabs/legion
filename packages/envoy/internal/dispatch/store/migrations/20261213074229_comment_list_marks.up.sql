@@ -8,18 +8,18 @@
 -- thousand comments that read every row, mention, delivery attempt and display tree from disk to
 -- change one of them. This table says which: one row per comment per list, holding the watermark
 -- value the comment's newest write raised the list to. A reader that kept the list as it stood at
--- watermark W reads the comments whose mark is past W, and nothing else (api's
+-- watermark W reads the comments whose mark is past W. It also reads again each block that a kept
+-- comment replies to, since a block is read from another item and no mark covers it (api's
 -- comment_list_rows.go).
 --
--- The mark is written by the same deferred triggers, in the same call of comment_list_mark, by
--- the statement right after the upsert that raises the watermark, so the two are one fact: the
--- watermark row is locked by the upsert until the writing transaction commits, the marks carry
--- the values in the order their transactions commit, and a
--- reader sees a mark and the write it marks together or neither. A mark outlives its comment, so
--- a deleted comment reads as a mark with no row, which tells the reader to drop it; a comment
--- moved between lists marks both, so the list it left drops it too. No foreign key, for the
--- reason comment_watermarks has none: the triggers run at commit, after a delete of the comment or
--- its owner in the same transaction.
+-- The mark is written by the same deferred triggers, in the same call of comment_list_mark, by the
+-- statement right after the upsert that raises the watermark, so the two are one fact: the
+-- watermark row is locked by the upsert until the writing transaction commits, the marks carry the
+-- values in the order their transactions commit, and a reader sees a mark and the write it marks
+-- together or neither. A mark outlives its comment, so a deleted comment reads as a mark with no
+-- row, which tells the reader to drop it; a comment moved between lists marks both, so the list it
+-- left drops it too. No foreign key, for the reason comment_watermarks has none: the triggers run
+-- at commit, after a delete of the comment or its owner in the same transaction.
 --
 -- The migration takes SHARE ROW EXCLUSIVE on comments, comment_mentions and comment_deliveries
 -- (ENABLE ALWAYS below) and on comment_watermarks (the guard's create trigger), each held to its

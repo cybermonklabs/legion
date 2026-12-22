@@ -2,30 +2,31 @@
 -- replaces: 20261202072449_search_text_versions_spec.up.sql sha256:31977d88eb84b8fe93036cb3471661784c7baa6ac1146f84b97ab34f38894c01
 -- replaces: 20261202072449_search_text_versions_spec.up.sql sha256:a3b710217794bd1d0965a50e53c98b9bcf4267e2def490f4de87224aa951ac48
 --
--- An issue version of the keyword table (search_text_versions, migration
--- 20261120021308) stores its spec's vector once. An issue version's vector is its key and title at
--- weight A and the text of its spec version at weight C, and the spec version's own vector is
--- already stored in artifact_versions.search, the row its spec_artifact_id and spec_version name
--- (av below). The keyword fill (internal/dispatch/textversions) writes every new issue version
--- whole and marks none, so an issue's latest version is always whole and unmarked. The fill's
--- background pass (runner.specVectors in internal/dispatch/textversions/specvectors.go) narrows each issue version that a later version of the same issue has replaced:
--- where the row's whole vector equals ts_filter(search, '{a}') || setweight(av.search, 'C') byte for
--- byte, it stores ts_filter(search, '{a}') || strip(av.search) in its place (the key and the title
--- with their positions, and the spec's lexemes without positions, which the GIN index still holds)
--- and marks the row 'version'; any other replaced issue version it marks 'row' and leaves whole,
--- but one whose spec version has markdown and no vector, which it leaves whole and unmarked for a
--- later sweep.
--- store.TextVersions.SQL() gives a 'version' row's whole vector back as its search column,
+-- A replaced issue version of the keyword table (search_text_versions, migration 20261120021308)
+-- can store its spec's vector once. An issue version's vector is its key and title at weight A and
+-- the text of its spec version at weight C, and the spec version's own vector is already stored in
+-- artifact_versions.search, the row its spec_artifact_id and spec_version name (av below). The
+-- keyword fill (internal/dispatch/textversions) writes every new issue version whole and marks
+-- none, so an issue's latest version is always whole and unmarked. The fill's background pass
+-- (runner.specVectors in internal/dispatch/textversions/specvectors.go) narrows each issue version
+-- that a later version of the same issue has replaced: where the row's whole vector equals
+-- ts_filter(search, '{a}') || setweight(av.search, 'C') byte for byte, it stores
+-- ts_filter(search, '{a}') || strip(av.search) in its place (the key and the title with their
+-- positions, and the spec's lexemes without positions, which the GIN index still holds) and marks
+-- the row 'version'; any other replaced issue version it marks 'row' and leaves whole, but one
+-- whose spec version has markdown and no vector, which it leaves whole and unmarked for a later
+-- sweep. store.TextVersions.SQL() gives a 'version' row's whole vector back as its search column,
 -- ts_filter(search, '{a}') || setweight(av.search, 'C'), the value the pass proved equal, and the
 -- stored vector as its match_search column.
 --
 -- This is the narrowing case of 20261120021308's three permitted updates: re-read, narrowing and
--- restoration. The pass updates a replaced issue version once when it narrows it.
--- Its "a version of an unchanged item equals that column" still holds of the rows, since an unchanged item's version is its latest,
--- which the pass never narrows; a narrowed row's search equals no item's column. An issue's spec
--- version cannot go from under a 'version' row: a primary document keeps is_primary for good and
--- cannot be removed. A version's stored vector changes where its markdown is updated, which the
--- trigger artifact_versions_search follows, or where the vector is written past that trigger.
+-- restoration. The pass updates a replaced issue version once when it narrows it. Its "a version of
+-- an unchanged item equals that column" still holds of the rows, since an unchanged item's version
+-- is its latest, which the pass never narrows; a narrowed row's search equals no item's column. An
+-- issue's spec version cannot go from under a 'version' row: a primary document keeps is_primary
+-- for good and cannot be removed. A version's stored vector changes where its markdown is updated,
+-- which the trigger artifact_versions_search follows, or where the vector is written past that
+-- trigger.
 --
 -- search_text_versions_spec holds one row for each issue version the pass decided, and none for
 -- one it left for a later sweep (its spec version has markdown and no vector):

@@ -4,7 +4,9 @@
 -- repository at one pass of the merge window that judged it, one row each, written once.
 --   repo          the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
 --   id            the group's own id, a UUIDv7.
---   pass_at       the time of the pass that chose it.
+--   pass_at       database time: that of the window evaluation that judged the group, or, for a
+--                 recheck of that judgement that changed the group, the time the recheck was
+--                 recorded.
 --   judgement     database-issued identity of the window evaluation, immutable on rechecks.
 --   base_sha      the head of the default branch the group is built on.
 --   members       the pull requests the group holds, in the order it applies them, as a JSON
