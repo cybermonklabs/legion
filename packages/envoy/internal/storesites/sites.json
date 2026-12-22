@@ -5982,8 +5982,15 @@
       "verbs": [
         "INFO"
       ],
-      "reached": [],
-      "mode": "not-reached"
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "start"
+        }
+      ]
     },
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
@@ -6239,6 +6246,18 @@
           "settings": {
             "ENVOY_WEBHOOKS": "github,slack"
           }
+        }
+      ],
+      "maker": {
+        "kind": "row"
+      }
+    },
+    {
+      "name": "KV_envoy_presence",
+      "needed_by": [
+        {
+          "process": "webhook-listener",
+          "settings": {}
         }
       ],
       "maker": {
