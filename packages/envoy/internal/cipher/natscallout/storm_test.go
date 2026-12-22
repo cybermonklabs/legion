@@ -128,8 +128,9 @@ func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce
 // service deciding requests. The hub is a build with no race detector, as a deployed hub is
 // (stormHub). back stays a build of this binary, so a race build checks the service. The clients
 // and first service stay here: they set the storm up.
+//
+//nolint:paralleltest // the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
-	// Not parallel: the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	connections := 500
 	if raceEnabled {
 		connections = 200
@@ -792,8 +793,9 @@ func requireEveryClientHeardInsideTheHubsTimeout(t *testing.T, server *testnats.
 // with two waiting had their slowest client return within 1.724 s, at least 276 ms below 2 s;
 // client time includes setup, and the verdict is the hub's zero give-ups. Neither the
 // arithmetic nor the measured margin guarantees scheduling under load.
+//
+//nolint:paralleltest // the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_storm", stormRequests)
@@ -811,8 +813,9 @@ func TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout(t *testing.T) {
 // connections before the hub gives up. Each decision needs no broker call, but the flood still
 // outruns one slot and sixteen waiting. Refusals past the bound run off the delivery goroutine
 // so they do not delay later requests.
+//
+//nolint:paralleltest // the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout(t *testing.T) {
-	// Not parallel: the hub must receive an answer to every request within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	registry := metrics.New()

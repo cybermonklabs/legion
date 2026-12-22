@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  `DispatchEvent` carries `step.recorded` (`StepRecordedPayloadSchema`, `StepRecordedPayload`) and
+  `plan.recorded` (`PlanRecordedPayloadSchema`, `PlanRecordedPayload`): one write of a run's step
+  record or of its plan, the payload the record as its route answers it, `id` the workflow node's
+  id, and `changed`, the fields of the record that write set, never empty. `StepRecordSchema` and
+  `PlanRecordSchema` are the records themselves, under the spellings guard. Neither payload schema
+  is strict, so a field a later Dispatch adds is dropped rather than refused. `DISPATCH_EVENT_TYPES`
+  and `isEventType` name both, and `internal/contracts` lists both in `DispatchEventTypes`. A
+  record is a row of Dispatch's event log that no issue owns: `dispatchRecordSubject(project, key,
+  type)` (Go `DispatchRecordSubject`) names the subject it goes out on,
+  `notifications.dispatch.record.<PROJECT>.<KEY>.<type>`, `DISPATCH_RECORD_TOPIC_PREFIX` begins it,
+  and `subjectProject` reads the family's project from its first token, as the Go twin does.
+  `fixtures/dispatch-events` holds each as the bus carries it: a run's start and its failed end,
+  and a default plan and the owner's version that replaced it.
+  `DispatchServerStartedPayloadSchema` carries `emits`, the event kinds the announced build
+  publishes for step and plan writes (`["step.recorded", "plan.recorded"]` for a build that
+  publishes them), and `emits_fields`, the fields the build adds to events that existed before it,
+  each `<event type>:<field>`; a list left out, null or empty names none. Dispatch's
+  `server_build_announcements` holds the same lists in its `emits` and `emits_fields` columns, the
+  record a reader holds each build to.
+time: 2026-12-15T03:02:40Z
+custom:
+    Issue: dispatch-step-events
