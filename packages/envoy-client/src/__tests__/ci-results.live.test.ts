@@ -9,6 +9,7 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -126,7 +127,7 @@ const PROXY_USER = "agent-secrets";
  *  directory of the file's own. */
 async function exec(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
   const child = Bun.spawn([...argv], {
-    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env, ...bunCacheOff },
     stdout: "pipe",
     stderr: "pipe",
   });

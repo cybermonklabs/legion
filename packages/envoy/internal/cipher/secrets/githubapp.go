@@ -541,7 +541,8 @@ type installationMint struct {
 // Each token request names the profile's permissions cut to what that installation holds (cut),
 // so GitHub never grants a permission the request did not name, and the scope's repositories of
 // that installation's account alone, by name, as GitHub's body takes them (repositoriesOf); the
-// release names each entry the cut left out (Minted.LeftOut). A cut that leaves no permission, or
+// release names each entry the cut left out (Minted.LeftOut) and, in either value form, the
+// installation each account's token is of (Minted.Scopes). A cut that leaves no permission, or
 // metadata alone of a profile that names more (emptyCut), refuses the release (ErrMintEmptyCut)
 // before any token request, for every account, since GitHub answers a request naming none with
 // every permission the installation holds, and a token of metadata alone does nothing the
@@ -736,13 +737,13 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 	if scope.Value == githubname.ValueToken {
 		// The check above has refused a value-token scope of more than one installation, so the
 		// one installation minted is the release.
-		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each)}, nil
+		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each), Scopes: scopesOf(each)}, nil
 	}
 	encoded, err := minted.Encode()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: encoded, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each)}, nil
+	return Minted{Value: encoded, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each), Scopes: scopesOf(each)}, nil
 }
 
 // selectInstallations is each installation of installations, an App's listing, that a release of
@@ -850,6 +851,16 @@ func accountsOf(each []installationMint) ([]string, map[string][]string) {
 	}
 	slices.Sort(accounts)
 	return slices.Compact(accounts), leftOut
+}
+
+// scopesOf is, by each account each is of, lowercased, the installation that account's token is
+// of (Minted.Scopes).
+func scopesOf(each []installationMint) map[string]TokenScope {
+	scopes := make(map[string]TokenScope, len(each))
+	for _, one := range each {
+		scopes[one.account] = TokenScope{Account: one.account, InstallationID: one.installation.ID}
+	}
+	return scopes
 }
 
 // appOf is the opening Mint and Metadata share: req's scope and the App its stored value holds,
