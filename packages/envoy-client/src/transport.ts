@@ -520,12 +520,18 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
       `the listener gave ${interest.session_id} no consumer: it ${said}, and a session receives only what its own consumer holds`
     );
   }
-  const subagentDirect =
-    typeof body === "object" &&
-    body !== null &&
-    "subagent_direct" in body &&
-    body.subagent_direct === true;
-  return { ...interest, delivery: delivery.data, ...(subagentDirect ? { subagentDirect } : {}) };
+  const capability =
+    typeof body === "object" && body !== null && "subagent_direct" in body
+      ? body.subagent_direct
+      : undefined;
+  if (capability !== undefined && typeof capability !== "boolean") {
+    throw new Error("the listener answered an invalid subagent_direct capability");
+  }
+  return {
+    ...interest,
+    delivery: delivery.data,
+    ...(capability === true ? { subagentDirect: true } : {}),
+  };
 }
 
 /**

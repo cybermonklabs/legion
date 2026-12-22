@@ -305,7 +305,6 @@ import { sessionDispatchClient } from "../src/dispatch-session";
 import {
   recordEnvoySession,
   resolveEnvoySession,
-  resolveLegacyReplyAddress,
   resolveSubagentTopicRelay,
   type SubagentTopicRelay,
   type SubagentTopicTarget,
@@ -7641,10 +7640,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const directAddressError = "Envoy could not register the task subagent's direct reply address";
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
-    confirmsLegacyReplyAddress: () =>
-      !shuttingDown && sessionOpen(parentID) && relay?.subagentDirect === false,
     directAddress: async (target, childID) => {
-      if (shuttingDown || parentID === "" || !sessionOpen(parentID)) return undefined;
+      // Keep the owning instance, not its old ID, when that instance switches sessions.
+      const parentID = sessionID;
+      const parentOpen = () => !shuttingDown && parentID !== "" && sessionOpen(parentID);
+      if (!parentOpen()) return undefined;
       if (!target.open()) throw new Error(directAddressError);
       if (relay?.subagentDirect === false) return parentID;
       if (!relay?.subagentDirect || !ledgerOpen()) {
@@ -7672,17 +7672,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           let legacy = false;
           try {
             await ledgerFollowedChanged();
-            if (target.open() && sessionOpen(parentID)) {
+            if (parentOpen() && target.open()) {
               const answer = await registerSession();
-              legacy = answer.subagentDirect !== true;
-              if (
-                answer.subagentDirect &&
-                answer.topics.includes(topic) &&
-                directSubagents.get(topic) === child &&
-                sessionOpen(parentID) &&
-                target.open()
-              ) {
-                return address;
+              if (parentOpen() && target.open() && directSubagents.get(topic) === child) {
+                legacy = answer.subagentDirect !== true;
+                if (answer.subagentDirect && answer.topics.includes(topic)) return address;
               }
             }
           } catch (error) {
@@ -7695,7 +7689,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               error: messageFor(error),
             })
           );
-          if (legacy && sessionOpen(parentID) && target.open()) return parentID;
+          if (legacy && parentOpen() && target.open()) return parentID;
           throw new Error(directAddressError);
         },
         sharedInterestTurns
@@ -7705,13 +7699,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return child.opening;
     },
     attachDirect: (target, childID) => {
-      if (!sessionOpen(parentID)) return;
-      const address = taskSubagentAddress(parentID, childID);
+      if (shuttingDown || !sessionOpen(sessionID)) return;
+      const address = taskSubagentAddress(sessionID, childID);
       if (address === undefined) return;
       const child = directSubagents.get(legacyAgentSubject(address));
       if (child !== undefined) child.target = target;
     },
     detachDirect: async (target, childID) => {
+      const parentID = sessionID;
       const address = taskSubagentAddress(parentID, childID);
       if (address === undefined) return;
       const topic = legacyAgentSubject(address);
@@ -7911,11 +7906,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<string> => {
     if (sessionID !== "") return liveSessionID || sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
-    const address = await parentTopicRelay?.directAddress(subagentTopicTarget, subagentID);
-    if (address !== undefined) return address;
-    const legacy = resolveLegacyReplyAddress(context.sessionManager.getSessionFile());
-    if (legacy === undefined) throw new Error(directAddressError);
-    return legacy;
+    return (await parentTopicRelay?.directAddress(subagentTopicTarget, subagentID)) ?? "";
   };
 
   pi.on("session_start", async (_event, context) => {

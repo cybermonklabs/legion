@@ -24994,7 +24994,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test.each(["supported", "old", "rejected", "unavailable"] as const)(
+  test.each(["supported", "old", "rejected", "unavailable", "malformed"] as const)(
     "a task subagent advertises a shared direct address only after listener acceptance (%s)",
     async (mode) => {
       const fixture = transcriptFixture();
@@ -25023,7 +25023,10 @@ describe("envoy OMP extension", () => {
         const answer = await result.json();
         return response({
           ...answer,
-          subagent_direct: true,
+          subagent_direct:
+            mode === "malformed" && registrations.at(-1)?.topics.includes(directTopic)
+              ? "true"
+              : true,
           topics:
             mode === "rejected"
               ? answer.topics.filter((topic: string) => topic !== directTopic)
@@ -25058,7 +25061,7 @@ describe("envoy OMP extension", () => {
             undefined,
             child.context
           );
-          if (mode === "rejected" || mode === "unavailable") {
+          if (mode === "rejected" || mode === "unavailable" || mode === "malformed") {
             expect(identity?.isError).toBe(true);
             expect(sent?.isError).toBe(true);
             expect(sent?.content[0]?.text).toContain(
@@ -25090,6 +25093,54 @@ describe("envoy OMP extension", () => {
       }
     }
   );
+
+  test("a late legacy registration answer cannot address a stopped parent", async () => {
+    const fixture = transcriptFixture();
+    const posted = recordingMessages();
+    const standIn = rowFetch();
+    const arrived = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}");
+      if (topics.includes("notifications.agent.subagent~c2VzX3BhcmVudA~ses_child")) {
+        arrived.resolve();
+        await reply.promise;
+        return result;
+      }
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess("late-legacy", "ses_parent", fixture.transcript);
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const send = child.tools.find((tool) => tool.name === "envoy_send");
+        const sent = send?.execute(
+          "send",
+          { session_id: "ses_peer", message: "work?", expects_reply: "required" },
+          undefined,
+          undefined,
+          child.context
+        );
+        await arrived.promise;
+        const stopping = host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        reply.resolve();
+        expect((await sent)?.isError).toBe(true);
+        expect(posted).toEqual([]);
+        await stopping;
+      } finally {
+        reply.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
 
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
@@ -25990,36 +26041,48 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a subagent that outlives its session's shutdown reports no address", async () => {
-    const fixture = transcriptFixture();
-    try {
-      const posted = recordingMessages();
-      const host = await subagentProcess("shutdown-parent", "ses_parent", fixture.transcript);
-      const child = await host.boot(
-        "ses_child",
-        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
-      );
-      // The session deregisters with the listener here, so it is no longer an address a reply
-      // reaches — the `no live session` failure this whole record exists to stop.
-      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
-
-      const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
-      const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
-      expect(result?.details).toMatchObject({ sessionID: "" });
-      await child.tools
-        .find((tool) => tool.name === "envoy_send")
-        ?.execute(
-          "call-send",
-          { session_id: "ses_target", message: "after the parent went away" },
-          undefined,
-          undefined,
-          child.context
+  test.each([false, true])(
+    "a subagent that outlives its parent's shutdown reports no address (another root: %s)",
+    async (anotherRoot) => {
+      const fixture = transcriptFixture();
+      try {
+        const posted = recordingMessages();
+        const host = await subagentProcess("shutdown-parent", "ses_parent", fixture.transcript);
+        const child = await host.boot(
+          "ses_child",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
         );
-      expect(posted[0]?.body).not.toHaveProperty("source_session");
-    } finally {
-      fixture.remove();
+        const other = anotherRoot
+          ? await host.boot(
+              "ses_other",
+              fixture.transcript("2026-09-23T00-02-00-000Z_ses_other.jsonl")
+            )
+          : undefined;
+        // The session deregisters with the listener here, so it is no longer an address a reply
+        // reaches — the `no live session` failure this whole record exists to stop.
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
+        expect(result?.details).toMatchObject({ sessionID: "" });
+        await child.tools
+          .find((tool) => tool.name === "envoy_send")
+          ?.execute(
+            "call-send",
+            { session_id: "ses_target", message: "after the parent went away" },
+            undefined,
+            undefined,
+            child.context
+          );
+        expect(posted[0]?.body).not.toHaveProperty("source_session");
+        if (other !== undefined) {
+          await other.handlers.get("session_shutdown")?.({}, other.context);
+        }
+      } finally {
+        fixture.remove();
+      }
     }
-  });
+  );
 
   test("a subagent's publish to a role its own parent holds says it was not delivered", async () => {
     const fixture = transcriptFixture();
