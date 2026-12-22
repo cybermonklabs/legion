@@ -405,13 +405,55 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 // recordDeliveryHandoff is POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs: the
 // accepting session records that it is handing the Send to its host now, before it does. A gone
 // session's recorded handoff is never failed for want of a receipt (reconcileWriteReceipt), and
-// the view reads it as handed over. It refuses as writtenDelivery does, and answers 200 the
-// attempt and stored body, idempotently: a repeat keeps the first handed_over_at. A settled
-// attempt is answered as it stands. The answer appends the attempt's receipt event once its
-// sender has settled it, so an open view reads the record.
+// the view reads it as handed over. It answers idempotently: a repeat keeps the first
+// handed_over_at. A settled attempt is answered as it stands.
 func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "a handoff record requires an agent bearer token") {
+	s.writeDeliveryHandoff(w, r, handoffWrite{
+		bearer:    "a handoff record requires an agent bearer token",
+		forbidden: "only the accepting session may record its handoff",
+		stands: func(attempt model.MessageDelivery) bool {
+			return attempt.HandedOverAt != nil || messageDeliverySettled(attempt)
+		},
+		set: `handoff = 'recorded', handed_over_at = now()`,
+	})
+}
+
+// clearDeliveryHandoff is POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears: the
+// accepting session clears its handoff record of an attempt whose host refused the Send having
+// written nothing, so that once the session is gone the deadline fails the attempt as it fails one
+// never handed over. The deadline drops a recorded attempt's due time (reconcileWriteReceipt), so a
+// clear that finds a pending receipt with none sets it now, and the next pass reads the session;
+// one that finds a due time keeps it. Only the session knows whether an earlier offer may have
+// written, so Dispatch refuses a clear only where it knows the attempt is past its handoff: a
+// written or taken receipt, or a settled attempt. It answers that attempt as it stands, as it
+// answers a repeat and an attempt with no record.
+func (s *server) clearDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
+	s.writeDeliveryHandoff(w, r, handoffWrite{
+		bearer:    "a handoff clear requires an agent bearer token",
+		forbidden: "only the accepting session may clear its handoff",
+		stands: func(attempt model.MessageDelivery) bool {
+			receipt := deref(attempt.WriteReceipt)
+			return attempt.HandedOverAt == nil || receipt == model.WriteReceiptWritten || receipt == model.WriteReceiptTaken ||
+				messageDeliverySettled(attempt)
+		},
+		set: `handoff = 'pending', handed_over_at = null,
+			write_receipt_due_at = coalesce(write_receipt_due_at, case when write_receipt = 'pending' then now() end)`,
+	})
+}
+
+// handoffWrite is what a handoff route does to the attempt: the messages of its refusals, whether
+// it answers the attempt as it stands, and else the columns its update sets.
+type handoffWrite struct {
+	bearer, forbidden string
+	stands            func(model.MessageDelivery) bool
+	set               string
+}
+
+// writeDeliveryHandoff serves a handoff route. It refuses as writtenDelivery does, and answers 200
+// the attempt and stored body. The answer appends the attempt's receipt event once its sender has
+// settled it, so an open view reads the handoff.
+func (s *server) writeDeliveryHandoff(w http.ResponseWriter, r *http.Request, write handoffWrite) {
+	if !s.requireAuthenticated(w, r) || !requireBearerCaller(w, r, apicode.AcceptForbidden, write.bearer) {
 		return
 	}
 	input := v2Body[actorInput](r)
@@ -451,10 +493,10 @@ func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if actor.Kind != "session" || actor.ID != attempt.SessionID || attempt.AcceptedAt == nil {
-		writeError(w, r, apicode.AcceptForbidden, "only the accepting session may record its handoff")
+		writeError(w, r, apicode.AcceptForbidden, write.forbidden)
 		return
 	}
-	if attempt.HandedOverAt != nil || messageDeliverySettled(attempt) {
+	if write.stands(attempt) {
 		WriteJSON(w, http.StatusOK, acceptedDelivery{
 			MessageDelivery: attempt, Body: message.Body, Answered: messageDeliverySettled(attempt),
 		})
@@ -462,7 +504,7 @@ func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	var event model.Event
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("", `update message_deliveries set handoff = 'recorded', handed_over_at = now()
+		b.Queue("", `update message_deliveries set `+write.set+`
 			where message_id = $1 and attempt = $2 returning `+messageDeliveryColumns,
 			message.ID, number,
 		).QueryRow(func(row pgx.Row) error {
@@ -474,7 +516,7 @@ func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 	})
 	if err == nil && attempt.State != model.DeliveryStatePending {
 		// The sender appends the one settled receipt of a pending attempt, which then carries
-		// the record (completeMessageDelivery).
+		// the handoff (completeMessageDelivery).
 		event, err = s.appendEvent(ctx, tx, messageDeliveryReceipt(message, actor, attempt, ""))
 	}
 	if err != nil {
