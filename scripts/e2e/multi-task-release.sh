@@ -530,10 +530,18 @@ runs_of() {
     '[.tasks[] | select(.task == $task) | .steps[] | select(.role == $role and .kind == $kind)]' <<<"$1"
 }
 # merges_of STEPS prints the merge runs of every task in Dispatch's steps answer STEPS that ended
-# passed, each {task, repo, pull_request, ended_at}.
+# passed, each {task, started_at, ended_at}. Dispatch's step records name no pull request (their
+# repo and pull_request are null), so a check reads a task's pull request from the daemon's record
+# (task_pull).
 merges_of() {
   jq -c '[.tasks[] | .task as $task | .steps[] | select(.kind == "merge" and .result == "passed")
-    | {task: $task, repo, pull_request, ended_at}]' <<<"$1"
+    | {task: $task, started_at, ended_at}]' <<<"$1"
+}
+# task_pull ISSUE TASK prints the number of the pull request the daemon's record of ISSUE holds for
+# its task TASK, and nothing where it holds none.
+task_pull() {
+  record "$1" | jq -r --arg task "$2" '([.tasks[]? | select(.id == $task) | .pullRequest.number] + [.pullRequests[]? | select(.task == $task) | .number])
+    | map(select(. != null)) | first // empty'
 }
 # plan_refusal ISSUE prints every tool result in the architect's transcript of ISSUE that holds
 # Legion's refusal of a plan (`PLAN_REFUSED`, the code register_plan answers 409 with), one JSON
@@ -709,7 +717,8 @@ m_early_merges_first() {
   first=$(jq -r "$jq_time"' [.tasks[] | select(.task == "checks") | .steps[] | select(.started_at != null) | .started_at] | sort_by(t) | first' <<<"$steps")
   merge=$(merges_of "$steps" | jq -c '[.[] | select(.task == "early")] | first')
   [ "$merge" != null ] || fail "early has no merge run that passed, and checks started at $first"
-  number=$(jq -r .pull_request <<<"$merge")
+  number=$(task_pull "$issue_m" early | keep m-early-merges-first early-pull-number.txt)
+  [ -n "$number" ] || fail "the daemon's record of M names no pull request of early: $(record "$issue_m" | jq -c '.tasks')"
   github=$(pull "$number" | keep m-early-merges-first early-pull.json)
   jq -e --arg first "$first" "$jq_time"' .merged == true and .base == "main" and ((.merged_at | t) < ($first | t))' <<<"$github" >/dev/null ||
     fail "early's pull request #$number is $(jq -c '{merged, merged_at, base}' <<<"$github"), and checks started at $first: it did not merge into main before checks began"
@@ -739,8 +748,8 @@ m_joined_test_and_review() {
   # early merged into main before checks started, as a merge commit or a squash, so checks' head
   # holds the commit its pull request merged as; left's and right's final commits come in as they
   # are.
-  merge=$(merges_of "$steps" | jq -r '[.[] | select(.task == "early")] | first | .pull_request // empty')
-  [ -n "$merge" ] || fail "early has no merge run that passed"
+  merge=$(task_pull "$issue_m" early)
+  [ -n "$merge" ] || fail "the daemon's record of M names no pull request of early"
   commit=$(pull "$merge" | jq -r '.merge_commit_sha // empty')
   [ -n "$commit" ] || fail "early's pull request #$merge has no merge commit"
   compare_holds "$commit" "$head" || fail "checks' head $head does not hold early's merge commit $commit (pull request #$merge)"
@@ -776,20 +785,21 @@ m_owner_accepts() {
 m_merged_twice() { merges_of "$(dispatch_steps "$issue_m")" | jq -e '[.[].task] | unique | length >= 2' >/dev/null || rest; }
 # m-two-merges: two pull requests of M merged into main, early's and checks', each its own.
 m_two_merges() {
-  local steps merges number github
+  local steps merges number github pulls task
   until_true 3600 "M's two merges to pass" m_merged_twice
   steps=$(dispatch_steps "$issue_m" | keep m-two-merges steps.json)
   merges=$(merges_of "$steps" | keep m-two-merges merges.json)
   [ "$(jq -c '[.[].task] | sort' <<<"$merges")" = '["checks","early"]' ] ||
-    fail "M's merge runs that passed are $(jq -c '[.[] | {task, pull_request}]' <<<"$merges"), want one of early and one of checks"
-  [ "$(jq '[.[].pull_request] | unique | length' <<<"$merges")" = 2 ] ||
-    fail "M's two merges name one pull request: $(jq -c '[.[].pull_request]' <<<"$merges")"
-  for number in $(jq -r '.[].pull_request' <<<"$merges"); do
+    fail "M's merge runs that passed are $(jq -c '[.[] | .task]' <<<"$merges"), want one of early and one of checks"
+  pulls=$(for task in early checks; do jq -cn --arg task "$task" --arg number "$(task_pull "$issue_m" "$task")" '{task: $task, number: $number}'; done | jq -s -c . | keep m-two-merges pulls.json)
+  jq -e 'all(.[]; .number != "") and ([.[].number] | unique | length == 2)' <<<"$pulls" >/dev/null ||
+    fail "the daemon's record of M does not name two pull requests, one of early and one of checks: $pulls"
+  for number in $(jq -r '.[].number' <<<"$pulls"); do
     github=$(pull "$number" | keep m-two-merges "pull-$number.json")
     jq -e '.merged == true and .base == "main"' <<<"$github" >/dev/null ||
       fail "M's pull request #$number is $(jq -c '{merged, base}' <<<"$github"), not merged into main"
   done
-  note "M merged twice: $(jq -r 'map("\(.task) as #\(.pull_request)") | join(" and ")' <<<"$merges")"
+  note "M merged twice: $(jq -r 'map("\(.task) as #\(.number)") | join(" and ")' <<<"$pulls")"
 }
 
 issue_done() { dispatch_get "issues/$1" | jq -e '.status == "done"' >/dev/null || rest; }
