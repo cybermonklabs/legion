@@ -70,7 +70,7 @@ async function expectEngineReading(view: Locator): Promise<void> {
     .toBe(JSON.stringify(listsSpacedByIndentedCodeReading));
 }
 
-test("an indented code block's trailing whitespace lines stay in the block and spread nothing in a past version of the spec @pr", async ({
+test("an indented code block's trailing whitespace lines stay in the block and spread nothing in a past version of the spec", async ({
   page,
   scene,
 }) => {

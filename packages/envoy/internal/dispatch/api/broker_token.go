@@ -106,10 +106,10 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
-// issueCreateScopes is the scopes of a marked project controller's own broker token:
-// model.ScopeIssueCreate alone. It is a slice of its own, as brokerPersonScopes is, so no request
-// allocates one and nothing appends to another credential's scopes. Read it, never write it:
-// every marked controller's credential shares this one slice.
+// issueCreateScopes is the scopes of the broker token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS
+// names, such as a project's controller pod: model.ScopeIssueCreate alone. It is a slice of its
+// own, as brokerPersonScopes is, so no request allocates one and nothing appends to another
+// credential's scopes. Read it, never write it: every such credential shares this one slice.
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
 // brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
@@ -307,8 +307,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// never holds legion-status.
 	//
 	// A token scoped to one project whose answer holds issue-create gets issueCreateScopes alone.
-	// The broker grants it only to an account entry marked by
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
+	// The broker grants it only to the token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names
+	// for its account. A named token that names no project, including the
 	// shared public-session account's token, gets no scope because oneProject is false. The
 	// broker never grants issue-create beside legion-status; an answer that held both would get
 	// daemonTokenScopes alone, since that case comes first below.
@@ -351,6 +351,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			Session:       caller.Session,
 			ReadOnly:      caller.ReadOnly,
 			ApproveOnly:   caller.ApproveOnly,
+			Delegated:     caller.Delegated,
+			ActingSession: caller.ActingSession,
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
@@ -361,6 +363,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			PersonPod:     caller.PersonPod,
 		},
 		Proven: true,
+	}
+	if caller.Delegated {
+		actor.Act = &model.ActorAct{Session: caller.ActingSession, SessionProven: true}
 	}
 	// A caller names a person or a service, never both and never neither (ciphertoken.Caller),
 	// and the two fields are set from the token alone, never from a body. whoami reports both.

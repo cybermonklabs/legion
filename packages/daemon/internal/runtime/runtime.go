@@ -96,6 +96,7 @@ type Runtime interface {
 	// processes only by the locators it is given, then ends nothing at all. The sandbox deletes no
 	// issue Sandbox of a tree whose lifecycle is open or releasing: those are CleanupTree's alone; and
 	// no controller Sandbox whose claim the store holds unretired when the delete is decided.
+	// Repository caches are maintained separately by RepositoryCacheSweeper.
 	ReconcileOrphans(ctx context.Context, known []Known, grace time.Duration) error
 	// AdoptWorkingCopy hands the working copy of the task whose branch is branch ("" for the
 	// issue's own) the git identity its commits are authored with, in the place the working copy
@@ -200,6 +201,15 @@ type Runtime interface {
 	// claim of the tree has retired and the tree's cleanup is reserved (store.CleanupReservedTree);
 	// nil once nothing of it remains. A runtime that holds nothing per tree returns nil at once.
 	CleanupTree(ctx context.Context, tree string) error
+}
+
+// RepositoryCacheSweeper is implemented by runtimes that keep repository caches.
+// The daemon runs a pass after boot reconciliation and after each periodic orphan
+// reconciliation. A pass logs individual cache failures for retry at the next pass
+// and returns the context's error if it is cut short. Each launch still ensures
+// its own repository's cache.
+type RepositoryCacheSweeper interface {
+	SweepRepositoryCaches(ctx context.Context) error
 }
 
 // ErrSessionFileMissing is a Resume whose session, named by spec.ResumeSessionFile or by the id
@@ -820,6 +830,129 @@ type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }
 
+// GatewayClassWriter writes the gateway-class mark (the pod-template label
+// `legion.dev/gateway-class: high` and its fencing counter annotation) on one Sandbox's pod
+// template, and finds at a daemon's boot every Sandbox of the project whose mark differs from what
+// its target wants. The daemon's run of a gateway_class outbox row calls WriteGatewayClass and acts
+// on its answer in the transaction that finishes the row: a refused write queues a follow-up naming
+// the uid the write read, and an unpinned one a row naming the uid it read, so every patch of a row
+// is fenced to one Sandbox. The daemon's boot calls SetGatewayClassBoot before its listing, so its
+// runner of the rows runs while the listing applies, and GatewayClassDifferences once its listing
+// has applied, queuing one row per difference. The Sandbox runtime implements it; tmux, whose
+// processes run in no pod, implements nothing here, and under it a row finishes with no act.
+type GatewayClassWriter interface {
+	// WriteGatewayClass makes one write of target's mark: it reads target's Sandbox from the API
+	// server, then what target wants (the record of its issue, or the boot's id for the
+	// controller), and writes the mark that rule asks for in one patch fenced to the uid and the
+	// counter it read. It takes no pod turn. A target that names no uid makes no patch and
+	// answers GatewayClassUnpinned with the uid it read. A read of the Sandbox that Kubernetes
+	// refused or whose answer was lost answers GatewayClassRefused for the uid target names, and a
+	// write whose own bound ends, in a patch's retry or in a read of the record or a raise of its
+	// counter, answers GatewayClassRefused for the uid it read. The error is a read of the record
+	// or a raise of its counter that failed otherwise, or a read of the Sandbox that ctx ended,
+	// never Kubernetes' answer to the patch, which the answer carries.
+	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
+	// SetGatewayClassBoot sets bootID as the running boot's id, the counter every write of the
+	// controller's mark carries from then on. A bootID not above 0 is an error and sets nothing.
+	SetGatewayClassBoot(bootID int64) error
+	// GatewayClassDifferences lists the project's Sandboxes and pods through the API server: it
+	// answers one target for each Sandbox whose template's mark differs from what its target wants
+	// (for the controller, the boot's id SetGatewayClassBoot set, an error where none is set), each
+	// naming the uid read, and logs each pod whose own label differs from its Sandbox template's.
+	// It writes nothing and raises no record's counter.
+	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
+}
+
+// GatewayClassTarget is the Sandbox one write of the gateway-class mark is for: exactly one of an
+// issue key (the Sandbox its claims share, of this project's issue or of another project's, an
+// operator's spawn), the project controller's Sandbox, or a Sandbox named by its name (an issue
+// Sandbox that maps to no key, or a repository cache's or the image probe's). SandboxUID, where
+// set, is the uid of the Sandbox the target's writer read: a write finds a Sandbox of another uid
+// under the name gone, so a write prepared from one Sandbox never lands on its replacement.
+type GatewayClassTarget struct {
+	Issue      string
+	Controller bool
+	Sandbox    string
+	SandboxUID string
+}
+
+// Validate is an error unless t names exactly one target.
+func (t GatewayClassTarget) Validate() error {
+	named := 0
+	for _, set := range []bool{t.Issue != "", t.Controller, t.Sandbox != ""} {
+		if set {
+			named++
+		}
+	}
+	if named != 1 {
+		return fmt.Errorf("a gateway-class target names %d of an issue (%q), the controller (%t) and a Sandbox (%q), want exactly one",
+			named, t.Issue, t.Controller, t.Sandbox)
+	}
+	return nil
+}
+
+// GatewayClassOutcome is what one write of the gateway-class mark did (GatewayClassWrite), a closed
+// set the daemon's run of a row switches on.
+type GatewayClassOutcome int
+
+const (
+	// GatewayClassWritten is a write Kubernetes accepted: the template carries the mark its target
+	// wants.
+	GatewayClassWritten GatewayClassOutcome = iota + 1
+	// GatewayClassNothingToWrite is a template that already carried the mark its target wants, or a
+	// newer one: no patch was sent.
+	GatewayClassNothingToWrite
+	// GatewayClassGone is a target whose Sandbox is gone: none of its name, one being deleted, or
+	// one of another uid than the target names. Nothing was written.
+	GatewayClassGone
+	// GatewayClassRefused is a patch Kubernetes refused, or whose answer was lost: the write is
+	// still due, and the caller's follow-up, naming GatewayClassWrite.SandboxUID, is its fresh
+	// write.
+	GatewayClassRefused
+	// GatewayClassUnpinned is a target that named no uid: no patch was made, and the caller queues
+	// a write naming GatewayClassWrite.SandboxUID, the uid read.
+	GatewayClassUnpinned
+)
+
+func (o GatewayClassOutcome) String() string {
+	switch o {
+	case GatewayClassWritten:
+		return "written"
+	case GatewayClassNothingToWrite:
+		return "nothing to write"
+	case GatewayClassGone:
+		return "gone"
+	case GatewayClassRefused:
+		return "refused"
+	case GatewayClassUnpinned:
+		return "unpinned"
+	}
+	return fmt.Sprintf("GatewayClassOutcome(%d)", int(o))
+}
+
+// GatewayClassWrite is the answer of one write of the gateway-class mark: what it did, and the uid
+// of the Sandbox it read, which a refused or unpinned write's next row names. A gone write names
+// the uid the target named, the Sandbox it was for.
+type GatewayClassWrite struct {
+	Outcome    GatewayClassOutcome
+	SandboxUID string
+}
+
+type workspaceReadBudgetKey struct{}
+
+// WithWorkspaceReadBudget gives a workspace read its own minimum command budget.
+func WithWorkspaceReadBudget(ctx context.Context, budget time.Duration) context.Context {
+	return context.WithValue(ctx, workspaceReadBudgetKey{}, budget)
+}
+
+// WorkspaceReadBudget is the larger of the read's requested budget and the runtime's default.
+func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.Duration {
+	if budget, ok := ctx.Value(workspaceReadBudgetKey{}).(time.Duration); ok {
+		return max(budget, defaultBudget)
+	}
+	return defaultBudget
+}
+
 // WorkspaceWorkReader asks one live claim's process whether the issue workspace every claim of the
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
@@ -927,11 +1060,11 @@ func (e *NoWorkspaceReaderError) Error() string {
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
-// PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
-// no branch or tag on origin holds, and that is none of the merged heads the read was given nor an
-// ancestor of one. A commit with no change and no description is no work, and
-// neither is a commit a fetch left visible or a side head that no working copy and no bookmark
-// reaches (workspace.WorkRevset says why).
+// PodWorkspaceReader). Work is a commit under a workspace's working copy, a local bookmark, a
+// local tag or a side head the clone made that no branch or tag on origin holds, and that is none
+// of the merged heads the read was given nor an ancestor of one. A commit with no change and no
+// description is no work. An otherwise-unreferenced side head origin held when it entered the clone
+// is not counted either (workspace.ReadWork).
 type WorkspaceWork struct {
 	// Head is the commit id of the working copy the read was made in.
 	Head string
@@ -993,19 +1126,27 @@ type StartedAt struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// ErrWorkspaceSideHeadsNotRead means an older reader answered clean without affirming that its read
+// included side heads. Its answer cannot establish that the pod holds no work.
+var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
+
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
 // the wire refuses (shimwire.WorkspaceWorkResult.Validate) is err; a reader's refusal is refused,
-// its reason, which the wire requires to be set; otherwise the answer is the work read. A refusal
-// is a read that could not be made, and never the empty read: the caller names it as an error. The
-// caller names the pod where it knows it (WorkspaceWork.PodUID).
+// its reason, which the wire requires to be set. A clean ordinary answer from a reader that did not
+// affirm side-head coverage is ErrWorkspaceSideHeadsNotRead, never an answer of no work. An older
+// reader's work-bearing answer is still work. The caller names the pod where it knows it
+// (WorkspaceWork.PodUID).
 func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {
 	if err := answer.Validate(); err != nil {
 		return WorkspaceWork{}, "", err
 	}
 	if !answer.OK {
 		return WorkspaceWork{}, answer.Error, nil
+	}
+	if !answer.SideHeads && !answer.AllHeads && !answer.Changed && answer.Count == 0 {
+		return WorkspaceWork{}, "", ErrWorkspaceSideHeadsNotRead
 	}
 	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count}, "", nil
 }

@@ -61,8 +61,8 @@
 //     (label-features.ts, LabelFeatures): its profile's features.json (owner-cases.sh
 //     run_owner_cases).
 //     SKILL_SCENARIOS_SOURCE_FEATURES, required, is the original source head's record, read before
-//     any control's tree is made (scored-job.sh owner_cases_prepare): the sets a run takes are
-//     derived from it alone, so a control's own record never disables them.
+//     any control's tree is made (rig.sh source-features): the sets a run takes are derived from it
+//     alone, so a control's own record never disables them.
 //     SKILL_SCENARIOS_LABEL_CHECKOUT is required where joinedSteps is present. After all sessions,
 //     its own plan-check decides each selected stored joined plan, each at the version the write
 //     that stored it left (plan-version.ts storedPlanVersion), while replay is still live.

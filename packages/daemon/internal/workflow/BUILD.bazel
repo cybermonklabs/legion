@@ -6,7 +6,6 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 go_library(
     name = "workflow",
     srcs = [
-        "accepted_parent.go",
         "adopt.go",
         "architect_start.go",
         "architect_sweep.go",
@@ -78,6 +77,7 @@ go_library(
         "parked_decision.go",
         "plan.go",
         "plan_given.go",
+        "plan_sinks.go",
         "plan_stop.go",
         "pullrequest.go",
         "repository.go",
@@ -116,6 +116,7 @@ go_library(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/ghrepo",
@@ -135,6 +136,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -163,6 +165,7 @@ go_test(
         "architect_start_test.go",
         "architect_sweep_test.go",
         "ask_mirror_test.go",
+        "attestation_onmain_test.go",
         "attestation_round_test.go",
         "attestation_test.go",
         "awaiting_children_readers_test.go",
@@ -172,6 +175,7 @@ go_test(
         "awaiting_person_test.go",
         "awaiting_reconcile_test.go",
         "awaiting_slot_rule_test.go",
+        "backfill_readers_test.go",
         "backward_entry_test.go",
         "backward_pair_counts_test.go",
         "backward_reason_test.go",
@@ -257,6 +261,7 @@ go_test(
         "facts_of_a_task_test.go",
         "finished_attester_on_main_test.go",
         "finished_member_handover_test.go",
+        "first_join_rejoin_test.go",
         "first_message_wake_test.go",
         "first_start_test.go",
         "first_step_test.go",
@@ -270,6 +275,7 @@ go_test(
         "gate_log_test.go",
         "gate_messages_test.go",
         "gate_steps_test.go",
+        "handoff_clear_test.go",
         "handoff_line_extract_test.go",
         "handoff_started_step_test.go",
         "handoff_tasks_test.go",
@@ -309,8 +315,11 @@ go_test(
         "late_report_taken_test.go",
         "late_report_test.go",
         "late_synchronize_test.go",
+        "left_pull_request_scope_test.go",
+        "left_reads_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
+        "linger_member_pod_test.go",
         "link_read_before_the_run_test.go",
         "linked_pull_request_holds_test.go",
         "linked_pull_request_round10_reopen_test.go",
@@ -358,6 +367,7 @@ go_test(
         "merged_chain_close_test.go",
         "merged_child_close_test.go",
         "merged_gate_settle_test.go",
+        "merged_into_issue_base_closes_no_task_test.go",
         "merged_new_work_test.go",
         "merger_owed_beside_read_test.go",
         "move_back_targets_test.go",
@@ -415,6 +425,7 @@ go_test(
         "plan_role_review_type_change_test.go",
         "plan_roles_test.go",
         "plan_second_group_test.go",
+        "plan_sinks_test.go",
         "plan_slots_test.go",
         "plan_step_names_test.go",
         "production_close_read_test.go",
@@ -457,6 +468,7 @@ go_test(
         "retro_hold_r8_test.go",
         "retro_hold_test.go",
         "retro_lingering_tree_test.go",
+        "retro_passed_verify_test.go",
         "retro_task_test.go",
         "return_carry_guard_test.go",
         "return_counts_test.go",
@@ -498,9 +510,11 @@ go_test(
         "silence_test.go",
         "silent_phase_worker_test.go",
         "stack_rebase_test.go",
+        "stacked_join_stranded_test.go",
         "stacked_merge_rename_test.go",
         "stacked_merge_test.go",
         "stale_request_planless_test.go",
+        "stall_notice_producer_gap_test.go",
         "start_agent_numbered_test.go",
         "start_append_only_test.go",
         "start_branch_test.go",
@@ -528,6 +542,7 @@ go_test(
         "stop_task_test.go",
         "stop_waiting_step_test.go",
         "stranded_test.go",
+        "stream_facts_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",
         "sub_architect_revive_left_phase_test.go",
@@ -557,8 +572,13 @@ go_test(
         "unfinished_handover_test.go",
         "unknown_hold_origin_test.go",
         "verifying_hold_end_test.go",
+        "verifying_hold_standing_test.go",
+        "verifying_returns_lacking_test.go",
+        "verifying_review_return_test.go",
         "verifying_set_test.go",
+        "verifying_split_record_test.go",
         "verifying_tree_test.go",
+        "verifying_wait_test.go",
         "view_task_test.go",
         "volume_test.go",
         "waiting_attester_on_main_test.go",
@@ -603,13 +623,22 @@ go_test(
     # Its tests use a Postgres server and a pool of JetStream nats-servers of the target's own
     # (services), eight since its pool tests run in parallel, and reach no server a job runs. It
     # inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
-    # LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty, so its
-    # cache key is one for both. Both servers have arm64 builds, so it needs no x86_64 runner.
+    # LEGION_RUN_FUZZ_ITERS, which CI leaves empty and a developer may set by hand. Both servers
+    # have arm64 builds, so it needs no x86_64 runner.
     services = [
         "nats_jetstream_pool",
         "postgres",
     ],
-    tags = [],  # keep
+    # cpu:4: its Postgres server and its four parallel tests keep four CPUs busy, so it reserves all
+    # four of a leg's runner. Alone on a native arm64 pod of 4 CPUs (build-arm-spot), uncached at
+    # e8e1d26bdf25, it passed in 200.6, 213.2 and 205.3 s (runs 20261220T194737Z-e8e1d26bdf25-48b1,
+    # 20261220T194736Z-e8e1d26bdf25-5d8e and 20261220T194737Z-e8e1d26bdf25-3cd1), and its Postgres
+    # server and test binary used 646 and 147 CPU-seconds of the first: 3.95 of the 4 CPUs.
+    # Scheduled as one CPU, it ran 753 s of its 900 s deadline in group run 50656501393's
+    # test-arm64 (1) (job 156310041952): beside Lean builds at a load of 8.8 to 13.3 on the
+    # runner's 4 CPUs, its 1,287 CPU-seconds came to 1.7 cores. On the pod with its CPUs shared
+    # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",

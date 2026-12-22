@@ -88,6 +88,12 @@ export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
+/** The instant whole, as the tooltip of a time the page draws in words ("4 minutes ago") shows
+ *  it: its full date and time in the reader's locale. */
+export function timeTitle(at: Date): string {
+  return at.toLocaleString();
+}
+
 /** The containers a `<Timestamp>` can draw its short form under (`TimestampProps.shortUnder`),
  *  each with the classes that show one form and take the other out of the page - `hidden` is
  *  `display: none`, so a screen reader reads the drawn form alone. Written whole, since Tailwind
@@ -103,6 +109,9 @@ const SHORT_FORM_UNDER = {
 export interface TimestampProps {
   at: string;
   className?: string;
+  /** The Element Timing mark of the `<time>`, where a host lays it out as a box of its own whose
+   *  paint is a view's first screen (`components/turn-first-screen.ts`). */
+  elementTiming?: string | undefined;
   /** Inside `NoTooltips`, draws the instant itself in brackets after the relative age, for a
    *  time whose clock time a reader weighs (a claim's age decides whether it is stale). Where a
    *  tooltip carries the instant it is not drawn as well: the two say the same thing, and the
@@ -129,6 +138,7 @@ export interface TimestampProps {
 export function Timestamp({
   at,
   className,
+  elementTiming,
   exact = false,
   now,
   shortUnder,
@@ -148,7 +158,7 @@ export function Timestamp({
 
   if (Number.isNaN(date.getTime())) {
     return (
-      <time className={shownClassName} {...page?.authorText}>
+      <time className={shownClassName} {...page?.authorText} {...{ elementtiming: elementTiming }}>
         {at}
       </time>
     );
@@ -158,8 +168,9 @@ export function Timestamp({
     <time
       className={shownClassName}
       dateTime={at}
-      title={tooltips ? date.toLocaleString() : undefined}
+      title={tooltips ? timeTitle(date) : undefined}
       {...page?.authorText}
+      {...{ elementtiming: elementTiming }}
     >
       {shortUnder === undefined || short === long ? (
         long
