@@ -97,8 +97,12 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion config check` names both accounts on a line of its own when it is set (`controller service account: the controller's pod runs as <account> (runtime.kubernetes.pod.controller_service_account); every other pod runs as <account> (runtime.kubernetes.pod.service_account)`), and while `runtime.kubernetes.repository_cache.bucket` is set it names the cache's account too (`…; every other pod but a repository cache's runs as <account> (runtime.kubernetes.pod.service_account); a repository cache's pod runs as <account> (runtime.kubernetes.repository_cache.service_account)`).
 
 - **A change of `runtime.kubernetes.pod.service_account`** reaches a running pod only by replacing it ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)):
-  an update round replaces each issue pod a claim names, the next launch of the controller's role replaces the controller's pod where `controller_service_account` is unset, and a repository cache's pod is replaced at the first boot, sweep or new issue pod of its repository that finds it serving no stream, unless `runtime.kubernetes.repository_cache.bucket` is set, under which a cache's pod runs as `runtime.kubernetes.repository_cache.service_account` and a change of this key leaves it alone ([The repository cache](the-repository-cache.md#the-repository-cache), "The bucket");
-  the sweep does not replace the pod of the cache of a repository no live issue record of the project names any more, and that pod goes when the cache's retention deletes the cache ([The repository cache](the-repository-cache.md#the-repository-cache)).
+  An update round replaces each issue pod a claim names.
+  The next controller launch replaces its pod where `controller_service_account` is unset.
+  A cache pass after startup or a new issue pod of that repository replaces its cache pod when the cache serves no stream.
+  If `runtime.kubernetes.repository_cache.bucket` is set, the cache uses `runtime.kubernetes.repository_cache.service_account`, so a change to the pod service account leaves it alone ([The repository cache](the-repository-cache.md#the-repository-cache), "The bucket").
+  The cache pass does not replace the cache pod of a repository that no live issue record names.
+  That pod goes when the cache exceeds its retention period ([The repository cache](the-repository-cache.md#the-repository-cache)).
   An issue pod's disk goes with its pod, except a microVM pod's under `keep_volume`, whose Sandbox keeps the volume for the issue's next pod.
   Under the secrets broker the replacement also costs each live role its session name, until `BROKER_SESSION_ACCOUNT_PAIRS` pairs the old account with the new:
   the broker refuses that name to the role's pod on the new account (`403 SESSION_HELD`), so the role's grants, pending requests and withheld secrets stay behind, and the setting has to be live on the broker before the change (the `BROKER_SERVICES` item below, and the item **Moving the daemon's pods to another ServiceAccount under the secrets broker**).
@@ -188,16 +192,27 @@ each issue's pod (every role of it alike) and the image probe's.
   Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
   A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
+- **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
+  `worker_wakes_per_minute` (8 by default) and `worker_wake_burst` (1 by default), a token bucket over the role processes the daemon starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`), as [The daemon's Kubernetes request rate](the-daemons-kubernetes-request-rate.md#the-daemons-kubernetes-request-rate) is one over its requests to the API server.
+  Each wake has its session read its whole context again, which the provider charges as uncached input:
+  a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of 1,327,888, measured over the 261 sessions one roll woke in a single moment on 2026-11-04.
+  The rate is a ceiling and not the rate a wave keeps:
+  each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at the default of 8.
+  The defaults' arithmetic: 8 a minute with a burst of 1 holds any minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
+  They also leave room beside the pod-update round rate of INFRA-1116:
+  one round opening a minute costs up to about 3.4M, which with 5.2M of wakes and a median minute of about 0.55M is about 9.2M over two organizations.
+  The rate is per daemon, so an operator whose contexts grow, and one who runs two deployments against one Anthropic organization, divides it.
+  A rate of 0 turns the pacing off:
+  nothing is paced then and no bound of this kind holds, which is what the live proofs under `scripts/e2e` set.
   What the pacing holds at any moment is on the state's `wakesWaiting`, which `legion state` prints as its `wakes waiting:` line.
 
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
   The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
   The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
-  The second holds every other paced wake: the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
+  The second holds every other paced wake: the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
-  The share between the queues reads no rank: a first-queue wake of a low rank still goes ahead of a second-queue wake of a high one.
-  Rank orders the wakes of one queue among themselves, and the share keeps the first queue's bound below whatever ranks wait in the second; a second-queue wake waits behind at most three first-queue wakes for each second-queue wake let out up to its own, and an owed start leaves at its 10-minute bound (below).
+  An issue's numeric priority gives no wake a preference.
   A wake carries a message when its `start` row's wake kind is `role_message`, `agent_message` or `followed_topic`, or when the Envoy listener reports such a wake for its claim while the wake waits, whatever the claim's state.
   The daemon stores that mark on the claim (`claims.message_mark_at`) in the transaction that set it, and the mark stands until the role's next turn, so a restart keeps it and the boot places that claim's relaunch in the first queue.
   Envoy keeps a role's message for one hour, and with one queue a wake that was raised behind a restart's backlog could wait longer than that, so the role came back to nothing (dispatch://INFRA-5682).
@@ -207,17 +222,18 @@ each issue's pod (every role of it alike) and the image probe's.
     The bound holds while it stays in that queue until its let-out.
     `k` counts first-queue let-outs ahead of it during that interval, including returned kept places.
     An older kept place can delay a newer one.
-    The log's `joinedAt` and `turnsWaited` count from the original join.
+    The log's `joinedAt` names the original join.
+    `turnsWaited` counts from that join within one daemon boot, or from the kept place's return after a restart.
 
-  - When the controller or operator stops a waiting launch, its machine keeps the launch's queue position.
-    It saves the queue, join sequence, original join time and original join turn.
+  - When the controller or operator stops a waiting launch, the claim keeps the launch's queue position.
+    It saves the queue, the original join's boot ID, sequence and time, and its turn counter.
     After a retry or fresh session, the claim's next launch returns before later joins of that queue.
     A kept first-queue position survives the clearing of a charged death.
     A current first-queue reason, including sign-off, promotes a kept second-queue position.
     A let-out that wins the race with the stop spends the position.
 
-    The kept place is memory-only and ends at the next let-out or ready agent.
-    A daemon restart instead restores launches in the existing order of their owed work.
+    The claim stores the kept place until its next let-out, an unpaced launch run, or a ready agent.
+    After a daemon restart, it returns ahead of places joined in its queue by later boots; other launches are restored in the existing order of their owed work.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
   - The pacing reads no rank.
@@ -234,7 +250,7 @@ each issue's pod (every role of it alike) and the image probe's.
     A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
     The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
 
-  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns the pacing ran from the wake's original join to its let-out.
+  - The line `supervise: wake ran` names the `queue` that a paced wake came from, `message` for the first and `other` for the second, and `turnsWaited`, the turns from its join in this boot to its let-out.
     A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when one stands; a wake of the second queue names none.
     A restored first-queue position whose old reason cleared names no reason.
     Each paced release names `letOutAt`, the let-out moment.
@@ -249,11 +265,14 @@ each issue's pod (every role of it alike) and the image probe's.
     For a returned kept place, these four fields describe the wait at its return, not its original join.
 
     A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-    `joinedAt` and `turnsWaited` still describe the original join.
+    `joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
     A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
     A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
     A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
+
+  - A `catch-up` that waited names the same wait fields, `laterThanDue` counted to the moment the outbox publishes it.
+    It names `letOutAt` but no `joinedAt`, since its notice records no join.
 
 - **The merger's start after an architect's sign-off** is the one start of the merger that its sign-off puts in the first queue.
   The owner's sign-off is recorded on the acceptance's step (`step_starts.sign_off_generation`), and the task's first move into `merging` at that run's generation takes it, also where GitHub already merged the pull request, so that move's start of the merger, and no later one, is marked.

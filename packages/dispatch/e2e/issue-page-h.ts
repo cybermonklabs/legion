@@ -1,8 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
-import { type MarginSection, PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import type { MarginSection } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
 import {

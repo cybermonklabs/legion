@@ -234,6 +234,9 @@ func (r *schedulingRuntime) PodLacks(issue string, slot claim.Agent, role claim.
 func (r *schedulingRuntime) PodSlotsDrift(ctx context.Context, issue, pod string) (runtime.DriftReasons, error) {
 	return r.real.PodSlotsDrift(ctx, issue, pod)
 }
+func (r *schedulingRuntime) PodLacksTaskBranch(issue string) (string, bool) {
+	return r.real.PodLacksTaskBranch(issue)
+}
 func (r *schedulingRuntime) PodLacksMergedHeads(issue string) (string, bool) {
 	return r.real.PodLacksMergedHeads(issue)
 }

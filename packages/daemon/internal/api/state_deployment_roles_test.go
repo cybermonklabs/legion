@@ -369,7 +369,7 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 // served there.
 func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 	added := entryNumber(deploymentRolesContract)
-	records := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
+	records := recordsByKey(shapeRecordsOfBuild(t))
 	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
 	// The paused state (pausedState) carries claims of the six in each of the lists, and the open
 	// pause; the checker's waiting wake and the pause's wait on its stop are added here

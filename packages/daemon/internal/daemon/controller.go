@@ -159,16 +159,15 @@ func (k *controllerKeeper) keep() error {
 	// own, which its create and its request share as they run one after another.
 	ctx := pg.Worker(k.ctx, pg.ClassSupervise)
 	token := k.token()
-	m, ok := k.supervisor.Machine(token)
-	if !ok {
-		created, _, err := k.supervisor.Create(ctx, supervise.Claim{
-			Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
-		}, "")
-		if err != nil {
-			return fmt.Errorf("create the controller's claim: %w", err)
-		}
+	m, release, created, err := k.supervisor.Create(ctx, supervise.Claim{
+		Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
+	}, "")
+	if err != nil {
+		return fmt.Errorf("create the controller's claim: %w", err)
+	}
+	defer release()
+	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
-		m = created
 	}
 	var request supervise.Event
 	state := m.Claim().State
@@ -213,7 +212,7 @@ func (k *controllerKeeper) keep() error {
 		// machine and boot's reconciliation own those.
 		return nil
 	}
-	err := m.Handle(ctx, request)
+	err = m.Handle(ctx, request)
 	// A retry resumes the recorded session (R5 of dispatch://INFRA-4508): the run of refused turns
 	// no longer starts a new one, and the machine starts one only after the session's launches keep
 	// ending (supervise's SessionRun, dispatch://INFRA-2045 R1) or when the session is older than
@@ -355,10 +354,16 @@ const startMessageRefusedLine = "controller: the start message is not sent: the 
 // controller it does not run. When it returns nil the controller's claim is absent or runs nothing.
 func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	token := claim.ControllerToken(s.plan.project)
-	m, ok := s.supervisor.Machine(token)
+	reading, endReading := s.plan.claimCall(ctx, readControllerClaimCall)
+	m, release, ok, err := s.supervisor.MachineOf(reading, token)
+	endReading()
+	if err != nil {
+		return fmt.Errorf("read %s, the controller an earlier boot under controller: daemon may have launched: %w", token, err)
+	}
 	if !ok {
 		return nil
 	}
+	defer release()
 	if c := m.Claim(); !c.RunsNothing() {
 		state := c.State
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",

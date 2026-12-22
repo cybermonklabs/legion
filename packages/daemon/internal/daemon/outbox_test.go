@@ -1426,7 +1426,7 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	row.ID = 57
+	row.ID, row.CreatedAt = 57, time.Date(2026, 12, 19, 8, 0, 0, 123456000, time.UTC)
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
@@ -1438,8 +1438,8 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
 	}
-	if got := publisher.keys(); fmt.Sprint(got) != "[legion-outbox:57]" {
-		t.Fatalf("controller notice keys = %v, want the row's own key", got)
+	if got, want := publisher.keys(), []string{record.OutboxPublishKey(57, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
 	}
 	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
@@ -2017,14 +2017,15 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 
 // publishKey is the dedupe key the publish of outbox row id goes out under: an update ask's
 // claim-qualified key (record.UpdateAskKey), a copied notice's original row key
-// (record.Notice.Published), or the row's own key (record.OutboxKey) for every other row.
+// (record.Notice.PublishKey), or the row's own key (record.OutboxPublishKey) for every other row.
 func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var keyed int64
 	var kind record.OutboxKind
 	var payload []byte
-	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id)
-		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed); err != nil {
+	var createdAt time.Time
+	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id), created_at
+		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
 		t.Fatalf("read the key of outbox row %d: %v", id, err)
 	}
 	if kind == record.OutboxKindUpdateAsk {
@@ -2035,9 +2036,9 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 		if ask.Claim == "" {
 			t.Fatalf("the update ask of outbox row %d names no claim", id)
 		}
-		return record.UpdateAskKey(ask.Claim, id)
+		return record.UpdateAskKey(ask.Claim, id, createdAt)
 	}
-	return record.OutboxKey(keyed)
+	return record.OutboxPublishKey(keyed, createdAt)
 }
 
 // queuedRows is every outbox row but the state lane's, as "<id> <kind> on <issue> due <next_at>",
@@ -2229,7 +2230,7 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
 	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
@@ -2416,7 +2417,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 // delivered.
 func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
@@ -2460,7 +2461,7 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	publisher := &outboxPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
 		t.Fatalf("create the working implementer: %v", err)
 	}
@@ -2871,7 +2872,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
 		State: supervise.StateQueued, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -2919,7 +2920,7 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -2972,7 +2973,7 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3058,7 +3059,7 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 			}
 			held := tc.claim
 			held.Token, held.Project, held.Tree, held.Issue, held.Role = token, "legion", issue.Tree, issue.Key, claim.RoleImplementer
-			machine, _, err := sup.Create(ctx, held, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3117,7 +3118,7 @@ func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T)
 			if tc.state == supervise.StateFailed {
 				held.Budgets = supervise.Budgets{Deaths: 3}
 			}
-			machine, _, err := sup.Create(ctx, held, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3150,7 +3151,7 @@ func TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		State: supervise.StateWorking, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
 		Pending: &supervise.Delivery{ID: "outbox:30", Task: "Run the retro.", Generation: 1, Phase: phase.Retro, ConfirmedAt: time.Now().Add(-time.Minute)}}, "")
 	if err != nil {
@@ -3236,7 +3237,7 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3330,7 +3331,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3400,7 +3401,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	// The held implementer: its launch budget spent, its session kept, and the task it was started
 	// with still pending.
-	machine, _, err := sup.Create(ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
 		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
@@ -3757,7 +3758,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		t.Fatalf("claim token: %v", err)
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")})
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -4723,10 +4724,11 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 	return sup, rt
 }
 
-// A closed tree set back to todo runs again. Its linger expiry retired every claim and removed the
-// workspaces; admission re-admits the root, and the architect's start must provision the workspace
-// again and relaunch the kept session. Before, the start met a retired claim and finished having
-// done nothing: the tree held a slot, in_progress, with no architect.
+// A closed tree set back to todo runs again. Its linger expiry ended every claim's session, each
+// claim queued with its session kept, and removed the workspaces; admission re-admits the root, and
+// the architect's start must provision the workspace again and relaunch the kept session. Before,
+// the start met a claim the close had ended and finished having done nothing: the tree held a slot,
+// in_progress, with no architect.
 func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4781,7 +4783,7 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 		t.Fatalf("run the linger effects: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateQueued || removed != 1 {
-		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want retired and one", got, removed)
+		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want queued and one", got, removed)
 	}
 
 	// The root closed with no merge in its record: a person's confirmation that its work never

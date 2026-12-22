@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"errors"
 	"sync"
 	"testing"
 
@@ -12,7 +11,9 @@ import (
 )
 
 // The quiet operation owns the issue before it writes any replacement record. A controller
-// request during the workspace read must not open another operation over that same pod.
+// request during the workspace read must not open another operation over that same pod: it waits
+// for the quiet operation's end (podOperationEnd) with no round opened and no record written, and
+// then decides afresh and opens the round over the pod the quiet read kept.
 func TestAQuietImageOperationFencesARequestedRoundBeforeItWritesItsRecord(t *testing.T) {
 	t.Parallel()
 	rig := quietRig(t)
@@ -33,21 +34,40 @@ func TestAQuietImageOperationFencesARequestedRoundBeforeItWritesItsRecord(t *tes
 	if records, err := rig.st.PodReplacements(rig.ctx, podUpdateProject); err != nil || len(records) != 0 {
 		t.Fatalf("before the workspace read returned: replacement records = %v, %v; want none", records, err)
 	}
-	if answer, _, err := rig.s.postRequestedPodUpdate(rig.worker(), podUpdateIssue); err == nil {
-		t.Errorf("request while the quiet read was blocked opened round %q", answer.Round)
-	} else {
-		var refused *api.PodUpdateRefused
-		if !errors.As(err, &refused) || refused.Refusal != api.PodUpdatePodChanging {
-			t.Errorf("request while the quiet read was blocked: %v, want POD_CHANGING", err)
+	type requested struct {
+		answer api.PodUpdateResponse
+		err    error
+	}
+	answered := make(chan requested, 1)
+	go func() {
+		answer, _, err := rig.s.postRequestedPodUpdate(rig.worker(), podUpdateIssue)
+		answered <- requested{answer, err}
+	}()
+	testwait.Eventually(t, "the request to wait for the quiet operation, or to answer", func() bool {
+		return len(answered) > 0 || len(loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateWaitLine+`"`)) > 0
+	})
+	select {
+	case got := <-answered:
+		t.Fatalf("request while the quiet read was blocked answered %+v, %v; want it to wait for the quiet operation", got.answer, got.err)
+	default:
+	}
+	if records, err := rig.st.PodReplacements(rig.ctx, podUpdateProject); err != nil || len(records) != 0 {
+		t.Fatalf("while the request waited: replacement records = %v, %v; want none", records, err)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		rig.settle(role)
+		if c := rig.claimOf(role); c.UpdateRound != "" {
+			t.Fatalf("the %s records round %q while the request waited for the quiet operation, want none", role, c.UpdateRound)
 		}
 	}
 	letGo()
+	got := testwait.Receive(t, "the waiting request's answer once the quiet operation ended", answered)
+	if got.err != nil || got.answer.Round != podUpdateRound {
+		t.Fatalf("request after the quiet read ended: %+v, %v; want a round of the still-live pod", got.answer, got.err)
+	}
 	<-drained
 	rig.s.wg.Wait()
 	if got := rig.methodsOf(quietCalls...); len(got) != 1 || got[0] != "WorkspaceWork" {
 		t.Fatalf("quiet operation ran %v, want one workspace read and no replacement of unpushed work", got)
-	}
-	if answer, _, err := rig.s.postRequestedPodUpdate(rig.worker(), podUpdateIssue); err != nil || answer.Round != podUpdateRound {
-		t.Fatalf("request after the quiet read ended: %+v, %v; want a round of the still-live pod", answer, err)
 	}
 }

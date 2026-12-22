@@ -658,8 +658,8 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 // launchesUnsettled says why a launch could still pay the owe before the timer, or returns "".
 // A queued claim counts only if it has a start row: the seed also keeps queued claims with no
 // process and no start due. A completion root's planner counts until its current confirmation
-// commits or fails. A confirmation anywhere in the project also counts for five seconds after
-// either outcome. A planner's confirmation is read
+// commits or fails. A confirmation anywhere in the project also counts while its processed_at,
+// or its failure, falls in the last five seconds. A planner's confirmation is read
 // under the daemon's own event id, task-confirmed:<claim>:<the id of its pending delivery> or,
 // with no pending delivery, :<the claim's generation> (workflow_supervision.go's taskConfirmed),
 // whenever it committed: a restart sends a task whose confirmation it holds in doubt again under

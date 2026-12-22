@@ -213,7 +213,7 @@ func (s *supervision) wakeDueQuiet(ctx context.Context, rewalk chan<- struct{}) 
 //  6. a project's pause, a pod that is not quiet (quietReading: an update round a claim records
 //     makes it not quiet, since the round owns the pod), a standing replacement record of the
 //     issue, or a keep of the pod (podKeepStands): a retry;
-//  7. this issue has an operation in flight (podOperationActive): a retry;
+//  7. this issue has an operation in flight (podOperationEnd): a retry;
 //  8. the limit on openings (takeQuietOpening): the moment it frees;
 //  9. otherwise the replacement is started on a goroutine of its own (replaceQuietPod), registered
 //     active until its finish has returned, and the row is judged again a retry on: the claims or
@@ -318,7 +318,7 @@ func (s *supervision) judgeQuietRow(ctx context.Context, d *store.QuietDue, rewa
 		}
 		return retry()
 	}
-	if s.podOperationActive(d.Issue) {
+	if _, active := s.podOperationEnd(d.Issue); active {
 		return retry()
 	}
 	if frees, ok := s.takeQuietOpening(clock.now); !ok {

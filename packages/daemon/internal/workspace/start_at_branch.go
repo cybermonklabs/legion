@@ -46,10 +46,8 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 //     and was never pushed, while origin's moved too: it is refused with its sides and its ways out.
 //     A present origin row the clone does not track, beside a local row, is refused whatever that
 //     row, since the next push to it fails ("Non-tracking remote bookmark … exists"), with the way
-//     out to track it. A present untracked origin row with no local row is the recreated branch of
-//     the next change (GitHub deleted the branch on merge, a fetch dropped the local bookmark, the
-//     daemon recreated the branch at the base): the start tracks it as provisioning does and reads
-//     the rows again, rather than refusing it. A bookmark the role deleted locally while origin's
+//     out to track it. If the issue branch returns on origin with no local bookmark, the start
+//     tracks it as provisioning does and reads the rows again. A bookmark the role deleted locally while origin's
 //     row stays tracked at its commit is refused with the way out to restore the local bookmark
 //     there, and a bookmark nowhere after its fetch is refused with the way out to create the branch
 //     on origin first; and so is a commit origin does not hold: a bookmark origin has no row of,
@@ -58,9 +56,9 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 //  4. Where the working copy's one parent is already the bookmark's commit, it changes nothing. That
 //     is a fresh workspace, which provisioning starts at the bookmark, and a second call.
 //  5. Where step 1 read any work, it is refused with those commits and its ways out. After a move
-//     the old working copy is no working copy. A pod replacement or release counts only work a
-//     working copy or a bookmark reaches (WorkRevset): it would no longer count that
-//     work, and would take the pod with it.
+//     the old working copy is a side head that no working copy and no bookmark reaches, where a
+//     role no longer sees its work. A pod replacement or release counts it only through the
+//     operation that made it (ReadWork, ownSideHeads).
 //  6. It reads the work a move would leave behind again, right before the move, with a snapshot of
 //     its own, less the ancestry of the parents step 1 read, and refuses as step 5 does where it
 //     names any. A job can write in the working copy while a start runs: the role's own, which
@@ -120,11 +118,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	if !ok {
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
 	}
-	// A present untracked origin row with no local row is the recreated branch of the next change
-	// (GitHub deleted the branch on merge, a role's fetch dropped the tracked local bookmark, the
-	// daemon recreated the branch at the base, and this start's fetch brought it back untracked).
-	// There is nothing to refuse: track it as provisioning does (createWorkspace), which creates the
-	// local bookmark at origin's commit, and read the rows again.
+	// With no local bookmark, tracking the recreated branch cannot displace any local work.
 	if rows.origin.present && !rows.origin.tracked && !rows.origin.conflict && !rows.local.present {
 		if _, err := run(jj, "bookmark", "track", originRow(bookmark), "--ignore-working-copy", "--color=never", "-R", workspace); err != nil {
 			return runtime.StartedAt{}, err

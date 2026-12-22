@@ -211,7 +211,7 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	token := secondAgentToken(t, issue, role)
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -342,7 +342,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownM, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	ownM, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create own claim: %v", err)
 	}
@@ -350,7 +350,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 		t.Fatalf("end own claim's session: %v", err)
 	}
 	second := secondAgentToken(t, child, claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateIdle}, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateIdle}, ""); err != nil {
 		t.Fatalf("create second claim: %v", err)
 	}
 	removals := 0
@@ -383,7 +383,7 @@ func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
 	rig := newCopyRig(t, copyIssue, "a")
 	sup := rig.runner.supervisor
 	own := mustClaimToken(t, copyIssue.Key, claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: own, Project: "legion", Tree: copyIssue.Tree, Issue: copyIssue.Key,
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: copyIssue.Tree, Issue: copyIssue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 		t.Fatalf("create the own claim %s: %v", own, err)
 	}

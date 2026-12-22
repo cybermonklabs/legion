@@ -47,7 +47,7 @@
 //     release before this change leaves it after the way back, written with the daemon stopped, and
 //     the daemon booted on it.
 //     What the way back does is the guide's section "Rolling back the release whose look report
-//     gives its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id
+//     gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id
 //     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. Each
 //     part seeds one look: an open look with no look id (part 1), the last look (part 2), a look
 //     whose check holds the id made for the previous look (part 4), a look beside a start row of
@@ -2873,7 +2873,7 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // and before it.
 //
 // What the way back does is the guide's section "Rolling back the release whose look report gives
-// its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id and a new
+// its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id and a new
 // task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. After the way back,
 // the seed of parts 1, 2, 6 and 8 leaves the check with no look id (seedOlder says where such a
 // check comes from), so where those parts leave a look open the boot finds it with no look
@@ -3042,7 +3042,7 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 // wayBack runs the way back of this release for the fixture's project with no daemon running, its
 // key in place of <PROJECT>, as an operator runs it: the block that ends the header of this
 // change's migration (migrations.WayBack), whose guide section, "Rolling back the release whose
-// look report gives its look id" (docs/kubernetes.md), says what it does. The base commit has no
+// look report gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), says what it does. The base commit has no
 // such migration.
 func (f *lookIDFixture) wayBack() {
 	f.t.Helper()

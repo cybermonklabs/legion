@@ -469,7 +469,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	planRole := planRoleOf(st)
 	claimApps := roleApps(plan.deploymentApps, planRole)
 	claimApps.Types = appauth.TypesOf(cfg.Roles)
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -683,6 +683,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.stop()
 		st.Close()
 		return err
+	}
+	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
+	if o.bootSupervisor != nil {
+		o.bootSupervisor(s.supervisor)
 	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
 	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
@@ -909,6 +913,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The boot is named on the hold's session, as a daemon with the workflow names its boot once
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
+	}
+	if wakePacer != nil {
+		wakePacer.SetBoot(bootID)
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on

@@ -414,7 +414,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	for role, state := range map[claim.Role]supervise.ClaimState{claim.RoleImplementer: supervise.StateQueued,
 		claim.RoleMerger: supervise.StateLaunching} {
 		c := r.claim(role, state)
-		if _, _, err := sup.Create(r.ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(r.t, sup, r.ctx, c, ""); err != nil {
 			t.Fatalf("create the %s's machine: %v", role, err)
 		}
 	}
@@ -454,6 +454,36 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	}
 }
 
+// A pause's stop of a claim the store holds and the supervisor holds no machine for reads that
+// claim from the store (supervisor.MachineOf) and ends its stop row by what the claim answers: the
+// tester, stored queued with its session kept after that session ended, runs nothing, so its stop
+// ends `stopped`. The control is a supervisor with no store, which finds no claim and ends the row
+// `failed`, as TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers reads of its tester.
+func TestAPauseStopReadsAStoredClaimTheSupervisorHoldsNoMachineFor(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleTester)
+	held := r.pauseLegion()
+	ended := r.claim(claim.RoleTester, supervise.StateQueued)
+	if err := r.st.PutClaim(r.ctx, ended); err != nil {
+		t.Fatal(err)
+	}
+	sup, _ := r.supervisor()
+	sup.store, sup.deps.Store = r.st, r.st
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(r.logs, nil)), now: time.Now}
+	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+		Role: claim.RoleTester, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopStopped {
+		t.Fatalf("the stored queued claim's stop = %+v, want stopped", got)
+	}
+	if !strings.Contains(r.logs.String(), "the claim runs nothing and no launch is under way") {
+		t.Fatalf("the stop did not read the stored queued claim: %s", r.logs.String())
+	}
+}
+
 // A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
 // step, beside the tester's own `…-tester` — runs through pauseStop on the row pause.StopRow wrote
 // naming that claim (ClaimOf). Both claims are queued, so pauseStop ends each stop row through the
@@ -472,11 +502,11 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	}
 	held := r.pauseLegion()
 	sup, _ := r.supervisor()
-	if _, _, err := sup.Create(r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, r.claim(claim.RoleTester, supervise.StateQueued), ""); err != nil {
 		t.Fatalf("create the tester's own machine: %v", err)
 	}
 	keyed.State = supervise.StateQueued
-	if _, _, err := sup.Create(r.ctx, keyed, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, keyed, ""); err != nil {
 		t.Fatalf("create the keyed machine: %v", err)
 	}
 	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",

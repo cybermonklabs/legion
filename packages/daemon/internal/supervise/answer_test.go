@@ -130,3 +130,38 @@ func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T)
 		t.Fatalf("the fresh agent's answer = %+v, want fresh/2", got)
 	}
 }
+
+// A claim's write keeps the model that answered last in its session (Claim.AnsweredModel) only
+// when it writes the claim queued after a launch, its session ended. A queued claim ignores every
+// later answer, so that is the model its machine names until a launch takes it out of queued, and
+// the one a reader of the stored claim names. A live claim's write keeps none: an answer writes
+// nothing, so a model a write kept could have been replaced since; the control is the write of a
+// turn's start after the answer. A machine built again from the ended claim's row names the kept
+// model, as the machine that wrote it did.
+func TestAnEndedClaimsWriteKeepsItsLastAnswer(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.must(StreamAnswered{Claim: h.token, Model: "a/1", Generation: h.generation()})
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	if got := h.store.load(h.token).AnsweredModel; got != "" {
+		t.Fatalf("the working claim's write keeps model %q, want none: only an ended claim's write keeps one", got)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
+	h.must(StreamAnswered{Claim: h.token, Model: "late/2", Generation: h.generation()})
+	if got := h.store.load(h.token).AnsweredModel; got != "a/1" {
+		t.Fatalf("the ended claim's write keeps model %q, want a/1", got)
+	}
+	if got := h.m.LastAnswer(); got.Model != "a/1" {
+		t.Fatalf("the ended machine's answer = %+v, want a/1: a queued claim ignores every later answer", got)
+	}
+	h.restart()
+	if got := h.m.LastAnswer(); got.Model != "a/1" {
+		t.Fatalf("the answer of a machine built from the ended claim's row = %+v, want a/1", got)
+	}
+}

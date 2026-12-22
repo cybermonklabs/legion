@@ -115,11 +115,12 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 
 // A role whose claim failed, or whose claim is over (queued on an issue that left the workflow for
 // good, the store's mark claims.over), has no session coming back for it, so its phase-ended row
-// ends at once, inside the hour, before anything publishes, with its log line naming that end. A
-// queued claim of an issue in the workflow holds its role and its next start comes back to it, so
-// its row publishes and waits for a session to hold the role. Each row is the others' control: a
-// rule that ended no queued claim's row fails the over row, and one that ended every queued
-// claim's row fails the queued row.
+// ends at once, inside the hour, before anything publishes, with its log line naming that end. An
+// over claim's row ends so whether the daemon holds the claim's machine or holds none and reads the
+// stored claim (keptRoleMessageEnded). A queued claim of an issue in the workflow holds its role and
+// its next start comes back to it, so its row publishes and waits for a session to hold the role.
+// Each row is the others' control: a rule that ended no queued claim's row fails the over rows, and
+// one that ended every queued claim's row fails the queued row.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -130,7 +131,7 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 		ended string
 	}{
 		{name: "failed", ended: "failed to start", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 				State: supervise.StateFailed}, ""); err != nil {
 				t.Fatalf("create the failed tester's claim: %v", err)
@@ -145,6 +146,28 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 			if err := pool.QueryRow(context.Background(), `select over from claims where token = $1`,
 				string(mustClaimToken(t, "LEGION-208", claim.RoleTester))).Scan(&over); err != nil || !over {
 				t.Fatalf("the tester's claim reads over = %t (%v) once LEGION-208 is done, want it over", over, err)
+			}
+		}},
+		{name: "over, its machine not held", ended: "is over", claim: func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool) {
+			st, ok := runner.trees.(*store.Store)
+			if !ok {
+				t.Fatalf("the runner's trees are a %T, want the store that holds the claim's row", runner.trees)
+			}
+			sup.store = st
+			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+			if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued}); err != nil {
+				t.Fatalf("store the queued tester's claim: %v", err)
+			}
+			if _, err := pool.Exec(context.Background(), `update issues set status = 'done' where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("close LEGION-208: %v", err)
+			}
+			var over bool
+			if err := pool.QueryRow(context.Background(), `select over from claims where token = $1`, string(token)).Scan(&over); err != nil || !over {
+				t.Fatalf("the tester's claim reads over = %t (%v) once LEGION-208 is done, want it over", over, err)
+			}
+			if _, held := sup.Machine(token); held {
+				t.Fatalf("the supervisor holds a machine of %s, want none: the row must read the stored claim", token)
 			}
 		}},
 		{name: "queued, its issue in the workflow", claim: func(t *testing.T, runner *outbox, _ *supervisor, _ *store.Pool) {

@@ -1162,6 +1162,8 @@ export const RigDaemonRecord = z.strictObject({
   issue: z.string(),
   phase: z.string(),
   generation: z.number(),
+  /** The daemon started the child before the architect handled the notice. Older records lack it. */
+  childStarted: z.literal(true).optional(),
   calls: z.array(
     z.strictObject({
       at: z.string(),

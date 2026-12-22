@@ -1066,16 +1066,20 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). It always fits one line, so it crosses the shim's lane with no
+// many there are in all (Count). SideHeads says the ordinary read counts side heads a role left. It
+// is set only on a successful read; a reader built before SideHeads can answer clean without having
+// counted them, and a daemon that requires that coverage refuses such an answer. It always
+// fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID      string   `json:"id"`
-	OK      bool     `json:"ok"`
-	Error   string   `json:"error,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Changed bool     `json:"changed"`
-	Commits []string `json:"commits,omitempty"`
-	Count   int      `json:"count"`
+	ID        string   `json:"id"`
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error,omitempty"`
+	Head      string   `json:"head,omitempty"`
+	Changed   bool     `json:"changed"`
+	Commits   []string `json:"commits,omitempty"`
+	Count     int      `json:"count"`
+	SideHeads bool     `json:"sideHeads,omitempty"`
 }
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,

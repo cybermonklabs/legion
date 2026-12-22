@@ -133,19 +133,20 @@ type supervision struct {
 	// walk's registration through its final end posts, including time before the runtime takes the
 	// pod's launch turn, or a finish of its standing replacement records (finishStanding). The walk
 	// registers both under its turn (beginPodOperations), and each operation's goroutine removes its
-	// issue only after all its record and round work returns (endPodOperation). Recovery must not
-	// mistake that interval for an abandoned act, and a controller's request opens no round over
-	// such an issue.
+	// issue only after all its record and round work returns (endPodOperation), closing the issue's
+	// channel. Recovery must not mistake that interval for an abandoned act, and a controller's
+	// request opens no round over such an issue: it waits on that channel for the end.
 	podUpdateActiveMu sync.Mutex
-	podUpdateActive   map[string]bool
+	podUpdateActive   map[string]chan struct{}
 	// podUpdateFinished is each issue whose finish left no record standing that holds it
 	// (runPodOperation): the next walk decides it with its records unread (standingReplacements),
 	// and takes the mark where it commits. Guarded by podUpdateActiveMu, so a walk reads an issue as
 	// active or as marked, never as neither, between a finish and its end.
 	podUpdateFinished map[string]bool
 	// podRoundRecordBound is how long the controller's request for a pod's round waits for a claim
-	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits for the
-	// sweep's walk to give it the turn (postRequestedPodUpdate), both read through roundRecordBound;
+	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits, all told,
+	// for the sweep's walk to give it the turn and for an operation in flight on the issue's pod to
+	// end (postRequestedPodUpdate), both read through roundRecordBound;
 	// zero is defaultPodRoundRecordBound, the value the daemon runs. A test sets a shorter one so it
 	// need not wait out the default.
 	podRoundRecordBound time.Duration
@@ -398,6 +399,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		IssueInTurn:               sup.claimInTurn,
 		TakeAdoption:              sup.takeAdoption,
 		ReleaseAdoption:           sup.releaseAdoption,
+		AdoptionCopyKnown:         sup.wakeIssue,
 		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:                p.reviewHead,
 		FirstMessageKeepEnds:      p.firstMessageKeepEnds,
@@ -551,6 +553,7 @@ const (
 	holdRecordedSessionsCall = "hold recorded sessions"
 	askLivePauseStopsCall    = "ask live pause stops"
 	expeditePauseStopsCall   = "expedite pause stops"
+	readControllerClaimCall  = "read controller claim"
 	readControllerRecordCall = "read controller record"
 	mintControllerCall       = "mint controller"
 	readSessionConflictsCall = "read session conflicts"

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 var _ supervise.Store = (*Store)(nil)
@@ -35,7 +36,7 @@ var _ supervise.Store = (*Store)(nil)
 // rolling the image back need a database restore.
 // The two marks of how a claim answered its update round are an exception, dropped by
 // migration 20261113110610 once no rule read them: an operator who rolls the image back runs the
-// statements in docs/kubernetes.md under "Rolling back the release whose update round ends at its
+// statements in docs/rollbacks/20261113082214_outbox_kinds_with_the_update_ask.md under "Rolling back the release whose update round ends at its
 // bound" first, which add them again and let a roll forward run the migration again, and needs no
 // restore.
 //
@@ -104,8 +105,8 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
-	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
-	c.start_obligation, d.shim_record`
+	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
+	c.answered_model, c.start_obligation, d.shim_record`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -655,6 +656,21 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			return fmt.Errorf("put claim %s: encode its re-admissions: %w", c.Token, err)
 		}
 	}
+	var wakePlace []byte
+	if c.WakePlace != nil {
+		wakePlace, err = json.Marshal(storedWakePlace{SavedPlace: *c.WakePlace, ClaimState: string(c.State), ClaimGeneration: int64(c.Generation)})
+		if err != nil {
+			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its wake position: %w", c.Token, err)
+		}
+	}
+	var answeredModel []byte
+	if c.AnsweredModel != "" {
+		answeredModel, err = json.Marshal(storedAnswer{Model: c.AnsweredModel, ClaimSession: c.Session,
+			ClaimState: string(c.State), ClaimGeneration: int64(c.Generation)})
+		if err != nil {
+			return refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its answered model: %w", c.Token, err)
+		}
+	}
 	startObligation := []byte("{}")
 	if c.Start.Obligation != (supervise.StartObligation{}) {
 		if !c.Start.Obligation.Valid() {
@@ -693,12 +709,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase, start_generation, start_plan_task, session_agent, role_entries, launch_failure_times, readmissions,
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
-		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, start_obligation)
+		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -787,6 +803,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		role_entries = excluded.role_entries,
 		launch_failure_times = excluded.launch_failure_times,
 		readmissions = excluded.readmissions,
+		wake_place = excluded.wake_place,
+		answered_model = excluded.answered_model,
 		-- The record of the end of the process the claim records and the start the claim is owed
 		-- (supervise.Claim.ProcessEnded, StartOwedSince): the claim's own, as its machine holds
 		-- them, which NormalizeClaim has held to the process and the state this write records.
@@ -858,7 +876,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		launchFailureTimes, readmissions, launchingStates(),
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
-		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, startObligation,
+		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
+		answeredModel, startObligation,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1677,6 +1696,28 @@ func fencedRefusal(ctx context.Context, tx pgx.Tx, token claim.Token, write stri
 	}
 }
 
+// storedWakePlace is a claim's wake_place column: the saved position, stamped with the state and
+// generation the same write gave the claim (upsertClaim). A release before the column leaves it as
+// it stands when it moves a claim to another state or generation, so a read drops a position whose
+// stamp no longer matches its row (scanClaim). The check is on the read, so a claim write reads
+// nothing more for it.
+type storedWakePlace struct {
+	wakepace.SavedPlace
+	ClaimState      string `json:"claim_state"`
+	ClaimGeneration int64  `json:"claim_generation"`
+}
+
+// storedAnswer is a claim's answered_model column: the model, stamped with the session, the state
+// and the generation the same write gave the claim (upsertClaim). A release before the column
+// leaves it as it stands when it moves a claim to another session, state or generation, so a read
+// drops a model whose stamp no longer matches its row (scanClaim), as it drops a wake position.
+type storedAnswer struct {
+	Model           string `json:"model"`
+	ClaimSession    string `json:"claim_session"`
+	ClaimState      string `json:"claim_state"`
+	ClaimGeneration int64  `json:"claim_generation"`
+}
+
 func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var (
 		c                                                    supervise.Claim
@@ -1756,6 +1797,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startOwedGeneration                                  int64
 		endedTurnClosed, turnBefore                          *time.Time
 		startOwed                                            *time.Time
+		wakePlace, answeredModel                             []byte
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1786,7 +1828,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &startObligation, &shimRecord)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1795,6 +1837,24 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	}
 	c.WorkRevision = supervise.WorkRevision(workRevision)
 	c.CompletedPhase.Revision = supervise.WorkRevision(completionRevision)
+	if len(wakePlace) != 0 {
+		var stored storedWakePlace
+		if err := json.Unmarshal(wakePlace, &stored); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s wake position: %w", token, err)
+		}
+		if stored.ClaimState == state && stored.ClaimGeneration == generation {
+			c.WakePlace = &stored.SavedPlace
+		}
+	}
+	if len(answeredModel) != 0 {
+		var stored storedAnswer
+		if err := json.Unmarshal(answeredModel, &stored); err != nil {
+			return supervise.Claim{}, fmt.Errorf("read claim %s answered model: %w", token, err)
+		}
+		if stored.ClaimSession == c.Session && stored.ClaimState == state && stored.ClaimGeneration == generation {
+			c.AnsweredModel = stored.Model
+		}
+	}
 	// An empty array is a claim no row has given a task, which the supervisor holds as no slice at
 	// all: the two read the same everywhere, and a restored claim equals the one that was written.
 	if len(c.DeliveredRows) == 0 {
@@ -1967,7 +2027,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// task names no review round (supervise's Delivery.message).
 			RoundNamed: orFalse(roundNamed),
 			// A delivery of the release before can hold a look id that its task does not give
-			// (docs/kubernetes.md, "Rolling back the release whose look report gives its look id"),
+			// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id"),
 			// or none, which reads as none. An id holds the task only where it is the current look
 			// id of the look the task names (record.LookHolds).
 			LookID: lookID,

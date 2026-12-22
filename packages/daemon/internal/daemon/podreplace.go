@@ -57,7 +57,7 @@ type replacementRecord struct {
 	Role    claim.Role  `json:"role,omitempty"`
 	At      time.Time   `json:"at"`
 	// Quiet is a quiet replacement's record (podquiet.go), which holds its issue's walk while it
-	// stands (finishReplacements).
+	// stands (holdsRound).
 	Quiet bool `json:"quiet,omitempty"`
 	heldRead
 }

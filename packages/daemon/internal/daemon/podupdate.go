@@ -1779,6 +1779,8 @@ var (
 	errNoLauncherReader = errors.New("this runtime cannot have the pod's launcher read the issue workspace")
 )
 
+const roundWorkspaceReadMinimum = 30 * time.Minute
+
 // readPodWorkspace is the read of the issue's workspace before one of round's replacements, with
 // R5's count (R7 of #5285): through the shim of process, by its token, the claim whose process
 // in the round's pod the pod is replaced through (runtime.WorkspaceWorkReader), and through the
@@ -1795,17 +1797,16 @@ var (
 // (noReaderOfPod) are each an ordinary failed read, which no person's confirmation of the round's
 // pod lets go on. The read is sent the merged heads the issue's record names
 // (readWithMergedHeads), and a store that cannot answer them is an ordinary failed read too. The
-// read is bounded by slow_command_timeout_seconds, the budget the runtime gives the role's shim or
-// the pod's launcher (the adoption's, which snapshots the same working copy), and one sweep
-// interval more for the request and its answer; a read its bound ends is a read that failed. A read
-// holds its caller for as long as it runs: the replacement's own goroutine, which the scheduler
-// starts for each replacement after its walk (schedulePodUpdates), so a slow read holds no other
-// issue's round and no pass of the scheduler or of the orphan sweep. A launch into the round's pod
-// makes the read under that pod's launch turn
-// (roundPodEndsAtLaunch).
+// read has at least 30 minutes to snapshot large working copies; a larger configured slow-command
+// budget is kept. One sweep interval is added for the request and answer. A read that runs out of
+// its bound fails. A read holds its caller for as long as it runs: the replacement's own
+// goroutine, which the scheduler starts for each replacement after its walk (schedulePodUpdates),
+// so a slow read holds no other issue's round and no pass of the scheduler or of the orphan sweep.
+// A launch reads under the pod's launch turn (roundPodEndsAtLaunch).
 func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time) workspaceRead {
 	read := workspaceRead{round: round, by: by, at: at}
-	limited, done := context.WithTimeout(ctx, s.cfg.SlowCommandTimeout+s.plan.orphanSweep)
+	budget := max(s.cfg.SlowCommandTimeout, roundWorkspaceReadMinimum)
+	limited, done := context.WithTimeout(runtime.WithWorkspaceReadBudget(ctx, budget), budget+s.plan.orphanSweep)
 	defer done()
 	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	if process != (runtime.Known{}) {

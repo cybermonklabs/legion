@@ -378,7 +378,7 @@ func TestAnAcceptingChildsNewsPassesOverItsExitedArchitect(t *testing.T) {
 				_, err := tx.Exec(r.ctx, `update claims set session = $2 where token = $1`, string(own), tc.session)
 				return err
 			})
-			machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: own, Project: "legion", Tree: reconcileRoot, Issue: reconcileChild,
+			machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: own, Project: "legion", Tree: reconcileRoot, Issue: reconcileChild,
 				Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1, Session: tc.session}, "")
 			if err != nil {
 				t.Fatalf("create the claim of %s's own architect: %v", reconcileChild, err)

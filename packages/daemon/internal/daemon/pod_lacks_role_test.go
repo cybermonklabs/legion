@@ -671,7 +671,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 			return r.count(`select count(*) from idle_release_declines where issue = $1`, r.issue) > 0
 		})
 		r.awaitTold("the decline holds back the round")
-		r.awaitFullPodUpdateWalk()
+		r.awaitFullSweep()
 		r.wantToldOnce("the decline holds back the round")
 		if _, gone := r.pods.podOf(r.issue); gone || r.replacedPods(r.issue) != 0 {
 			t.Fatal("the pod was replaced while its workspace holds work origin does not hold")

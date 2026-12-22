@@ -88,7 +88,8 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 // read of this attempt (claimLaunchOf). publishKeptToRole runs it at the top of every attempt,
 // before anything publishes. Two ends:
 //   - A role whose claim has failed, or is over (claimNotComing), gets no session that holds the
-//     role again.
+//     role again. Where the supervisor holds no machine of token, the stored claim is read
+//     (heldClaim), so the row ends as the held machine ends it.
 //   - A message whose hour has passed: keptRoleMessageHoldBound from the later of the row's making
 //     and the role's last ready (supervise.Claim.LastReady). So the hour a launched session has is
 //     its own, as the kept copy's was counted from its publish. While the wake pacing holds the
@@ -97,17 +98,25 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
 // or over role is never published to. A failed read of the over mark is the attempt's error.
-func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, launch claimLaunch, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, token claim.Token, launch claimLaunch, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	start := row.CreatedAt
-	if launch.machine != nil {
-		gone, err := r.claimNotComing(ctx, launch.view)
+	view := launch.view
+	if launch.machine == nil {
+		stored, err := r.heldClaim(ctx, nil, token)
 		if err != nil {
 			return nil, err
 		}
-		if gone != "" {
-			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim %s, so no session of it will hold the role again", m.who, gone)}, nil
-		}
+		view = stored
+	}
+	gone, err := r.claimNotComing(ctx, view)
+	if err != nil {
+		return nil, err
+	}
+	if gone != "" {
+		return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
+			why: fmt.Sprintf("%s's claim %s, so no session of it will hold the role again", m.who, gone)}, nil
+	}
+	if launch.machine != nil {
 		if launch.parked {
 			return nil, nil
 		}
@@ -192,7 +201,7 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 //     attempts after its launch, and a role with no claim yet may be started
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
-//     row's own key (record.OutboxKey), which every attempt sends;
+//     row's own key (record.OutboxPublishKey), which every attempt sends;
 //   - the listener refused the message itself (notify.ErrMessageRefused): the error is returned,
 //     and the row ends at that run with one ERROR line and no follow-up of the kind
 //     (messageRefused, permanentRefusal, finishRefused);
@@ -241,14 +250,14 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 // executors, the three of this flow among them, not this function alone.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	launch := r.claimLaunchOf(token)
-	if ended, err := r.keptRoleMessageEnded(ctx, row, launch, m); err != nil || ended != nil {
+	if ended, err := r.keptRoleMessageEnded(ctx, row, token, launch, m); err != nil || ended != nil {
 		return ended, err
 	}
 	if launch.parked {
 		return nil, r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
 			m.subject, m.role, launch.turn.UTC().Format(time.RFC3339)))
 	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
 	switch {
 	case err == nil:
 		if keeps {

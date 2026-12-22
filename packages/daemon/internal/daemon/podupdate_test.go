@@ -553,7 +553,7 @@ func (s *supervision) finishNow(ctx context.Context, claims []supervise.Claim) (
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
 	r.s.walkFrom(r.ctx, func() []supervise.Claim {
-		claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)
+		claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 		if err != nil {
 			r.t.Fatalf("read the claims for the sweep: %v", err)
 		}

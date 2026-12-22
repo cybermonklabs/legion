@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -221,8 +222,16 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 		t.Fatal(err)
 	}
 	recordOutboxWrites(t, r.st.Pool())
-	if _, err := r.st.Pool().Exec(ctx, `alter table outbox_written add column captured_at timestamptz not null default clock_timestamp()`); err != nil {
-		t.Fatal(err)
+	// created_at is the row's own, which the head's daemon writes into an ask's publish key; the
+	// capture's clock reading is a later instant.
+	for _, statement := range []string{
+		`alter table outbox_written add column captured_at timestamptz not null default clock_timestamp(), add column created_at timestamptz`,
+		`create or replace function record_outbox_write() returns trigger language plpgsql as $$
+			begin insert into outbox_written (id, issue, kind, payload, created_at) values (new.id, new.issue, new.kind, new.payload, new.created_at); return null; end $$`,
+	} {
+		if _, err := r.st.Pool().Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	putLiveProvidersSecret(ctx, t, cfg, r.logger)
 	for issue, roles := range seeds {
@@ -608,7 +617,7 @@ func sameSchedulingTime(live, stored time.Time) bool {
 }
 
 func (r *schedulingRig) askRows(issue, round string, role claim.Role) []map[string]any {
-	rows, err := r.st.Pool().Query(r.ctx, `select id::text,captured_at,payload from outbox_written where issue=$1 and kind='update_ask' and payload->>'round'=$2 and payload->>'role'=$3 order by id`, issue, round, string(role))
+	rows, err := r.st.Pool().Query(r.ctx, `select id::text,captured_at,created_at,payload from outbox_written where issue=$1 and kind='update_ask' and payload->>'round'=$2 and payload->>'role'=$3 order by id`, issue, round, string(role))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -616,12 +625,12 @@ func (r *schedulingRig) askRows(issue, round string, role claim.Role) []map[stri
 	var result []map[string]any
 	for rows.Next() {
 		var id string
-		var at time.Time
+		var at, created time.Time
 		var payload []byte
-		if err := rows.Scan(&id, &at, &payload); err != nil {
+		if err := rows.Scan(&id, &at, &created, &payload); err != nil {
 			r.t.Fatal(err)
 		}
-		result = append(result, map[string]any{"rowId": id, "rowAt": at, "payload": json.RawMessage(payload)})
+		result = append(result, map[string]any{"rowId": id, "rowAt": at, "rowCreatedAt": created, "payload": json.RawMessage(payload)})
 	}
 	if err := rows.Err(); err != nil {
 		r.t.Fatal(err)
@@ -663,12 +672,12 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 	r.require("enqueue-log/"+string(token), len(enqueues) == 1, "one matching structured production enqueue line required")
 	row["enqueues"] = enqueues
 	// A publication is this claim's ask when its key names one of the claim's ask rows, whatever
-	// its topic: every daemon this proof builds keys an ask's publication with its row's id last
-	// (record.OutboxKey or record.UpdateAskKey). So an ask sent to another topic is listed here,
+	// its topic (namesAskRow): the control trees' daemons key it with the row's id last, the head's
+	// with the row's id and then its created_at. So an ask sent to another topic is listed here,
 	// and the report counts it as a wrong topic.
-	asks := map[string]bool{}
+	asks := map[string]string{}
 	for _, written := range rows {
-		asks[written["rowId"].(string)] = true
+		asks[written["rowId"].(string)] = strconv.FormatInt(written["rowCreatedAt"].(time.Time).UnixMicro(), 10)
 	}
 	topic := notify.RoleTopicPrefix + string(token)
 	var pubs []map[string]any
@@ -676,7 +685,7 @@ func (r *schedulingRig) checkAsk(row map[string]any, waitBy time.Time) {
 	r.mu.Lock()
 	for _, pub := range r.publications {
 		key, _ := pub["dedupeKey"].(string)
-		if !asks[key[strings.LastIndex(key, ":")+1:]] {
+		if !namesAskRow(key, string(token), asks) {
 			continue
 		}
 		published := ""

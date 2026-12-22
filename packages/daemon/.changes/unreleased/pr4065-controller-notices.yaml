@@ -17,5 +17,5 @@ body: |-
   the round.
   A store migration deletes the queued controller notices of the two
   kinds that no release writes now. Before you roll back to an
-  earlier release, stop the daemon and run the steps of `docs/kubernetes.md`, "Rolling back the
+  earlier release, stop the daemon and run the steps of `docs/rollbacks/20261115060739_claim_suspended_by_controller.md`, "Rolling back the
   release whose controller acts on agents and whose daemon tells a held role of a merge hold".

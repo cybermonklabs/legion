@@ -377,7 +377,7 @@ func controllerOn(t *testing.T, h *harness, route, issue string, role claim.Role
 func failedController(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := claim.ControllerToken(testProject)
-	if _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	if _, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/sessions/ses_controller.jsonl", FailureCause: supervise.CauseProviderError,
 		Failure: "a provider error that cannot clear ended this claim's turn",

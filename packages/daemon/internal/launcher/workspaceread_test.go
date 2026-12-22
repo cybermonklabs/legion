@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,8 +96,8 @@ func TestWorkspaceReadHelper(t *testing.T) {
 }
 
 // readFixture is an issue's workspace and its shared clone where provisioning lays them out
-// (layIssueDisk, in workspace_all_heads_test.go, which the all-head rows build on every platform
-// the module is vetted for), under a scratch directory a read's namespace leaves as it is (it
+// (layIssueDisk, in issue_disk_test.go, which no build constraint holds back), under a scratch
+// directory a read's namespace leaves as it is (it
 // covers the temporary directories), with one commit pushed to its origin: the shape the read's
 // guards hold a workspace to.
 type readFixture struct {
@@ -109,6 +110,37 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 	run := fixturegit.Isolated(t, home)
 	clone, ws := layIssueDisk(t, run, root)
 	return readFixture{root: root, clone: clone, ws: ws, run: run}
+}
+
+// The read stages each revision set it takes from a file in its own home, never in the temporary
+// directory a role's namespace covers with a small filesystem. One side head the clone made has
+// every such command of the read run: the side heads' evolution log, the query of origin at their
+// making, the work list and that list's heads().
+func TestTheWorkspaceReadStagesRevsetsInItsOwnHome(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	f.run.Run(f.clone, "jj", "new", "--no-edit", "--ignore-working-copy", "-R", f.clone, "main", "-m", "a side head")
+	var files int
+	start := func(cmd *exec.Cmd) (func(), error) {
+		if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
+			files++
+			if path := cmd.Args[i+1]; filepath.Dir(path) != home {
+				return nil, fmt.Errorf("revset file %q is outside the read home %q", path, home)
+			}
+		}
+		return procgroup.NoReaper(cmd)
+	}
+	if _, _, _, err := readWith(t.Context(), start, f.ws, "LEGION-208", home, time.Minute, nil); err != nil {
+		t.Fatal(err)
+	}
+	if files != 4 {
+		t.Fatalf("the read named a --config-file in %d commands, want 4", files)
+	}
 }
 
 // An issue pod's launcher makes the read in its own process and namespaces, so the merged heads the
