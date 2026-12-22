@@ -131,7 +131,7 @@ func operatorEnvironment(name string) (string, bool) {
 	switch name {
 	case bus.AllowRemoteEnvVar:
 		return "1", true
-	case bus.StreamsOperatorMadeEnvVar:
+	case "ENVOY_CONTROL_NAMES_NOTHING":
 		return "", false
 	}
 	return os.LookupEnv(name)
