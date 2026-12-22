@@ -99,12 +99,12 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 		return err
 	}
 	switch {
+	case found && m.fresh(membership):
+		return nil
 	case !found || membership.RefreshToken == "":
 		return ErrNoIdentity
-	case !m.fresh(membership):
-		return ErrSignInUnavailable
 	default:
-		return nil
+		return ErrSignInUnavailable
 	}
 }
 

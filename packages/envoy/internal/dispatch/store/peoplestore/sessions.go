@@ -67,6 +67,9 @@ func (s *PgSessionStore) CurrentSessionGeneration(ctx context.Context, login str
 // CurrentSessionGenerationOn rechecks the session on the connection already
 // held by a command transaction.
 func (s *PgSessionStore) CurrentSessionGenerationOn(ctx context.Context, q RowQuerier, login string) (int64, bool, error) {
+	if s == nil || s.pool == nil || q == nil {
+		return 0, false, errors.New("read session generation: Postgres pool required")
+	}
 	var generation int64
 	if err := q.QueryRow(ctx, `select generation from user_sessions where login = $1`, login).Scan(&generation); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
