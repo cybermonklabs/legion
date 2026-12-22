@@ -262,10 +262,9 @@ if [[ -n "$holds_case" ]]; then
     holds_ancestors=$((${#holds_revisions[@]} - 1))
     holds_provisional=$(jq -r 'if .agents_b == "pending" then "true" else "false" end' "$holds_pins")
     provisional_reasons=$(jq -r 'if .agents_b == "pending" then "the agents_b pin is pending" else "" end' "$holds_pins")
-    # The continuation with real agents runs in staging through the shared staging runner, which
-    # LEGION_E2E_COMPOSED_STAGING_RUNNER names; a run that names none says "real-agent step not run"
-    # in its receipts and is provisional too.
-    if [[ -z "${LEGION_E2E_COMPOSED_STAGING_RUNNER:-}" ]]; then
+    # The continuation with real agents takes its staging route from these inputs; a run that names
+    # none says "real-agent step not run" in its receipts and is provisional too.
+    if [[ -z "${LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL:-}${LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE:-}${LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL:-}" ]]; then
       holds_provisional=true
       provisional_reasons+="${provisional_reasons:+; }the real-agent step did not run"
     fi
