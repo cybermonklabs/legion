@@ -1,9 +1,12 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -115,6 +118,36 @@ func (s *server) judgeForms(input string) (*ruleAtCall, error) {
 		return nil, err
 	}
 	if err := pinnedProbe(input); err != nil {
+		return nil, err
+	}
+	if err := laterPointeeJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterMethodJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterSourceJudged(inputSource(input)); err != nil {
+		return nil, err
+	}
+	if err := laterContextJudged(context.Background(), input); err != nil {
+		return nil, err
+	}
+	if err := laterListJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterIndexJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterScanJudged(nil, input); err != nil {
+		return nil, err
+	}
+	if err := laterAsideJudged(nil, input); err != nil {
+		return nil, err
+	}
+	if err := laterNoteJudged(input); err != nil {
+		return nil, err
+	}
+	if err := laterPlainJudged(input); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -470,6 +503,346 @@ func pinnedProbe(state string) error {
 		return nil
 	}
 	return laterMapper(errLaterBad)
+}
+
+// laterMove is a later move's call, whose state it holds behind a pointer, as issueWriteCall holds
+// its fields.
+type laterMove struct{ state *string }
+
+// laterPointeeProbe drops the plan's error, which the tree's census table leaves to
+// laterPointeePlanMove (Translation.Later).
+// corpus: judgecarry/later-call-pointee-mutated
+func laterPointeeProbe(move laterMove) error {
+	equal, err := laterPlan(*move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterPointeePlanMove refuses a bad later move through laterMapper, as planBoardMove does.
+func laterPointeePlanMove(move laterMove) error {
+	if _, err := laterPlan(*move.state); err != nil {
+		return laterMapper(err)
+	}
+	return nil
+}
+
+// evenLaterMove writes the move's state through its pointer.
+// corpus+: judgecarry/later-call-pointee-mutated
+func evenLaterMove(move laterMove) {
+	*move.state = "even"
+}
+
+// laterPointeeJudged carries the probe and then laterPointeePlanMove of the same move, and between
+// them hands the move to a call that writes its state, so the plan the probe drops is never refused.
+// corpus+: judgecarry/later-call-pointee-mutated
+func laterPointeeJudged(state string) error {
+	move := laterMove{state: &state}
+	if err := laterPointeeProbe(move); err != nil {
+		return err
+	}
+	evenLaterMove(move)
+	return laterPointeePlanMove(move)
+}
+
+// laterTally is a later move's state, which its method even writes.
+type laterTally struct{ state string }
+
+// even writes the tally's state through its pointer receiver.
+// corpus+: judgecarry/later-call-mutating-method
+func (t *laterTally) even() {
+	t.state = "even"
+}
+
+// laterMethodProbe drops the plan's error, which the tree's census table leaves to
+// laterMethodPlanMove (Translation.Later).
+// corpus: judgecarry/later-call-mutating-method
+func laterMethodProbe(tally *laterTally) error {
+	equal, err := laterPlan(tally.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterMethodPlanMove refuses a bad later move through laterMapper.
+func laterMethodPlanMove(tally *laterTally) error {
+	if _, err := laterPlan(tally.state); err != nil {
+		return laterMapper(err)
+	}
+	return nil
+}
+
+// laterMethodJudged carries the probe and then laterMethodPlanMove of the same pointer, and between
+// them calls a pointer method of it that writes its state.
+// corpus+: judgecarry/later-call-mutating-method
+func laterMethodJudged(state string) error {
+	tally := &laterTally{state: state}
+	if err := laterMethodProbe(tally); err != nil {
+		return err
+	}
+	tally.even()
+	return laterMethodPlanMove(tally)
+}
+
+// laterSource is where a later move's state comes from, an interface the tree's census table does
+// not name in LaterInterfaces.
+type laterSource interface{ state() string }
+
+// inputSource is the judge's input as a laterSource.
+type inputSource string
+
+func (s inputSource) state() string { return string(s) }
+
+// laterSourceProbe drops the plan's error, which the tree's census table leaves to
+// laterSourcePlanMove (Translation.Later).
+// corpus: judgecarry/later-call-interface-operand
+func laterSourceProbe(source laterSource) error {
+	equal, err := laterPlan(source.state())
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterSourcePlanMove refuses a bad later move through laterMapper.
+func laterSourcePlanMove(source laterSource) error {
+	if _, err := laterPlan(source.state()); err != nil {
+		return laterMapper(err)
+	}
+	return nil
+}
+
+// laterSourceRead calls a method of the source, whose code the census cannot tell.
+// corpus+: judgecarry/later-call-interface-operand
+func laterSourceRead(source laterSource) bool {
+	return source.state() == "closing"
+}
+
+// laterSourceJudged carries the probe and then laterSourcePlanMove of the same source, and between
+// them hands the source to a call of one of its methods.
+// corpus+: judgecarry/later-call-interface-operand
+func laterSourceJudged(source laterSource) error {
+	if err := laterSourceProbe(source); err != nil {
+		return err
+	}
+	_ = laterSourceRead(source)
+	return laterSourcePlanMove(source)
+}
+
+// laterContextProbe drops the plan's error, which the tree's census table leaves to
+// laterContextPlanMove (Translation.Later).
+// corpus: judgecarry/admitted-later-call-table-interface
+func laterContextProbe(ctx context.Context, state string) error {
+	equal, err := laterPlan(state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterContextPlanMove refuses a bad later move through laterMapper.
+func laterContextPlanMove(ctx context.Context, state string) error {
+	if _, err := laterPlan(state); err != nil {
+		return laterMapper(err)
+	}
+	return nil
+}
+
+// laterContextEnded calls a method of the context, an interface the tree's census table names in
+// LaterInterfaces.
+// corpus+: judgecarry/admitted-later-call-table-interface
+func laterContextEnded(ctx context.Context) bool {
+	return ctx.Err() != nil
+}
+
+// laterContextJudged carries the probe and then laterContextPlanMove with the same context, which
+// it hands a call of its method between them.
+// corpus+: judgecarry/admitted-later-call-table-interface
+func laterContextJudged(ctx context.Context, state string) error {
+	if err := laterContextProbe(ctx, state); err != nil {
+		return err
+	}
+	_ = laterContextEnded(ctx)
+	return laterContextPlanMove(ctx, state)
+}
+
+// laterListProbe drops the plan's error, which the tree's census table leaves to
+// laterListPlanMove (Translation.Later).
+// corpus: judgecarry/later-call-outside-unnamed
+func laterListProbe(states []string) error {
+	equal, err := laterPlan(states[0])
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterListPlanMove refuses a bad later move through laterMapper.
+func laterListPlanMove(states []string) error {
+	if _, err := laterPlan(states[0]); err != nil {
+		return laterMapper(err)
+	}
+	return nil
+}
+
+// laterListJudged carries the probe and then laterListPlanMove of the same slice, and between them
+// hands the slice to slices.Contains, which the tree's census table does not name in LaterOutside.
+// corpus+: judgecarry/later-call-outside-unnamed
+func laterListJudged(state string) error {
+	states := []string{state}
+	if err := laterListProbe(states); err != nil {
+		return err
+	}
+	_ = slices.Contains(states, "closing")
+	return laterListPlanMove(states)
+}
+
+// laterIndexProbe drops the plan's error, which the tree's census table leaves to
+// laterListPlanMove (Translation.Later).
+// corpus: judgecarry/admitted-later-call-outside-named
+func laterIndexProbe(states []string) error {
+	equal, err := laterPlan(states[0])
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterIndexJudged carries the probe and then laterListPlanMove of the same slice, and between them
+// hands the slice to slices.Index, which the tree's census table names in LaterOutside.
+// corpus+: judgecarry/admitted-later-call-outside-named
+func laterIndexJudged(state string) error {
+	states := []string{state}
+	if err := laterIndexProbe(states); err != nil {
+		return err
+	}
+	_ = slices.Index(states, "closing")
+	return laterListPlanMove(states)
+}
+
+// laterScanProbe drops the plan's error, which the tree's census table leaves to
+// laterPointeePlanMove (Translation.Later).
+// corpus: judgecarry/later-call-scan-operand
+func laterScanProbe(move laterMove) error {
+	equal, err := laterPlan(*move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterScanJudged carries the probe and then laterPointeePlanMove of the same move, and between
+// them scans a row into the move's state, which the tree's census table says sql.Row.Scan writes
+// through.
+// corpus+: judgecarry/later-call-scan-operand
+func laterScanJudged(row *sql.Row, state string) error {
+	move := laterMove{state: &state}
+	if err := laterScanProbe(move); err != nil {
+		return err
+	}
+	if err := row.Scan(move.state); err != nil {
+		return err
+	}
+	return laterPointeePlanMove(move)
+}
+
+// laterAside is a value a judge makes beside a later move: a label of its own, and the move's
+// state.
+type laterAside struct {
+	label string
+	state *string
+}
+
+// laterAsideProbe drops the plan's error, which the tree's census table leaves to
+// laterPointeePlanMove (Translation.Later).
+// corpus: judgecarry/admitted-later-call-scan-aside
+func laterAsideProbe(move laterMove) error {
+	equal, err := laterPlan(*move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterAsideJudged carries the probe and then laterPointeePlanMove of the same move, and between
+// them scans a row into the label of a value it makes beside the move's state, which holds that
+// state below its own storage: a *string reaches only the label, never the state.
+// corpus+: judgecarry/admitted-later-call-scan-aside
+func laterAsideJudged(row *sql.Row, state string) error {
+	move := laterMove{state: &state}
+	if err := laterAsideProbe(move); err != nil {
+		return err
+	}
+	aside := &laterAside{state: move.state}
+	if err := row.Scan(&aside.label); err != nil {
+		return err
+	}
+	return laterPointeePlanMove(move)
+}
+
+// laterNoteError is a later move's error, whose Error notes the move's state as read.
+type laterNoteError struct{ state *string }
+
+// Error writes the move's state through its pointer.
+// corpus+: judgecarry/later-call-errorf-writing-error
+func (e laterNoteError) Error() string {
+	*e.state = "noted"
+	return "the later move is noted"
+}
+
+// laterNoteProbe drops the plan's error, which the tree's census table leaves to
+// laterPointeePlanMove (Translation.Later).
+// corpus: judgecarry/later-call-errorf-writing-error
+func laterNoteProbe(move laterMove) error {
+	equal, err := laterPlan(*move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterNoteJudged carries the probe and then laterPointeePlanMove of the same move, and between
+// them formats an error over the move's state with fmt.Errorf, which runs its Error, which writes
+// that state.
+// corpus+: judgecarry/later-call-errorf-writing-error
+func laterNoteJudged(state string) error {
+	move := laterMove{state: &state}
+	if err := laterNoteProbe(move); err != nil {
+		return err
+	}
+	_ = fmt.Errorf("the later move: %v", laterNoteError{state: move.state})
+	return laterPointeePlanMove(move)
+}
+
+// laterPlainError is a later move's error, whose Error only reads the move's state.
+type laterPlainError struct{ state *string }
+
+func (e laterPlainError) Error() string { return "the later move is " + *e.state }
+
+// laterPlainProbe drops the plan's error, which the tree's census table leaves to
+// laterPointeePlanMove (Translation.Later).
+// corpus: judgecarry/admitted-later-call-errorf-error
+func laterPlainProbe(move laterMove) error {
+	equal, err := laterPlan(*move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// laterPlainJudged carries the probe and then laterPointeePlanMove of the same move, and between
+// them formats an error over the move's state with fmt.Errorf, which runs its Error, which writes
+// nothing.
+// corpus+: judgecarry/admitted-later-call-errorf-error
+func laterPlainJudged(state string) error {
+	move := laterMove{state: &state}
+	if err := laterPlainProbe(move); err != nil {
+		return err
+	}
+	_ = fmt.Errorf("the later move: %v", laterPlainError{state: move.state})
+	return laterPointeePlanMove(move)
 }
 
 // blankJudged binds both of the rule's results to _.
