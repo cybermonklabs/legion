@@ -187,9 +187,22 @@ def auxiliaryPending (s : State) (task : String) (place : Int64) : Bool :=
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
+/-- A carried need whose steps passed but whose change ended without merging joins as nothing. -/
+def carriedUnmerged (u : Task) : Bool :=
+  u.endedUnmerged && stepsPassed u
+
+theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : stepsPassed u = true := by
+  unfold carriedUnmerged at h
+  simp only [Bool.and_eq_true] at h
+  exact h.2
+
+/-- Go's `joinIds` omits carried needs that ended unmerged. -/
+def joinIds (tasks : List Task) (t : Task) : List String :=
+  (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
+
 def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  for id in t.needs ++ implementationInputs tasks t do
+  for id in joinIds tasks t do
     let (need, ok) := taskOf tasks id
     if !ok || need.passedHead == "" || !stepsPassed need &&
         (!inputPassed need || !taskAttestsInput { (default : State) with attests := true, tasks } t id) then
