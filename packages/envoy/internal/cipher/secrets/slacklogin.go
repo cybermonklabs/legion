@@ -364,7 +364,7 @@ type slackAnswer struct {
 }
 
 // exchange sends the token again only when Slack explicitly says it did not process the request.
-func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, seed SlackLoginValue, token string) (slackAnswer, string, int) {
+func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slackChainKey, seed SlackLoginValue, claimID, token string) (slackAnswer, string, int) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}, "client_id": {seed.ClientID}}
 	if seed.Resource != "" {
 		form.Set("resource", seed.Resource)
@@ -379,7 +379,18 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, seed Sla
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	share := m.Retry.start(typeSlackLogin)
 	for attempt := 1; ; attempt++ {
-		body, headers, err := mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
+		var body []byte
+		var headers http.Header
+		var err error
+		if attempt == 1 {
+			body, headers, err = m.refreshAttempt(client, request, attempt)
+		} else {
+			var sent bool
+			body, headers, err, sent = m.retryRefresh(ctx, client, request, key, claimID, attempt)
+			if !sent {
+				return slackAnswer{}, "ratelimited", attempt - 1
+			}
+		}
 		var status *mintStatusError
 		limited := answeredStatus(err) == http.StatusTooManyRequests ||
 			errors.As(err, &status) && status.code == http.StatusTooManyRequests
@@ -388,18 +399,28 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, seed Sla
 			share.count(outcome, attempt)
 			return slackAnswer{}, "exchange_uncertain", attempt
 		}
-		var answer slackAnswer
-		if !limited && json.Unmarshal(body, &answer) != nil {
-			share.count(attemptUpstream, attempt)
-			return slackAnswer{}, "exchange_uncertain", attempt
+		var reply struct {
+			OK    *bool  `json:"ok"`
+			Error string `json:"error"`
 		}
-		if answer.OK && answer.Access != "" && answer.Refresh != "" && answer.Refresh != token &&
-			answer.Expires > 0 && answer.Expires <= int64(math.MaxInt64)/int64(time.Second) {
-			share.count(attemptOK, attempt)
-			return answer, "", attempt
+		if !limited {
+			if json.Unmarshal(body, &reply) != nil {
+				share.count(attemptUpstream, attempt)
+				return slackAnswer{}, "exchange_uncertain", attempt
+			}
+			if reply.OK != nil && *reply.OK {
+				var answer slackAnswer
+				if json.Unmarshal(body, &answer) == nil && answer.Access != "" && answer.Refresh != "" && answer.Refresh != token &&
+					answer.Expires > 0 && answer.Expires <= int64(math.MaxInt64)/int64(time.Second) {
+					share.count(attemptOK, attempt)
+					return answer, "", attempt
+				}
+				share.count(attemptUpstream, attempt)
+				return slackAnswer{}, "exchange_uncertain", attempt
+			}
 		}
 		// A missing or null "ok" is not a refusal, even if the body names a rate limit.
-		if limited || !answer.OK && answer.Error == "ratelimited" && slackExplicitRefusal(body) {
+		if limited || reply.OK != nil && !*reply.OK && reply.Error == "ratelimited" {
 			share.count(attemptRateLimited, attempt)
 			wait, named := serverWait(http.Header{"Retry-After": headers.Values("Retry-After")}, false, m.Retry.now())
 			if attempt == 1 && named && share.again(ctx, attempt, &mintStatusError{wait: wait, waitNamed: true}) {
@@ -407,27 +428,49 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, seed Sla
 			}
 			return slackAnswer{}, "ratelimited", attempt
 		}
-		if !answer.OK && slackNeedsSignIn(answer.Error) {
+		if slackNeedsSignIn(reply.Error) {
 			share.count(attemptRefused, attempt)
-			return slackAnswer{}, answer.Error, attempt
+			return slackAnswer{}, reply.Error, attempt
 		}
 		share.count(attemptUpstream, attempt)
 		return slackAnswer{}, "exchange_uncertain", attempt
 	}
 }
 
-func slackExplicitRefusal(body []byte) bool {
-	var status struct {
-		OK *bool `json:"ok"`
-	}
-	return json.Unmarshal(body, &status) == nil && status.OK != nil && !*status.OK
+func (m *SlackLogin) refreshAttempt(client *http.Client, request *http.Request, attempt int) ([]byte, http.Header, error) {
+	return mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
+}
+
+func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, request *http.Request, key slackChainKey, claimID string, attempt int) (body []byte, headers http.Header, err error, sent bool) {
+	// Keep retirement from overtaking the resend, but don't hold the source lock during Retry-After.
+	// If ending this read-only transaction fails after the send, Slack's reply still decides the outcome.
+	_ = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
+		if err := lockSlackSource(ctx, tx, key.source); err != nil {
+			return err
+		}
+		var current bool
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from slack_login_chains
+			where source=$1 and seed_digest=$2 and refresh_claim_id=$3::text::uuid
+				and refresh_sent_at > clock_timestamp()-interval '2 minutes'
+				and not exists (select 1 from slack_login_retired_seeds where source=$1 and seed_digest=$2)
+		)`, key.source, key.seed, claimID).Scan(&current); err != nil {
+			return err
+		}
+		if current && ctx.Err() == nil {
+			body, headers, err = m.refreshAttempt(client, request, attempt)
+			sent = true
+		}
+		return nil
+	})
+	return
 }
 
 func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name string, key slackChainKey, seed SlackLoginValue, claimID, token string, asked time.Time) (Minted, error) {
 	// A caller that stopped waiting cannot cancel a rotation Slack may already have applied.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 	defer cancel()
-	answer, code, attempts := m.exchange(ctx, client, seed, token)
+	answer, code, attempts := m.exchange(ctx, client, key, seed, claimID, token)
 	if code != "" {
 		if code == "ratelimited" {
 			// A definitive rate limit leaves the token unspent. A later mint can try it.

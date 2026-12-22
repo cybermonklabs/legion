@@ -998,6 +998,9 @@ func TestSlackLoginUncertainExchangeRequiresNewSignIn(t *testing.T) {
 		{"internal error", func(w http.ResponseWriter) {
 			_, _ = io.WriteString(w, `{"ok":false,"error":"internal_error"}`)
 		}},
+		{"malformed success fields", func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, `{"ok":true,"error":"ratelimited","access_token":"xoxe.xoxp-A1","refresh_token":"xoxe-1-R1","expires_in":"43200"}`)
+		}},
 		{"omitted successor", func(w http.ResponseWriter) {
 			_, _ = io.WriteString(w, `{"ok":true,"access_token":"xoxe.xoxp-A1","expires_in":43200}`)
 		}},
@@ -1090,6 +1093,50 @@ func TestSlackLoginRetriesOnlyExplicitRateLimitAfterNamedWait(t *testing.T) {
 	}
 }
 
+func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
+	f := newSlackFixture(t)
+	f.expectMint(slackAccess1)
+	f.now = f.now.Add(12 * time.Hour)
+	waiting, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	f.minter.Retry.Sleep = func(ctx context.Context, _ time.Duration) error {
+		close(waiting)
+		select {
+		case <-resume:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	f.serveRefresh = func(n int, w http.ResponseWriter) {
+		if n == 2 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		writeSlackPair(w, n)
+	}
+	old := startSlackMint(t, f.minter, f.req)
+	awaitSlackEvent(t, waiting)
+
+	current := f.replica()
+	current.Sealer = &slackTestSealer{AEAD: f.sealer.AEAD, wantAAD: "slack-login-chain\x00fixture/slack\x00" + fixtureSlackDigest("xoxe-1-other")}
+	newReq := f.req
+	newReq.Value = strings.ReplaceAll(newReq.Value, "xoxe-1-test", "xoxe-1-other")
+	if got, err := current.Mint(t.Context(), newReq); err != nil || got.Value != slackAccess3 {
+		t.Fatalf("replacement did not commit: %v", err)
+	}
+	if row := f.row(); row.digest != fixtureSlackDigest(slackRefresh3) {
+		t.Fatal("replacement chain was not stored")
+	}
+
+	release()
+	result := awaitSlackEvent(t, old)
+	expectSlackError(t, result.value, result.err, ErrMintUpstream)
+	f.expectForms("xoxe-1-test", slackRefresh1, "xoxe-1-other")
+}
+
 func TestSlackLoginUnspentRateLimitedTokenCanBeUsedByALaterMint(t *testing.T) {
 	for _, tc := range []struct {
 		name, retryAfter string
@@ -1098,6 +1145,7 @@ func TestSlackLoginUnspentRateLimitedTokenCanBeUsedByALaterMint(t *testing.T) {
 		statusCode       int
 	}{
 		{"no named wait", "", `{"ok":false,"error":"ratelimited"}`, 1, http.StatusOK},
+		{"JSON refusal with malformed success fields", "", `{"ok":false,"error":"ratelimited","expires_in":"not-applicable"}`, 1, http.StatusOK},
 		{"wait exceeds budget", "60", `{"ok":false,"error":"ratelimited"}`, 1, http.StatusOK},
 		{"second refusal", "1", `{"ok":false,"error":"ratelimited"}`, 2, http.StatusOK},
 		{"HTTP 429 with JSON and no named wait", "", `{"ok":false,"error":"ratelimited"}`, 1, http.StatusTooManyRequests},

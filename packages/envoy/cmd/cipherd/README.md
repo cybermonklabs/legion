@@ -440,8 +440,9 @@ The broker checks a cached token with Slack's `auth.test` while it has more than
 If a refresh claim expires, the exchange outcome is uncertain, or Slack omits a new refresh token,
 the broker stops the chain rather than resend the same token. The operator must sign in again and
 store a new seed. A Slack HTTP `429` or explicit JSON `ratelimited` refusal leaves the refresh token
-unspent. The broker retries once if the `Retry-After` wait fits within the mint; otherwise, or if
-Slack rate limits the retry, the chain remains available for a later mint.
+unspent. The broker retries once if the `Retry-After` wait fits within the mint and the same refresh
+claim still holds after the wait. It does not retry a retired seed. If the wait does not fit or Slack
+rate limits the retry, the live chain remains available for a later mint.
 
 ## Test
 
