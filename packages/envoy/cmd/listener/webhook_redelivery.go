@@ -32,6 +32,10 @@ const (
 	webhookRedeliveryClientIDEnv = "ENVOY_WEBHOOK_REDELIVERY_APP_CLIENT_ID"
 	// webhookRedeliveryKeyEnv is the App's private key, a PEM or the base64 of one (auth.AppKey).
 	webhookRedeliveryKeyEnv = "ENVOY_WEBHOOK_REDELIVERY_APP_KEY"
+	// webhookRedeliveryKeyFileEnv is the path of a file holding the App's private key in either form
+	// webhookRedeliveryKeyEnv takes, which the sweep reads again at each request (appKeyFile), so a
+	// key rotated in the file needs no restart. The key comes from one of the two settings alone.
+	webhookRedeliveryKeyFileEnv = "ENVOY_WEBHOOK_REDELIVERY_APP_KEY_FILE"
 	// webhookRedeliveryHookEnv names the hook whose state the sweep keeps (redeliver.Sweeper.Hook);
 	// unset keeps the bucket's unprefixed keys.
 	webhookRedeliveryHookEnv = "ENVOY_WEBHOOK_REDELIVERY_HOOK"
@@ -44,6 +48,7 @@ const (
 var webhookRedeliveryOnlySettings = []string{
 	webhookRedeliveryClientIDEnv,
 	webhookRedeliveryKeyEnv,
+	webhookRedeliveryKeyFileEnv,
 	webhookRedeliveryHookEnv,
 	webhookRedeliveryAPIBaseEnv,
 }
@@ -73,15 +78,39 @@ var webhookRedeliveryIntervalBuild string
 var listenerWebhookRedeliveryInterval = listenerBuildDuration("webhookRedeliveryIntervalBuild", webhookRedeliveryIntervalBuild, redeliver.Interval)
 
 // webhookRedelivery is the sweep's settings as webhookRedeliverySetting read them. The App's key is
-// held by github alone, which signs with it: no field, line or error carries it. requests and
-// sweeps are the sweep's counters, nil until countOn registers them.
+// held by the clients that sign with it alone, github or keyFile's: no field, line or error carries
+// it. requests and sweeps are the sweep's counters, nil until countOn registers them.
 type webhookRedelivery struct {
 	clientID string
 	hook     string
 	apiBase  string
-	github   *githubapp.Client
-	requests *metrics.Counter
-	sweeps   *metrics.Counter
+	// github is the client of the key webhookRedeliveryKeyEnv holds, and publicKey that key's
+	// fingerprint (appKeyFingerprint). Both are empty when the key is in keyFile, the file
+	// webhookRedeliveryKeyFileEnv names, which is nil otherwise.
+	github    *githubapp.Client
+	publicKey string
+	keyFile   *appKeyFile
+	requests  *metrics.Counter
+	sweeps    *metrics.Counter
+}
+
+// gitHub is the sweep's GitHub: github, or with the key in a file, the client of the key the file
+// holds at each request (keyFileGitHub), which logs the file's changes on logger.
+func (r *webhookRedelivery) gitHub(logger *slog.Logger) redeliver.GitHub {
+	if r.keyFile != nil {
+		return keyFileGitHub{file: r.keyFile, logger: logger}
+	}
+	return r.github
+}
+
+// keyAttrs are the start line's attributes of the App's key, none of its bytes: key_from, env or
+// file; key_file, the file's path; and public_key_sha256, the key's fingerprint
+// (appKeyFingerprint).
+func (r *webhookRedelivery) keyAttrs() []slog.Attr {
+	if r.keyFile != nil {
+		return []slog.Attr{slog.String("key_from", "file"), slog.String("key_file", r.keyFile.path), slog.String("public_key_sha256", r.keyFile.fingerprint())}
+	}
+	return []slog.Attr{slog.String("key_from", "env"), slog.String("public_key_sha256", r.publicKey)}
 }
 
 // countOn registers on met the counter of every request the sweep sends GitHub
@@ -95,10 +124,12 @@ func (r *webhookRedelivery) countOn(met *metrics.Registry) {
 
 // webhookRedeliverySetting reads the sweep's settings through getenv: nil when webhookRedeliveryEnv
 // is unset, empty or off, and the sweep's settings when it is on. It refuses, naming the setting:
-// any other value of webhookRedeliveryEnv; on, without a client ID or a key; a key auth.AppKey
-// cannot read, never quoting it; a hook redeliver.ValidHook refuses; an API base that is no
-// absolute http(s) URL with a host, or that holds a user, a password, a query or a fragment; and,
-// while off, any setting of webhookRedeliveryOnlySettings, naming webhookRedeliveryEnv.
+// any other value of webhookRedeliveryEnv; on, without a client ID, or with neither or both of
+// webhookRedeliveryKeyEnv and webhookRedeliveryKeyFileEnv; a key auth.AppKey cannot read, never
+// quoting it; a key file the start cannot read or whose key auth.AppKey cannot read, naming its
+// path (openAppKeyFile); a hook redeliver.ValidHook refuses; an API base that is no absolute
+// http(s) URL with a host, or that holds a user, a password, a query or a fragment; and, while off,
+// any setting of webhookRedeliveryOnlySettings, naming webhookRedeliveryEnv.
 func webhookRedeliverySetting(getenv func(string) string) (*webhookRedelivery, error) {
 	switch value := getenv(webhookRedeliveryEnv); value {
 	case "", "off":
@@ -126,12 +157,21 @@ func webhookRedeliverySetting(getenv func(string) string) (*webhookRedelivery, e
 		return nil, fmt.Errorf("%s=on needs %s: the GitHub App's client ID, which its token names as issuer", webhookRedeliveryEnv, webhookRedeliveryClientIDEnv)
 	}
 	key := strings.TrimSpace(getenv(webhookRedeliveryKeyEnv))
-	if key == "" {
-		return nil, fmt.Errorf("%s=on needs %s: the GitHub App's private key, a PEM or the base64 of one", webhookRedeliveryEnv, webhookRedeliveryKeyEnv)
+	keyFile := strings.TrimSpace(getenv(webhookRedeliveryKeyFileEnv))
+	switch {
+	case key != "" && keyFile != "":
+		return nil, fmt.Errorf("%s and %s are both set: the GitHub App's private key comes from one of them, so unset the other",
+			webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv)
+	case key == "" && keyFile == "":
+		return nil, fmt.Errorf("%s=on needs %s, the GitHub App's private key as a PEM or the base64 of one, or %s, the path of a file that holds it",
+			webhookRedeliveryEnv, webhookRedeliveryKeyEnv, webhookRedeliveryKeyFileEnv)
 	}
-	pem, err := auth.AppKey(webhookRedeliveryKeyEnv, key)
-	if err != nil {
-		return nil, err
+	var pem string
+	if key != "" {
+		var err error
+		if pem, err = auth.AppKey(webhookRedeliveryKeyEnv, key); err != nil {
+			return nil, err
+		}
 	}
 	if settings.hook != "" {
 		if err := redeliver.ValidHook(settings.hook); err != nil {
@@ -143,10 +183,22 @@ func webhookRedeliverySetting(getenv func(string) string) (*webhookRedelivery, e
 	} else if err := gitHubAPIBaseRefusal(settings.apiBase); err != nil {
 		return nil, err
 	}
-	settings.github, err = githubapp.New(&auth.AppConfig{ClientID: settings.clientID, PEM: pem}, settings.apiBase)
+	newClient := func(pem string) (*githubapp.Client, error) {
+		return githubapp.New(&auth.AppConfig{ClientID: settings.clientID, PEM: pem}, settings.apiBase)
+	}
+	if keyFile != "" {
+		file, err := openAppKeyFile(keyFile, newClient)
+		if err != nil {
+			return nil, err
+		}
+		settings.keyFile = file
+		return settings, nil
+	}
+	github, err := newClient(pem)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", webhookRedeliveryEnv, err)
 	}
+	settings.github, settings.publicKey = github, appKeyFingerprint(pem)
 	return settings, nil
 }
 
@@ -180,7 +232,9 @@ func gitHubAPIBaseRefusal(raw string) error {
 // connection opens the bucket on the new one. It waits for the gate (redeliver.Sweeper.Gate): it
 // sends GitHub nothing unless a Dispatch of this release holds the lease of the sweep an earlier
 // Dispatch ran, and has carried that Dispatch's limits into the sweep's hold
-// (cmd/dispatch, redelivery_gate.go).
+// (cmd/dispatch, redelivery_gate.go). Its GitHub client is settings.gitHub's, so with the key in a
+// file each request signs with the key the file holds then, and the file's changes are logged on
+// logger.
 func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client, replicas int, logger *slog.Logger) *redeliver.Sweeper {
 	open := func(ctx context.Context) (bus.KeyValue, error) {
 		conn := client.ConnectedConn()
@@ -190,7 +244,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 		return redeliver.OpenState(ctx, conn, client.JS(), replicas)
 	}
 	return &redeliver.Sweeper{
-		GitHub:      settings.github,
+		GitHub:      settings.gitHub(logger),
 		Hook:        settings.hook,
 		Gate:        true,
 		Open:        open,
@@ -204,16 +258,19 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 }
 
 // startWebhookRedelivery logs the sweep's start line and runs it until ctx ends: a sweep at once,
-// then one about every listenerWebhookRedeliveryInterval. The channel it returns is closed once the
-// sweep has returned, which the shutdown waits for before it drains NATS, as it waits for the other
-// loops that read a KV bucket (listenerLoops.kvLoopsDone).
+// then one about every listenerWebhookRedeliveryInterval. The start line names where the App's key
+// came from and its fingerprint (webhookRedelivery.keyAttrs). The channel it returns is closed once
+// the sweep has returned, which the shutdown waits for before it drains NATS, as it waits for the
+// other loops that read a KV bucket (listenerLoops.kvLoopsDone).
 func startWebhookRedelivery(ctx context.Context, settings *webhookRedelivery, client *bus.Client, replicas int, logger *logging.Logger) <-chan struct{} {
 	sweeper := newWebhookRedeliverySweeper(settings, client, replicas, logger.Slog())
 	logger.Info(webhookRedeliveryEnv+"=on: the listener asks GitHub to redeliver each failed delivery of the App's webhook",
-		slog.String("app_client_id", settings.clientID),
-		slog.String("interval", listenerWebhookRedeliveryInterval.String()),
-		slog.String("hook", settings.hook),
-		slog.String("github_api_base", settings.apiBase))
+		append([]slog.Attr{
+			slog.String("app_client_id", settings.clientID),
+			slog.String("interval", listenerWebhookRedeliveryInterval.String()),
+			slog.String("hook", settings.hook),
+			slog.String("github_api_base", settings.apiBase),
+		}, settings.keyAttrs()...)...)
 	logger.Warn("webhook redelivery gate: this sweep sends only while a Dispatch of this release keeps this key open, so that Dispatch's DISPATCH_REDELIVERY_HOOK must equal ENVOY_WEBHOOK_REDELIVERY_HOOK",
 		slog.String("key", redeliver.GateKey(settings.hook)),
 		slog.String("hook", settings.hook))

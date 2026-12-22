@@ -9,6 +9,18 @@ body: |-
   Dispatch's last one stopped. It takes no lease: every redelivery is claimed by a compare-and-set
   on the delivery's record, so two processes sweeping at once ask GitHub for no delivery twice.
 
+  The App's key comes from `ENVOY_WEBHOOK_REDELIVERY_APP_KEY`, read once at start, or from the file
+  `ENVOY_WEBHOOK_REDELIVERY_APP_KEY_FILE` names, a PEM or its base64, such as a synced Secret's
+  `private-key.pem` mounted read-only; both set refuses startup naming both. The sweep reads the
+  file again at each request it sends GitHub, so a rotated key reaches the sweep within one sweep of
+  the file's change, with no restart. A new key logs `webhook redelivery App key changed` at INFO
+  with `key_file`, `public_key_sha256` and `previous_public_key_sha256` (the first 8 hex digits of
+  the SHA-256 of each key's public half); a rewrite that holds no key, or a file that cannot be
+  read, keeps the last key that read and logs a WARN naming the file once for each change of it. At
+  start a file that cannot be read or holds no key refuses startup, naming the setting and the path
+  and quoting none of the file. The start line names `key_from` (`env` or `file`, with `key_file`)
+  and the key's `public_key_sha256`.
+
   Each sweep lists the App webhook's failed attempts alone (`status=failure`, status codes 400 to
   599), where it listed every status: at about 700 to 4,500 deliveries a minute nearly every
   attempt is OK, and in Dispatch's logs of 2026-12-18T23:25Z to 2026-12-20T01:24Z the sweep read a
