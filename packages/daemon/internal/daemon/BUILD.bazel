@@ -168,24 +168,22 @@ go_test(
     # The race targets' last group, and every test no group names (test_groups.bzl); the plugin-pack
     # tests are daemon_plugin_pack_test's, the kept-decision property test
     # daemon_kept_property_test's, and the real-server grant rows daemon_nats_grant_servers_test's.
-    # Its tests mostly wait on processes and clocks, so eight run at once on the four-CPU runner, as
-    # in daemon_group3_test to daemon_group5_test; groups 1 and 2 keep the default, since their
-    # database-heavy tests ran slower at eight.
+    # It passes no -test.parallel, so its tests run four at a time, TestMain's daemonTestParallelism
+    # (main_test.go), as every group part's do.
     args = [
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
-        "-test.parallel=8",
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 1800,  # keep
     embed = [":daemon"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
-    # tests hold servers at once (-test.parallel=8). Its Postgres is the target's postgres service,
-    # a server of its own (bazel/postgres/pg_server.sh), so it reads no server a job runs and Bazel
-    # may reuse its result. The groups 1 to 5 inherit its env and services;
-    # daemon_kept_property_test takes the one NATS server and a Postgres of its own. It inherits no
-    # LEGION_TEST_OMP: the tests that run Oh My Pi are daemon_plugin_pack_test's (PLUGIN_PACK), so
-    # a raise of that pin does not re-key the race targets.
+    # tests hold servers at once (four at a time, daemonTestParallelism). Its Postgres is the
+    # target's postgres service, a server of its own (bazel/postgres/pg_server.sh), so it reads no
+    # server a job runs and Bazel may reuse its result. The groups 1 to 5 inherit its env and
+    # services; daemon_kept_property_test takes the one NATS server and a Postgres of its own. It
+    # inherits no LEGION_TEST_OMP: the tests that run Oh My Pi are daemon_plugin_pack_test's
+    # (PLUGIN_PACK), so a raise of that pin does not re-key the race targets.
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
     services = [
@@ -195,12 +193,13 @@ go_test(
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
-    # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
+    # Exclusive-if-local, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
     # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],  # keep
     deps = [
@@ -321,6 +320,7 @@ go_test(
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
@@ -412,14 +412,15 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
 
-# Groups 3 to 5, eight tests at a time as daemon_test runs them, from daemon_test's own tests
-# (test_groups.bzl, deal_test_groups.py, which deals the four eight-slot targets to equal shares of
-# the work), each running daemon_test's race binary (shared).
+# Groups 3 to 5, from daemon_test's own tests (test_groups.bzl, deal_test_groups.py, which deals
+# them and daemon_test's own list to equal shares of the work), each running daemon_test's race
+# binary (shared), four tests at a time as every target of the package.
 # keep
 go_test_part(
     name = "daemon_group3_test",
@@ -427,12 +428,12 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[2]),
-        "-test.parallel=8",
     ],
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -444,12 +445,12 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[3]),
-        "-test.parallel=8",
     ],
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -461,12 +462,12 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[4]),
-        "-test.parallel=8",
     ],
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -492,7 +493,8 @@ go_test_part(
     ],
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
@@ -563,8 +565,8 @@ go_test_part(
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
     env_inherit = [],
-    # daemon_test's tags without exclusive: no wall-clock bound of a race leg runs here.
-    # x86_64: Oh My Pi has a Linux build for x86_64 alone.
+    # daemon_test's tags without cpu:16 or exclusive-if-local: no wall-clock bound of a race leg runs
+    # here. x86_64: Oh My Pi has a Linux build for x86_64 alone.
     services = [],
     tags = ["x86_64"],
     tools = [

@@ -135,7 +135,7 @@ func markerClass(block *Node) blockFlags {
 // ask, whose row a settlement opens, and a decision and a reading, whose node a version's index
 // writes with that author. WalkCreditedBlocks visits these.
 func creditedBlock(typeName string) bool {
-	return typeName == "decision" || typeName == "reading" || TypeWaitsOnPerson(typeName)
+	return typeName == "decision" || typeName == readingType || TypeWaitsOnPerson(typeName)
 }
 
 // holdsBlocks reports whether a node's child can hold a block under it, and so whether a walk over
