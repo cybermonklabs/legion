@@ -30,9 +30,8 @@ import (
 // (record.CloseWait.Done) and the boot has taken the links. Each case drives one door with a close
 // that still waits and asserts the issue stays in verifying with no done written; each door of the
 // automatic close is then driven with a close that waits for nothing, and closes, so every case can
-// fail. The merge enters verifying whatever the close waits for, in a lingering tree too, and
-// writes no done itself (Close.Doors.decide, Close.Faults.MergeCloses). A person's done and a
-// person's backlog end the wait as a person's acts, never marked as a close on the checks.
+// fails. A final take enters verifying first; if the close can already count a passing read,
+// the judge can close it in the same fact. A person's done or backlog never marks a checked close.
 func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 	t.Parallel()
 
@@ -147,12 +146,9 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitChild)
 	})
 
-	// The merge of a tree that does not linger (the table's one row out of merging) and of a
-	// lingering one (takeMerge's own move): it enters verifying even where a read stamped after the
-	// merge already passes every check, and closes nothing itself. The controller's tick after it
-	// judges that read and closes the issue through the judge (closeOnChecks), which marks the close
-	// on its checks. Against the merge's old row into done, guarded on that same predicate read at
-	// the merge, the second case fails.
+	// A merge enters verifying in a running or lingering tree. Where a read that began after
+	// the entry already passes every check, the judge can close the issue in the same fact.
+	// The testing write and the checked-close mark distinguish this from a direct move to done.
 	for _, tree := range []struct {
 		name    string
 		key     string
@@ -183,8 +179,11 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 				tree.seed(t, rig)
 				readStampedAfter(t, rig, tree.key, answerOf(tree.key, nil, passing("c-after", tree.mergeAt)))
 				tree.merge(rig)
-				holdsItsWait(t, rig, tree.key)
-				rig.fact(intake.ControllerTick{})
+				testingRow := rig.firstID(tree.key, "dispatch_status", "status", "testing")
+				doneRow := rig.firstID(tree.key, "dispatch_status", "status", "done")
+				if testingRow == 0 || doneRow <= testingRow {
+					t.Fatalf("status rows after the take of %s: testing=%d done=%d; want testing before done", tree.key, testingRow, doneRow)
+				}
 				closedOnChecks(t, rig, tree.key)
 			})
 		})
@@ -307,14 +306,16 @@ var closeDoorSites = map[string]string{
 	"closeLingeringMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a lingering tree member",
 	"closeLingeringMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
 	"TableOf: TriggerChecksPassed":                              "a: the only row out of verifying",
-	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
+	"arriveKeeping: moveTaskKeeping(to, state)":                 "a: apply a checked close or finish a task through the shared writer",
+	"EnterVerifyingAtNoTake: putScope":                          "n: persist the core's verifying entry after standVerifyingOver",
+	"standVerifyingOver: OwnState = record.IssueVerifying":      "n: name the task whose merge the verifying issue waits on",
 	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
 	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
-	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
 	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 
-	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
+	"moveTask: moveTaskKeeping(to, state)":                      "pass the requested task move to the shared writer",
+	"moveTaskKeeping: MoveTask(state)":                          "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
 	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
@@ -335,23 +336,26 @@ var closeDoorSites = map[string]string{
 	"endTasks: OwnState = record.IssueStateNone":         "b: clear each task scope's own state before its move recomputes it",
 	`closeRoot: leave("done")`:                           "b: a root close is refused after the merge",
 	// (n) No write of done for an issue in verifying.
-	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
-	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: put the issue back in verifying",
-	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: mark a task done at the merge gate, never close from verifying",
-	"goBack: moveTask(to, record.TaskRunning)":                  "n: a running task cannot derive done",
-	"holdForChildren: moveTask(to, record.TaskRunning)":         "n: a running task waits for children",
-	"holdFirstStep: moveTask(first, record.TaskRunning)":        "n: a running task waits at its first step",
-	"startAtFirstStep: moveTask(first, record.TaskRunning)":     "n: a task starts running",
-	"stopTask: moveTask(from, record.TaskRunning)":              "n: the task remains in its assigned phase",
-	"waitAtNoAct: moveTask(phase.Admitted, record.TaskWaiting)": "n: the task has not started",
-	"moveTask: OwnState = own":                                  "the shared writer; done comes only from a move to done",
-	"moveIntoTree: OwnState = record.IssueDone":                 "n: forget a prior run while adopting an unstarted issue",
-	"StartNextChange: OwnState = record.IssueAdmitted":          "n: admit the next generation",
-	"enterChild: OwnState: record.IssueAdmitted":                "n: admit a new child",
-	"admit.putNewRoot: OwnState: record.IssueAdmitted":          "n: admit a new root",
-	"admit.readmit: OwnState = record.IssueAdmitted":            "n: admit a later generation",
-	"admit.promoteHolds: OwnState = record.IssueAdmitted":       "n: resume a root that awaited a person",
-	"workflowcore.Load: OwnState: string(issue.OwnState)":       "n: the core's load copies the record's own state into its State; it writes no issue",
+	"LeaveUnslotted: leave(root.Status)":                                                                          "n: cannot leave an unslotted root in verifying",
+	"endChange: endTasks(phase.Verifying, record.DoneStatus)":                                                     "n: put the issue back in verifying",
+	"finishAttested: moveTask(phase.Done, record.TaskDone)":                                                       "n: mark a task done at the merge gate, never close from verifying",
+	"goBack: moveTask(to, record.TaskRunning)":                                                                    "n: a running task cannot derive done",
+	"holdForChildren: moveTask(to, record.TaskRunning)":                                                           "n: a running task waits for children",
+	"holdFirstStep: moveTask(first, record.TaskRunning)":                                                          "n: a running task waits at its first step",
+	"startAtFirstStep: moveTask(first, record.TaskRunning)":                                                       "n: a task starts running",
+	"stopTask: moveTask(from, record.TaskRunning)":                                                                "n: the task remains in its assigned phase",
+	"waitAtNoAct: moveTask(phase.Admitted, record.TaskWaiting)":                                                   "n: the task has not started",
+	"oweVersionMerges: moveTask(phase.Merging, record.TaskRunning)":                                               "n: restore a task that owes its merge",
+	"stageOwedMerge: moveTask(phase.Merging, record.TaskRunning)":                                                 "n: stage a task at its merge",
+	"stageOwedMerge: moveTask(record.PhaseAt(s.walk.Line, s.walk.Place, record.TaskRunning), record.TaskRunning)": "n: carry the task's running phase into the merge gate",
+	"moveTaskKeeping: OwnState = own":                                                                             "the shared writer; done comes only from a move to done",
+	"moveIntoTree: OwnState = record.IssueDone":                                                                   "n: forget a prior run while adopting an unstarted issue",
+	"StartNextChange: OwnState = record.IssueAdmitted":                                                            "n: admit the next generation",
+	"enterChild: OwnState: record.IssueAdmitted":                                                                  "n: admit a new child",
+	"admit.putNewRoot: OwnState: record.IssueAdmitted":                                                            "n: admit a new root",
+	"admit.readmit: OwnState = record.IssueAdmitted":                                                              "n: admit a later generation",
+	"admit.promoteHolds: OwnState = record.IssueAdmitted":                                                         "n: resume a root that awaited a person",
+	"workflowcore.Load: OwnState: string(issue.OwnState)":                                                         "n: the core's load copies the record's own state into its State; it writes no issue",
 }
 
 // The writes that can stand an issue in done are the listed ones, each classified: a new write, or
@@ -391,10 +395,14 @@ func TestTheWritesOfDoneAreTheClassifiedOnes(t *testing.T) {
 		planted := doneSites(t, map[string]string{"planted.go": `package workflow
 func (e *Engine) plantedClose(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	s.issue.OwnState = record.IssueDone
+	if keepOwn {
+		return e.moveTaskKeeping(ctx, tx, &s, phase.Done, s.walk.Place, record.TaskDone, true)
+	}
 	return e.moveTask(ctx, tx, &s, phase.Done, s.walk.Place, record.TaskDone)
 }`})
 		unclassified, _ := classifySites(planted)
-		want := []string{"plantedClose: OwnState = record.IssueDone", "plantedClose: moveTask(phase.Done, record.TaskDone)"}
+		want := []string{"plantedClose: OwnState = record.IssueDone", "plantedClose: moveTask(phase.Done, record.TaskDone)",
+			"plantedClose: moveTaskKeeping(phase.Done, record.TaskDone)"}
 		if !slices.Equal(unclassified, want) {
 			t.Fatalf("unclassified writes of the planted door = %q, want %q", unclassified, want)
 		}
@@ -437,7 +445,7 @@ func classifySites(sites []string) (unclassified, stale []string) {
 	}
 	// The close selects and applies its row. The task move assigns the state with and without plan rows.
 	unused["closeOnChecks: TriggerChecksPassed"]++
-	unused["moveTask: OwnState = own"]++
+	unused["moveTaskKeeping: OwnState = own"]++
 	for _, site := range sites {
 		if unused[site] == 0 {
 			unclassified = append(unclassified, site)
@@ -507,8 +515,8 @@ func doneSite(node ast.Node, coreWriter bool) string {
 			return ""
 		}
 		switch sel.Sel.Name {
-		case "moveTask":
-			return fmt.Sprintf("moveTask(%s, %s)", arg(n, 3), arg(n, 5))
+		case "moveTask", "moveTaskKeeping":
+			return fmt.Sprintf("%s(%s, %s)", sel.Sel.Name, arg(n, 3), arg(n, 5))
 		case "MoveTask":
 			return fmt.Sprintf("MoveTask(%s)", arg(n, 4))
 		case "PutTaskStanding", "PutStanding":

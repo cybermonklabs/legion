@@ -40,6 +40,7 @@ var listedFencedReads = []string{
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
+	"record Postgres.PullRequestOpening",
 }
 
 // argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
@@ -195,6 +196,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"record Postgres.MarkPauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.MarkPauseHeldRows(ctx, tx, "TEST", 1, time.Now())
 			return err
+		},
+		"record Postgres.MarkWasOnMain": func(ctx context.Context, tx pgx.Tx) error {
+			// A nonzero task lets the census trace the mark under the transaction's held scope.
+			return records.MarkWasOnMain(ctx, tx, TaskID{issue: "A-1", generation: 1, id: "t1"})
 		},
 		"record Postgres.StartsWaitingForPodSince": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.StartsWaitingForPodSince(ctx, tx, "TEST")
