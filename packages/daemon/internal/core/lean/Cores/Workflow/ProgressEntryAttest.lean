@@ -81,7 +81,7 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
       { st with
         s.tasks := putTask st.s.tasks i { st.s.tasks.getD i default with state := TaskDone, wait := "" } } := by
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
-  refine putTask_keeps h hi _ rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
+  refine putTask_keeps h hi _ rfl rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
   · intro hI
     exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩
@@ -259,7 +259,8 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgents.Pairwise
         (fun a b => a.task < b.task) := by
       rw [mootOwed_eq]; exact hc.occupants.1
-    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
+    refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT])
+      (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
       refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
@@ -389,7 +390,8 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       · -- not held, its wait cleared: idle at its place, its pair exempt
         refine ⟨?_, fun hb => Bool.noConfusion hb⟩
         rw [hMt]
-        refine putTask_keeps (hKM _ hQ) hiM { t with wait := "" } (by rw [hMt]) (by rw [hMt]) (by rw [hMt]) ?_ ?_
+        refine putTask_keeps (hKM _ hQ) hiM { t with wait := "" } (by rw [hMt]) (by rw [hMt]) (by rw [hMt])
+          (by rw [hMt]) ?_ ?_
           ?_ (fun x hx _ => hx) (Or.inl ?_)
         · intro hI
           have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ (getD_mem hiM)
@@ -408,7 +410,8 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
     · -- not held, its wait cleared: idle (or passed) at its place, its pair exempt
       refine ⟨?_, fun hb => Bool.noConfusion hb⟩
       refine putTask_keeps hQ hi { t with wait := "" } (by rw [hT0]; exact hid) (by rw [hT0]; exact hline)
-        (by rw [hT0]; exact hneeds) ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
+        (by rw [hT0]; exact hneeds) (by rw [hT0]; exact congrArg View.attestationTargets hv)
+        ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
       · intro hI
         have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm
         dsimp only

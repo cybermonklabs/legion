@@ -3,6 +3,7 @@ import Cores.Workflow.ProofsSettle
 import Cores.Workflow.C5Queue
 import Cores.Workflow.C5Frames
 import Cores.Workflow.Proofs
+import Cores.Workflow.DoneOnly
 
 /-!
 # Progress entry: what each Stepping function that moves a task keeps of the invariant within a fact
@@ -199,18 +200,20 @@ structure View where
   held : Bool
   pullState : String
   pullBase : Bool
+  attestationTargets : Option (List String)
   deriving DecidableEq
 
 def view (t : Task) : View :=
   ⟨t.id, t.line, t.needs, t.«at», t.state, t.wait, t.ownersRetro, t.agentHeldByChildren, t.pullState,
-    t.pullMergedIntoIssueBase⟩
+    t.pullMergedIntoIssueBase, t.attestationTargets⟩
 
 theorem view_eq {t u : Task} (h : view t = view u) :
     t.id = u.id ∧ t.line = u.line ∧ t.needs = u.needs ∧ t.«at» = u.«at» ∧ t.state = u.state ∧ t.wait = u.wait ∧
       t.ownersRetro = u.ownersRetro ∧ t.agentHeldByChildren = u.agentHeldByChildren ∧ t.pullState = u.pullState ∧
       t.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase := by
   simp only [view, View.mk.injEq] at h
-  exact h
+  exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1,
+    h.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1⟩
 
 theorem ids_of_view {a b : List Task} (h : b.map view = a.map view) : b.map (·.id) = a.map (·.id) := by
   have := congrArg (List.map View.id) h
@@ -434,36 +437,35 @@ theorem ledger_same {P : List (String × Int64)} {a b : State} (hS : SameL a b) 
   obtain ⟨hid, -, -, hat, -⟩ := view_eq hv
   exact carried_same hS hv.symm (Ledger.carried h t ht (by rw [hid, hat]; exact hp))
 
-/-- What the contract reads of a task: its id, line and needs. -/
-def key3 (t : Task) : String × List LineStep × List String := (t.id, t.line, t.needs)
+/-- The task shape read by the loaded-state contract. -/
+abbrev key3 := DoneOnly.shape
 
 theorem key_of_view {a b : List Task} (h : b.map view = a.map view) : b.map key3 = a.map key3 := by
-  have := congrArg (List.map fun v : View => (v.id, v.line, v.needs)) h
-  have e : (key3 : Task → String × List LineStep × List String) = fun x => (x.id, x.line, x.needs) := rfl
-  rw [e]
-  simpa [List.map_map, Function.comp_def, view] using this
+  have := congrArg (List.map fun v : View => (v.id, v.needs, v.line, v.attestationTargets)) h
+  simpa [List.map_map, Function.comp_def, key3, DoneOnly.shape, view] using this
 
 theorem mem_of_key {a b : List Task} (h : b.map key3 = a.map key3) {t : Task} (ht : t ∈ b) :
-    ∃ u ∈ a, u.id = t.id ∧ u.line = t.line ∧ u.needs = t.needs := by
+    ∃ u ∈ a, u.id = t.id ∧ u.line = t.line ∧ u.needs = t.needs ∧ u.attestationTargets = t.attestationTargets := by
   have : key3 t ∈ a.map key3 := by rw [← h]; exact List.mem_map_of_mem ht
   obtain ⟨u, hu, he⟩ := List.mem_map.mp this
-  simp only [key3, Prod.mk.injEq] at he
-  exact ⟨u, hu, he⟩
+  exact ⟨u, hu, (DoneOnly.shape_eq he).1, (DoneOnly.shape_eq he).2.2,
+    (DoneOnly.shape_eq he).2.1, DoneOnly.shape_targets he⟩
 
 theorem ids_of_key {a b : List Task} (h : b.map key3 = a.map key3) : b.map (·.id) = a.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
-  simpa [List.map_map, Function.comp_def, key3] using this
+  simpa [List.map_map, Function.comp_def, key3, DoneOnly.shape] using this
 
 /-- The parts of the contract that read only the tasks' ids, lines and needs. -/
 def TasksContract (s : State) : Prop :=
-  Rows.Contract s ∧ NeedsAcyclic s ∧ OneMerge s ∧ ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n
+  Rows.Contract s ∧ NeedsAcyclic s ∧ OneMerge s ∧
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ LoadedAttestationTargets s
 
 theorem tasksContract_key {a b : State} (ht : b.tasks.map key3 = a.tasks.map key3) (h : TasksContract a) :
     TasksContract b := by
-  obtain ⟨⟨r1, r2, r3⟩, ⟨rank, hr⟩, ⟨m1, m2⟩, hn⟩ := h
+  obtain ⟨⟨r1, r2, r3⟩, ⟨rank, hr⟩, ⟨m1, m2⟩, hn, htargets⟩ := h
   have hm : ∀ {x y : Task}, x.line = y.line → merges x = merges y := fun e => by unfold merges; rw [e]
   refine ⟨⟨by rw [ids_of_key ht]; exact r1, fun u hu => ?_, fun u hu => ?_⟩, ⟨rank, fun u hu n hn' => ?_⟩,
-    ⟨fun u hu v hv hmu hmv => ?_, fun u hu v hv hmv => ?_⟩, fun u hu n hn' => ?_⟩
+    ⟨fun u hu v hv hmu hmv => ?_, fun u hu v hv hmv => ?_⟩, (fun u hu n hn' => ?_), ?_⟩
   · obtain ⟨t, htm, -, hl, -⟩ := mem_of_key ht hu
     unfold Rows.ImplementsAtSteps
     rw [← hl]
@@ -471,21 +473,26 @@ theorem tasksContract_key {a b : State} (ht : b.tasks.map key3 = a.tasks.map key
   · obtain ⟨t, htm, -, hl, -⟩ := mem_of_key ht hu
     rw [← hl]
     exact r3 t htm
-  · obtain ⟨t, htm, hid, -, hn⟩ := mem_of_key ht hu
+  · obtain ⟨t, htm, hid, -, hn, -⟩ := mem_of_key ht hu
     rw [← hid]
     exact hr t htm n (by rw [hn]; exact hn')
   · obtain ⟨t, htm, hid, hl, -⟩ := mem_of_key ht hu
     obtain ⟨t', htm', hid', hl', -⟩ := mem_of_key ht hv
     rw [← hid, ← hid']
     exact m1 t htm t' htm' (by rw [hm hl]; exact hmu) (by rw [hm hl']; exact hmv)
-  · obtain ⟨t, htm, -, -, hn⟩ := mem_of_key ht hu
+  · obtain ⟨t, htm, -, -, hn, -⟩ := mem_of_key ht hu
     obtain ⟨t', htm', hid', hl', -⟩ := mem_of_key ht hv
     rw [← hid', ← hn]
     exact m2 t htm t' htm' (by rw [hm hl']; exact hmv)
-  · obtain ⟨t, htm, -, -, hnd⟩ := mem_of_key ht hu
+  · obtain ⟨t, htm, -, -, hnd, -⟩ := mem_of_key ht hu
     obtain ⟨v, hv, hvid⟩ := hn t htm n (by rw [hnd]; exact hn')
     obtain ⟨w, hw, hwid, -⟩ := mem_of_key ht.symm hv
     exact ⟨w, hw, hwid.trans hvid⟩
+  · intro u hu id hid
+    have hmem : key3 u ∈ a.tasks.map key3 := by rw [← ht]; exact List.mem_map_of_mem hu
+    obtain ⟨t, htm, htu⟩ := List.mem_map.mp hmem
+    rw [← (DoneOnly.shape_eq htu).2.1, ← DoneOnly.implementationInputs_shape ht.symm htu]
+    exact htargets t htm id (by rwa [DoneOnly.shape_targets htu])
 
 theorem noHolds_tasks {a b : State} (ht : b.tasks.map view = a.tasks.map view) (hw : b.agentWaiters = a.agentWaiters)
     (hl : b.lingers = a.lingers) (hb : b.beneath = a.beneath) (hr : b.resting = a.resting)
@@ -1255,6 +1262,7 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     (hi : i < a.tasks.length) (ht : b.tasks = a.tasks.set i u) (hS : Same a { b with tasks := a.tasks })
     (hid : u.id = (a.tasks.getD i default).id) (hl : u.line = (a.tasks.getD i default).line)
     (hn : u.needs = (a.tasks.getD i default).needs)
+    (hAT : u.attestationTargets = (a.tasks.getD i default).attestationTargets)
     (hh : u.state ≠ TaskHeld ∧ u.state ≠ TaskHeldForChildren ∧ u.state ≠ TaskAwaitingChildren ∧
       u.agentHeldByChildren = false) (hal : Always u)
     (ho : ∀ o ∈ a.runningAgents, o.task = u.id →
@@ -1263,7 +1271,7 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
   have hkey : b.tasks.map key3 = a.tasks.map key3 := by
-    rw [ht]; exact map_key_set (by simp only [key3, hid, hl, hn])
+    rw [ht]; exact map_key_set (by simp only [key3, DoneOnly.shape, hid, hl, hn, hAT])
   have hids : b.tasks.map (·.id) = a.tasks.map (·.id) := ids_of_key hkey
   have hNb : (b.tasks.map (·.id)).Nodup := hids ▸ hN
   have hub : u ∈ b.tasks := by rw [ht]; exact List.mem_set hi u
@@ -1347,6 +1355,7 @@ waiting for nothing or a join. The hypotheses that read the invariant take it. -
 theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) (u : Task) (hid : u.id = (st.s.tasks.getD i default).id)
     (hl : u.line = (st.s.tasks.getD i default).line) (hn : u.needs = (st.s.tasks.getD i default).needs)
+    (hAT : u.attestationTargets = (st.s.tasks.getD i default).attestationTargets)
     (hh : InvAt P st.s → u.state ≠ TaskHeld ∧ u.state ≠ TaskHeldForChildren ∧ u.state ≠ TaskAwaitingChildren ∧
       u.agentHeldByChildren = false) (hal : Always u)
     (ho : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task = u.id →
@@ -1356,7 +1365,7 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
       (InvAt P st.s → Carried { st.s with tasks := putTask st.s.tasks i u } u)) :
     Keeps Q { st with s.tasks := putTask st.s.tasks i u } := by
   refine h.step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
-  exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn (hh hI) hal (ho hI) hPQ
+  exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn hAT (hh hI) hal (ho hI) hPQ
     (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI)
 
 theorem grows_putTask (st : Stepping) (i : Nat) (u : Task) :
@@ -1409,7 +1418,7 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
   · exact Or.inl (hb.grows (grows_putTask _ _ _))
   have hcore := (invAt_iff.mp hI).1
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
-  refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl
+  refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl rfl
     (fun _ => ⟨(hcore.noHolds.2.2.2.2.1 _ hTm).1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.1,
       (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.1, (hcore.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩)
     (fun hp => Ledger.always hcore.ledger (st.s.tasks.getD i default) hTm hp) (fun _ o hm he => ?_)
@@ -1526,8 +1535,9 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     exact List.mem_cons_self
   have hmt : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks = st.s.tasks :=
     SettleFrame.mootOwed_tasks _ _ _
-  refine emit_keeps (clearRejoinedRound_keeps (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_)
+  refine emit_keeps (clearRejoinedRound_keeps (putTask_keeps h1 (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_)
     _ _ _) _
+  · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]
   · rw [hmt, hT]
@@ -1865,7 +1875,7 @@ theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps 
   rw [hti]
   have h1 : Keeps P { E with s.mergerOwed := b } := Keeps.fr (Or.inr hI) (fr_mergerOwed _ _)
   have htm : t ∈ E.s.tasks := ht ▸ getD_mem hi
-  refine putTask_keeps h1 hi { t with state := TaskVerifying } (by rw [ht]) (by rw [ht]) (by rw [ht])
+  refine putTask_keeps h1 hi { t with state := TaskVerifying } (by rw [ht]) (by rw [ht]) (by rw [ht]) (by rw [ht])
     (fun _ => ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩)
     (always_of_ne (by dsimp only; decide)) (fun _ o hm he => absurd he (hocc hI o hm)) hPQ
@@ -2114,7 +2124,7 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
   have h3 := core_task (Q := Q) (b := { st.s with
       agentWaiters := put (st.s.agentWaiters.filter (·.task != t.id)) (newWait st t step start since) waitCmp,
       tasks := putTask st.s.tasks i { t with wait := WaitAgent } }) h2 hi rfl (by same_rfl)
-    (u := { t with wait := WaitAgent }) (by rw [ht]) (by rw [ht]) (by rw [ht])
+    (u := { t with wait := WaitAgent }) (by rw [ht]) (by rw [ht]) (by rw [ht]) (by rw [ht])
     ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩
     (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm he => absurd he (hocc hI o hm))
     (fun x hx hne => hPQ x hx hne) (Or.inr ?_)

@@ -375,6 +375,16 @@ def NoMergeWaits (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.start.phase �
 
 instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; infer_instance
 
+/-- A stored explicit target is among the work the plan supplies. `plan/blocks.go:233–241` and
+`plan/validate.go:330–334` refuse an entry without its need; `plan/attests_test.go:18–55` tests both
+the refusal and the admitted control. `corerun/workflowcore/load.go:312–313` copies the stored lists. -/
+def LoadedAttestationTargets (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ id ∈ t.attestationTargets.getD [], id ∈ t.needs ++ implementationInputs s.tasks t
+
+instance (s : State) : Decidable (LoadedAttestationTargets s) := by
+  unfold LoadedAttestationTargets
+  infer_instance
+
 /-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
 statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
@@ -388,7 +398,14 @@ contract keeps its shape for the proofs that read its parts by position), and ev
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ LoadedAttestationTargets s
+
+theorem Contract.loadedAttestationTargets {s : State} (h : Contract s) : LoadedAttestationTargets s :=
+  h.2.2.2.2.2.2.2.2.2.2
+
+theorem Contract.knownNeeds {s : State} (h : Contract s) :
+    ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n :=
+  h.2.2.2.2.2.2.2.2.2.1
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
