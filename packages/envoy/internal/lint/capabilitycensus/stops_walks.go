@@ -413,8 +413,8 @@ var depsCalls = map[SiteKey]Call{
 	{Function: "api.server.judgeIssueWrite", Form: "decidePatchReopen", Ordinal: 1}: {
 		Followed: []string{"api.ParentStatusRule.decidePatchReopen"}, Reason: parentStatusRuleMethod,
 	},
-	{Function: "api.server.judgeIssueStatusChange", Form: "checks", Ordinal: 1}: {
-		Followed: []string{"api.ParentStatusRule.checks"}, Reason: parentStatusRuleMethod,
+	{Function: "api.server.judgeIssueStatusChange", Form: "reach", Ordinal: 1}: {
+		Followed: []string{"api.ParentStatusRule.reach"}, Reason: parentStatusRuleMethod,
 	},
 	{Function: "api.server.judgeIssueStatusChange", Form: "On", Ordinal: 1}: {
 		Followed: []string{"api.ParentStatusRule.On"}, Reason: parentStatusRuleMethod,

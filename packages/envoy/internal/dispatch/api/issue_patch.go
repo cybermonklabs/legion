@@ -516,12 +516,18 @@ func readIssueWrite(ctx context.Context, q queryer, call issueWriteCall) (issueW
 // and text the PATCH answers.
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
-	pool, err := s.readyPool()
-	if err != nil {
-		return issueWriteResult{}, err
+	// The body is checked before the store's readiness (readyPool), so a body the write refuses is
+	// answered its 400 on a server with no store too; only a body whose check reads a row reaches
+	// the store's pool.
+	var pool *store.Pool
+	if s.deps.Store != nil {
+		pool = s.deps.Store.Pool
 	}
 	read, err := readIssueWrite(ctx, pool, call)
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if pool, err = s.readyPool(); err != nil {
 		return issueWriteResult{}, err
 	}
 	waits, waitsProvided, changesBlockers := read.waits, read.waits.provided, read.changesBlockers
