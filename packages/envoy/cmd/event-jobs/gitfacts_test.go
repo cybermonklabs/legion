@@ -551,7 +551,7 @@ func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := newGitHubClient(server.URL, "", server.Client().Transport)
 	var waits []time.Duration
-	client.wait = func(_ context.Context, d time.Duration) error {
+	client.reserve.sleep = func(_ context.Context, d time.Duration) error {
 		waits = append(waits, d)
 		return nil
 	}
@@ -565,15 +565,48 @@ func TestGitHubClientWaitsOutARateLimit(t *testing.T) {
 	if _, err := client.pullsCreatedSince(context.Background(), survivalRepo, gitBackfillSince); err == nil || !strings.Contains(err.Error(), "403") || len(waits) != 2 {
 		t.Fatalf("control: a 403 that names no rate limit = %v after waits %v; want a failure and no wait", err, waits)
 	}
-	// One wait is at most maxRateLimitWait, whatever the answer says.
+	// One wait is at most maxReserveWait, whatever the answer says.
 	now := time.Now()
 	for _, header := range []http.Header{
 		{"Retry-After": {"7200"}},
 		{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(3*time.Hour).Unix(), 10)}},
 	} {
-		if d, limited := rateLimitWait(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, now); !limited || d != maxRateLimitWait {
-			t.Errorf("rateLimitWait(%v) = %v, %v; want the cap %v", header, d, limited, maxRateLimitWait)
+		if d, limited := rateLimitWait(&http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, now); !limited || d != maxReserveWait {
+			t.Errorf("rateLimitWait(%v) = %v, %v; want the cap %v", header, d, limited, maxReserveWait)
 		}
+	}
+}
+
+// TestGitHubClientWaitsOnceForARefusedReadUnderTheReserve has GitHub refuse a read for its spent
+// limit, then answer the read again and the next one without rate headers: the client with a
+// reserve waits once, for the refusal, and the reserve does not wait again for the same reset.
+func TestGitHubClientWaitsOnceForARefusedReadUnderTheReserve(t *testing.T) {
+	reset := time.Now().Add(time.Hour).Unix()
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
+			http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}))
+	t.Cleanup(server.Close)
+	client := newTokenGitHubClient(server.URL, githubToken{}, defaultGitHubReserve, server.Client().Transport)
+	var waits []time.Duration
+	client.reserve.sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	for range 2 {
+		if _, err := client.openPulls(context.Background(), survivalRepo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 3 || len(waits) != 1 {
+		t.Fatalf("after %d reads the client waited %v; want one wait, for the refused read", calls, waits)
 	}
 }
 
@@ -824,8 +857,8 @@ func TestGitHubClientRetriesARateLimitedReadWithTheTokenItHoldsThen(t *testing.T
 		fmt.Fprint(w, `[]`)
 	}))
 	t.Cleanup(server.Close)
-	client := newTokenGitHubClient(server.URL, githubToken{file: file}, server.Client().Transport)
-	client.wait = func(context.Context, time.Duration) error {
+	client := newTokenGitHubClient(server.URL, githubToken{file: file}, 0, server.Client().Transport)
+	client.reserve.sleep = func(context.Context, time.Duration) error {
 		return os.WriteFile(file, []byte(`{"token":"second-token"}`), 0o600)
 	}
 	if _, err := client.openPulls(context.Background(), survivalRepo); err != nil {
@@ -857,7 +890,7 @@ func TestGitFactsFetchesWithTheTokenTheFileHoldsAtEachFetch(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "fetches")
 	job := h.job(factsAt(3))
 	job.git = gitWrapper(t, `[ "$1" = fetch ] && printf '%s\n' "$GIT_CONFIG_VALUE_0" >> '`+log+`'`)
-	job.github = newTokenGitHubClient(h.github.server.URL, githubToken{file: file}, h.github.server.Client().Transport)
+	job.github = newTokenGitHubClient(h.github.server.URL, githubToken{file: file}, 0, h.github.server.Client().Transport)
 	job.home = t.TempDir()
 	if err := job.run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -946,5 +979,40 @@ func TestGitFactsCountsAFixWithALineLongerThanAnyBuffer(t *testing.T) {
 	stamp := x.run(3)
 	if got, ok := x.store.fixRow(stamp, 51); !ok || got.Production != 1 || got.NextSHA != h1 {
 		t.Fatalf("the fix after review 51 = %+v, %v; want one production line, ending at %s", got, ok, h1)
+	}
+}
+
+// TestGitFactsCountsACommentBehindLongIndentationAsAComment has a fix add one comment line whose
+// indentation is longer than the 64 KiB chunk git's patch is read in, and one whose `//` is split
+// across the chunk's end: each counts as a comment, not production. The control: the same fix with
+// code after the indentation counts as production.
+func TestGitFactsCountsACommentBehindLongIndentationAsAComment(t *testing.T) {
+	// The patch line is "+" and the file line; the reader's chunk is 64 KiB from the line's start.
+	split := strings.Repeat(" ", 64<<10-2) + "// split\n"
+	for name, row := range map[string]struct {
+		text        string
+		want        lineCounts
+		description string
+	}{
+		"indentation over a chunk":    {strings.Repeat(" ", 70<<10) + "// comment\n", lineCounts{comments: 1}, "a comment"},
+		"opener split across chunks":  {split, lineCounts{comments: 1}, "a comment"},
+		"control: code behind spaces": {strings.Repeat(" ", 70<<10) + "x := 1\n", lineCounts{production: 1}, "production"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newFactsFixture(t)
+			r := x.remote
+			c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+			r.push(c0)
+			h0 := r.commitOn(c0, factsAt(0.8), "code", map[string]string{"code.go": "package x\n"})
+			h1 := r.commit(factsAt(1), "indented", map[string]string{"indented.go": row.text})
+			r.pull(5, h1)
+			x.github.addPull(5, factsAt(0.8), "open")
+			x.store.items = []storedItem{reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.9))}
+			stamp := x.run(3)
+			got, ok := x.store.fixRow(stamp, 51)
+			if counts := (lineCounts{documents: got.Documents, comments: got.Comments, tests: got.Tests, production: got.Production}); !ok || counts != row.want {
+				t.Fatalf("the fix after review 51 = %+v, %v; want the added line counted as %s", got, ok, row.description)
+			}
+		})
 	}
 }

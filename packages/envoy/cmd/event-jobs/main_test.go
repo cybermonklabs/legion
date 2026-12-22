@@ -79,6 +79,15 @@ func TestEachJobRefusesEachMissingSettingBeforeStarting(t *testing.T) {
 			}
 		})
 	}
+	for job, run := range map[string]func(context.Context) error{"code-survival": runCodeSurvival, "git-facts": runGitFacts} {
+		t.Run(job+"/an EVENT_JOBS_GITHUB_RESERVE that is no whole number", func(t *testing.T) {
+			t.Setenv("EVENT_JOBS_GITHUB_RESERVE", "-1")
+			err := run(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "EVENT_JOBS_GITHUB_RESERVE") {
+				t.Fatalf("run = %v; want a refusal naming EVENT_JOBS_GITHUB_RESERVE", err)
+			}
+		})
+	}
 }
 
 func TestGitFactsRefusesAMalformedBackfillListBeforeStarting(t *testing.T) {
