@@ -211,7 +211,9 @@ var (
 	// record.
 	ErrFenceRefused = errors.New("store: the copy fence refused a control record")
 	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
-	// the revision the contender wrote, or the contender has not installed both fences.
+	// the revision the contender wrote, or the contender has not installed both fences. An owner
+	// that held its slot in the phase damaged stops with it too where its write of the key active
+	// finds the key moved (Owner.HoldDamaged).
 	ErrActivationRefused = errors.New("store: the activation was refused")
 	// ErrRestored is the stop at a restore since the owner's activation that left it no version to
 	// write under or a stream under another identity than its writes need. Owner.checkFences and
@@ -230,11 +232,16 @@ var (
 	// restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
-	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if
-	// it were absent. Its alert is only a candidate for INFRA-7052's stream-damage entry, which
-	// confirms it under a writer hold before any restore: fan-out starts no restore of its own, and
-	// a replica whose owner stopped so contends for that partition again only once a read of the
-	// record each DamageRelease finds the damage ended (DamageCleared).
+	// load, or at partition 0's broken lead of ENVOY_CONTROL (DamagedError): the owner takes no
+	// source past it, so nothing past it is decided as if it were absent. Its alert is only a
+	// candidate for INFRA-7052's stream-damage entry, which confirms it under a writer hold before
+	// any restore: fan-out starts no restore of its own. At a record, the owner records the stop in
+	// its owner key, in the phase damaged, and holds its slot there, copying nothing and renewing
+	// its liveness while its replica lives (Owner.stopAtDamage); whichever replica takes the slot
+	// after a loss of that replica holds it there too, until a read of the record finds the damage
+	// ended (Owner.HoldDamaged). At a broken lead, which no owner key records, the owner stops, and
+	// a scan arm whose owner stopped so contends for the partition again only once a read of the
+	// lead each DamageRelease finds it ended (DamageHold).
 	ErrDamaged = errors.New("store: a stored record cannot be loaded")
 	// ErrLeftByAge is the stop at a jump of the partition's durable past sources the partition never
 	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
@@ -263,20 +270,21 @@ var ErrUndecided = errors.New("store: the read decides nothing yet")
 // DamagedError names damage the owner stopped at, by its Kind. DamageRecord is a record that the
 // stream stores and no read returns: a delivery past it proves it committed, and two reads of it by
 // its own sequence at least DamageRecheck apart answer no message while the stream's deleted list,
-// read at its leader in an answer that reaches past it, does not list it. DamageLead is a lead of
-// ENVOY_CONTROL over ENVOY_NOTIFICATIONS the write order makes impossible, at ENVOY_CONTROL's
-// newest copy, Seq.
+// read at its leader in an answer that reaches past it, does not list it; StreamID is the stream's
+// identity in that reading. DamageLead is a lead of ENVOY_CONTROL over ENVOY_NOTIFICATIONS the write
+// order makes impossible, at ENVOY_CONTROL's newest copy, Seq.
 type DamagedError struct {
-	Stream string
-	Seq    uint64
-	Kind   DamageKind
+	Stream   string
+	StreamID string
+	Seq      uint64
+	Kind     DamageKind
 }
 
 func (e *DamagedError) Error() string {
 	if e.Kind == DamageLead {
 		return fmt.Sprintf("store: %s's newest pass copy at %d leads ENVOY_NOTIFICATIONS by more than one pass, or over an empty pass subject, with no restore of ENVOY_NOTIFICATIONS since its newest pass", e.Stream, e.Seq)
 	}
-	return fmt.Sprintf("store: %s stores a record at %d that no read returns and its deleted list does not list", e.Stream, e.Seq)
+	return fmt.Sprintf("store: %s (identity %s) stores a record at %d that no read returns and its deleted list does not list", e.Stream, e.StreamID, e.Seq)
 }
 
 // ErrRecoverInPlace is wrapped by the error of each store of a copy writer that read a restore

@@ -42,9 +42,27 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  */
 
 /** The phase of a partition owner: `acquiring` from its owner-key write until both of its fences
- *  are installed, then `active`, the only phase in which it processes sources. */
-export const FANOUT_PHASES = ["acquiring", "active"] as const;
+ *  are installed, then `active`, the only phase in which it processes sources; `damaged` once the
+ *  owner stopped at damage, which its owner key's damaged record names (FanoutDamage). A replica
+ *  that takes a slot in phase `damaged` reads the phase from the key rather than stopping afresh:
+ *  each of its owner-key writes, its fence installs included, keeps `damaged` and the same record,
+ *  and it copies nothing until a read finds the damage ended; with its fences installed, it then
+ *  writes `active` by compare-and-set on the key's revision. A reader whose list lacks `damaged`
+ *  refuses such a record as a phase outside its closed list, so a replica of a release before it
+ *  takes no damaged slot and writes nothing to its owner key. */
+export const FANOUT_PHASES = ["acquiring", "active", "damaged"] as const;
 export type FanoutPhase = (typeof FANOUT_PHASES)[number];
+
+/** What an owner stopped at damage at: `skipped_sequence`, a sequence of ENVOY_NOTIFICATIONS its
+ *  durable skipped that two message gets and two deleted-list reads at least 30 seconds apart found
+ *  neither stored nor deleted. A broken lead is no kind of it: that stop is not kept in the owner
+ *  key, and the contender that takes the partition checks the lead again itself. */
+export const FANOUT_DAMAGE_KINDS = ["skipped_sequence"] as const;
+export type FanoutDamageKind = (typeof FANOUT_DAMAGE_KINDS)[number];
+
+/** The streams an owner stops at damage in: ENVOY_NOTIFICATIONS, for a skipped sequence. */
+export const FANOUT_DAMAGE_STREAMS = ["ENVOY_NOTIFICATIONS"] as const;
+export type FanoutDamageStream = (typeof FANOUT_DAMAGE_STREAMS)[number];
 
 /** What the head in force says of a context: `registered`, so fan-out copies to its mailbox;
  *  `retired`, so it copies nothing more there; or `unknown`, a head in force that carries a loss
@@ -109,9 +127,12 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * packages/envoy/listenerwire/fanout_live_test.go, which fail when an encoding grows. Each counts
  * the record's own fields; a field a later release adds is its release's to count. A whole number
  * is at most JSON_SEQUENCE_MAX, 16 digits; a time has nine fraction digits, 32 bytes with its
- * quotes; a holder is FANOUT_LIMITS.holder_bytes bytes; a phase is `acquiring`.
+ * quotes; a holder is FANOUT_LIMITS.holder_bytes bytes; a phase is `acquiring`, apart from
+ * FanoutOwner's below.
  *
- * - FanoutOwner: a term, a holder, a phase and three fence sequences, every one at its longest.
+ * - FanoutOwner: a term, a holder and three fence sequences, every one at its longest, in the phase
+ *   `damaged` with its damaged record at its longest: the kind `skipped_sequence`, the stream
+ *   ENVOY_NOTIFICATIONS, a stream identity of STREAM_ID_MAX_BYTES and a sequence.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
  * - FanoutCheckpoint: ten stream identities of STREAM_ID_MAX_BYTES each (the source, the
@@ -125,7 +146,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
  *   `envoy_context_records`.
  */
-export const FANOUT_OWNER_MAX_BYTES = 418;
+export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 1780;
@@ -203,17 +224,29 @@ export interface FanoutShape {
   readonly maxBytes?: number;
   /** Groups of optional fields a value holds all of or none of. */
   readonly together?: readonly (readonly string[])[];
+  /** Groups of optional fields a value holds all of where its field `field`, an enum, holds
+   *  `word`, and none of otherwise. */
+  readonly heldWhen?: readonly FanoutHeldWhen[];
   readonly doc: string;
   readonly fields: readonly FanoutField[];
 }
 
+/** A group of optional fields held exactly where one enum field holds one word (FanoutShape). */
+export interface FanoutHeldWhen {
+  readonly field: string;
+  readonly word: string;
+  readonly fields: readonly string[];
+}
+
 /** The closed lists a field may name, by the name the codecs and the generator read. */
-export type FanoutClosedListName = "phase" | "context_status";
+export type FanoutClosedListName = "phase" | "context_status" | "damage_kind" | "damage_stream";
 
 /** The words of each closed list a field names. */
 export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]> = {
   phase: FANOUT_PHASES,
   context_status: FANOUT_CONTEXT_STATUSES,
+  damage_kind: FANOUT_DAMAGE_KINDS,
+  damage_stream: FANOUT_DAMAGE_STREAMS,
 };
 
 const seq = (min: 0 | 1): FanoutFieldType => ({ of: "seq", min });
@@ -243,7 +276,8 @@ const phase: FanoutField = {
 export const FANOUT_SHAPES = {
   FanoutOwner: {
     kind: "record",
-    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition.",
+    heldWhen: [{ field: "phase", word: "damaged", fields: ["damaged"] }],
+    doc: "The value of envoy_fanout's owner key owner.<partition>: the partition's owner, its phase, and the sequences of the fences it installed, which each of its copies, markers, control records and pass copies names in its publish condition: the copy fence, the mailbox fence and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's revision, and its state batches carry that revision as their condition. An owner that stops at damage writes it so in the phase damaged, with its damaged record, before it stops; a replica that takes the slot then writes its own term and holder and keeps the phase damaged and the record in each write until a read finds the damage ended.",
     fields: [
       term,
       holder,
@@ -266,6 +300,43 @@ export const FANOUT_SHAPES = {
         type: seq(1),
         optional: true,
         doc: "The sequence of partition 0's owner's control fence in ENVOY_CONTROL, notifications.envoy.control.fanout.fence.0, which guards its leading pass copies; absent before it is installed, and for every other partition and the router slot, which hold none.",
+      },
+      {
+        name: "damaged",
+        go: "Damaged",
+        type: { of: "object", shape: "FanoutDamage" },
+        optional: true,
+        doc: "The damage the owner stopped at, in the phase damaged and only then.",
+      },
+    ],
+  },
+  FanoutDamage: {
+    kind: "record_part",
+    doc: "The damage an owner in the phase damaged stopped at, which its holder reads again at least every five minutes: the slot copies nothing until the skipped sequence reads whole, the stream's deleted list names it, it is below the stream's first sequence, or the stream is under another identity than stream_id after a restore.",
+    fields: [
+      {
+        name: "kind",
+        go: "Kind",
+        type: { of: "enum", list: "damage_kind" },
+        doc: "What the owner stopped at.",
+      },
+      {
+        name: "stream",
+        go: "Stream",
+        type: { of: "enum", list: "damage_stream" },
+        doc: "The stream the damage is in: ENVOY_NOTIFICATIONS, of which seq is a sequence.",
+      },
+      {
+        name: "stream_id",
+        go: "StreamID",
+        type: { of: "stream_id" },
+        doc: "The stream's identity at the stop: the identity of ENVOY_NOTIFICATIONS in the reading of its deleted list that decided the damage.",
+      },
+      {
+        name: "seq",
+        go: "Seq",
+        type: seq(1),
+        doc: "The sequence of ENVOY_NOTIFICATIONS that the owner's durable skipped.",
       },
     ],
   },
@@ -626,6 +697,14 @@ export interface FanoutOwner extends Kept {
   readonly copy_fence_seq: number;
   readonly mailbox_fence_seq: number;
   readonly control_fence_seq?: number;
+  readonly damaged?: FanoutDamage;
+}
+
+export interface FanoutDamage extends Kept {
+  readonly kind: FanoutDamageKind;
+  readonly stream: FanoutDamageStream;
+  readonly stream_id: string;
+  readonly seq: number;
 }
 
 export interface FanoutFence extends Kept {
@@ -982,6 +1061,15 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
     const held = group.filter((name) => name in out).length;
     if (held !== 0 && held !== group.length) fail(what, `holds some of ${group.join(", ")}`);
   }
+  for (const rule of shape.heldWhen ?? []) {
+    const want = out[rule.field] === rule.word;
+    if (rule.fields.some((name) => name in out !== want)) {
+      fail(
+        what,
+        `holds ${rule.fields.join(" and ")} where ${rule.field} is not ${rule.word}, or lacks one where it is`
+      );
+    }
+  }
   const known = new Set(shape.fields.map((field) => field.name));
   const unknown: Record<string, string> = {};
   for (const [name, value] of members) {
@@ -994,7 +1082,8 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
 /**
  * The fan-out record of type `type` that JSON `text` holds, with each field it does not know kept
  * in `unknown`. Throws for text its type refuses: not one JSON object, a missing or malformed
- * field, a value past its bound, some but not all of a group of fields that come together, and an
+ * field, a value past its bound, some but not all of a group of fields that come together, a group
+ * of fields held where its enum field does not hold its word or lacking where it does, and an
  * encoding past its type's bound.
  */
 export function decodeFanout<K extends FanoutWireTypeName>(

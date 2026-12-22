@@ -19,6 +19,15 @@
       "encoded": "{\"term\":2,\"holder\":\"envoy-fanout-1\",\"phase\":\"active\",\"copy_fence_seq\":7,\"mailbox_fence_seq\":9,\"drain\":true,\"lease\":{\"until\":[1,2]}}"
     },
     {
+      "name": "an owner stopped at a skipped sequence, its damaged record naming the stream, its identity at the stop and the sequence",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}"
+    },
+    {
+      "name": "a damaged record of a later release, whose field this one does not know is kept after its own",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"seen\":2,\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}",
+      "encoded": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120,\"seen\":2}}"
+    },
+    {
       "name": "white space between the fields and a kept string's own spaces",
       "value": " { \"term\" : 4 , \"holder\" : \"h\" , \"phase\" : \"active\" , \"copy_fence_seq\" : 1 , \"mailbox_fence_seq\" : 2 , \"note\" : \"a b\" } ",
       "encoded": "{\"term\":4,\"holder\":\"h\",\"phase\":\"active\",\"copy_fence_seq\":1,\"mailbox_fence_seq\":2,\"note\":\"a b\"}"
@@ -28,6 +37,50 @@
     {
       "name": "no mailbox fence sequence",
       "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120}"
+    },
+    {
+      "name": "a damaged owner with no damaged record, which no replica could read again",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481}"
+    },
+    {
+      "name": "an active owner with a damaged record",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"active\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}"
+    },
+    {
+      "name": "an acquiring owner with a damaged record",
+      "value": "{\"term\":4,\"holder\":\"envoy-fanout-0\",\"phase\":\"acquiring\",\"copy_fence_seq\":0,\"mailbox_fence_seq\":0,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}"
+    },
+    {
+      "name": "a damaged record with no sequence",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\"}}"
+    },
+    {
+      "name": "a damaged record with no stream identity",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"seq\":5120}}"
+    },
+    {
+      "name": "a damaged record with no kind",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}"
+    },
+    {
+      "name": "a damaged sequence of 0, which no stream stores",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":0}}"
+    },
+    {
+      "name": "a damage kind outside the closed list",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"lost\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":5120}}"
+    },
+    {
+      "name": "a damaged stream no owner stops at",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_MAILBOXES\",\"stream_id\":\"src-1\",\"seq\":5120}}"
+    },
+    {
+      "name": "a damaged stream identity with a character no identity holds",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src 1\",\"seq\":5120}}"
+    },
+    {
+      "name": "a damaged record that is not an object",
+      "value": "{\"term\":3,\"holder\":\"envoy-fanout-0\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"damaged\":5120}"
     },
     {
       "name": "a control fence sequence of 0, which an owner with no control fence leaves out",
@@ -84,6 +137,14 @@
     {
       "name": "null",
       "value": "null"
+    },
+    {
+      "name": "a damaged record of kind broken_lead, which the closed list of kinds does not hold",
+      "value": "{\"term\":5,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":17,\"damaged\":{\"kind\":\"broken_lead\",\"stream\":\"ENVOY_NOTIFICATIONS\",\"stream_id\":\"src-1\",\"seq\":44}}"
+    },
+    {
+      "name": "a damaged record in ENVOY_CONTROL, which the closed list of streams does not hold",
+      "value": "{\"term\":5,\"holder\":\"envoy-fanout-6d4f9-2xk7p\",\"phase\":\"damaged\",\"copy_fence_seq\":120,\"mailbox_fence_seq\":4481,\"control_fence_seq\":17,\"damaged\":{\"kind\":\"skipped_sequence\",\"stream\":\"ENVOY_CONTROL\",\"stream_id\":\"ctl-1\",\"seq\":44}}"
     },
     {
       "name": "not JSON",

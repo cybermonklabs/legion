@@ -5,9 +5,9 @@ It must fail the ahead row's hold part, TestAControlStoreMoreThanOnePassAheadSto
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -1030,13 +1030,8 @@
- // place of a read of the record, reading only and writing no validation record (leadCleared): the
- // record it names loads, and only the lead's end releases the hold.
+@@ -1074,13 +1074,8 @@
+ // writing no validation record (leadCleared): the record it names loads, and only the lead's end
+ // releases the hold.
  func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) (bool, error) {
 -	if damaged.Kind == DamageLead {
 -		cleared, err := leadCleared(ctx, &bus.Client{Conn: conn})

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Fan-out's owner phase (`FANOUT_PHASES`) takes `damaged`, and its owner key (`FanoutOwner`) takes
+  an optional `damaged` record (`FanoutDamage`), which it holds exactly in that phase: the kind
+  (`skipped_sequence`, `FANOUT_DAMAGE_KINDS`), the stream (`ENVOY_NOTIFICATIONS`,
+  `FANOUT_DAMAGE_STREAMS`), the stream's identity at the stop and the sequence. Both codecs refuse
+  an owner record that holds it in another phase or lacks it in `damaged` (`heldWhen`), and a
+  reader whose list lacks `damaged` refuses the record as a phase outside its closed list.
+  `FANOUT_OWNER_MAX_BYTES` is 587.
+time: 2026-12-22T12:00:00Z
+custom:
+    Issue: INFRA-8633

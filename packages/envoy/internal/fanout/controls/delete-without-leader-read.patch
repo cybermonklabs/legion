@@ -16,6 +16,6 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-ve
 +		if fence.seq == &record.MailboxFenceSeq {
 +			_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, *fence.seq)
 +		}
- 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
+ 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: record.Phase}
  		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
  		switch {

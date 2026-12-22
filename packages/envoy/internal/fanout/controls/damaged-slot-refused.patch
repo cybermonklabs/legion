@@ -1,0 +1,30 @@
+Control damaged-slot-refused of fanout-v-engine, case (dl13): a contender that reads a slot's owner
+key in the phase damaged refuses the slot, writing nothing, until a read finds the damage ended,
+so the slot stays unowned past the takeover bound while the damage holds.
+It must fail the row "the record reads whole" of
+TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole and
+TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^the_record_reads_whole$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^the_record_reads_whole$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -342,6 +342,18 @@
+ 			}
+ 			free = nil
+ 		}
++		// Control damaged-slot-refused: a contender refuses an owner key in the phase damaged until
++		// a read finds the damage ended, writing nothing.
++		if current.Phase == listenerwire.FanoutPhaseDamaged {
++			damaged := &DamagedError{Stream: string(current.Damaged.Stream), StreamID: current.Damaged.StreamID, Seq: current.Damaged.Seq}
++			cleared, err := DamageCleared(ctx, c.h.client.Conn, damaged)
++			switch {
++			case err != nil:
++				return fmt.Errorf("store: read again the damage partition %d's owner key at %d records: %w", c.cfg.Partition, revision, err)
++			case !cleared:
++				return fmt.Errorf("store: partition %d's owner key at %d holds its owner's stop at damage, which has not ended: %w: %w", c.cfg.Partition, revision, ErrDamaged, damaged)
++			}
++		}
+ 		record := listenerwire.FanoutOwner{
+ 			Term:    term + 1,
+ 			Holder:  c.cfg.Holder,

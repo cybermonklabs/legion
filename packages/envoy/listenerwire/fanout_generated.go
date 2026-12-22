@@ -9,17 +9,24 @@ import (
 )
 
 // FanoutPhase is a partition owner's phase: acquiring from its owner-key write until both of its
-// fences are installed, then active, the only phase in which it processes sources. Generated from
-// FANOUT_PHASES.
+// fences are installed, then active, the only phase in which it processes sources; damaged once the
+// owner stopped at damage, which its owner key's damaged record names (FanoutDamage). A replica
+// that takes a slot in phase damaged reads the phase from the key rather than stopping afresh: each
+// of its owner-key writes, its fence installs included, keeps damaged and the same record, and it
+// copies nothing until a read finds the damage ended; with its fences installed, it then writes
+// active by compare-and-set on the key's revision. A reader whose list lacks damaged refuses such a
+// record as a phase outside its closed list, so a replica of a release before it takes no damaged
+// slot and writes nothing to its owner key. Generated from FANOUT_PHASES.
 type FanoutPhase string
 
 const (
 	FanoutPhaseAcquiring FanoutPhase = "acquiring"
 	FanoutPhaseActive    FanoutPhase = "active"
+	FanoutPhaseDamaged   FanoutPhase = "damaged"
 )
 
 // AllFanoutPhases is every FanoutPhase, in its list's order.
-var AllFanoutPhases = []FanoutPhase{FanoutPhaseAcquiring, FanoutPhaseActive}
+var AllFanoutPhases = []FanoutPhase{FanoutPhaseAcquiring, FanoutPhaseActive, FanoutPhaseDamaged}
 
 // FanoutContextStatus is what the head in force says of a context: registered, so fan-out copies to
 // its mailbox; retired, so it copies nothing more there; or unknown, a head in force that carries a
@@ -35,6 +42,30 @@ const (
 
 // AllFanoutContextStatuses is every FanoutContextStatus, in its list's order.
 var AllFanoutContextStatuses = []FanoutContextStatus{FanoutContextStatusRegistered, FanoutContextStatusRetired, FanoutContextStatusUnknown}
+
+// FanoutDamageKind is what an owner stopped at damage at: skipped_sequence, a sequence of
+// ENVOY_NOTIFICATIONS its durable skipped that two message gets and two deleted-list reads at least
+// 30 seconds apart found neither stored nor deleted. A broken lead is no kind of it: that stop is
+// not kept in the owner key. Generated from FANOUT_DAMAGE_KINDS.
+type FanoutDamageKind string
+
+const (
+	FanoutDamageKindSkippedSequence FanoutDamageKind = "skipped_sequence"
+)
+
+// AllFanoutDamageKinds is every FanoutDamageKind, in its list's order.
+var AllFanoutDamageKinds = []FanoutDamageKind{FanoutDamageKindSkippedSequence}
+
+// FanoutDamageStream is a stream an owner stops at damage in: ENVOY_NOTIFICATIONS, for a skipped
+// sequence. Generated from FANOUT_DAMAGE_STREAMS.
+type FanoutDamageStream string
+
+const (
+	FanoutDamageStreamNotifications FanoutDamageStream = "ENVOY_NOTIFICATIONS"
+)
+
+// AllFanoutDamageStreams is every FanoutDamageStream, in its list's order.
+var AllFanoutDamageStreams = []FanoutDamageStream{FanoutDamageStreamNotifications}
 
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
@@ -57,7 +88,7 @@ const (
 // FanoutAuthorityStateMaxBytes bounds one project's authority state by its encoding rather than by
 // a count, and the encoder and the decoder refuse a longer one.
 const (
-	FanoutOwnerMaxBytes          = 418
+	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 1780
@@ -114,10 +145,13 @@ type WakeReport struct {
 // its phase, and the sequences of the fences it installed, which each of its copies, markers,
 // control records and pass copies names in its publish condition: the copy fence, the mailbox fence
 // and, for partition 0, the control fence. An owner writes it by compare-and-set on the key's
-// revision, and its state batches carry that revision as their condition. Compatibility: a field
-// added later is optional; a reader keeps each field it does not know in Unknown and writes it back
-// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
-// required field.
+// revision, and its state batches carry that revision as their condition. An owner that stops at
+// damage writes it so in the phase damaged, with its damaged record, before it stops; a replica
+// that takes the slot then writes its own term and holder and keeps the phase damaged and the
+// record in each write until a read finds the damage ended. Compatibility: a field added later is
+// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
+// after its own fields when it writes the record again, and refuses a record that lacks a required
+// field.
 type FanoutOwner struct {
 	// The owner's term: one more than the term it took the partition from.
 	Term uint64 `json:"term"`
@@ -135,6 +169,27 @@ type FanoutOwner struct {
 	// notifications.envoy.control.fanout.fence.0, which guards its leading pass copies; absent before
 	// it is installed, and for every other partition and the router slot, which hold none.
 	ControlFenceSeq *uint64 `json:"control_fence_seq,omitempty"`
+	// The damage the owner stopped at, in the phase damaged and only then.
+	Damaged *FanoutDamage `json:"damaged,omitempty"`
+	// Unknown is each field the value holds that this release does not know, kept.
+	Unknown FanoutUnknown `json:"-"`
+}
+
+// FanoutDamage is the damage an owner in the phase damaged stopped at, which its holder reads again
+// at least every five minutes: the slot copies nothing until the skipped sequence reads whole, the
+// stream's deleted list names it, it is below the stream's first sequence, or the stream is under
+// another identity than stream_id after a restore. Compatibility: that of the record that holds it,
+// which keeps a field it does not know.
+type FanoutDamage struct {
+	// What the owner stopped at.
+	Kind FanoutDamageKind `json:"kind"`
+	// The stream the damage is in: ENVOY_NOTIFICATIONS, of which seq is a sequence.
+	Stream FanoutDamageStream `json:"stream"`
+	// The stream's identity at the stop: the identity of ENVOY_NOTIFICATIONS in the reading of its
+	// deleted list that decided the damage.
+	StreamID string `json:"stream_id"`
+	// The sequence of ENVOY_NOTIFICATIONS that the owner's durable skipped.
+	Seq uint64 `json:"seq"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -363,8 +418,10 @@ type FanoutWireType interface {
 
 // fanoutClosedLists is the words of each closed list a field names.
 var fanoutClosedLists = map[string][]string{
-	"phase":          []string{"acquiring", "active"},
+	"phase":          []string{"acquiring", "active", "damaged"},
 	"context_status": []string{"registered", "retired", "unknown"},
+	"damage_kind":    []string{"skipped_sequence"},
+	"damage_stream":  []string{"ENVOY_NOTIFICATIONS"},
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
@@ -372,13 +429,20 @@ var fanoutHolderPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
 
 // fanoutShapes is the field table of each shape, by its type's name. Generated from FANOUT_SHAPES.
 var fanoutShapes = map[string]fanoutShape{
-	"FanoutOwner": {fields: []fanoutField{
+	"FanoutOwner": {heldWhen: []fanoutHeldWhen{{field: "phase", word: "damaged", fields: []string{"damaged"}}}, fields: []fanoutField{
 		{json: "term", goName: "Term", kind: fanoutSeq, min: 1},
 		{json: "holder", goName: "Holder", kind: fanoutHolder},
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "phase"},
 		{json: "copy_fence_seq", goName: "CopyFenceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_fence_seq", goName: "MailboxFenceSeq", kind: fanoutSeq, min: 0},
 		{json: "control_fence_seq", goName: "ControlFenceSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "damaged", goName: "Damaged", kind: fanoutObject, shape: "FanoutDamage", optional: true},
+	}},
+	"FanoutDamage": {fields: []fanoutField{
+		{json: "kind", goName: "Kind", kind: fanoutEnum, list: "damage_kind"},
+		{json: "stream", goName: "Stream", kind: fanoutEnum, list: "damage_stream"},
+		{json: "stream_id", goName: "StreamID", kind: fanoutStreamID},
+		{json: "seq", goName: "Seq", kind: fanoutSeq, min: 1},
 	}},
 	"FanoutFence": {fields: []fanoutField{
 		{json: "term", goName: "Term", kind: fanoutSeq, min: 1},
