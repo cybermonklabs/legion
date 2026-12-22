@@ -497,8 +497,7 @@ func legacyTransportSelection(in Inputs, principal policy.Requester, profiles []
 		}
 		app := p.Profile.Source
 		source := in.Sources[app]
-		serviceOwned := source.Owner != policy.OwnerShared && !policy.ValidPersonOwner(source.Owner) && !policy.ValidGroupOwner(source.Owner)
-		if in.Set.Withholds(principal, p.Name) || (!serviceOwned && (source.Admin || source.Tier == policy.TierHuman)) {
+		if in.Set.Withholds(principal, p.Name) || source.Admin || source.Tier == policy.TierHuman {
 			return selectionAnswer{reason: "forbid"}
 		}
 		if decision.Outcome != policy.Automatic || p.PersonApprovesEveryRelease() {

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -77,6 +78,63 @@ func renameSource(in Inputs, name, typ, value string) Inputs {
 	return in
 }
 
+func TestConvertRefusesAllRowsWhenAnySourceIsOwnerless(t *testing.T) {
+	in := fixture("ada@example.com")
+	for _, bad := range []struct{ name, owner string }{
+		{"Z_SHARED", policy.OwnerShared},
+		{"A_SERVICE", "example-service"},
+		{"M_EMPTY", ""},
+	} {
+		in.Sources[bad.name] = policy.Secret{Name: bad.name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, bad.name), Owner: bad.owner, Tier: policy.TierAgent}
+		in.Values[bad.name] = kmsValue
+	}
+
+	change, err := Convert(in)
+	if !reflect.DeepEqual(change, policyrev.PolicyChange{}) {
+		t.Errorf("Convert returned a policy change with invalid owners: %+v", change)
+	}
+	if err == nil {
+		t.Fatal("Convert accepted shared, service and empty owners")
+	}
+	message := err.Error()
+	service, empty, shared := strings.Index(message, "A_SERVICE"), strings.Index(message, "M_EMPTY"), strings.Index(message, "Z_SHARED")
+	if service < 0 || empty <= service || shared <= empty {
+		t.Fatalf("error should list each invalid credential in name order: %v", err)
+	}
+}
+
+func TestConvertReportsRawOwnerProblemsBeforeReadingValues(t *testing.T) {
+	in := fixture("group:team@example.com")
+	rawOnly := policy.OwnerProblem{Name: "Z_RAW_ONLY", Reason: "owner tag is empty or missing"}
+	shared := policy.OwnerProblem{Name: "M_SHARED", Reason: "shared is not an owner"}
+	in.OwnerProblems = []policy.OwnerProblem{rawOnly, shared, rawOnly}
+	in.Sources[shared.Name] = policy.Secret{
+		Name: shared.Name, Source: policy.TypeSource(policy.TypeGitHubAppKMS, shared.Name), Owner: policy.OwnerShared,
+	}
+	const serviceApp = "A_SERVICE_APP"
+	in.Sources[serviceApp] = policy.Secret{
+		Name: serviceApp, Source: policy.TypeSource(policy.TypeGitHubApp, serviceApp), Owner: "worker@project.iam.gserviceaccount.com",
+	}
+	in.Values[testApp] = "not an App value"
+
+	change, err := Convert(in)
+	if !reflect.DeepEqual(change, policyrev.PolicyChange{}) {
+		t.Errorf("Convert returned a policy change with invalid owners: %+v", change)
+	}
+	var refused *InvalidOwnersError
+	if !errors.As(err, &refused) {
+		t.Fatalf("Convert returned %v; want InvalidOwnersError", err)
+	}
+	want := []policy.OwnerProblem{
+		{Name: serviceApp, Reason: "owner must name a person or group"},
+		shared,
+		rawOnly,
+	}
+	if !reflect.DeepEqual(refused.Problems, want) {
+		t.Fatalf("owner problems = %+v; want %+v", refused.Problems, want)
+	}
+}
+
 func TestConvertedByNameRules(t *testing.T) {
 	const head = `permit (principal, action == Action::"use", resource == Profile::"EXAMPLE_READ")`
 	const project = ` && (resource.projectState == "none" || resource.projectState == "public" || (resource.projectState == "private" && principal.projects.contains(resource.project))) && !(resource.projectChannels != "" && !resource.proxied && principal.listsPrivate)`
@@ -86,11 +144,10 @@ func TestConvertedByNameRules(t *testing.T) {
 		automatic, person string
 		floor             string
 	}{
-		{name: "shared", owner: "shared", person: ` && context.withheld`},
 		{name: "person", owner: "ada@example.com", automatic: ` && principal in Person::"ada@example.com"`, person: ` && (!(principal in Person::"ada@example.com") || context.withheld)`},
 		{name: "group", owner: "group:eng@example.com", automatic: ` && principal in Group::"eng@example.com"`, person: ` && (!(principal in Group::"eng@example.com") || context.withheld)`},
-		{name: "service", owner: "legion-daemon", automatic: ` && principal in Service::"legion-daemon"`},
-		{name: "human", owner: "shared", tier: policy.TierHuman, floor: `context.decision == "judge" || context.decision == "person"`},
+		{name: "human", owner: "ada@example.com", tier: policy.TierHuman, automatic: ` && principal in Person::"ada@example.com"`, floor: `context.decision == "judge" || context.decision == "person"`},
+		{name: "human-group", owner: "group:eng@example.com", tier: policy.TierHuman, automatic: ` && principal in Group::"eng@example.com"`, floor: `context.decision == "judge" || context.decision == "person"`},
 		{name: "admin", owner: "ada@example.com", tier: policy.TierHuman, admin: true, automatic: ` && principal in Person::"ada@example.com"`, floor: `context.decision == "person"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,10 +165,8 @@ func TestConvertedByNameRules(t *testing.T) {
 			if got, want := textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/1"), head+` when { context.decision == "automatic"`+tc.automatic+project+` };`; got != want {
 				t.Fatalf("automatic\n got %s\nwant %s", got, want)
 			}
-			if tc.name != "service" {
-				if got, want := textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/3"), head+` when { context.decision == "person"`+tc.person+project+` };`; got != want {
-					t.Fatalf("person\n got %s\nwant %s", got, want)
-				}
+			if got, want := textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/3"), head+` when { context.decision == "person"`+tc.person+project+` };`; got != want {
+				t.Fatalf("person\n got %s\nwant %s", got, want)
 			}
 			if tc.floor != "" {
 				if got, want := textFor(t, rows, "converted/EXAMPLE_APP/floor"), `forbid (principal, action == Action::"use", resource in Credential::"EXAMPLE_APP") unless { `+tc.floor+` };`; got != want {
@@ -126,7 +181,7 @@ func TestConvertedByNameRules(t *testing.T) {
 }
 
 func TestMixedRequestersOnePermitPerKind(t *testing.T) {
-	in := fixture("shared")
+	in := fixture("ada@example.com")
 	s := in.Set.Secrets["EXAMPLE_READ"]
 	s.Requesters = "ada@example.com group:eng@example.com legion-daemon"
 	in.Set.Secrets[s.Name] = s
@@ -187,7 +242,7 @@ func TestProductionNamesConvert(t *testing.T) {
 }
 
 func TestAppValueProfileGetsNoSelectionPermit(t *testing.T) {
-	in := fixture("shared")
+	in := fixture("ada@example.com")
 	in.Set.Secrets["EXAMPLE_READ"].Profile.GitHub.Value = "app"
 	rows := converted(t, in)
 	for _, p := range rows.Policies {
@@ -203,7 +258,7 @@ func accessWordsFixture(t *testing.T) Inputs {
 	const app = "github.example"
 	file := policytest.Declaring(policytest.ProfilesFile(), "example")
 	profiles := policytest.Profiles(t, file)
-	stored := policytest.Secret(app, policy.OwnerShared, policy.TierAgent, kmsValue)
+	stored := policytest.Secret(app, "ada@example.com", policy.TierAgent, kmsValue)
 	stored.Tags[policy.TagType] = policy.TypeGitHubAppKMS
 	stored.Tags[policy.TagGitHubOwners] = "acme"
 	local := memory.New(stored)
@@ -237,7 +292,7 @@ func TestEveryConvertedAnnotationValid(t *testing.T) {
 	}
 	answer := snap.Compiled().Authorize(cedarpolicy.Request{
 		Action: policy.ActionUse, Name: "github.example", ResourceType: "Credential",
-		Requester: policy.Requester{Holder: "fixture"},
+		Requester: policy.Requester{Operator: "ada@example.com", Holder: "fixture"},
 		Target:    cedarpolicy.Target{Repository: "acme/widgets", Method: "POST", Path: "/graphql", GraphQLType: "query"},
 		Decision:  "automatic",
 	})
@@ -256,7 +311,7 @@ func TestEveryConvertedAnnotationValid(t *testing.T) {
 }
 
 func operationsFixture(appID string) Inputs {
-	in := fixture("shared")
+	in := fixture("ada@example.com")
 	in.Legacy.AppOperations = map[string]config.AppOperationBinding{"dispatch": {Source: testApp, AppID: appID}}
 	in.Legacy.Repositories = map[string][]string{"google:scoped@example.com": {"Acme/Widgets", "OTHER/*"}}
 	in.APIAccounts = map[string][]string{"dispatch": {"google:unscoped@example.com", "google:scoped@example.com"}, "legion-daemond": {"not-bound"}}
@@ -304,7 +359,7 @@ func TestUnscopedAccountHasNoRepositoryCondition(t *testing.T) {
 }
 
 func TestFieldOwnerPermitOnlyForPersonOwner(t *testing.T) {
-	for _, owner := range []string{"ada@example.com", "group:eng@example.com", "shared", "example-service"} {
+	for _, owner := range []string{"ada@example.com", "group:team@example.com"} {
 		in := fixture(owner)
 		in.Legacy.FieldSecrets = []string{testApp}
 		in.Legacy.FieldRequesters = []string{"allowed-service", "allowed@example.com"}
@@ -317,11 +372,11 @@ func TestFieldOwnerPermitOnlyForPersonOwner(t *testing.T) {
 			allow bool
 		}{
 			{policy.Requester{Operator: "ada@example.com", Person: true}, owner == "ada@example.com"},
-			{policy.Requester{Service: owner, Holder: "fixture"}, false},
+			{policy.Requester{Service: "outside-service", Holder: "fixture"}, false},
 			{policy.Requester{Service: "allowed-service", Holder: "fixture"}, true},
 			{policy.Requester{Operator: "allowed@example.com", Person: true}, true},
 		} {
-			a := snap.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionAppField, Name: testApp, Requester: tc.r, Decision: "automatic"})
+			a := snap.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionAppField, Name: testApp, Requester: tc.r, Groups: administrationTestGroups{}, Decision: "automatic"})
 			if a.Err != nil || len(a.Errors) != 0 || (a.Kind == "automatic") != tc.allow {
 				t.Fatalf("owner %s %+v: %+v", owner, tc, a)
 			}
@@ -330,7 +385,7 @@ func TestFieldOwnerPermitOnlyForPersonOwner(t *testing.T) {
 }
 
 func TestInstallationsSecretIsNotMoved(t *testing.T) {
-	in := renameSource(fixture("shared"), "INSTALLATION_TOKENS", policy.TypeGitHubInstallations, "not decoded")
+	in := renameSource(fixture("ada@example.com"), "INSTALLATION_TOKENS", policy.TypeGitHubInstallations, "not decoded")
 	rows := converted(t, in)
 	if len(rows.Credentials)+len(rows.Profiles) != 0 {
 		t.Fatalf("moved a stored set of installation tokens: %+v", rows)
@@ -356,7 +411,7 @@ func TestLongLegacyNamesGetDistinctValidPolicyIDs(t *testing.T) {
 	local := memory.New()
 	values := make(map[string]string, 2)
 	for _, name := range []string{first, second} {
-		stored := policytest.Secret(name, policy.OwnerShared, policy.TierAgent, kmsValue)
+		stored := policytest.Secret(name, "ada@example.com", policy.TierAgent, kmsValue)
 		stored.Tags[policy.TagType] = policy.TypeGitHubAppKMS
 		stored.Tags[policy.TagGitHubOwners] = "acme"
 		local.Put(stored)
@@ -386,7 +441,7 @@ func TestLongLegacyNamesGetDistinctValidPolicyIDs(t *testing.T) {
 	for _, name := range []string{first, second} {
 		answer := snap.Compiled().Authorize(cedarpolicy.Request{
 			Action: policy.ActionUse, Name: name, ResourceType: "Credential",
-			Requester: policy.Requester{Holder: "fixture"},
+			Requester: policy.Requester{Operator: "ada@example.com", Holder: "fixture"},
 			Target:    cedarpolicy.Target{Repository: "acme/widgets", GraphQLType: "query"},
 			Decision:  "automatic",
 		})
@@ -407,11 +462,10 @@ func TestLongLegacyNamesGetDistinctValidPolicyIDs(t *testing.T) {
 }
 
 func TestSelectionProxyAndPermissionBoundaries(t *testing.T) {
-	in := fixture("shared")
+	in := fixture("ada@example.com")
 	s := in.Set.Secrets["EXAMPLE_READ"]
 	s.Proxy = "github"
 	s.Profile.ProxyKind = "github"
-	// The profile's row is deliberately narrower than its kind's row.
 	s.Profile.Allow = []proxyrules.Allow{{Method: "GET", PathPrefix: "/repos/acme/widgets/pulls", Host: "api.github.com"}, {Method: "POST", PathPrefix: "/graphql"}}
 	in.Set.Secrets[s.Name] = s
 	in.Profiles = profilesWithProxy(t)
@@ -439,7 +493,7 @@ func TestSelectionProxyAndPermissionBoundaries(t *testing.T) {
 		} else {
 			target.GraphQLType = "query"
 		}
-		ans := snap.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: testApp, ResourceType: "Credential", Requester: policy.Requester{Holder: "outside"}, Target: target, Decision: "automatic"})
+		ans := snap.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: testApp, ResourceType: "Credential", Requester: policy.Requester{Operator: "ada@example.com", Holder: "fixture"}, Target: target, Decision: "automatic"})
 		if ans.Err != nil || len(ans.Errors) != 0 || (ans.Kind == "automatic") != tc.allow {
 			t.Fatalf("%+v: %+v", tc, ans)
 		}
@@ -462,7 +516,7 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 		{"TestHumanTierOwnerNeedsPerson", "ada@example.com", policy.TierHuman, false, false},
 		{"admin-owner", "ada@example.com", policy.TierHuman, true, false},
 		{"withheld-owner", "ada@example.com", policy.TierAgent, false, true},
-		{"withheld-service", "example-service", policy.TierAgent, false, true},
+		{"agent-tier-non-owner", "other@example.com", policy.TierAgent, false, false},
 		{"TestHumanProfileOnAgentSourceFloorsProfileOnly", "ada@example.com", policy.TierAgent, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -475,22 +529,18 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 				stored.Tags[policy.TagAdmin] = policy.AdminTrue
 				stored.Tags[policy.TagRequesters] = "ada@example.com"
 			}
-			profiles := policytest.Profiles(t, file, "example-service")
+			profiles := policytest.Profiles(t, file)
 			source, reason, detail := profiles.SecretOfTags(testApp, stored.Name, stored.Tags)
 			if reason != "" {
 				t.Fatalf("fixture source: %s %s", reason, detail)
 			}
-			set := policytest.ProfiledCurrent(t, memory.New(stored), file, "example-service").Get()
+			set := policytest.ProfiledCurrent(t, memory.New(stored), file).Get()
 			rows := converted(t, Inputs{Set: set, Profiles: profiles, Sources: map[string]policy.Secret{testApp: source}, Values: map[string]string{testApp: kmsValue}})
 			snap, err := cedarpolicy.NewSnapshot(1, rows)
 			if err != nil {
 				t.Fatal(err)
 			}
 			r := policy.Requester{Operator: "ada@example.com", Holder: "fixture"}
-			if tc.owner == "example-service" {
-				r.Operator = ""
-				r.Service = tc.owner
-			}
 			if tc.withhold {
 				r.Withheld = []string{"EXAMPLE_READ"}
 			}
@@ -532,19 +582,10 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 	}
 }
 
-func TestUnownedCredentialGetsNoAdminister(t *testing.T) {
-	for _, tc := range []struct {
-		owner string
-		want  bool
-	}{
-		{"ada@example.com", true}, {"group:team@example.com", true},
-		{policy.OwnerShared, false}, {"example-service", false}, {"", false},
-	} {
-		t.Run("owner="+tc.owner, func(t *testing.T) {
-			in := fixture(tc.owner)
-			if tc.owner == "" {
-				in.Set = policy.NewSet(nil)
-			}
+func TestOnlyCredentialOwnerCanAdminister(t *testing.T) {
+	for _, owner := range []string{"ada@example.com", "group:team@example.com"} {
+		t.Run(owner, func(t *testing.T) {
+			in := fixture(owner)
 			snap, err := cedarpolicy.NewSnapshot(1, converted(t, in))
 			if err != nil {
 				t.Fatal(err)
@@ -556,10 +597,10 @@ func TestUnownedCredentialGetsNoAdminister(t *testing.T) {
 						Requester: policy.Requester{Operator: person, Person: true},
 						Groups:    administrationTestGroups{}, Decision: "automatic",
 					})
-					want := tc.want && target.typ == "Credential" && person == "ada@example.com"
+					want := target.typ == "Credential" && person == "ada@example.com"
 					if a.Err != nil || len(a.Errors) != 0 || (a.Kind == "automatic") != want ||
 						(want && len(a.Policies) != 1) || (!want && len(a.Policies) != 0) {
-						t.Errorf("%s on %s for %s: %+v, want one owner's permit: %t", tc.owner, target.typ, person, a, want)
+						t.Errorf("%s on %s for %s: %+v, want one owner's permit: %t", owner, target.typ, person, a, want)
 					}
 				}
 			}
@@ -570,5 +611,5 @@ func TestUnownedCredentialGetsNoAdminister(t *testing.T) {
 type administrationTestGroups struct{}
 
 func (administrationTestGroups) Membership(group, login string) (bool, bool) {
-	return (group == "team@example.com" || group == "admins@example.com") && login == "ada@example.com", true
+	return group == "team@example.com" && login == "ada@example.com", true
 }

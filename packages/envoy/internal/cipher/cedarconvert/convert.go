@@ -23,10 +23,58 @@ type Inputs struct {
 	Profiles policy.Profiles
 	// Sources are needed because applying profiles removes the stored App's own entry
 	// and can replace its tier, requesters, accounts and lifetime in each served profile.
-	Sources     map[string]policy.Secret
-	Values      map[string]string
-	Legacy      config.LegacyGitHubInputs
-	APIAccounts map[string][]string
+	Sources       map[string]policy.Secret
+	OwnerProblems []policy.OwnerProblem
+	Values        map[string]string
+	Legacy        config.LegacyGitHubInputs
+	APIAccounts   map[string][]string
+}
+
+type InvalidOwnersError struct {
+	Problems []policy.OwnerProblem
+}
+
+func (e *InvalidOwnersError) Error() string {
+	var message strings.Builder
+	message.WriteString("convert GitHub Apps: invalid owners: ")
+	for i, problem := range e.Problems {
+		if i != 0 {
+			message.WriteString("; ")
+		}
+		message.WriteString(problem.Name)
+		message.WriteString(" (")
+		message.WriteString(problem.Reason)
+		message.WriteByte(')')
+	}
+	return message.String()
+}
+
+// CheckOwners includes rejected metadata because a refused App can be absent from Sources.
+func CheckOwners(in Inputs) error {
+	byName := make(map[string]string)
+	for _, problem := range in.OwnerProblems {
+		byName[problem.Name] = problem.Reason
+	}
+	for name, source := range in.Sources {
+		if !policy.ActsAsGitHubApp(source.Type()) {
+			continue
+		}
+		if _, reported := byName[name]; reported {
+			continue
+		}
+		if reason := policy.ConversionOwnerProblem(source.Owner); reason != "" {
+			byName[name] = reason
+		}
+	}
+	if len(byName) == 0 {
+		return nil
+	}
+	problems := make([]policy.OwnerProblem, 0, len(byName))
+	for name, reason := range byName {
+		problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason})
+	}
+	slices.SortFunc(problems, func(a, b policy.OwnerProblem) int { return cmp.Compare(a.Name, b.Name) })
+	return &InvalidOwnersError{Problems: problems}
 }
 
 type conversion struct {
@@ -36,6 +84,9 @@ type conversion struct {
 }
 
 func Convert(in Inputs) (policyrev.PolicyChange, error) {
+	if err := CheckOwners(in); err != nil {
+		return policyrev.PolicyChange{}, err
+	}
 	if in.Set == nil {
 		return policyrev.PolicyChange{}, fmt.Errorf("convert GitHub Apps: no applied policy set")
 	}
@@ -85,7 +136,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	}
 	for _, row := range c.rows.Credentials {
 		limit := floorLimit(row.Attributes.Tier, row.Attributes.Admin)
-		if limit != "" && !isService(row.Attributes.Owner) {
+		if limit != "" {
 			c.addPolicy("converted/"+row.Name+"/floor", "forbid", row.Name,
 				statement("forbid", "principal", "use", "resource in "+entity("Credential", row.Name), "", "", limit))
 		}

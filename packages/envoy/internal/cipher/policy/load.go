@@ -367,6 +367,44 @@ func ValidGroupOwner(owner string) bool {
 	return ok && emailPattern.MatchString(address)
 }
 
+type OwnerProblem struct {
+	Name, Reason string
+}
+
+func ConversionOwnerProblem(owner string) string {
+	switch {
+	case owner == "":
+		return "owner tag is empty or missing"
+	case owner == OwnerShared:
+		return "shared is not an owner"
+	case ValidGroupOwner(owner), ValidPersonOwner(owner) && !strings.HasSuffix(owner, ".gserviceaccount.com"):
+		return ""
+	default:
+		return "owner must name a person or group"
+	}
+}
+
+// GitHubAppOwnerProblems reads the captured metadata because the legacy evaluator omits some
+// unowned Apps from Secrets. Conversion must not silently omit them.
+func (s *Set) GitHubAppOwnerProblems(prefix string) []OwnerProblem {
+	var problems []OwnerProblem
+	for id, observed := range s.observed {
+		slug, withinPrefix := strings.CutPrefix(id, prefix)
+		if !withinPrefix || !ActsAsGitHubApp(TypeFromTags(observed.Tags)) {
+			continue
+		}
+		if reason := ConversionOwnerProblem(observed.Tags[TagOwner]); reason != "" {
+			name, ok := NameOfSlug(slug)
+			if !ok {
+				name = id
+			}
+			problems = append(problems, OwnerProblem{Name: name, Reason: reason})
+		}
+	}
+	slices.SortFunc(problems, func(a, b OwnerProblem) int { return cmp.Compare(a.Name, b.Name) })
+	return problems
+}
+
 // Loader reads the policy from the secret store: every secret whose name starts with the
 // configuration's prefix, with its owner and tier tags, whether it is on the agent-secrets key, and
 // whether it has a current value.

@@ -158,7 +158,7 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 	if err != nil {
 		return policygate.Report{ConfigurationDifferences: changes}, err
 	}
-	report := policygate.Report{ConfigurationDifferences: changes}
+	report := policygate.Report{Revision: evidence.head.RevisionString(), ConfigurationDifferences: changes}
 	opened, err := openGateSecrets(ctx, cfg, getenv)
 	if err != nil {
 		return report, fmt.Errorf("open the secret store: %w", err)
@@ -187,6 +187,10 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 	raw, err := loader.Load(ctx)
 	if err != nil {
 		return report, fmt.Errorf("read the secret listing: %w", err)
+	}
+	if problems := raw.GitHubAppOwnerProblems(cfg.Configuration.Prefix); len(problems) != 0 {
+		report.RejectOwners(problems)
+		return report, nil
 	}
 	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets}, nil, newKMS())
 	values, served, err := preReadGateApps(ctx, raw, opened.Store, github)

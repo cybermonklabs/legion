@@ -318,6 +318,7 @@ their Cedar conversion without changing policy or starting a listener.
 Run it from the released image as the broker that will serve the converted credentials.
 It uses that broker's store, database, group and project readers, but not its NATS or sign-in files.
 Set `BROKER_POLICY_GATE_PERSONS` to `group:<email>` or, without a directory account, `records`.
+If any GitHub App lacks a person or group owner, the gate names each such credential and refuses the conversion.
 See [The policy gates](https://cybermonklabs.github.io/legion/broker/operate/#the-policy-gates)
 for the flags, report and exit codes.
 

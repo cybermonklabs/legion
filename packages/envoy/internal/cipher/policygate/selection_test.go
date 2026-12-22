@@ -43,7 +43,12 @@ func TestMaterializedEndpointRejectsAmbiguousIDSubstitution(t *testing.T) {
 	}
 }
 
-const selectionAppValue = `{"app_id":"321","kms_key_version":"projects/example/locations/global/keyRings/apps/cryptoKeys/github/cryptoKeyVersions/1"}`
+const (
+	selectionOwner    = "selector@example.com"
+	selectionAppValue = `{"app_id":"321","kms_key_version":"projects/example/locations/global/keyRings/apps/cryptoKeys/github/cryptoKeyVersions/1"}`
+)
+
+var selectionRequester = policy.Requester{Holder: "workload", Operator: selectionOwner}
 
 func selectionFixture(t *testing.T, apps ...string) Inputs {
 	t.Helper()
@@ -51,7 +56,7 @@ func selectionFixture(t *testing.T, apps ...string) Inputs {
 	var entries []string
 	values := make(map[string]string, len(apps))
 	for _, app := range apps {
-		source := policytest.TypeSecret(app, policy.OwnerShared, policy.TierAgent, policy.TypeGitHubAppKMS, selectionAppValue)
+		source := policytest.TypeSecret(app, selectionOwner, policy.TierAgent, policy.TypeGitHubAppKMS, selectionAppValue)
 		source.Tags[policy.TagGitHubOwners] = "acme other"
 		stored = append(stored, source)
 		entries = append(entries, `{"name":"`+app+`_READ","source":"`+app+`","github":{"accounts":["acme"],"repositories":["acme/widgets"],"permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}}`)
@@ -66,7 +71,7 @@ func selectionFixture(t *testing.T, apps ...string) Inputs {
 	applied := loader.ApplyProfiles(raw)
 	for _, app := range apps {
 		name := app + "_READ"
-		decision, err := applied.Evaluate(name, policy.Requester{Holder: "workload"})
+		decision, err := applied.Evaluate(name, selectionRequester)
 		if err != nil || decision.Outcome != policy.Automatic {
 			t.Fatalf("legacy fixture does not serve %s automatically: %+v (%v)", name, decision, err)
 		}
@@ -99,7 +104,7 @@ func selectionReport(t *testing.T, in Inputs, mutate func(*policyrev.Rows), prin
 
 func TestSelectionListsBothAppsButDoesNotCountAMatch(t *testing.T) {
 	in := selectionFixture(t, "FIRST_APP", "SECOND_APP")
-	report := selectionReport(t, in, nil, policy.Requester{Holder: "workload"}, policy.Requester{Holder: "restricted", Restricted: true})
+	report := selectionReport(t, in, nil, selectionRequester, policy.Requester{Holder: "outsider"}, policy.Requester{Holder: "restricted", Restricted: true})
 	if len(report.Differences) != 0 || len(report.Multiple) == 0 {
 		t.Fatalf("differences=%v, multiple=%d", report.Differences, len(report.Multiple))
 	}
@@ -118,12 +123,11 @@ func TestSelectionCatchesARemovedCandidateFloor(t *testing.T) {
 	served := in.Set.Secrets["HUMAN_APP_READ"]
 	served.Tier = policy.TierHuman
 	in.Set.Secrets[served.Name] = served
-	r := policy.Requester{Holder: "workload"}
 	report := selectionReport(t, in, func(rows *policyrev.Rows) {
 		rows.Policies = slices.DeleteFunc(rows.Policies, func(p policyrev.PolicyRow) bool {
 			return p.ID == "converted/HUMAN_APP/floor"
 		})
-	}, r)
+	}, selectionRequester)
 	if len(report.Differences) == 0 {
 		t.Fatal("removed floor did not grant selection through the other App")
 	}
@@ -132,7 +136,7 @@ func TestSelectionCatchesARemovedCandidateFloor(t *testing.T) {
 			t.Fatalf("floor control: %+v", d)
 		}
 	}
-	report = selectionReport(t, in, nil, r)
+	report = selectionReport(t, in, nil, selectionRequester)
 	if len(report.Differences) != 0 {
 		t.Fatalf("intact candidate floor: %+v", report.Differences)
 	}
@@ -140,8 +144,7 @@ func TestSelectionCatchesARemovedCandidateFloor(t *testing.T) {
 
 func TestSelectionEnumeratesRESTGraphQLAndRepositoryBoundaries(t *testing.T) {
 	in := selectionFixture(t, "FIRST_APP")
-	r := policy.Requester{Holder: "workload"}
-	report := selectionReport(t, in, func(rows *policyrev.Rows) { rows.Policies = nil }, r)
+	report := selectionReport(t, in, func(rows *policyrev.Rows) { rows.Policies = nil }, selectionRequester)
 	var rest, query, mutation bool
 	for _, d := range report.Differences {
 		c := d.Case
@@ -169,7 +172,7 @@ func TestSelectionEnumeratesRESTGraphQLAndRepositoryBoundaries(t *testing.T) {
 				p.Text = strings.ReplaceAll(p.Text, `"pull_requests:read"].containsAll`, `"pull_requests:read", "pull_requests:write"].containsAll`)
 			}
 		}
-	}, r)
+	}, selectionRequester)
 	var otherRepository, write bool
 	for _, d := range report.Differences {
 		otherRepository = otherRepository || d.Case.Repository != "acme/widgets" && strings.HasPrefix(d.Case.Repository, "acme/")
@@ -250,8 +253,7 @@ func TestSelectionCatchesAppOperationScopeAndAccountWidening(t *testing.T) {
 func TestSelectionUsesLiveRepositoriesForUnscopedTransport(t *testing.T) {
 	in := selectionFixture(t, "FIRST_APP")
 	in.Set.Secrets["FIRST_APP_READ"].Profile.GitHub.Repositories = nil
-	principal := policy.Requester{Holder: "workload"}
-	report := selectionReport(t, in, nil, principal)
+	report := selectionReport(t, in, nil, selectionRequester)
 	if len(report.Unknown) != 1 || !strings.Contains(report.Unknown[0], "FIRST_APP on acme") {
 		t.Fatalf("missing repository reader: UNKNOWN=%v", report.Unknown)
 	}
@@ -261,7 +263,7 @@ func TestSelectionUsesLiveRepositoriesForUnscopedTransport(t *testing.T) {
 		}
 		return []string{"acme/repo-b", "acme/repo-a", "acme/repo-a"}, nil
 	}
-	report = selectionReport(t, in, func(rows *policyrev.Rows) { rows.Policies = nil }, principal)
+	report = selectionReport(t, in, func(rows *policyrev.Rows) { rows.Policies = nil }, selectionRequester)
 	repos := map[string]bool{}
 	for _, d := range report.Differences {
 		repos[d.Case.Repository] = true
@@ -278,7 +280,6 @@ func TestSelectionCatchesProxyBoundaryWidening(t *testing.T) {
 	s.Proxy = "github"
 	s.Profile.Allow = []proxyrules.Allow{{Host: "api.github.com", Method: "GET", PathPrefix: "/repos/acme/widgets/pulls/12345/reviews"}}
 	in.Set.Secrets[s.Name] = s
-	r := policy.Requester{Holder: "workload"}
 	report := selectionReport(t, in, func(rows *policyrev.Rows) {
 		for i := range rows.Policies {
 			p := &rows.Policies[i]
@@ -290,7 +291,7 @@ func TestSelectionCatchesProxyBoundaryWidening(t *testing.T) {
 				p.Text = p.Text[:start] + " };"
 			}
 		}
-	}, r)
+	}, selectionRequester)
 	found := map[string]bool{}
 	for _, d := range report.Differences {
 		found[d.Case.Variant] = true
@@ -330,7 +331,7 @@ func TestSelectionDoesNotCompareValueRefusedApps(t *testing.T) {
 	in.Served = func(string) bool { return false }
 	in.APIAccounts = map[string][]string{"dispatch": {"ns:dispatch"}}
 	in.Legacy.AppOperations = map[string]config.AppOperationBinding{"dispatch": {Source: "FIRST_APP", AppID: "321"}}
-	report := selectionReport(t, in, nil, policy.Requester{Holder: "workload"})
+	report := selectionReport(t, in, nil, selectionRequester)
 	if len(report.Differences) != 0 || len(report.Multiple) != 0 {
 		t.Fatalf("unserved App was considered: %+v", report)
 	}

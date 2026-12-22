@@ -2,6 +2,7 @@ package policygate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -75,6 +76,13 @@ type Report struct {
 	AllowUnknown             bool             `json:"allow_unknown,omitempty"`
 }
 
+func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
+	r.AllowUnknown = false
+	for _, p := range problems {
+		r.Unknown = append(r.Unknown, p.Name+": "+p.Reason)
+	}
+}
+
 func (r Report) ExitCode() int {
 	if len(r.Differences) != 0 || slices.ContainsFunc(r.Controls, func(c ControlResult) bool { return !c.Caught }) {
 		return 1
@@ -119,6 +127,11 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	}
 	change, err := in.Convert(in.Inputs)
 	if err != nil {
+		var owners *cedarconvert.InvalidOwnersError
+		if errors.As(err, &owners) {
+			report.RejectOwners(owners.Problems)
+			return report, nil
+		}
 		return report, fmt.Errorf("convert GitHub Apps: %w", err)
 	}
 	report.Sources["credentials"] = Count(len(change.Put.Credentials))

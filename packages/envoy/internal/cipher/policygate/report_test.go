@@ -80,7 +80,7 @@ func TestPolicyGateAppliesTheServingProfilesWithoutReplacingSources(t *testing.T
 	const name = "github.example.widgets"
 	const value = `{"app_id":"321","kms_key_version":"projects/example/locations/global/keyRings/apps/cryptoKeys/github/cryptoKeyVersions/1"}`
 	store := memory.New()
-	secret := policytest.Secret(name, policy.OwnerShared, policy.TierAgent, value)
+	secret := policytest.Secret(name, decisionOwner, policy.TierAgent, value)
 	secret.Tags[policy.TagType] = policy.TypeGitHubAppKMS
 	secret.Tags[policy.TagGitHubOwners] = "acme"
 	store.Put(secret)
@@ -100,6 +100,36 @@ func TestPolicyGateAppliesTheServingProfilesWithoutReplacingSources(t *testing.T
 	}
 	if _, ok := base.Secrets[name]; !ok || len(base.Secrets) != 1 {
 		t.Fatalf("applying profiles destroyed raw sources: %v", base.Secrets)
+	}
+}
+
+func TestPolicyGateRejectsOwnerlessAppSources(t *testing.T) {
+	const missingApp, sharedApp = "MISSING_OWNER_APP", "SHARED_OWNER_APP"
+	in := decisionFixture(t, decisionService, policy.TierAgent, nil, policytest.ProfilesFile(decisionHumanProfile))
+	in.Sources[missingApp] = policy.Secret{Name: missingApp, Source: policy.TypeSource(policy.TypeGitHubApp, missingApp)}
+	in.Sources[sharedApp] = policy.Secret{Name: sharedApp, Source: policy.TypeSource(policy.TypeGitHubAppKMS, sharedApp), Owner: policy.OwnerShared}
+	in.AllowUnknown = true
+
+	report, err := Run(t.Context(), in, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.ExitCode() != 3 || report.AllowUnknown {
+		t.Fatalf("ownerless Apps must block the gate even with AllowUnknown: %+v", report)
+	}
+	var names []string
+	for _, line := range report.Unknown {
+		name, reason, ok := strings.Cut(line, ": ")
+		if !ok || reason == "" {
+			t.Fatalf("missing owner refusal reason: %q", line)
+		}
+		names = append(names, name)
+	}
+	if !slices.Equal(names, []string{decisionApp, missingApp, sharedApp}) {
+		t.Fatalf("owner refusals = %v, want %s, %s, and %s", report.Unknown, decisionApp, missingApp, sharedApp)
+	}
+	if len(report.Sources) != 0 || len(report.Differences) != 0 || len(report.Multiple) != 0 || len(report.Controls) != 0 {
+		t.Fatalf("the gate counted or compared cases after refusing owners: %+v", report)
 	}
 }
 

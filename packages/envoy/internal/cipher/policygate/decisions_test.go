@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -76,13 +75,16 @@ func decisionSnapshot(t *testing.T, rows policyrev.Rows) *cedarpolicy.Snapshot {
 }
 
 func TestLifetimeEquivalencePerDecisionKind(t *testing.T) {
+	ownerSession := policy.Requester{Holder: "owner-session", Operator: decisionOwner}
+	withheldOwner := ownerSession
+	withheldOwner.Withheld = []string{decisionRead}
 	for _, row := range []struct {
 		name, owner, tier, max, judge string
 		judgeSeconds, maxSeconds      int
 		requester                     policy.Requester
 		want                          []decisionResult
 	}{
-		{"automatic", policy.OwnerShared, policy.TierAgent, "1800s", "", 0, 1800, policy.Requester{Holder: "anonymous"}, []decisionResult{
+		{"automatic", decisionOwner, policy.TierAgent, "1800s", "", 0, 1800, ownerSession, []decisionResult{
 			{MaxSeconds: 1800}, {MaxSeconds: 1800}, {Kind: "automatic", Seconds: 1800}, {MaxSeconds: 1800},
 		}},
 		{"judge", decisionOwner, policy.TierAgent, "1800s", "600", 600, 1800, policy.Requester{Holder: "anonymous"}, []decisionResult{
@@ -96,14 +98,14 @@ func TestLifetimeEquivalencePerDecisionKind(t *testing.T) {
 			{MaxSeconds: 600}, {MaxSeconds: 600}, {MaxSeconds: 600}, {MaxSeconds: 600},
 			{Kind: "judge", Approver: decisionOwner, Seconds: 600}, {MaxSeconds: 600}, {MaxSeconds: 600},
 		}},
-		{"withheld judge", policy.OwnerShared, policy.TierAgent, "", "60", 60, 0, policy.Requester{Holder: "anonymous", Withheld: []string{decisionRead}}, []decisionResult{
-			{Kind: "judge", Approver: record.AnyoneApprover, Seconds: 60}, {Kind: "judge", Approver: record.AnyoneApprover, Seconds: 60},
-			{Kind: "judge", Approver: record.AnyoneApprover, Seconds: 60}, {MaxSeconds: 60}, {MaxSeconds: 60},
+		{"withheld judge", decisionOwner, policy.TierAgent, "", "60", 60, 0, withheldOwner, []decisionResult{
+			{Kind: "judge", Approver: decisionOwner, Seconds: 60}, {Kind: "judge", Approver: decisionOwner, Seconds: 60},
+			{Kind: "judge", Approver: decisionOwner, Seconds: 60}, {MaxSeconds: 60}, {MaxSeconds: 60},
 		}},
-		{"automatic session", policy.OwnerShared, policy.TierAgent, "", "", 0, 0, policy.Requester{Holder: "anonymous"}, []decisionResult{
+		{"automatic session", decisionOwner, policy.TierAgent, "", "", 0, 0, ownerSession, []decisionResult{
 			{Kind: "automatic", Seconds: 43200}, {Kind: "automatic", Session: true},
 		}},
-		{"automatic session default", policy.OwnerShared, policy.TierAgent, "", "", 0, 0, policy.Requester{Holder: "anonymous"}, []decisionResult{
+		{"automatic session default", decisionOwner, policy.TierAgent, "", "", 0, 0, ownerSession, []decisionResult{
 			{Kind: "automatic", Session: true}, {Kind: "automatic", Session: true},
 		}},
 	} {
@@ -173,9 +175,8 @@ func TestConversionRulesHoldInGate(t *testing.T) {
 		{"judge", decisionOwner, policy.TierAgent, map[string]string{policy.TagJudge: "60"}, policy.Requester{Holder: "anonymous"}, decisionProfile, "use/EXAMPLE_READ/2"},
 		{"human person", decisionOwner, policy.TierHuman, nil, policy.Requester{Person: true, Operator: decisionOwner}, decisionProfile, "floor"},
 		{"withheld group", "group:" + decisionGroup, policy.TierAgent, nil, policy.Requester{Person: true, Operator: decisionOwner, Withheld: []string{decisionRead}}, decisionProfile, "use/EXAMPLE_READ/3"},
-		{"human service", decisionService, policy.TierAgent, nil, policy.Requester{Holder: "runner", Service: decisionService}, decisionHumanProfile, "use/EXAMPLE_REVIEW/1"},
 		{"human profile", decisionOwner, policy.TierAgent, nil, policy.Requester{Person: true, Operator: decisionOwner}, decisionHumanProfile, "floor/EXAMPLE_REVIEW"},
-		{"withholding without a record", policy.OwnerShared, policy.TierAgent, nil, policy.Requester{Holder: "anonymous"}, decisionProfile, "withheld-floor"},
+		{"withholding without a record", decisionOwner, policy.TierAgent, nil, policy.Requester{Holder: "owner-session", Operator: decisionOwner}, decisionProfile, "withheld-floor"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			in := decisionFixture(t, row.owner, row.tier, row.tags, policytest.ProfilesFile(row.profile))
@@ -269,14 +270,17 @@ func TestDecisionGateCatchesAppFieldAndByNameScopeChanges(t *testing.T) {
 }
 
 func TestDecisionGateCatchesChangedDenialReason(t *testing.T) {
-	in := decisionFixture(t, decisionService, policy.TierAgent, map[string]string{policy.TagProject: "PRIVATE"}, policytest.ProfilesFile(decisionProfile))
+	in := decisionFixture(t, decisionOwner, policy.TierAgent, map[string]string{policy.TagProject: "PRIVATE"}, policytest.ProfilesFile(decisionProfile))
 	rows := decisionRows(t, in)
-	principals := []policy.Requester{{Holder: "outside", ProjectStates: map[string]policy.ProjectState{"PRIVATE": policy.ProjectPrivate}}}
+	principals := []policy.Requester{{Holder: "outside", ProjectStates: map[string]policy.ProjectState{
+		"PRIVATE": policy.ProjectPrivate,
+		"MISSING": policy.ProjectMissing,
+	}}}
 	var report Report
 	if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), principals, &report); err != nil || len(report.Differences) != 0 {
 		t.Fatalf("baseline: differences %+v (%v)", report.Differences, err)
 	}
-	rows.Credentials[0].Attributes.Project = ""
+	rows.Credentials[0].Attributes.Project = "MISSING"
 	if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), principals, &report); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +288,7 @@ func TestDecisionGateCatchesChangedDenialReason(t *testing.T) {
 		t.Fatal("the decisions gate did not detect a change in the reason for a denial")
 	}
 	for _, diff := range report.Differences {
-		if diff.Before != "deny: project-not-named" || diff.After != "deny: no-policy-permits" {
+		if diff.Before != "deny: project-not-named" || diff.After != "deny: project-missing" {
 			t.Fatalf("wanted only denial reason changes, got %+v", diff)
 		}
 	}

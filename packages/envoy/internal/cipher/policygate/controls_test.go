@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
@@ -17,6 +18,20 @@ func TestPolicyGateEachControlProducesADifference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requirePolicyGateControls(t, got, false)
+}
+
+func TestPolicyGateControlsUseFallbackWhenNoApps(t *testing.T) {
+	in := Inputs{Inputs: cedarconvert.Inputs{Set: policy.NewSet(nil)}}
+	got, err := Run(t.Context(), in, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePolicyGateControls(t, got, true)
+}
+
+func requirePolicyGateControls(t *testing.T, got Report, requireFallback bool) {
+	t.Helper()
 	if len(got.Unknown) != 0 || len(got.Differences) != 0 || got.ExitCode() != 0 {
 		t.Fatalf("unmodified gate: exit %d, unknown %v, differences %v, controls %+v", got.ExitCode(), got.Unknown, got.Differences, got.Controls)
 	}
@@ -25,6 +40,9 @@ func TestPolicyGateEachControlProducesADifference(t *testing.T) {
 		names = append(names, control.Name)
 		if !control.Caught || len(control.Differences) == 0 {
 			t.Errorf("control %q did not change any comparison: %+v", control.Name, control)
+		}
+		if requireFallback && !control.Fixture {
+			t.Errorf("control %q did not use the fallback fixture: %+v", control.Name, control)
 		}
 	}
 	want := []string{"widen-repository", "raise-permission", "widen-principal-reach", "change-requester", "admit-unseen-outsider"}

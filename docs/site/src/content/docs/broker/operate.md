@@ -3129,9 +3129,12 @@ An evaluation prints one canonical JSON summary line and copies it to `/dev/term
 The full report goes to `--report`, or to standard output when no file is named.
 It lists cases where more than one App can serve a request; an unchanged ambiguous answer is not a grant change.
 
-Exit 0 means no blocking difference; exit 1 means a difference or a missed control; exit 2 means invalid arguments or settings; exit 3 means a required input could not be read.
+Exit 0 means no blocking difference; exit 1 means a difference or a missed control; exit 2 means invalid arguments or settings; exit 3 means a required input is unknown or an App has no valid owner.
 An unread or empty group is reported as unknown.
 Missing sources do not block a gate on a database with no stored decisions or live grants.
+Every GitHub App credential in the conversion must name a person or group as its owner.
+If any App names `shared`, names a service, or has no owner tag, the gate lists each affected credential as unknown, exits 3 even on an empty database, and converts nothing.
+Set valid owner tags and verify that the re-tag changes no grant before running the conversion.
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
 At a higher generation it reports the changed configuration members and uses its own configuration.
 

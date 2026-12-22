@@ -94,7 +94,7 @@ func policyGateFixture(t *testing.T) gateFixture {
 	t.Helper()
 	dbURL, db := seedHead(t, 1)
 	dir := t.TempDir()
-	secret := policytest.TypeSecret("WIDGETS_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	secret := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	f := gateFixture{
 		db: db,
 		env: map[string]string{
@@ -189,6 +189,36 @@ func TestPolicyGateBinaryEvaluatesFixture(t *testing.T) {
 		if summary.Sources[source] == 0 {
 			t.Errorf("binary compared no %s: %s", source, out)
 		}
+	}
+}
+
+func TestPolicyGateRejectsEveryUnownedApp(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	f.env["BROKER_SERVICES"] = "legion-daemon=system:serviceaccount:fixture:daemon"
+	f.deps.convert = func(cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		t.Error("conversion ran despite refused owners")
+		return policyrev.PolicyChange{}, nil
+	}
+	person := policytest.TypeSecret("OWNED_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	shared := policytest.TypeSecret("SHARED_APP", "shared", policy.TierAgent, policy.TypeGitHubApp, "")
+	service := policytest.TypeSecret("SERVICE_APP", "legion-daemon", policy.TierAgent, policy.TypeGitHubApp, "")
+	empty := policytest.TypeSecret("EMPTY_APP", "", policy.TierAgent, policy.TypeGitHubApp, "")
+	f.secrets(t, person, shared, service, empty)
+	out := f.run(t, 3)
+	var summary struct {
+		Unknown []string `json:"unknown"`
+	}
+	if err := json.NewDecoder(strings.NewReader(out)).Decode(&summary); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, problem := range summary.Unknown {
+		name, _, _ := strings.Cut(problem, ":")
+		names = append(names, name)
+	}
+	if !slices.Equal(names, []string{"EMPTY_APP", "SERVICE_APP", "SHARED_APP"}) {
+		t.Fatalf("reported owner problems = %v", summary.Unknown)
 	}
 }
 
@@ -316,7 +346,7 @@ func TestPolicyGateRecordsOutsidersCoverProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.env["BROKER_PROJECT_ACCESS_URL"], f.env["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = dispatch.URL, tokenPath
-	secret := policytest.TypeSecret("WIDGETS_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	secret := policytest.TypeSecret("WIDGETS_APP", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 	secret.Tags[policy.TagProject] = "PRIV"
 	f.secrets(t, secret)
 	report := filepath.Join(t.TempDir(), "gate.json")
@@ -403,7 +433,7 @@ func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 	var want []string
 	for _, char := range []string{"A", "B"} {
 		name := strings.Repeat(char, 200)
-		source := policy.Secret{Name: name, Source: policy.TypeSource(policy.TypeGitHubApp, "fixture-"+char), Owner: policy.OwnerShared, Tier: policy.TierAgent, GitHubOwners: "acme"}
+		source := policy.Secret{Name: name, Source: policy.TypeSource(policy.TypeGitHubApp, "fixture-"+char), Owner: "ada@example.com", Tier: policy.TierAgent, GitHubOwners: "acme"}
 		entry := source
 		entry.Profile = &policy.Profile{Name: name, Source: name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Permissions: map[string]string{"pull_requests": "read"}}}
 		sources[name], served[name], values[name] = source, entry, policytest.TypeValue(policy.TypeGitHubApp)
@@ -418,7 +448,7 @@ func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ans := ghselect.Decide(snapshot, policy.Requester{Holder: "workload:fixture"}, nil, ghselect.Request{Resolved: true, Repositories: []string{"acme/widgets"}, Host: "api.github.com", Method: "GET", Path: "/repos/acme/widgets/pulls"})
+	ans := ghselect.Decide(snapshot, policy.Requester{Operator: "ada@example.com", Person: true}, nil, ghselect.Request{Resolved: true, Repositories: []string{"acme/widgets"}, Host: "api.github.com", Method: "GET", Path: "/repos/acme/widgets/pulls"})
 	if ans.Refusal == nil || ans.Refusal.Reason != "several" {
 		t.Fatalf("selection = %+v; want a refusal for two Apps", ans)
 	}

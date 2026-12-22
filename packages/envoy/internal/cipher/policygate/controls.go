@@ -18,6 +18,7 @@ import (
 const controlPerson = "policy-gate-control@example.invalid"
 
 var repositoryEquality = regexp.MustCompile(`context\.target\.repository == GitHubRepository::("[^"/]+/[^"/]+")`)
+var requesterPerson = regexp.MustCompile(`\bprincipal in \[Person::"(?:[^"\\]|\\.)*"`)
 
 func runControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals []policy.Requester, report *Report) error {
 	type fault struct {
@@ -171,11 +172,11 @@ func admitControlOutsider(text, outsider string) string {
 }
 
 func changeRequester(text, outsider string) string {
-	match := principalLiteral.FindStringSubmatch(text)
-	if match == nil || match[1] != "Person" {
+	match := requesterPerson.FindStringIndex(text)
+	if match == nil {
 		return text
 	}
-	return strings.Replace(text, match[0], "Person::"+strconv.Quote(outsider), 1)
+	return text[:match[0]] + "principal in [Person::" + strconv.Quote(outsider) + text[match[1]:]
 }
 
 // An existing App cannot witness a widening if another profile already covers it or its install
@@ -193,7 +194,7 @@ func fixtureControlInputs(ctx context.Context, base Inputs) (Inputs, error) {
 	}
 	store := memory.New(memory.Secret{
 		Name: prefix + "policy-gate-control-app", Value: value,
-		Tags: map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: policy.OwnerShared,
+		Tags: map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: controlPerson,
 			policy.TagTier: policy.TierAgent, policy.TagGitHubOwners: "policy-gate-example", policy.TagRequesters: controlPerson},
 	})
 	loader := policy.Loader{Configuration: policy.Configuration{Prefix: prefix}, Profiles: profiles, Store: store}

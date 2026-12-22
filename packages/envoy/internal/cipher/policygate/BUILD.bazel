@@ -52,7 +52,6 @@ go_test(
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/proxyrules",
-        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/wire",
     ],
