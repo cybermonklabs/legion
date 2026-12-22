@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A stream position read back from the store, whose creation time PostgreSQL keeps to the
@@ -88,6 +89,60 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 				t.Fatalf("the pass at the bound deleted %d, %v; want the kept close", deleted, err)
 			}
 		})
+	}
+}
+
+func TestRetentionSweepDeletesOnlyExpiredLegacyNoticeMarks(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	if _, err := pool.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values
+		('outbox-notice-published', 'old', now() - interval '73 hours'),
+		('outbox-notice-published', 'recent', now() - interval '71 hours'),
+		('api', 'old', now() - interval '73 hours')`); err != nil {
+		t.Fatalf("seed two notice marks and an unrelated processed event: %v", err)
+	}
+	marks := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select source || '/' || event_id from processed_events order by source, event_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := marks(); !slices.Equal(got, []string{"api/old", "outbox-notice-published/old", "outbox-notice-published/recent"}) {
+		t.Fatalf("marks before the sweep = %v, want all three seed marks", got)
+	}
+	spec, err := normalizedSpec(consumerSpec(&lockedBuffer{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticks := make(chan time.Time)
+	spec.KeptSweepTicks = ticks
+	consumers := &Consumers{spec: spec, pool: pool}
+	done := make(chan error, 1)
+	go func() { done <- consumers.sweepKeptFacts(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("retention sweep: %v", err)
+		}
+	}()
+	// The second send cannot complete until the first pass has finished.
+	for range 2 {
+		select {
+		case ticks <- time.Time{}:
+		case <-ctx.Done():
+			t.Fatalf("retention pass did not finish: %v", ctx.Err())
+		}
+	}
+	if got := marks(); !slices.Equal(got, []string{"api/old", "outbox-notice-published/recent"}) {
+		t.Fatalf("marks after the sweep = %v, want the recent notice mark and the unrelated event only", got)
 	}
 }
 

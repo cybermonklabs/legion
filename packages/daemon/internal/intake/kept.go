@@ -981,9 +981,9 @@ func (c *Consumers) DeleteExpiredKeptFacts(ctx context.Context) (int64, error) {
 	return deleted, nil
 }
 
-// sweepKeptFacts runs a deletion pass every sweepEvery, the failure sweep's period, until ctx ends;
-// with ConsumerSpec.KeptSweepTicks set (a test's), one pass for each moment it delivers and none
-// else. A pass that fails is logged and the next one tries again.
+// sweepKeptFacts prunes expired kept facts and legacy notice keys on the failure
+// sweep's period, or once per injected tick. A failed pass is logged and the next
+// tick tries again.
 func (c *Consumers) sweepKeptFacts(ctx context.Context) error {
 	ticks := c.spec.KeptSweepTicks
 	if ticks == nil {
@@ -998,6 +998,9 @@ func (c *Consumers) sweepKeptFacts(ctx context.Context) error {
 		case <-ticks:
 			if _, err := c.DeleteExpiredKeptFacts(ctx); err != nil && ctx.Err() == nil {
 				c.spec.Logger.Warn("intake: a deletion pass of kept facts failed; the next pass tries again", "error", err)
+			}
+			if err := store.DeleteExpiredPublishedNoticeKeys(pg.Worker(ctx, pg.ClassSupervise), c.pool); err != nil && ctx.Err() == nil {
+				c.spec.Logger.Warn("intake: could not delete expired legacy notice keys; the next pass tries again", "error", err)
 			}
 		}
 	}

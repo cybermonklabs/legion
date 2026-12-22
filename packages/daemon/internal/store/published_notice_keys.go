@@ -23,3 +23,16 @@ func PublishedNoticeKeyKept(ctx context.Context, pool TxPool, key string) (bool,
 		return kept, nil
 	})
 }
+
+// DeleteExpiredPublishedNoticeKeys uses the same database clock and retention window
+// as PublishedNoticeKeyKept. It leaves other sources' processed events alone.
+func DeleteExpiredPublishedNoticeKeys(ctx context.Context, pool TxPool) error {
+	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from processed_events
+			where source = $1 and processed_at < now() - make_interval(secs => $2)`,
+			publishedNoticeKeySource, PublishedControllerNoticeRetention.Seconds()); err != nil {
+			return fmt.Errorf("delete expired legacy notice keys: %w", err)
+		}
+		return nil
+	})
+}
