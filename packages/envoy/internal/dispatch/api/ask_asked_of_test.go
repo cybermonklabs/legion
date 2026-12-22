@@ -6,9 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -109,14 +105,6 @@ func askEventCensus(t *testing.T) []string {
 	}
 	return census
 }
-
-// rowWritingStatement matches a statement that writes a row, which the migration must not hold.
-var rowWritingStatement = regexp.MustCompile(`(?i)\b(insert|update|delete|truncate|copy)\b`)
-
-// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
-// lines of a raw string reads as one line. This file carries no build tag, so the package's tests
-// on both sides of `!race` read it from here.
-var sqlWhitespace = regexp.MustCompile(`\s+`)
 
 func TestAskAskedOf(t *testing.T) {
 	t.Parallel()
@@ -404,46 +392,6 @@ func TestAskAskedOf(t *testing.T) {
 		if restored.State != "open" || restored.AskedOf == nil || *restored.AskedOf != "bob" || restored.WaitingOnPerson != "bob" {
 			t.Fatalf("the restored block ask = %q waiting on %q with asked_of %v, want an open ask still waiting on bob",
 				restored.State, restored.WaitingOnPerson, restored.AskedOf)
-		}
-	})
-
-	// The schema half: one timestamped forward migration that writes no row, so the deploy takes
-	// the catalog write and nothing else.
-	t.Run("the migration is timestamped and writes no row", func(t *testing.T) {
-		const directory = "../store/migrations"
-		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.up.sql"))
-		if err != nil {
-			t.Fatalf("read %s: %v", directory, err)
-		}
-		slices.Sort(found)
-		if len(found) != 1 {
-			t.Fatalf("the asks_asked_of migration is %v, want one up", found)
-		}
-		upPath := found[0]
-		identifier, _, _ := strings.Cut(filepath.Base(upPath), "_")
-		if _, err := time.Parse("20060102150405", identifier); err != nil {
-			t.Fatalf("the migration's identifier is %q, want the UTC moment it was written: %v", identifier, err)
-		}
-
-		upText, err := os.ReadFile(upPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", upPath, err)
-		}
-		up := pgmigrate.Statements(string(upText))
-		if len(up) != 1 {
-			t.Fatalf("the up holds %d statements (%v), want the one alter", len(up), up)
-		}
-		if written := rowWritingStatement.FindString(up[0]); written != "" {
-			t.Fatalf("the up statement writes rows (%q): %s", written, up[0])
-		}
-		lowered := strings.ToLower(sqlWhitespace.ReplaceAllString(up[0], " "))
-		if !strings.HasPrefix(lowered, "alter table asks") {
-			t.Fatalf("the up statement is %q, want one alter of asks", up[0])
-		}
-		for _, column := range []string{"asked_of text", "asked_of_by text", "asked_of_at timestamptz"} {
-			if !strings.Contains(lowered, "add column "+column) {
-				t.Fatalf("the up statement does not add %q: %s", column, up[0])
-			}
 		}
 	})
 

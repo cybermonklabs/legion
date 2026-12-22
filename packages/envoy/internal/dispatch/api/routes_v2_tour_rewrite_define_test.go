@@ -13,8 +13,9 @@ import (
 func init() { addTourSteps("rewrite-define", rewriteDefineTourSteps) }
 
 // rewriteDefineTourSteps are the route tour's steps of a person's Rewrite and Define and of the
-// reader's words: a Rewrite of an ask, a Define of words in an ask, the read of one definition and
-// of the caller's definitions, and the read of a reader's words. A repeat of the Rewrite under its
+// reader's words: a Rewrite of an ask, the draft stream of an ask with no run in progress, which
+// answers its end frame at once, a Define of words in an ask, the read of one definition and of
+// the caller's definitions, and the read of a reader's words. A repeat of the Rewrite under its
 // Idempotency-Key is answered the first answer and starts no second run, and a repeat of the
 // Define the stored definition, with no second model call: the replays subtest holds both, by the
 // answer and by the events.
@@ -23,6 +24,13 @@ func rewriteDefineTourSteps() []tourStep {
 	return []tourStep{
 		{
 			Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Status: http.StatusAccepted,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t))}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"id": tour.ask(t, tour.issue(t))}, As: alice}
 			},

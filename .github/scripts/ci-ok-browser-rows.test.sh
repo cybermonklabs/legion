@@ -70,11 +70,11 @@ targets() {
   done
 }
 
-# rows: runs the script for run 41; sets out and status.
+# rows [Bun]: runs the script for run 41; sets out and status.
 rows() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
-    RUNNER_TEMP="$work/runner" BUN="$work/reader" "$script_dir/ci-ok-browser-rows.sh" 2>&1)
+    RUNNER_TEMP="$work/runner" BUN="${1:-$work/reader}" "$script_dir/ci-ok-browser-rows.sh" 2>&1)
   status=$?
   set -e
 }
@@ -140,5 +140,15 @@ rows
 check "exits 0" "$(is "$status" 0)"
 check "runs the reader" "$(reader_ran)"
 check "with no artifact directory" "$(is "$(wc -l < "$work/reader-records" | tr -d ' ')" 0)"
+
+echo "case: the real reader accepts the browser leg's recovered artifacts"
+targets 41 '[]' '[]'
+bash "$script_dir/ci-leg.test.sh" --browser-cache-artifacts "$work/artifacts"
+jq '.run_id = "41"' "$work/artifacts/ci-targets/selection.json" > "$work/selection.json"
+mv "$work/selection.json" "$work/artifacts/ci-targets/selection.json"
+rows "$(command -v bun)"
+printf '%s\n' "$out"
+check "the real reader exits 0" "$(is "$status" 0)"
+check "the reader accounts for both targets" "$(contains "$out" 'the 2 browser targets each left one record')"
 
 summary "ci-ok-browser-rows.sh"

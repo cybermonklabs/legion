@@ -10,11 +10,11 @@
  *  empty list when the request carries a credential (an `Authorization` or a `Cookie`), as
  *  Dispatch would. When the request carries none, it answers with the status `projects`: for 302,
  *  a redirect to a sign-in page; for 200, an empty list; for any other status, `refusal` as the
- *  body. Every other path answers 404. Like any HTTP server, it holds a connection that sends
- *  nothing, so the script's probe of its port reads REACHED through curl's exit 28; it holds one
- *  for as long as its client waits (`idleTimeout` 0, where Bun's own 10 s would drop a read this
- *  host was kept from answering under load, before the script's own bound for it ends). It records
- *  every request it answers, which `GET /seen` answers.
+ *  body. Every other path answers 404. The script's probe of it in each round is a read of
+ *  `/healthz` too. Like any HTTP server, it holds a connection that sends nothing, for as long as
+ *  its client waits (`idleTimeout` 0, where Bun's own 10 s would drop a read this host was kept
+ *  from answering under load, before the script's own bound for it ends). It records every request
+ *  it answers, which `GET /seen` answers.
  *
  *  Imported, it serves nothing: `fakeDispatch` takes only the types `Answers` and `Seen` from it.
  */

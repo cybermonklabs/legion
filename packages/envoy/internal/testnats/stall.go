@@ -338,11 +338,14 @@ func wholeOperations(stream *protocolStream, kept []byte, from int) int {
 
 // toClient forwards what the server sends until the server closes its side. After Stall it reads and
 // drops it; while frozen (Freeze) it reads nothing until Move, so the server's bytes wait in its
-// socket and reach the client once the link moves.
+// socket and reach the client once the link moves. The relay's close closes both sockets too, so a
+// close here can find its socket closed already, and its error says nothing.
 func (r *StallRelay) toClient(c *stallConn) {
 	defer close(c.ended)
-	defer c.client.Close()
-	defer c.server.Close()
+	defer func() {
+		_ = c.server.Close()
+		_ = c.client.Close()
+	}()
 	buffer := make([]byte, 32<<10)
 	alive := true
 	for {

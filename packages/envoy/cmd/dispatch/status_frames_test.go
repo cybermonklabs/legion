@@ -3,11 +3,9 @@ package main
 // A peer that reads a document room's SyncStatus frames reads them with the pure functions of this
 // file: readRoomFrame reads one Hocuspocus message, and pairStatuses pairs each SyncStatus the room
 // sent with the frame it answers. The file has no build line, so the functions are checked in every
-// build against frames ygo's server really wrote: the traces of testdata/status-frames, which
-// internal/dispatch/docs' TestCaptureTheStatusFrameFixtures captured, readStatusTrace reads, and
-// packages/proof-editor/tests/refusal-trace.test.ts reads too. A trace holds each message as hex,
-// the payload of each stateless message the room sent again as a JSON string, and how the socket
-// ended, with the code and reason of the room's close frame (readStatusTrace).
+// build against frames the server wrote. readStatusTrace and proof-editor's refusal-trace.test.ts
+// read these saved traces. A trace records each message in hex, stateless payloads in JSON, and
+// the socket's end, including any close code and reason.
 
 import (
 	"encoding/hex"
@@ -469,11 +467,8 @@ var capturedTraceEnds = map[string]traceEnd{
 	"step2-refused": refusalEnd,
 }
 
-// The status peer reads each frame ygo's server wrote, and each frame its page sent, in the
-// traces TestCaptureTheStatusFrameFixtures captured, pairs the room's SyncStatus frames with the
-// frames they answer into each trace's expect lines, and reads each trace's end as
-// capturedTraceEnds names it: how the socket ended, with the room's close frame, and the refusal
-// message before a refused frame's SyncStatus of 0.
+// The status peer pairs each SyncStatus with the frame it answers and checks the expected socket
+// end and refusal message against the saved records.
 func TestTheStatusPeerReadsEachCapturedTrace(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob(filepath.Join("testdata", "status-frames", "*.trace"))
@@ -481,11 +476,11 @@ func TestTheStatusPeerReadsEachCapturedTrace(t *testing.T) {
 		t.Fatalf("list the traces: %v", err)
 	}
 	if len(paths) == 0 {
-		t.Fatal("testdata/status-frames holds no trace; internal/dispatch/docs' TestCaptureTheStatusFrameFixtures captures them")
+		t.Fatal("testdata/status-frames holds no trace")
 	}
 	for name := range capturedTraceEnds {
 		if !slices.Contains(paths, filepath.Join("testdata", "status-frames", name+".trace")) {
-			t.Errorf("testdata/status-frames holds no %s.trace, which capturedTraceEnds names; internal/dispatch/docs' TestCaptureTheStatusFrameFixtures captures it", name)
+			t.Errorf("testdata/status-frames holds no %s.trace", name)
 		}
 	}
 	for _, path := range paths {

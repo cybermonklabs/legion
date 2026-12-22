@@ -10,7 +10,12 @@ package session
 import (
 	"context"
 	"log/slog"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
 	"unique"
+	"weak"
 
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -20,18 +25,39 @@ import (
 // knownRecord names the known-session record in the lines internal/kvchunk logs.
 const knownRecord = "known-session record"
 
-// knownRow is a record as the bucket stores it: the record, and the layout it is stored in
-// (internal/kvchunk), so the write that replaces it deletes the chunks it leaves unnamed. The
-// layout is held only for a record stored in chunks, nil for one stored whole: the store holds up
-// to a hundred thousand rows, nearly all of them whole, and TestKnownSessionsMemoryForAHundredThousandRecords
-// measured 1,334 bytes a record so, 1,356 with the layout held by value, and 1,324 before chunks.
-// A row's principal is shared with every other row naming the same one (unique.Make), since a
-// few principals register many sessions, and a delivered row's session id shares the bytes of
-// the key the copy holds it under (decodeKnownLocked): with both, a record that names a principal
+// knownRow is a record as the bucket stores it: the record's fields, and beside them (extra) its
+// scope (KnownSession.Scope) and the layout it is stored in (internal/kvchunk), so the write that
+// replaces it deletes the chunks it leaves unnamed. The store holds up to a hundred thousand rows,
+// nearly all of them stored whole and naming one of a few scopes, so the row holds the scope and
+// the layout behind one pointer: nil for a record stored whole with no scope, and shared by every
+// row stored whole with the same scope (sharedScopeExtra). TestKnownSessionsMemoryForAHundredThousandRecords
+// measured 1,338 bytes a record so, whether or not its records name a scope; 1,348 with the scope a
+// pointer field of its own, and 1,360 with its projects and marks fields of the row. Before the
+// scope it measured 1,334 bytes a record, 1,356 with the layout held by value, and 1,324 before
+// chunks. A row's principal is shared with every other row naming the same one (unique.Make), since
+// a few principals register many sessions, and a delivered row's session id shares the bytes of the
+// key the copy holds it under (decodeKnownLocked): with both, a record that names a principal
 // measured 1,323 bytes, and one held with a principal of its own and a session id of its own 1,379.
+//
+// Its fields are KnownSession's but Scope, which session gives back; a field KnownSession gains is
+// a field this row holds (TestAKnownRowKeepsEveryFieldOfItsRecord).
 type knownRow struct {
-	KnownSession
-	layout *kvchunk.Layout
+	SessionID         string
+	Title             string
+	Capabilities      []string
+	Topics            []string
+	LastSeen          int64
+	Principal         string
+	PrincipalRecorded bool
+	extra             *knownRowExtra
+}
+
+// knownRowExtra is what a row keeps behind its one pointer: its record's scope, nil for none, and
+// the layout of a record stored in chunks, the zero layout for one stored whole. It is never
+// changed once a row holds it, so rows share it.
+type knownRowExtra struct {
+	scope  *KnownScope
+	layout kvchunk.Layout
 }
 
 // newKnownRow is record as stored in layout.
@@ -39,19 +65,85 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 	if record.Principal != "" {
 		record.Principal = unique.Make(record.Principal).Value()
 	}
-	row := knownRow{KnownSession: record}
-	if layout.Chunked() {
-		row.layout = &layout
+	row := knownRow{
+		SessionID: record.SessionID, Title: record.Title, Capabilities: record.Capabilities, Topics: record.Topics,
+		LastSeen: record.LastSeen, Principal: record.Principal, PrincipalRecorded: record.PrincipalRecorded,
+	}
+	switch {
+	case layout.Chunked():
+		extra := knownRowExtra{layout: layout}
+		if record.Scope != nil {
+			extra.scope = sharedScopeExtra(record.Scope).scope
+		}
+		row.extra = &extra
+	case record.Scope != nil:
+		row.extra = sharedScopeExtra(record.Scope)
 	}
 	return row
 }
 
+// session is the record the row holds, its scope the one every row with that scope shares, which
+// no reader changes (KnownSession.Scope).
+func (r knownRow) session() KnownSession {
+	record := KnownSession{
+		SessionID: r.SessionID, Title: r.Title, Capabilities: r.Capabilities, Topics: r.Topics,
+		LastSeen: r.LastSeen, Principal: r.Principal, PrincipalRecorded: r.PrincipalRecorded,
+	}
+	if r.extra != nil {
+		record.Scope = r.extra.scope
+	}
+	return record
+}
+
 // stored is the layout the row's record is stored in, the zero layout for one stored whole.
 func (r knownRow) stored() kvchunk.Layout {
-	if r.layout == nil {
+	if r.extra == nil {
 		return kvchunk.Layout{}
 	}
-	return *r.layout
+	return r.extra.layout
+}
+
+// knownScopeKey is a scope as a comparable value: its principal and its projects joined by a NUL,
+// which no project key holds.
+type knownScopeKey struct {
+	principal, projects string
+}
+
+// sharedExtras holds, for each scope a row stored whole names, the extra every such row shares,
+// weakly: an extra no row holds any longer is collected, and its entry with it
+// (sharedScopeExtra's cleanup), so the table holds only the scopes some row names. Rows of every
+// store in the process share it, since an extra is never changed.
+var sharedExtras sync.Map // knownScopeKey → weak.Pointer[knownRowExtra]
+
+// sharedScopeExtra is the extra every row stored whole with scope shares: its own copy of scope,
+// with its principal shared as a row's is (unique.Make).
+func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
+	key := knownScopeKey{principal: scope.principal, projects: strings.Join(scope.projects, "\x00")}
+	if held, ok := sharedExtras.Load(key); ok {
+		if extra := held.(weak.Pointer[knownRowExtra]).Value(); extra != nil {
+			return extra
+		}
+	}
+	principal := scope.principal
+	if principal != "" {
+		principal = unique.Make(principal).Value()
+	}
+	extra := &knownRowExtra{scope: &KnownScope{projects: slices.Clone(scope.projects), principal: principal}}
+	pointer := weak.Make(extra)
+	for {
+		held, loaded := sharedExtras.LoadOrStore(key, pointer)
+		if !loaded {
+			break
+		}
+		if prior := held.(weak.Pointer[knownRowExtra]).Value(); prior != nil {
+			return prior
+		}
+		if sharedExtras.CompareAndSwap(key, held, pointer) {
+			break
+		}
+	}
+	runtime.AddCleanup(extra, func(key knownScopeKey) { sharedExtras.CompareAndDelete(key, pointer) }, key)
+	return extra
 }
 
 // decodeKnownLocked is the record a put of the bucket leaves in the copy, called under s.mu: a

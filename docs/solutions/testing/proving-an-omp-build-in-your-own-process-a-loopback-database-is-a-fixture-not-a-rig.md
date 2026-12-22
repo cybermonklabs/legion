@@ -38,12 +38,12 @@ a rig. Every proof on LEGION-80 was the stock `omp` binary run directly against 
 ```sh
 unlegion=$(printenv | sed -n 's/^\(LEGION_[A-Z_]*\|DISPATCH_[A-Z_]*\)=.*/-u \1/p')
 OMP='mise x github:sjawhar/oh-my-pi@<tag> -- omp'            # the tag, never `omp` from PATH
-docker run -d --rm --name <issue>-pg -e POSTGRES_PASSWORD=… -p 127.0.0.1:<unused port>:5432 postgres:16
+docker run -d --name <issue>-pg --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=… -p 127.0.0.1:<unused port>:5432 postgres:16
 (umask 077 && printf 'postgres://…\n' > /tmp/<issue>/dsn)
 cd /tmp/<issue> && env $unlegion OMP_PROFILE=legion OMP_SESSION_STORAGE=sql OMP_SESSION_SQL_DSN_FILE=/tmp/<issue>/dsn $OMP -p 'Remember the code word X. Reply with exactly OK.'
 psql … -c "select path, octet_length(content), title from omp_session_files;"
 env $unlegion … $OMP --resume='<row path>' -p 'What was the code word?'
-docker rm -f <issue>-pg && rm -rf /tmp/<issue> ~/.omp/profiles/legion/agent/sessions/-tmp-<issue>
+docker rm -f -v <issue>-pg && rm -rf /tmp/<issue> ~/.omp/profiles/legion/agent/sessions/-tmp-<issue>
 ```
 
 - **Scrub the pane's identity.** A child `omp` started from a Legion worker pane inherits

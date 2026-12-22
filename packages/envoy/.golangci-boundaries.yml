@@ -253,6 +253,9 @@ linters:
       - path: ^cmd/dispatch/boot_config_features\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/ci_purge\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^cmd/dispatch/merge_state\.go$ # bus and mergestate: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|mergestate)'
@@ -272,6 +275,9 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/api/message_queue_publish\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/ci_event_intake\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/held_durable\.go$ # bus: dispatch://INFRA-7349
@@ -310,6 +316,9 @@ linters:
       - path: ^internal/dispatch/delivery/takeover_start\.go$ # bus.Client's JS(): dispatch://INFRA-7349
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JS)`
+      - path: ^internal/dispatch/lanerepair/publisher\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/legion/intake\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

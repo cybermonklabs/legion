@@ -112,11 +112,12 @@ theorem endOverRuns_keeps (st : Stepping) (starting : Option StartPlace) (h : Ag
 /-! ## A move's entry from a state the invariant holds of -/
 
 /-- An entry of the task at index `i`, put as `T'` with its id, from a stepping the invariant holds of, keeps the
-invariant and every task's id. -/
+invariant and every task's id, its start fresh or not. -/
 theorem enter_keeps {B : Stepping} {i : Nat} {T' : Task} (hidB : (B.s.tasks.getD i default).id = T'.id)
-    (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (h : AgentInv B.s) :
-    AgentInv (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s ∧
-      (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s.tasks.map (·.id) =
+    (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (h : AgentInv B.s)
+    (fresh : Bool := false) :
+    AgentInv (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s ∧
+      (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended fresh).s.tasks.map (·.id) =
         B.s.tasks.map (·.id) := by
   have hti0 : taskIndex B.s.tasks T'.id = (i, true) := by
     rw [← hidB]; exact SettleFrame.taskIndex_nodup h.2.2 hlt
@@ -126,16 +127,23 @@ theorem enter_keeps {B : Stepping} {i : Nat} {T' : Task} (hidB : (B.s.tasks.getD
     show taskIndex (B.s.tasks.set i T') T'.id = _
     rw [taskIndex_set hidB, hti0]
   have hF := SettleFrame.frame_enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended
-    (by rw [htiX]) (by rw [hX]; exact h.2.2)
-  exact ⟨StartAgentMove.move_entry_inv B i T' hlt hidB (h.but _) mb c reason ended, hF.1.2.2.1.trans hX⟩
+    (by rw [htiX]) (by rw [hX]; exact h.2.2) fresh
+  have hids := hF.1.2.2.1.trans hX
+  have hB := h.but T'.id
+  obtain ⟨h1, h2⟩ := move_entry_keeps hidB (by rw [hti0]) hlt mb c reason ended hB.2.2 hB.1 hB.2.1 fresh
+  refine ⟨⟨h1, h2, ?_⟩, hids⟩
+  unfold C5Frames.DistinctTasks
+  rw [hids]
+  exact h.2.2
 
 /-- `enter_keeps` at a stepping named by an equation, so a caller matches its goal's stepping by `rfl` alone. -/
 theorem enter_keeps' {X B : Stepping} {i : Nat} {T' : Task} (hX : X = { B with s.tasks := B.s.tasks.set i T' })
     (hidB : (B.s.tasks.getD i default).id = T'.id) (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (h : AgentInv B.s) {M : List String} (hM : B.s.tasks.map (·.id) = M) :
-    AgentInv (enter X T' mb c reason ended).s ∧ (enter X T' mb c reason ended).s.tasks.map (·.id) = M := by
+    (reason : String) (ended : Notice) (h : AgentInv B.s) {M : List String} (hM : B.s.tasks.map (·.id) = M)
+    {fresh : Bool} :
+    AgentInv (enter X T' mb c reason ended fresh).s ∧ (enter X T' mb c reason ended fresh).s.tasks.map (·.id) = M := by
   subst hX
-  obtain ⟨h1, h2⟩ := enter_keeps hidB hlt mb c reason ended h
+  obtain ⟨h1, h2⟩ := enter_keeps hidB hlt mb c reason ended h fresh
   exact ⟨h1, h2.trans hM⟩
 
 /-! ## The release of a held retro -/
@@ -156,6 +164,22 @@ theorem holdRetro_calm (x : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (
     intro _ hl _
     exact absurd (hs ▸ hl.1) heldForChildren_ne_running
   split <;> (unfold tellEnded; split) <;> exact hq _ _ rfl rfl rfl rfl rfl rfl rfl
+
+/-- A start held for the children (`awaitChildren`) is no live start: the task awaits its children, so it runs not. -/
+theorem awaitChildren_calm (x : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (reason : String) (hid : (x.s.tasks.getD ti default).id = t.id) :
+    Calm x.s (awaitChildren x ti t mb c n reason).s := by
+  have hq : ∀ y : Stepping, y.s.tasks = x.s.tasks.set ti { t with state := TaskAwaitingChildren } →
+      y.s.runningAgentsKnown = x.s.runningAgentsKnown → y.s.ownArchitect = x.s.ownArchitect →
+      y.s.runningAgents = x.s.runningAgents → y.s.owed = x.s.owed → Calm x.s y.s := by
+    intro y ht hk ha hr ho
+    refine calm_set ht hid hk ha hr (fun o h => by rw [ho] at h; exact h) ?_
+    intro _ hl _
+    exact absurd hl.1 awaitingChildren_ne_running
+  unfold awaitChildren
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals exact hq _ rfl rfl rfl rfl rfl
 
 theorem range_lt {ti n : Nat} (h : ti ∈ List.range' [0:n].start [0:n].size [0:n].step) : ti < n := by
   simp [Std.Legacy.Range.size, List.mem_range'] at h
@@ -187,7 +211,8 @@ theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (r
         calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun _ h => h)) hx.1
       dsimp only [Id.run, ForInStep.value]
       exact enter_keeps' (B := { x with s.movedAt := x.«at» }) (i := ti)
-        (T' := { x.s.tasks.getD ti default with state := TaskRunning }) rfl rfl hlt _ _ _ _ hB hx.2
+        (T' := { x.s.tasks.getD ti default with state := TaskRunning, retroHeldMovedBack := false }) rfl rfl hlt _ _ _ _
+        hB hx.2
 
 /-! ## The join of the carried joins -/
 

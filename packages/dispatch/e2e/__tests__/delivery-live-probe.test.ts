@@ -482,45 +482,34 @@ const legionTarget = "/api/v1/projects/ACME/legion/board";
 const legionArgs = (dispatch: { readonly url: string }) =>
   args(dispatch).map((arg) => (arg === JSON.stringify(view) ? JSON.stringify(legionView) : arg));
 
-/** Replay the Go diff's own frames, including the removed issue's null entry. */
+/** Replay the Go diff's own frames: the snapshot, and the delta of ACME-3 taking a slot. */
 function sendLegionFrames(socket: ServerWebSocket<undefined>, sub: string) {
   socket.send(forSub(legionSnapshot, sub));
   socket.send(forSub(legionDelta, sub));
 }
 
-/** The GET reads an hour after the last recompute. ACME-2 grows for 2.5 hours from the
- *  snapshot, ACME-3 for one hour from the delta, and ACME-4 is gone. */
-function legionRead(childWorkHours = 7) {
+/** The GET reads an hour after the last recompute: its computed_at and its telemetry window are
+ *  the read's own, and the rest is the board the two frames leave, but for `designMinutes`, the
+ *  minutes of ACME-3's open design segment. */
+function legionRead(designMinutes = 15) {
   const readAt = "2026-10-03T02:30:00Z";
+  const telemetry = legionDelta.set.telemetry;
   return {
     ...legionSnapshot.body,
     ...legionDelta.set,
     computed_at: readAt,
-    header: { ...legionDelta.set.header, facts_cursor_age_seconds: 3607 },
-    issues: {
-      "ACME-1": legionSnapshot.body.issues["ACME-1"],
-      "ACME-2": {
-        ...legionSnapshot.body.issues["ACME-2"],
-        as_of: readAt,
-        hours_by_phase: { design: 1.5, implementing: 5.5 },
-        slot_hours: 5.5,
-        work_hours: childWorkHours,
-        work_last_at: readAt,
-      },
-      "ACME-3": {
-        ...legionDelta.maps.issues["ACME-3"],
-        as_of: readAt,
-        hours_by_phase: { design: 1.25 },
-        slot_hours: 1.25,
-        work_hours: 1.25,
-        work_last_at: readAt,
-      },
+    telemetry: {
+      ...telemetry,
+      window: { from: "2026-09-26T02:30:00Z", to: readAt },
+      segments: telemetry.segments.map((segment) =>
+        segment.issue_key === "ACME-3" ? { ...segment, minutes: designMinutes } : segment
+      ),
     },
   };
 }
 
 test(
-  "a legion view's --compare grows each issues entry of the push and of the GET to one moment and finds them equal",
+  "a legion view's --compare leaves out the clock's fields of the push and of the GET and finds them equal",
   async () => {
     const dispatch = probeDispatch({
       onSubscribe: sendLegionFrames,
@@ -531,13 +520,13 @@ test(
     expect(await exitAfter(run, "SIGINT")).toBe(0);
 
     expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: legionView }]);
-    // The snapshot counts the board's one map, and the delta names the entry it sends.
+    // The board holds no map: the snapshot counts none, and the delta sends its fields whole.
     const frames = run.lines.filter(
       (line): line is ProbeFrameLine => line.type === "snapshot" || line.type === "delta"
     );
-    expect(frames.map((line) => [line.type, line.maps])).toEqual([
-      ["snapshot", { issues: 4 }],
-      ["delta", { issues: ["ACME-3", "ACME-4"] }],
+    expect(frames.map((line) => [line.type, line.maps, line.set])).toEqual([
+      ["snapshot", null, null],
+      ["delta", {}, ["columns", "header", "telemetry"]],
     ]);
     expect(dispatch.reads.map((url) => url.pathname)).toEqual([legionTarget]);
     expect(
@@ -554,18 +543,18 @@ test(
 );
 
 test(
-  "a legion view's --compare names an issues value that differs past 0.001 hour at one moment, and exits 1",
+  "a legion view's --compare names a telemetry number that differs, and exits 1",
   async () => {
     const dispatch = probeDispatch({
       onSubscribe: sendLegionFrames,
-      routes: { [legionTarget]: legionRead(7.02) },
+      routes: { [legionTarget]: legionRead(16) },
     });
     const run = runProbe([...legionArgs(dispatch), "--compare"]);
     await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
     expect(await exitAfter(run, "SIGINT")).toBe(1);
 
     expect(comparisons(run.lines).map(({ equal, measures }) => ({ equal, measures }))).toEqual([
-      { equal: false, measures: { differ: ["issues.ACME-2.work_hours"], equal: false } },
+      { equal: false, measures: { differ: ["board.telemetry.segments[2].minutes"], equal: false } },
     ]);
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.

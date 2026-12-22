@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -685,12 +687,13 @@ type LatestEntry struct {
 // message get, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, which carries the same header. Either goes
 // out on the connection the handle's jetstream context holds, the one BoundedOn watches; it
 // waits the handle's client's request wait (jetStreamWait): RequestTimeout, the MaxWait the
-// listener and Dispatch open their legacy handles with, unless a test set WithRequestWait. A
-// value that read finds was stored after Get answered none, and answers revision 0, so the write
-// is refused over it and its caller reads again; a marker stored between the two reads names a key
-// that holds no value either way, so the write lands over that marker. With ENVOY_NATS_REPLICAS
-// above 1 a copy one write behind can answer either read, as it can answer Get: a write at the
-// older revision it answers is refused, and its caller reads again.
+// listener and Dispatch open their legacy handles with, unless a test set WithRequestWait. The
+// stream message get waits it on the client's clock and ends as a refusal of it arrives
+// (leaderGet). A value that read finds was stored after Get answered none, and answers revision 0,
+// so the write is refused over it and its caller reads again; a marker stored between the two
+// reads names a key that holds no value either way, so the write lands over that marker. With
+// ENVOY_NATS_REPLICAS above 1 a copy one write behind can answer either read, as it can answer
+// Get: a write at the older revision it answers is refused, and its caller reads again.
 func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 	entry, err := kv.Get(key)
 	if err == nil {
@@ -707,19 +710,27 @@ func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 }
 
 // newestMarker is the revision of key's newest entry where that is a delete or purge marker, and 0
-// where it is a value or the bucket holds no entry for key (GetLatest).
+// where it is a value or the bucket holds no entry for key (GetLatest). On a client that reads by
+// stream message gets it reads from the stream's leader (leaderGet), so a read the grant refuses
+// ends as its refusal arrives; on any other it sends a direct get, under nats.go's MaxWait.
 func (kv KeyValue) newestMarker(key string) (uint64, error) {
-	opts := []nats.JSOpt{nats.MaxWait(kv.owner.jetStreamWait())}
-	if kv.owner == nil || !kv.owner.streamMessageReads {
-		opts = append(opts, nats.DirectGet())
+	var (
+		message *nats.RawStreamMsg
+		err     error
+	)
+	if kv.owner != nil && kv.owner.streamMessageReads {
+		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+			return kv.newestMessage(key, opt)
+		})
+	} else {
+		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
 	}
-	message, marker, err := kv.newestMessage(key, opts...)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
 		return 0, nil
 	case err != nil:
 		return 0, fmt.Errorf("read the newest entry of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
-	case marker:
+	case kvOperation(message.Header) != nats.KeyValuePut:
 		return message.Sequence, nil
 	}
 	return 0, nil
@@ -912,8 +923,8 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
 // case for ctx's end becomes ready, so the select can take either. The wait answers false with
 // ctx's error for both, as when it sees ctx end first, so its caller's refusal reads the same
-// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite). An answer
-// that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
+// either way (store.Registry's claim read from the stream's leader, readRoleRecordFromLeader). An
+// answer that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
 //
 // call runs as Bounded's does (startBounded), so a panic in it reaches the caller as one in
 // Bounded's call does, its stack logged to log's logger.
@@ -1485,8 +1496,8 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 		}
 		return newest.Revision(), nil
 	}
-	message, marker, err := kv.newestMessage(key, nats.DirectGet(), nats.Context(ctx))
-	if err != nil || !marker {
+	message, err := kv.newestMessage(key, nats.DirectGet(), nats.Context(ctx))
+	if err != nil || kvOperation(message.Header) == nats.KeyValuePut {
 		return 0, err
 	}
 	return message.Sequence, nil
@@ -1621,6 +1632,69 @@ func IsCASConflict(err error) bool {
 // 10164, which nats.APIError's Is matches by code.
 var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
+// mapKVRevisionMismatch mirrors nats.go's mapRevisionMismatch (kv.go:769-773):
+// JetStream answers a failed Nats-Expected-Last-Subject-Sequence with code
+// 10071, or 10164 on a replicated stream; wrapping with
+// nats.ErrKeyRevisionMismatch gives DeleteWithHeader callers the same
+// compare-and-swap error values as Delete.
+func mapKVRevisionMismatch(err error) error {
+	if isWrongLastSequence(err) {
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyRevisionMismatch)
+	}
+	return err
+}
+
+// isWrongLastSequence reports whether err is JetStream's answer to a write whose expected last
+// subject sequence the stream does not hold: code 10071, or 10164 on a replicated stream.
+func isWrongLastSequence(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant)
+}
+
+// HeaderDeletes is a bucket handle that handles a conditional delete carrying
+// headers (DeleteWithHeader) in place of the bucket's stream: the fault seam
+// for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy) plants a
+// fault in or counts every delete of the bucket, header deletes included.
+// DeleteWithHeader asks a handle that implements it after its own key checks,
+// under its caller's ctx, and sends nothing to the stream. No nats.go handle
+// implements it.
+type HeaderDeletes interface {
+	DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error
+}
+
+// DeleteWithHeader writes a conditional delete marker for key fenced on
+// revision, carrying a copy of header beside KV-Operation: DEL and
+// Nats-Expected-Last-Subject-Sequence: <revision>. It publishes on
+// `$KV.<bucket>.<key>` through the handle's jetstream context under ctx as
+// DeleteWithin deletes: sent again while no stream takes it within ctx and the
+// handle's noStreamWait, each send under a context that ends noStreamMargin
+// before ctx's deadline, and at once when ctx is canceled (writtenWithin). It
+// keeps Delete's key checks, refusal reporting and compare-and-swap error
+// mapping (nats.ErrKeyRevisionMismatch for codes 10071 and 10164) so
+// IsCASConflict reads its conflict as it reads Delete's. The caller's header
+// map is never mutated.
+func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error {
+	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+		return err
+	}
+	if !natsKeyValid(key) {
+		return kvAnswer(key, nats.ErrInvalidKey)
+	}
+	if deletes, ok := kv.legacy.(HeaderDeletes); ok {
+		return deletes.DeleteWithHeader(ctx, key, revision, header)
+	}
+	msg := nats.NewMsg("$KV." + kv.Bucket() + "." + key)
+	for k, vals := range header {
+		msg.Header[k] = slices.Clone(vals)
+	}
+	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
+	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
+	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
+		_, err := kv.streams.PublishMsg(sends, msg)
+		return struct{}{}, err
+	})
+	return kvAnswer(key, mapKVRevisionMismatch(legacyAnswer(err)))
+}
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.deleteCheck(key); err != nil {
 		return err
@@ -2008,6 +2082,13 @@ type StreamState struct {
 	Created    time.Time
 	MaxAge     time.Duration
 	FromLeader bool
+}
+
+// Unchanged reports whether both reads describe the same stream and stored messages.
+// LastSeq alone misses a purge or message deletion, which can remove messages without advancing it.
+func (s StreamState) Unchanged(other StreamState) bool {
+	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
+		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs
 }
 
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,

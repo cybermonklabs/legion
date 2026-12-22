@@ -51,7 +51,7 @@ var (
 
 // questionMapReads are the reads of the question map that resolve a source of kind written short
 // - GET /api/v1/references/questions and the source filter of GET /api/v2/asks
-// (readQuestionMapWithTag) - each with the source's id as its id.
+// (questionSourceID) - each with the source's id as its id.
 func questionMapReads(kind string) []shortIDRead {
 	return []shortIDRead{
 		{"GET /api/v1/references/questions", func(id string) string { return "/api/v1/references/questions?kind=" + kind + "&id=" + id }},
@@ -194,7 +194,7 @@ func TestAShortIDOnlyPrivateItemsCarryIsNotAmbiguousToACallerWhoDoesNotReadThem(
 // TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote: an id written short that names
 // nothing the caller reads is kept as written by every read that resolves one - GET
 // /api/v1/references?to= and GET /api/v2/references?to= (wholeReference), GET
-// /api/v1/references/questions and the source filter of GET /api/v2/asks (readQuestionMapWithTag),
+// /api/v1/references/questions and the source filter of GET /api/v2/asks (questionSourceID),
 // and both reference-targets reads (wholeReferences) - and each answer names the id as written. For
 // an ask, a comment and a message of the private project's issue, and an ask and a comment on its
 // handbook, each named as the item and as a block of it, the unlisted person, at a browser and by

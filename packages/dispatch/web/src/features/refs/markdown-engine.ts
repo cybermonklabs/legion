@@ -63,6 +63,7 @@ export type { RawHtml, SoftBreaks };
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
+  readonly heldSerializer: DOMSerializer;
   /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
    *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
    *  from the engine chunk so the first route does not parse prosemirror-model's classes
@@ -82,6 +83,8 @@ export interface MarkdownEngine {
    * once here and drawn by every surface that shows that text.
    */
   draw(tree: DisplayTree): ProseMirrorNode | undefined;
+  /** Writes the Markdown of a drawn fragment, keeping the link and mark boundaries it retained. */
+  serialize(document: ProseMirrorNode): string;
   /**
    * The parsed document, or `undefined` for a source the parser refuses, which the caller shows
    * as one plain-text node. The engine parses read-only: a container directive the block schema

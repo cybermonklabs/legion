@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/results"),
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
@@ -76,7 +77,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"an after_merge or default_branch one by that repository's branches (for after_merge the branch its merged " +
 			"linked pull request merged into, then its default branch unless Dispatch knows the work has not reached it). A basis in a linked repository carries it as " +
 			"repo, and an other_commit or unknown answer that repository decided names it as repo, so a reader can " +
-			"tell it from the issue's own repository, which carries none. Each result also carries check_words_moved, " +
+			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
+			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
+			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
 			"and retracted where a " +
 			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
 			"read from that check run at the head of each open pull request of " +

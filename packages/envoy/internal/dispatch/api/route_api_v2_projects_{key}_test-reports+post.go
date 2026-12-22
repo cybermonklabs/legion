@@ -10,6 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/test-reports", Auth: authAny, Versions: onlyV2,
 		Resource: "test-reports", Kind: kindCollection,
+		Sight:       sightPath,
 		Description: "Record the Bazel test outcomes of one GitHub Actions run attempt. Dispatch verifies the repository, job, run, attempt and checkout before storing the report. The receipt identifies the stored report and lists refused and stale bindings. Only the CI job's results token may write a report.",
 		Handler:     s.postTestReport,
 		Body:        requestBody{Kind: bodyJSON, Type: testReportInput{}},

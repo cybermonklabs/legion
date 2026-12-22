@@ -107,7 +107,7 @@ func TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail(t *testing.T) {
 					}
 				case 3:
 					if req.GrantID != nil {
-						check("RevokeGrant", m.RevokeGrant(ctx, *req.GrantID, enr))
+						check("RevokeGrant", m.RevokeGrant(ctx, *req.GrantID, enr, nil))
 					}
 				case 4:
 					listed, err := m.GrantsForApprover(ctx, operator)

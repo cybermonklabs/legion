@@ -23,6 +23,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -157,6 +159,12 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 // makes is one read-only, repeatable-read transaction, as the board's readSampled is, so
 // `configured`, the state and the read answer one moment:
 //
+//   - for a request, first, what its caller sees, read in that snapshot (snapshotViewerOf), which
+//     the state is held to (holdLegionIssueToSight): the sight gate read it before the request's
+//     handler ran, and a project the caller lost since then names it no blocker, no place in the
+//     line and no ask, whenever the daemon recorded them. The live view's read carries no
+//     caller's read, so it reads none here and holds nothing back, as it always has: its body is
+//     every subscriber's;
 //   - the issue's row, for its project. A key Dispatch holds no issue of is 404 NOT_FOUND in the
 //     code and the words writeHandlerError answers pgx.ErrNoRows with, which is GET
 //     /api/v1/issues/{key}'s refusal of that key (readIssue), so a mistyped key never reads as an
@@ -175,6 +183,11 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
+	if _, carried := viewerFrom(ctx); carried {
+		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+			return legionIssueResponse{}, err
+		}
+	}
 	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -202,6 +215,13 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 			return legionIssueResponse{}, err
 		}
 		answer.State = legionIssueStateOf(key, current)
+		var line []string
+		if current.Admission != nil {
+			line = current.Admission.Waiting
+		}
+		if err := holdLegionIssueToSight(ctx, tx, key, line, answer.State); err != nil {
+			return legionIssueResponse{}, err
+		}
 	}
 	if detail != nil && detail.Status == "todo" && detail.Parent != nil && s.deps.ParentStatusRule.holds(answer.Project) &&
 		(!current.Recorded || current.State.Phase == legion.PhaseUnrecorded || current.State.Phase == legion.PhaseHeld ||
@@ -280,6 +300,49 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 		state.WaitingLine = &legionIssueWaitingLine{Place: place, Length: length}
 	}
 	return state
+}
+
+// holdLegionIssueToSight holds state, read from the daemon's admission block and wait, to what
+// ctx's viewer sees: a blocker key of an issue of a project the viewer does not see, or of no
+// issue but whose prefix names such a project (issueKeyHiddenSQL), is dropped from blocked_by and
+// needs; a wait on an ask the viewer does not see is none;
+// and the place in the waiting line is counted again over the keys of the line the viewer may
+// read, since the daemon's line holds the issues of every project it runs, and both its place and
+// its length would count them. A daemon runs issues of more than one project and names them
+// alike, so every one of these is read against the viewer rather than against the issue's own
+// project (seenIssueKeys, the rule issueKeyHiddenSQL states). An issue the viewer may
+// not read keeps no place, and a line whose other issues it may not read is the place its own
+// issue has among the ones it may. A viewer that sees every row, and a nil state, are left as
+// they are.
+func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, waiting []string, state *legionIssueState) error {
+	if state == nil || !viewerHidesRows(ctx) {
+		return nil
+	}
+	seen, err := seenIssueKeys(ctx, q, state.BlockedBy)
+	if err != nil {
+		return err
+	}
+	state.BlockedBy, state.Needs = seen, seen
+	if state.WaitingLine != nil {
+		line, err := seenIssueKeys(ctx, q, waiting)
+		if err != nil {
+			return err
+		}
+		state.WaitingLine = nil
+		if place := slices.Index(line, key); place >= 0 {
+			state.WaitingLine = &legionIssueWaitingLine{Place: place + 1, Length: len(line)}
+		}
+	}
+	if state.WaitingOn != nil && state.WaitingOn.Ask != "" {
+		sees, err := askSeen(ctx, q, state.WaitingOn.Ask)
+		if err != nil {
+			return err
+		}
+		if !sees {
+			state.WaitingOn = nil
+		}
+	}
+	return nil
 }
 
 // legionIssueWaitOf is the answer's wait of key from the daemon's stored waitingOn, nil where the

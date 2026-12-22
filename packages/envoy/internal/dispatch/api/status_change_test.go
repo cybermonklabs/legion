@@ -2297,7 +2297,8 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 // close's ask sweep runs once, over the asks it withdrew, whatever the answer. A repeat of a call
 // whose point carries the mark, or that answered a success beside its point, is answered from the
 // point with no step and no fence. A stored refusal and a keyed dry run are replayed as they were
-// stored, and a holder inside its lease is KEY_IN_FLIGHT. A repeat judged once its body arrived
+// stored; a holder inside its lease is KEY_IN_FLIGHT
+// (TestAStatusChangeRefusedByItsRequestKeyAnswersChanged). A repeat judged once its body arrived
 // (answerDrainedRepeat) is judged the same way.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	t.Parallel()
@@ -2813,23 +2814,6 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		delete(before, "request_keys")
 		delete(after, "request_keys")
 		assertUnchanged(t, staleWrite.String()+" repeated", before, after)
-	})
-
-	t.Run("a repeat while the first holder holds its lease is KEY_IN_FLIGHT", func(t *testing.T) {
-		named := rig.file(t, "Issue whose call still runs", "backlog", "")
-		rig.file(t, "Child of the running call", "backlog", named)
-		const key = "repeat-in-flight"
-		write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
-		beforeTake := rig.clockBeforeTake(t)
-		resume := rig.stopAfterStep(t, write, key, 0)
-		rig.renewHeldLease(t, key, beforeTake)
-		repeat := rig.keyedStatusChange(t, write, key)
-		if repeat.Code != http.StatusConflict || refusalCode(repeat.Body.Bytes()) != contracts.IdempotencyKeyInFlight {
-			t.Errorf("a repeat inside the lease answered %d %s, want 409 %s", repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyInFlight)
-		}
-		if first := resume(); first.Code != http.StatusOK {
-			t.Errorf("the first run answered %d %s once it went on, want 200", first.Code, first.Body.String())
-		}
 	})
 
 	t.Run("a repeat judged once its body arrived is judged the same way", func(t *testing.T) {

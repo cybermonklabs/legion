@@ -138,7 +138,7 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 			continue
 		}
 		claim := store.RoleClaimRequest{SessionID: sessionOf(index), MachineID: "test-machine", ClientInstanceID: instance, Role: roleOf(index)}
-		if _, err := registry.SetRoleWithPrevious(ctx, claim); err != nil {
+		if _, _, err := registry.SetRoleWithPrevious(ctx, claim); err != nil {
 			t.Fatalf("claim %s for %s: %v", roleOf(index), sessionOf(index), err)
 		}
 	}

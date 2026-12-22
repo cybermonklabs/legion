@@ -1,12 +1,18 @@
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
+import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
+
+type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, number>;
   readonly open: () => boolean;
-  readonly deliver: (frame: ConsumerFrame) => void | Promise<void>;
+  readonly deliver: (
+    frame: SubagentTopicFrame,
+    direct?: RenderInboundResult
+  ) => void | Promise<void>;
 }
 
 export interface SubagentTopicRelay {
@@ -19,25 +25,21 @@ export interface SubagentTopicRelay {
     readonly already: string[];
     readonly refused: string[];
   }>;
+  directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
+  attachDirect(target: SubagentTopicTarget, childID: string): void;
+  detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
   unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
 }
 
 interface EnvoySessionRecord {
   readonly sessionID: string;
+  readonly owner: object;
   readonly topicRelay?: SubagentTopicRelay;
 }
 
 /**
- * The Envoy session each top-level session of this process registered, keyed by its transcript
- * path, so an extension instance with no identity of its own can find the one that spawned it.
- *
- * A `task` subagent loads its own instance of `extensions/envoy.ts` inside the parent's process,
- * and that instance registers nothing: its `session_start` returns early, so its module
- * `sessionID` stays empty (a registered subagent left an untitled row heartbeating for the life
- * of the parent process). The address a reply to such a subagent can reach is therefore its
- * parent's registered session. The record lives on `globalThis` under a process-wide symbol,
- * beside the bootstrapped-session record in `subagent-session.ts`, because each instance has a
- * closure of its own.
+ * A task subagent borrows the top-level session's relay. Extension instances have separate
+ * closures even when they share a process, so the owning relay is recorded here once.
  *
  * It is a map, not one slot: an ACP host runs several top-level sessions in one process, each
  * `kind: "main"`, and a single slot would hand a subagent whichever of them last started or
@@ -110,6 +112,7 @@ export interface HostAgentRef {
  */
 interface MainThreadResolver {
   readonly channel: BroadcastChannel;
+  readonly workerLinks: WorkerDirectLinks;
   hostRoster: () => Iterable<HostAgentRef>;
 }
 
@@ -178,6 +181,372 @@ function isAnswer(data: unknown): data is Answer {
   );
 }
 
+export interface WorkerDirectReplyLink {
+  address(): Promise<string>;
+  close(): Promise<void>;
+}
+
+interface WorkerDirectRequest {
+  readonly kind: "direct-attach" | "direct-address" | "direct-close";
+  readonly linkID: string;
+  readonly requestID: number;
+  readonly sessionFile: string | null;
+  readonly childID: string;
+}
+
+interface MainWorkerDirectLink {
+  readonly owner: object;
+  readonly childID: string;
+  readonly channel: BroadcastChannel;
+  readonly target: SubagentTopicTarget;
+  readonly relay: SubagentTopicRelay;
+  stop(): void;
+  dispose(): void;
+}
+
+// A null link has already had an owner. It cannot discover a new one before the worker closes.
+type WorkerDirectLinks = Map<string, MainWorkerDirectLink | null>;
+
+type DirectResult = { readonly value: string } | { readonly error: string };
+type DirectWaiters = Map<number, PromiseWithResolvers<string>>;
+
+const WORKER_ADDRESS_MS = 10_000;
+const WORKER_DELIVERY_MS = 5_000;
+// Oh My Pi gives extension shutdown handlers two seconds.
+const WORKER_CLOSE_MS = 1_000;
+
+function isRequestID(id: unknown): id is number {
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+}
+
+function isWorkerDirectRequest(data: unknown): data is WorkerDirectRequest {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "kind" in data &&
+    (data.kind === "direct-attach" ||
+      data.kind === "direct-address" ||
+      data.kind === "direct-close") &&
+    "linkID" in data &&
+    typeof data.linkID === "string" &&
+    /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(data.linkID) &&
+    "requestID" in data &&
+    isRequestID(data.requestID) &&
+    "childID" in data &&
+    typeof data.childID === "string" &&
+    "sessionFile" in data &&
+    (typeof data.sessionFile === "string" || data.sessionFile === null)
+  );
+}
+
+function workerDirectChannel(linkID: string): BroadcastChannel {
+  // Only discovery goes on the shared channel. No other subagent's link receives these cards.
+  const channel = new BroadcastChannel(`${CHANNEL}.direct.${linkID}`);
+  channel.unref();
+  return channel;
+}
+
+function acceptDirectResult(data: unknown, kind: string, waiters: DirectWaiters): void {
+  if (
+    typeof data !== "object" ||
+    data === null ||
+    !("kind" in data) ||
+    data.kind !== kind ||
+    !("requestID" in data) ||
+    !isRequestID(data.requestID)
+  ) {
+    return;
+  }
+  const { requestID } = data;
+  const error = "error" in data ? data.error : undefined;
+  const value = "value" in data ? data.value : undefined;
+  if (
+    error === undefined
+      ? typeof value !== "string"
+      : typeof error !== "string" || value !== undefined
+  ) {
+    return;
+  }
+  const waiter = waiters.get(requestID);
+  if (waiter === undefined) return;
+  waiters.delete(requestID);
+  if (typeof error === "string") waiter.reject(new Error(error));
+  else if (typeof value === "string") waiter.resolve(value);
+}
+
+function rejectDirectWaiters(waiters: DirectWaiters): void {
+  for (const waiter of waiters.values()) waiter.reject(new Error("the worker reply link closed"));
+  waiters.clear();
+}
+
+async function waitForDirectResult(
+  waiters: DirectWaiters,
+  requestID: number,
+  send: () => void,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<string> {
+  const waiter = Promise.withResolvers<string>();
+  waiters.set(requestID, waiter);
+  const timer = setTimeout(() => {
+    waiters.delete(requestID);
+    waiter.reject(new Error(timeoutMessage));
+  }, timeoutMs);
+  try {
+    send();
+    return await waiter.promise;
+  } finally {
+    clearTimeout(timer);
+    waiters.delete(requestID);
+  }
+}
+
+function directError(error: unknown): DirectResult {
+  return { error: error instanceof Error ? error.message : String(error) };
+}
+
+function isDirectFrame(frame: unknown): frame is SubagentTopicFrame {
+  return (
+    typeof frame === "object" &&
+    frame !== null &&
+    "data" in frame &&
+    typeof frame.data === "string" &&
+    "subject" in frame &&
+    typeof frame.subject === "string" &&
+    "streamID" in frame &&
+    typeof frame.streamID === "string" &&
+    "streamSeq" in frame &&
+    isRequestID(frame.streamSeq)
+  );
+}
+
+function isDirectRender(render: unknown): render is RenderInboundResult {
+  return (
+    typeof render === "object" &&
+    render !== null &&
+    "skip" in render &&
+    render.skip === false &&
+    "content" in render &&
+    typeof render.content === "string" &&
+    !("delivery" in render && render.delivery !== undefined) &&
+    "envelope" in render &&
+    typeof render.envelope === "object" &&
+    render.envelope !== null &&
+    "source" in render.envelope &&
+    render.envelope.source === "agent" &&
+    !("role" in render.envelope && render.envelope.role !== undefined)
+  );
+}
+
+function openMainWorkerDirectLink(
+  request: WorkerDirectRequest,
+  owner: object,
+  relay: SubagentTopicRelay,
+  links: WorkerDirectLinks
+): MainWorkerDirectLink {
+  const { linkID, childID } = request;
+  const channel = workerDirectChannel(linkID);
+  const pending: DirectWaiters = new Map();
+  let open = true;
+  let nextDelivery = 0;
+  channel.addEventListener("message", (event) => {
+    acceptDirectResult(event.data, "direct-written", pending);
+  });
+  const target: SubagentTopicTarget = {
+    topics: new Map(),
+    open: () => open,
+    async deliver({ data, subject, streamID, streamSeq }, render) {
+      if (!open || render === undefined) {
+        throw new Error("the worker reply link cannot take the frame");
+      }
+      const requestID = ++nextDelivery;
+      await waitForDirectResult(
+        pending,
+        requestID,
+        () =>
+          channel.postMessage({
+            kind: "direct-deliver",
+            requestID,
+            frame: { data, subject, streamID, streamSeq },
+            render,
+          }),
+        WORKER_DELIVERY_MS,
+        "the worker did not write its direct Envoy message in time"
+      );
+    },
+  };
+  const stop = () => {
+    open = false;
+    rejectDirectWaiters(pending);
+  };
+  const link: MainWorkerDirectLink = {
+    owner,
+    childID,
+    channel,
+    target,
+    relay,
+    stop,
+    dispose: () => {
+      stop();
+      channel.close();
+      if (links.get(linkID) === link) links.delete(linkID);
+    },
+  };
+  try {
+    relay.attachDirect(target, childID);
+    links.set(linkID, link);
+    return link;
+  } catch (error) {
+    link.dispose();
+    throw error;
+  }
+}
+
+async function handleWorkerDirectRequest(
+  request: WorkerDirectRequest,
+  links: WorkerDirectLinks
+): Promise<void> {
+  const { childID, kind, linkID, requestID } = request;
+  const binding = links.get(linkID);
+  let link = binding ?? undefined;
+  if (link !== undefined && (link.childID !== childID || !link.target.open())) return;
+  let result: DirectResult;
+  try {
+    // A resumed worker gets a fresh link and attaches to any alias the parent kept for it.
+    // Resolve again on address if the owner was not yet recorded at worker startup.
+    if (binding === undefined && kind !== "direct-close") {
+      const record = resolveOnMainThread(request.sessionFile ?? undefined, childID, true);
+      if (record && record.topicRelay !== undefined) {
+        link = openMainWorkerDirectLink(request, record.owner, record.topicRelay, links);
+      }
+    }
+    if (kind === "direct-attach") return;
+    if (kind === "direct-close" && link !== undefined) {
+      link.stop();
+      // A stuck relay teardown must not retain a channel or a closed target.
+      const dispose = setTimeout(link.dispose, WORKER_CLOSE_MS);
+      try {
+        await link.relay.detachDirect(link.target, childID);
+      } finally {
+        clearTimeout(dispose);
+      }
+    }
+    const value =
+      kind === "direct-address" ? await link?.relay.directAddress(link.target, childID) : "";
+    result = { value: value ?? "" };
+  } catch (error) {
+    if (kind === "direct-attach") return;
+    result = directError(error);
+  }
+  // Closing can race a registration. Never post its answer through a disposed channel.
+  if (link !== undefined && links.get(linkID) !== link) return;
+  if (kind === "direct-address" && link !== undefined && !link.target.open()) return;
+  const channel = link?.channel ?? workerDirectChannel(linkID);
+  try {
+    channel.postMessage({ kind: "direct-result", requestID, ...result });
+  } finally {
+    if (link === undefined) {
+      channel.close();
+      if (kind === "direct-close" && binding === null) links.delete(linkID);
+    } else if (kind === "direct-close") link.dispose();
+  }
+}
+
+/** Restore an early startup attachment the host cleared while that same child was still parked. */
+export function reattachWorkerDirectReplyTarget(childID: string, parentOwner: object): void {
+  let latest: MainWorkerDirectLink | undefined;
+  for (const link of store[MAIN_THREAD_RESOLVER]?.workerLinks.values() ?? []) {
+    if (link?.owner === parentOwner && link.childID === childID && link.target.open())
+      latest = link;
+  }
+  latest?.relay.attachDirect(latest.target, childID);
+}
+
+export function createWorkerDirectReplyLink(
+  sessionFile: string | undefined,
+  childID: string,
+  target: SubagentTopicTarget
+): WorkerDirectReplyLink | undefined {
+  if (isMainThread) return undefined;
+  const discovery = new BroadcastChannel(CHANNEL);
+  discovery.unref();
+  const linkID = crypto.randomUUID();
+  const channel = workerDirectChannel(linkID);
+  const pending: DirectWaiters = new Map();
+  let nextRequest = 0;
+  let latestDelivery = 0;
+  let closing: Promise<void> | undefined;
+  const receive = async (data: unknown): Promise<void> => {
+    if (typeof data !== "object" || data === null || !("kind" in data)) return;
+    if (data.kind !== "direct-deliver") {
+      acceptDirectResult(data, "direct-result", pending);
+      return;
+    }
+    if (!("requestID" in data) || !("frame" in data) || !("render" in data)) return;
+    const { requestID, frame, render } = data;
+    if (
+      closing !== undefined ||
+      !isRequestID(requestID) ||
+      requestID <= latestDelivery ||
+      !isDirectFrame(frame) ||
+      !isDirectRender(render)
+    ) {
+      return;
+    }
+    latestDelivery = requestID;
+    let result: DirectResult;
+    try {
+      if (!target.open()) throw new Error("the task subagent is closed");
+      await target.deliver(frame, render);
+      result = { value: "" };
+    } catch (error) {
+      result = directError(error);
+    }
+    if (closing === undefined) {
+      channel.postMessage({ kind: "direct-written", requestID, ...result });
+    }
+  };
+  channel.addEventListener("message", (event) => {
+    void receive(event.data);
+  });
+  const request = (kind: WorkerDirectRequest["kind"]): WorkerDirectRequest => {
+    return { kind, linkID, childID, sessionFile: sessionFile ?? null, requestID: ++nextRequest };
+  };
+  const ask = (kind: "direct-address" | "direct-close", timeoutMs: number) => {
+    const message = request(kind);
+    return waitForDirectResult(
+      pending,
+      message.requestID,
+      () => discovery.postMessage(message),
+      timeoutMs,
+      `the main thread did not answer the worker's ${kind} request in time`
+    );
+  };
+  try {
+    discovery.postMessage(request("direct-attach"));
+  } catch (error) {
+    discovery.close();
+    channel.close();
+    throw error;
+  }
+  return {
+    address: () =>
+      closing === undefined
+        ? ask("direct-address", WORKER_ADDRESS_MS)
+        : Promise.reject(new Error("the worker reply link closed")),
+    close: () =>
+      (closing ??= (async () => {
+        rejectDirectWaiters(pending);
+        try {
+          await ask("direct-close", WORKER_CLOSE_MS);
+        } finally {
+          discovery.close();
+          channel.close();
+        }
+      })()),
+  };
+}
+
 /**
  * The main thread's resolver, started by the first record on the main thread and given the
  * roster reader of each record after it. From its start the main thread answers each worker
@@ -192,8 +561,13 @@ function mainThreadResolver(hostRoster: () => Iterable<HostAgentRef>): MainThrea
   }
   const channel = new BroadcastChannel(CHANNEL);
   channel.unref();
+  const workerLinks: WorkerDirectLinks = new Map();
   channel.addEventListener("message", (event) => {
     const ask: unknown = event.data;
+    if (isWorkerDirectRequest(ask)) {
+      void handleWorkerDirectRequest(ask, workerLinks);
+      return;
+    }
     if (!isAsk(ask)) return;
     // Thrown here, an error would be uncaught on the host's main thread, which ends the process.
     // It goes to the asking worker instead, whose resolution then fails as the main thread's
@@ -208,7 +582,7 @@ function mainThreadResolver(hostRoster: () => Iterable<HostAgentRef>): MainThrea
     }
     channel.postMessage(answer);
   });
-  const resolver: MainThreadResolver = { channel, hostRoster };
+  const resolver: MainThreadResolver = { channel, hostRoster, workerLinks };
   store[MAIN_THREAD_RESOLVER] = resolver;
   return resolver;
 }
@@ -266,9 +640,19 @@ export function recordEnvoySession(entry: {
   if (key === undefined) {
     heldIDs.delete(entry.owner);
     heldKeys.delete(entry.owner);
+    const links = store[MAIN_THREAD_RESOLVER]?.workerLinks;
+    for (const [id, link] of links ?? []) {
+      if (link?.owner !== entry.owner) continue;
+      links?.set(id, null);
+      link.dispose();
+    }
     return undefined;
   }
-  sessions.set(key, { sessionID: entry.sessionID, topicRelay: entry.topicRelay });
+  sessions.set(key, {
+    sessionID: entry.sessionID,
+    owner: entry.owner,
+    topicRelay: entry.topicRelay,
+  });
   owners.set(key, entry.owner);
   const held = heldIDs.get(entry.owner) ?? [];
   if (entry.sessionID !== "" && !held.includes(entry.sessionID)) {
@@ -471,6 +855,8 @@ async function askMainThread(sessionFile: string | undefined, sessionID: string)
 export function resetEnvoySessionsForTests(): void {
   delete store[ENVOY_SESSIONS];
   delete store[RECORD_OWNERS];
-  store[MAIN_THREAD_RESOLVER]?.channel.close();
+  const resolver = store[MAIN_THREAD_RESOLVER];
+  for (const link of resolver?.workerLinks.values() ?? []) link?.dispose();
+  resolver?.channel.close();
   delete store[MAIN_THREAD_RESOLVER];
 }

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -65,8 +65,7 @@ bun_script_test(
     data = [":typecheck_files"],
 )
 
-# Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
-# own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
+# Job test-arm64: exercise the developer's `bun run build` command.
 bun_script_test(
     name = "build",
     data = glob(
@@ -74,6 +73,16 @@ bun_script_test(
         exclude = _GENERATED,
     ),
     deadline = 900,
+)
+
+# Node consumes the default exports from this directory. Naming the output dist
+# puts it at the exact path the Bun runner's workspace symlinks resolve.
+bun_build(
+    name = "dist",
+    srcs = [":srcs"],
+    out_dir = "dist",
+    script = "build",
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
@@ -121,6 +130,18 @@ bun_output(
         "packages/contracts/scripts/gen-api.ts",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The Dispatch API's document (schemas/dispatch-openapi.json) alone, out of :api_generated, at its
+# path from the root. A target whose overlay is another directory takes it as data: the full browser
+# shards of //packages/dispatch, whose overlay is their group's import closure, and whose
+# e2e/visual-guard.ts reads it by path.
+genrule(
+    name = "dispatch_openapi_document",
+    srcs = [":api_generated"],
+    outs = ["schemas/dispatch-openapi.json"],
+    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
@@ -195,7 +216,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
@@ -508,7 +529,7 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
     ],
     visibility = [
         "//packages/envoy/internal/store:__pkg__",

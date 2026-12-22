@@ -129,13 +129,13 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
 			},
 			// b's reviewer step runs on the claim of its agent, reviewer-2 (record.StepRunClaim),
-			// and only the failure of the claim that runs the step holds it (Engine.claimFailed's
-			// checkWorker), so the failure names that claim.
+			// so the failure names that claim (Engine.claimFailed's claimWorksOn). worker_lost owes
+			// b's entry again and leaves b running at its review, without a hold.
 			fact: func(t *testing.T, _ *pgxpool.Pool, _ *Engine) intake.Fact {
 				failed := failedClaim("LEGION-208", claim.RoleReviewer)
 				failed.Claim = agentClaim(t, "LEGION-208", "reviewer-2")
 				return failed
-			}, state: record.TaskHeld, place: stepPlace(2)},
+			}, state: record.TaskRunning, place: stepPlace(2)},
 		{name: "the operator's restart of a claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 				taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")

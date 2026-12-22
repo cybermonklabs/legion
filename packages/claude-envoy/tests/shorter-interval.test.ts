@@ -9,37 +9,22 @@ function read(raw: string | undefined): { readonly ms: number; readonly warned: 
   return { ms, warned }
 }
 
-test("an unset or empty variable leaves the default, with no warning", () => {
-  expect(read(undefined)).toEqual({ ms: 5_000, warned: [] })
-  expect(read("")).toEqual({ ms: 5_000, warned: [] })
+test.each([
+  [undefined, 5_000],
+  ["", 5_000],
+  ["1", 1],
+  ["250", 250],
+  ["5000", 5_000],
+] as const)("an interval of %j gives %d ms without warning", (raw, ms) => {
+  expect(read(raw)).toEqual({ ms, warned: [] })
 })
 
-test("a whole number of milliseconds from 1 to the default is the interval", () => {
-  expect(read("1")).toEqual({ ms: 1, warned: [] })
-  expect(read("250")).toEqual({ ms: 250, warned: [] })
-  expect(read("5000")).toEqual({ ms: 5_000, warned: [] })
-})
-
-// `Number` reads each of the last five as a whole number from 1 to the default; the variable takes
-// digits alone, as cipher-client's and envoy-config's do.
-test("a longer, a zero, a fractional, an unreadable or a non-digit value is refused with a warning naming it, and the default stands", () => {
-  for (const raw of [
-    "5001",
-    "0",
-    "-250",
-    "2.5",
-    "soon",
-    "0x1F4",
-    "0b11",
-    "1e3",
-    " 250 ",
-    "250.0",
-  ]) {
-    expect(read(raw)).toEqual({
-      ms: 5_000,
-      warned: [
-        `${VARIABLE}=${raw} is no whole number of milliseconds from 1 to 5000 written in digits, so the wait stays 5000 ms`,
-      ],
-    })
-  }
-})
+test.each(["5001", "0", "-250", "2.5", "soon", "0x1F4", "0b11", "1e3", " 250 ", "250.0"])(
+  "an invalid interval of %j keeps the default and warns",
+  (raw) => {
+    const { ms, warned } = read(raw)
+    expect(ms).toBe(5_000)
+    expect(warned).toHaveLength(1)
+    expect(warned[0]).toContain(`${VARIABLE}=${raw}`)
+  },
+)

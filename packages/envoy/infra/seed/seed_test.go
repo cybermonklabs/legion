@@ -136,6 +136,11 @@ func (f *fakeStore) Put(_ context.Context, name string, value []byte) (string, e
 	if f.putErr != nil {
 		return "", f.putErr
 	}
+	// The real stores refuse a write to a secret that already holds a version: the GCP store when
+	// version 1 is taken, the AWS store when the first version's token holds another value.
+	if len(f.versions) > 0 {
+		return "", putRefusal{}
+	}
 	id := fmt.Sprintf("v%d", len(f.versions)+1)
 	f.versions = append(f.versions, version{id: id, value: bytes.Clone(value)})
 	f.current = id
@@ -195,6 +200,10 @@ func (f *fakeStore) values() []string {
 		all = append(all, string(f.readBack))
 	}
 	return all
+}
+
+func TestTheFakeStoreKeepsTheStoreContract(t *testing.T) {
+	seed.RunStoreContract(t, func(t *testing.T) (seed.Store, string) { return newStore(t), secretName })
 }
 
 type opened struct {

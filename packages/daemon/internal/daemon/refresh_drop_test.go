@@ -125,7 +125,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 			t.Fatalf("the event that holds %s's feed was not delivered", c.Token)
 		}
 	}
-	holding.Wait()
+	testwait.Returns(t, "every machine's feed to take its first event", holding.Wait)
 
 	gate := supervise.NewRefreshGate(rate)
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
@@ -138,7 +138,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 
 	sup.halt()
 	letGo()
-	sup.feeding.Wait()
+	testwait.Returns(t, "the supervisor's feeds to end after the halt", sup.feeding.Wait)
 
 	if granted := grantedAfter(gate, rate); granted != rate {
 		t.Fatalf("the gate granted %d admissions after a stop dropped the pass's %d delivered posts, want %d: each dropped post's credit goes back to the gate",
@@ -234,7 +234,7 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 			}
 			letGo()
 			sup.halt()
-			sup.feeding.Wait()
+			testwait.Returns(t, "the supervisor's feeds to end after the halt", sup.feeding.Wait)
 			mu.Lock()
 			defer mu.Unlock()
 			want := 0

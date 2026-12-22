@@ -1,5 +1,7 @@
 # nats-callout-sessions.sh
 
+Run `bazel test //scripts:nats_callout_sessions_test` for the plugin proof. It uses the real NATS callout stack and client code with stand-in hosts. Bazel supplies the nine server and client programs, the Bun install and PostgreSQL. The optional `--real-hosts` run below needs live model credentials.
+
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/nats-callout-sessions.sh [--real-hosts] [--binaries <dir>]     # → "nats-callout-sessions: 19 of 19 checks passed (hosts: plugins)", exit 0

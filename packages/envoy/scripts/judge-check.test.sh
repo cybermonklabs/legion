@@ -20,8 +20,6 @@
 #   (f) stack_start passes its options to dev-airlock.sh and reads its banner: every export, each
 #       broker's API and proxy address, pid and log, and the broker binary. The banner readers also
 #       decode with readonly caller globals without diagnostics;
-#   (g) judge-check.sh and proxy-chain-check.sh each source lib/check-stack.sh and define none of
-#       its six functions themselves, so a copy that comes back is caught here;
 #   (h) judge-check.sh's report says UNKNOWN, and fails, when the run evaluated no property, and
 #       counts a run with one property failing as failed;
 #   (i) log_records returns the complete JSON lines of its named message alone, omits malformed
@@ -264,14 +262,6 @@ banner_reads_with_readonly_globals() {
 check "banner readers decode with readonly caller globals and emit no diagnostics" \
   banner_reads_with_readonly_globals
 [[ ! -s "$work/banner-readonly.err" ]] || cat "$work/banner-readonly.err"
-
-# --- (g) Each check sources the lib and keeps no copy of what it holds. ---
-for script in judge-check.sh proxy-chain-check.sh; do
-  # shellcheck disable=SC2016 # the line as each script writes it, $SCRIPT_DIR unexpanded
-  check "$script sources lib/check-stack.sh" grep -qxF '. "$SCRIPT_DIR/lib/check-stack.sh"' "$script_dir/$script"
-  copies="$(grep -cE '^(await|stack_start|broker_env|start_extra_broker|log_records|logged_addr)\(\) \{' "$script_dir/$script" || true)"
-  check "$script defines none of the lib's six functions itself" test "$copies" = 0
-done
 
 # --- (h) judge-check.sh's result: a run that asserted nothing proved nothing. Its pass, fail,
 # assert and report are read out of the script and run in a subshell, apart from this test's

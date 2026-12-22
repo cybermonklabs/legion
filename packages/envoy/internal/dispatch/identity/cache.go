@@ -285,7 +285,8 @@ func tokenAdmits(answer any) bool {
 }
 
 // ForgetLogin drops login's entries, its cookie's and its record's, once a write that ends its
-// sign-in has committed: a sign-out, a sign-in Membership ends, a sign-in under another account.
+// sign-in has committed: a sign-out, a sign-in Membership ends, a sign-in under another account, a
+// retirement of a refresh token stored in plain text.
 func (c *Cache) ForgetLogin(login string) {
 	if c == nil {
 		return

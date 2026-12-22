@@ -198,10 +198,14 @@ spec:
             - { name: POSTGRES_PASSWORD, value: "$password" }
           resources:
             requests: { cpu: "4", memory: 8Gi }      # the largest container asks at least 4 CPU
-          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql }
+            - { name: shm, mountPath: /dev/shm }
       volumes:
         - name: data
           emptyDir: {}                    # dies with the pod, by design
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi }
 YAML
 created=$(kubectl create -o jsonpath='{.metadata.name} {.metadata.uid}' -f "$dir/job.yaml")
 workload=${created% *} uid=${created#* }       # the name it was given, and what the Service must name

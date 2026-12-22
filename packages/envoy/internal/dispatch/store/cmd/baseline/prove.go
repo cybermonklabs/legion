@@ -1,0 +1,371 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+var errNothingCompared = errors.New("the set holds no baseline, so nothing was compared")
+
+type headSet struct {
+	migrations []pgmigrate.Migration
+	migrate    func(ctx context.Context, opened *store.Store) error
+}
+
+func embeddedHead() (headSet, error) {
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		return headSet{}, fmt.Errorf("the embedded set: %w", err)
+	}
+	return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error { return opened.Migrate(ctx) }}, nil
+}
+
+func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, error)) int {
+	flags := flag.NewFlagSet("baseline prove", flag.ContinueOnError)
+	server := flags.String("database-url", "", "the URL of the Postgres server to make the proof's databases on (required)")
+	repo := flags.String("repo", "", "a checkout of this repository whose main holds each commit the baselines pin (required)")
+	if !parseFlags(flags, args, stderr) {
+		return exitNoAnswer
+	}
+	switch {
+	case flags.NArg() > 0:
+		// The arguments are not printed: a URL given without its flag would be one of them.
+		_, _ = fmt.Fprintf(stderr, "prove: it takes no argument but its flags, and was given %d\n", flags.NArg())
+		return exitNoAnswer
+	case *server == "" || *repo == "":
+		_, _ = fmt.Fprintf(stderr, "prove: %s and --repo are required\n", urlFlag)
+		return exitNoAnswer
+	}
+	if _, err := serverOf(*server); err != nil {
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
+		return exitNoAnswer
+	}
+	set, err := head()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
+		return exitNoAnswer
+	}
+	scratch, err := os.MkdirTemp("", "baseline-prove-*")
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
+		return exitNoAnswer
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	ctx := context.Background()
+	p := &proof{log: stdout, server: *server, repo: *repo, head: set, scratch: scratch}
+	baselines, err := p.baselines(ctx)
+	if errors.Is(err, errNothingCompared) {
+		_, _ = fmt.Fprintf(stdout, "prove: FAILED: %v\n", err)
+		return exitFinding
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
+		return exitNoAnswer
+	}
+	var findings []finding
+	for _, baseline := range baselines {
+		found, err := p.history(ctx, baseline)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "prove: no answer: the history of %s: %v\n", baseline.Name, err)
+			return exitNoAnswer
+		}
+		findings = append(findings, found...)
+	}
+	found, err := p.upgrade(ctx, baselines[len(baselines)-1])
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: the upgrade: %v\n", err)
+		return exitNoAnswer
+	}
+	if findings = append(findings, found...); len(findings) > 0 {
+		_, _ = fmt.Fprintln(stdout, "prove: FAILED")
+		return exitFinding
+	}
+	_, _ = fmt.Fprintln(stdout, "prove: every check holds")
+	return exitDone
+}
+
+type proof struct {
+	log     io.Writer
+	server  string
+	repo    string
+	head    headSet
+	scratch string
+	sources *sourceBuilds
+}
+
+func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
+	var baselines []pgmigrate.Migration
+	for _, m := range p.head.migrations {
+		if m.Baseline != nil {
+			baselines = append(baselines, m)
+		}
+	}
+	if len(baselines) == 0 {
+		return nil, errNothingCompared
+	}
+	for _, baseline := range baselines {
+		if err := onMain(ctx, p.repo, baseline.Baseline.From); err != nil {
+			return nil, fmt.Errorf("the source commit of %s: %w", baseline.Name, err)
+		}
+	}
+	newest := baselines[len(baselines)-1]
+	if err := onMain(ctx, p.repo, newest.Baseline.Release); err != nil {
+		return nil, fmt.Errorf("the release of %s: %w", newest.Name, err)
+	}
+	return baselines, nil
+}
+
+type sourceBuild struct {
+	driver  string
+	applied map[int]string
+}
+
+// sourceBuilds holds the driver of each source commit and the texts its runner applied, built once
+// for every proof that holds it: both halves read the newest baseline's source commit, and a build
+// takes about a minute. Its lock holds a second reader of a commit until the first has built it. A
+// proof given none builds into a set of its own in its scratch directory.
+type sourceBuilds struct {
+	dir   string
+	mu    sync.Mutex
+	built map[string]sourceBuild
+}
+
+func (p *proof) sourceBuild(ctx context.Context, commit string) (sourceBuild, error) {
+	if p.sources == nil {
+		p.sources = &sourceBuilds{dir: p.scratch}
+	}
+	sources := p.sources
+	sources.mu.Lock()
+	defer sources.mu.Unlock()
+	if built, ok := sources.built[commit]; ok {
+		return built, nil
+	}
+	began := time.Now()
+	driver, err := buildSourceDriver(ctx, p.repo, commit, filepath.Join(sources.dir, "source-driver-"+commit))
+	if err != nil {
+		return sourceBuild{}, err
+	}
+	applied, err := driverAppliedTexts(ctx, driver)
+	if err != nil {
+		return sourceBuild{}, err
+	}
+	if sources.built == nil {
+		sources.built = map[string]sourceBuild{}
+	}
+	built := sourceBuild{driver: driver, applied: applied}
+	sources.built[commit] = built
+	_, _ = fmt.Fprintf(p.log, "prove: built the source driver of %s and read %d applied texts in %s\n", commit, len(applied), time.Since(began).Round(time.Millisecond))
+	return built, nil
+}
+
+func applySourceTexts(set []pgmigrate.Migration, applied map[int]string) error {
+	if len(applied) != len(set) {
+		return fmt.Errorf("the source runner reports %d applied texts for %d migration files", len(applied), len(set))
+	}
+	for _, m := range set {
+		if _, ok := applied[m.Version]; !ok {
+			return fmt.Errorf("the source runner reports no applied text for version %d (%s)", m.Version, m.Name)
+		}
+	}
+	return pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{Versions: applied})
+}
+
+func (p *proof) sourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
+	files, err := archivedSet(ctx, p.repo, commit, dir)
+	if err != nil {
+		return nil, nil, sourceBuild{}, err
+	}
+	set, err := pgmigrate.Load(files, "migrations")
+	if err != nil {
+		return nil, nil, sourceBuild{}, fmt.Errorf("the set of %s: %w", commit, err)
+	}
+	built, err := p.sourceBuild(ctx, commit)
+	if err != nil {
+		return nil, nil, sourceBuild{}, err
+	}
+	if err := applySourceTexts(set, built.applied); err != nil {
+		return nil, nil, sourceBuild{}, fmt.Errorf("the set of %s: %w", commit, err)
+	}
+	return files, set, built, nil
+}
+
+func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
+	began := time.Now()
+	driver, err := buildDriver(ctx, p.repo, commit, dir)
+	if err != nil {
+		return "", err
+	}
+	_, _ = fmt.Fprintf(p.log, "prove: built the driver of %s in %s\n", commit, time.Since(began).Round(time.Millisecond))
+	return driver, nil
+}
+
+func (p *proof) database(ctx context.Context) (scratchDatabase, func(), error) {
+	database, err := createDatabase(ctx, p.server, "baseline_prove")
+	if err != nil {
+		return scratchDatabase{}, nil, err
+	}
+	return database, func() {
+		if err := database.drop(ctx, p.server); err != nil {
+			_, _ = fmt.Fprintf(p.log, "prove: %v\n", err)
+		}
+	}, nil
+}
+
+func (p *proof) drive(ctx context.Context, driver string, database scratchDatabase, label string) error {
+	began := time.Now()
+	if err := runDriver(ctx, driver, database.url); err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	_, _ = fmt.Fprintf(p.log, "prove: %s migrated in %s\n", label, time.Since(began).Round(time.Millisecond))
+	return nil
+}
+
+func (p *proof) migrate(ctx context.Context, database scratchDatabase, label string, migrate func(context.Context, *store.Store) error) (migrated, err error) {
+	opened, err := store.Open(ctx, database.url)
+	if err != nil {
+		return nil, fmt.Errorf("%s: open a store: %w", label, err)
+	}
+	defer opened.Pool.Close()
+	began := time.Now()
+	if migrated = migrate(ctx, opened); migrated != nil {
+		_, _ = fmt.Fprintf(p.log, "prove: %s FAILED to migrate after %s: %v\n", label, time.Since(began).Round(time.Millisecond), migrated)
+		return migrated, nil
+	}
+	_, _ = fmt.Fprintf(p.log, "prove: %s migrated in %s\n", label, time.Since(began).Round(time.Millisecond))
+	return nil, nil
+}
+
+// history is the history half of baseline: A1 and A2, empty databases its source commit's runner
+// migrated, against B, an empty database this binary's runner migrated over that commit's files
+// and the baseline with the source driver's explicit texts (store.Store.MigrateSetWithAppliedTexts),
+// compared by compareHistory. Its error is a proof it could not make; its findings, a proof that
+// fails.
+func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]finding, error) {
+	from := baseline.Baseline.From
+	_, _ = fmt.Fprintf(p.log, "prove: the history of %s, cut from %s\n", baseline.Name, from)
+	dir := filepath.Join(p.scratch, "history-"+strconv.Itoa(baseline.Version))
+	files, source, built, err := p.sourceSet(ctx, from, filepath.Join(dir, "source"))
+	if err != nil {
+		return nil, err
+	}
+	driver := built.driver
+	var urls [2]string
+	for i, label := range []string{"A1", "A2"} {
+		database, drop, err := p.database(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer drop()
+		if err := p.drive(ctx, driver, database, label+", by the runner of "+from); err != nil {
+			return nil, err
+		}
+		urls[i] = database.url
+	}
+	if err := os.WriteFile(filepath.Join(dir, "source", "migrations", baseline.Name), []byte(baseline.SQL), 0o644); err != nil {
+		return nil, fmt.Errorf("add %s to the set of %s: %w", baseline.Name, from, err)
+	}
+	b, drop, err := p.database(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer drop()
+	bMigrated, err := p.migrate(ctx, b, "B, by this binary's runner over the set of "+from+" and "+baseline.Name, func(ctx context.Context, opened *store.Store) error {
+		return opened.MigrateSetWithAppliedTexts(ctx, files, built.applied)
+	})
+	if err != nil {
+		return nil, err
+	}
+	findings := compareHistory(ctx, p.log, urls[0], urls[1], b.url, bMigrated, source, baseline)
+	p.report("the history of "+baseline.Name, historyChecks, findings)
+	return findings, nil
+}
+
+func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]finding, error) {
+	release := newest.Baseline.Release
+	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
+	dir := filepath.Join(p.scratch, "upgrade")
+	driver, err := p.build(ctx, release, filepath.Join(dir, "driver"))
+	if err != nil {
+		return nil, err
+	}
+	_, source, _, err := p.sourceSet(ctx, newest.Baseline.From, filepath.Join(dir, "source"))
+	if err != nil {
+		return nil, err
+	}
+	c, drop, err := p.database(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer drop()
+	if err := p.drive(ctx, driver, c, "C, by the runner of "+release); err != nil {
+		return nil, err
+	}
+	c0, err := readVersionRows(ctx, c.url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read C0, C's schema_migrations: %w", err)
+	}
+	_, _ = fmt.Fprintf(p.log, "prove: C0 records %d versions\n", len(c0.versions))
+	cMigrated, err := p.migrate(ctx, c, "C, by this binary's runner", p.head.migrate)
+	if err != nil {
+		return nil, err
+	}
+	var fresh [2]string
+	for i, label := range []string{"the first fresh database", "the second fresh database"} {
+		database, drop, err := p.database(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer drop()
+		migrated, err := p.migrate(ctx, database, label+", by this binary's runner", p.head.migrate)
+		if err != nil {
+			return nil, err
+		}
+		if migrated != nil {
+			findings := []finding{{"migration", fmt.Sprintf("this binary's migration of an empty database failed: %v", migrated)}}
+			p.report("the upgrade from "+release, upgradeChecks, findings)
+			return findings, nil
+		}
+		fresh[i] = database.url
+	}
+	findings := compareUpgrade(ctx, p.log, c.url, c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations)
+	p.report("the upgrade from "+release, upgradeChecks, findings)
+	return findings, nil
+}
+
+var (
+	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "versions"}
+	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "pending"}
+)
+
+func (p *proof) report(half string, checks []string, findings []finding) {
+	var stopped bool
+	for _, check := range checks {
+		if stopped {
+			_, _ = fmt.Fprintf(p.log, "prove: %s: %s: not run, since an earlier check failed\n", half, check)
+			continue
+		}
+		var failed bool
+		for _, f := range findings {
+			if f.check == check {
+				failed = true
+				_, _ = fmt.Fprintf(p.log, "prove: %s: %s: FAILED: %s\n", half, check, f.text)
+			}
+		}
+		if !failed {
+			_, _ = fmt.Fprintf(p.log, "prove: %s: %s: ok\n", half, check)
+		}
+		stopped = failed && (check == "migration" || check == "varying")
+	}
+}

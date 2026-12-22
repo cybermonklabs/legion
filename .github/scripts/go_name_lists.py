@@ -48,8 +48,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    target's attributes and every _test.go file of its directory, not its srcs, env, services or
    data.
 6. Each public telemetry container test that names TELEMETRY_STORE_IMAGE_HELPER reserves
-   `resources:memory:1500`. When the package is present, the graph must contain at least one such
-   public test, so an empty enumeration cannot pass.
+   `resources:memory:1500` or more: a part whose store runs two ClickHouse replicas reserves more.
+   When the package is present, the graph must contain at least one such public test, so an empty
+   enumeration cannot pass.
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
@@ -92,7 +93,9 @@ GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
 TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
-TELEMETRY_MEMORY_TAG = "resources:memory:1500"
+TELEMETRY_MEMORY_MB = 1500
+TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
+RESERVATION_TAG = "resources:memory:"
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
 
@@ -261,17 +264,18 @@ GO_TEST_KIND = re.compile(r"(go|sh|service|timed_service)_test rule")
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
 
-def go_test_rules(saved=None) -> dict:
+def go_test_rules(saved=None, *, graph=None) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
     where graph-checks.sh shares one), not from a query of its own:
     kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
     labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
     of each service test that leaves out, and of theirs."""
-    try:
-        graph = bazel_patterns.RuleGraph.load(saved)
-    except bazel_patterns.QueryFailed as error:
-        raise SystemExit(f"go_name_lists.py: {error}") from None
+    if graph is None:
+        try:
+            graph = bazel_patterns.RuleGraph.load(saved)
+        except bazel_patterns.QueryFailed as error:
+            raise SystemExit(f"go_name_lists.py: {error}") from None
     rig = {label for name, rule in graph.rules.items()
            if rule.kind == "rig_binaries" and name.startswith(("//packages/", "//packages:"))
            for label in graph.values(name, "binaries")}
@@ -343,8 +347,10 @@ def build_of(attributes: dict) -> tuple:
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 
-def go_tests(saved=None) -> dict:
+def go_tests(saved=None, *, graph=None) -> dict:
     """Each Go test target CI runs, by its public label: label -> GoTest.
+
+    A caller can supply an already evaluated, scoped graph instead of the full CI inventory.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
     its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
@@ -353,17 +359,22 @@ def go_tests(saved=None) -> dict:
     tests are not independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
-    internal, rules = set(), go_test_rules(saved)
+    internal, rules = set(), go_test_rules(saved, graph=graph)
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
+        # The shard guard lists the inner binary's tests without executing them.
+        if "//bazel/go:shard-partition-check.sh" in strings(attributes, "srcs"):
+            continue
         tags = strings(attributes, "tags")
         if (package == TELEMETRY_PACKAGE and "ci-inner" not in tags
                 and "TELEMETRY_STORE_IMAGE_HELPER" in env_of(attributes)):
             telemetry_parts += 1
-            if TELEMETRY_MEMORY_TAG not in tags:
-                problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG}")
+            reserved = [int(tag[len(RESERVATION_TAG):]) for tag in tags
+                        if tag.startswith(RESERVATION_TAG) and tag[len(RESERVATION_TAG):].isdigit()]
+            if max(reserved, default=0) < TELEMETRY_MEMORY_MB:
+                problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
         if rule.get("ruleClass") == "go_test":
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes))
@@ -453,7 +464,7 @@ def go_tests(saved=None) -> dict:
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
         tests[label] = GoTest(inner.package, args, inner.race, tag, inner.build)
-    if Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
+    if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return tests
 

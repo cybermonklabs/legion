@@ -9,17 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // withTwoIssuers wires svc to verify the tokens of two named issuers, as BROKER_K8S_OIDC_ISSUER's
 // first=<URL>,second=<URL> does, each a local OIDC issuer of its own read by the kubernetes
-// provider itself, and returns the two with their signing keys.
+// provider itself, at t's give-up (testwait.BoundArm), and returns the two with their signing keys.
 func withTwoIssuers(t *testing.T, svc *Service) (first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey = first.PublishKey(t, "first-key"), second.PublishKey(t, "second-key")
 	svc.Issuers = []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, Audiences: []string{testAudience}})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, Audiences: []string{testAudience}, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

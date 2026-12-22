@@ -151,6 +151,9 @@ control=${NATS_CALLOUT_SESSIONS_CONTROL:-}
 # --real-hosts is this script's own; every other argument is dev-stack.sh's.
 hosts=plugins
 stack_args=()
+if [ -n "${LEGION_CALLOUT_BIN:-}" ]; then
+  stack_args+=(--binaries "${TEST_SRCDIR:?}/$LEGION_CALLOUT_BIN")
+fi
 for argument in "$@"; do
   if [ "$argument" = --real-hosts ]; then hosts=real; else stack_args+=("$argument"); fi
 done

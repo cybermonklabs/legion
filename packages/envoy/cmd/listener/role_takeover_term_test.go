@@ -37,7 +37,7 @@ func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, b
 	if _, err := harness.client.JS().Publish(contracts.LegacyAgentSubject(termPrevious), marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store a role message of %s on %s's subject: %v", termRole, termPrevious, err)
 	}
-	if _, err := harness.registry.SetRole(termTaker, "test-machine", termRole, false); err != nil {
+	if _, _, err := harness.registry.SetRole(termTaker, "test-machine", termRole, false); err != nil {
 		t.Fatalf("%s claims %s: %v", termTaker, termRole, err)
 	}
 	record := bus.TakeoverRecord{Role: termRole, Previous: termPrevious, ClaimedAt: time.Now().UnixMilli(), FloorMissed: true}

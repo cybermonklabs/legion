@@ -109,7 +109,9 @@ var (
 // with no schema, so `public.X` names nothing. It reads file text alone and needs no database, so
 // a store's plain unit tests, run without a test database, still catch a name the extractor
 // misread. It does not catch a statement form the extractor misses; CheckFirstLocksAgainstLocks
-// catches one whose table the runner's first lock needs, where a database is at hand.
+// catches one whose table the runner's first lock needs, where a database is at hand. A baseline
+// is no migration of its own here: it builds again, as pg_dump writes it, what the files it covers
+// built, each of which the check reads, so the check reads no baseline's text.
 func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
@@ -120,6 +122,9 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 		known[table] = true
 	}
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
+		}
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
 		}
@@ -179,12 +184,18 @@ var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "
 // for it, since the runner takes no first lock for it: only Locking.Exec takes one, and it refuses
 // such a migration. A lock is held until the transaction that took it ends, and a concurrent
 // build or drop cannot run inside a transaction block.
+//
+// A baseline is skipped: it runs only on a version table that records nothing, and after the files
+// it covers it would create again what they created.
 func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
+		}
 		if migration.NonTransactional {
 			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 				return err

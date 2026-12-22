@@ -320,7 +320,8 @@ func copySourceDocsToTag(docs []refs.CopySourceDoc) []questionMapCopyDoc {
 	return out
 }
 
-// questionMapReadHooks holds test-only synchronization callbacks inside readSourceQuestionMap.
+// questionMapReadHooks holds test-only synchronization callbacks inside sourceQuestionMapIn, which
+// both question-map reads reach.
 type questionMapReadHooks struct {
 	afterScope         func()
 	beforeCopy         func()

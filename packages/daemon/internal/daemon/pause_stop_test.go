@@ -572,8 +572,7 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 // context of its own, and answers op's result on a channel the case reads once. The case's end
 // cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
 // under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
-// rollback, releases the lock Resume waits on. A wait that ends at the teardown's bound is a
-// named failure, not a proof that no operation is left: the pool's close can still wait on one.
+// rollback, releases the lock Resume waits on.
 func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -585,13 +584,7 @@ func underWay[T any](t *testing.T, ctx context.Context, what string, op func(con
 	}()
 	t.Cleanup(func() {
 		cancel()
-		bound, stop := testwait.TeardownContext(t)
-		defer stop()
-		select {
-		case <-ended:
-		case <-bound.Done():
-			t.Errorf("%s had not returned by the teardown's bound after the case's end cancelled it", what)
-		}
+		testwait.Receive(t, what+" to return once the case's end cancelled it", ended)
 	})
 	return done
 }
@@ -1570,13 +1563,13 @@ func (r *pauseRig) cancelRelease() {
 // declineRelease declines LEGION-208's release through the outbox's own decline, with the rig's
 // backstop, as a workspace check that read the workspace through role and found a commit no branch
 // or tag on origin holds does (idleRigUnpushed), and fails unless the decline was recorded. The
-// runner's supervisor has no runtime, so the decline names no pod (declineFor).
+// runner's supervisor has no runtime, so the decline names no pod (checkRead).
 func (r *pauseRig) declineRelease(role claim.Role) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",
 		backstop: r.pauses.backstop, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: role}
-	if err := runner.declineRelease(r.ctx, pauseIssue, check, time.Now(), idleRigUnpushed, nil); err != nil {
+	if err := runner.declineRelease(r.ctx, pauseIssue, 0, check, true, runner.checkRead(pauseIssue, check, time.Now(), idleRigUnpushed, nil)); err != nil {
 		r.t.Fatalf("decline the release of %s while LEGION is paused: %v", pauseIssue, err)
 	}
 	if n := r.count(`select count(*) from idle_release_declines where issue = $1`, pauseIssue); n != 1 {

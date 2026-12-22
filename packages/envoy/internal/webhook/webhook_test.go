@@ -40,6 +40,21 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
+// MaxPayload answers no limit known, so the route weighs no envelope before its publish.
+func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
+}
+
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, published); err != nil {
+		return 0, err
+	}
+	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		return 2, nil
+	}
+	return 1, nil
+}
+
 // mockRecorder records CIRecorder calls for test assertions. heldHeads is what RecordHeld answers
 // for a delivery that names no pull request, the records a store changed of its commit, and
 // heldErr its error, which a store answers beside the heads it changed before the failed write.
