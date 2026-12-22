@@ -1637,10 +1637,16 @@ const legionContract = z.object({
  * Legion waits on another issue for, one it has still to start or one it started that gave its
  * admission slot back for the wait, and the issues it waits on that are not done, in the order
  * Dispatch lists them. A blocker the daemon has not yet observed as an issue of its own counts as
- * unfinished, so `blockedBy` can name a key the state's `issues` does not. */
+ * unfinished, so `blockedBy` can name a key the state's `issues` does not. `cycle` names the issue
+ * above it on its own Dispatch parent chain that one of its own blocked_by links names while that
+ * issue waits for it: a cycle, which no wait ends by itself. A person's act ends it: removing that
+ * link, or closing, icing or moving the child, or finishing the issue above. It came with entry
+ * 20261220050804 (blocked-cycle-and-merge-read), and is absent from every other row and below that
+ * entry. */
 const legionBlockedIssue = z.object({
   issue: issueKey.optional(),
   blockedBy: z.array(issueKey).optional(),
+  cycle: issueKey.optional(),
 });
 
 /**
@@ -1651,12 +1657,16 @@ const legionBlockedIssue = z.object({
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
  * served each such row as `children_first`. `close_waits` came with entry 20261203053525
  * (defect-calls); a caller below it is served each such row as `at_work`, the word a merged issue
- * whose close waits read before that entry gave the wait a held word of its own. Those are the
- * two words that strip stands another in for (`heldReasonStandIn`).
+ * whose close waits read before that entry gave the wait a held word of its own. `root_merge_read`
+ * came with entry 20261220050804 (blocked-cycle-and-merge-read): an issue of a tree whose root's
+ * request for new work waits for the daemon's read of its earlier merge; a caller below it is
+ * served each such row as `tree_closed`, with its `heldBy`. Those are the three words that strip
+ * stands another in for (`heldReasonStandIn`).
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
  */
 export const LEGION_HELD_REASONS = [
+  "root_merge_read",
   "tree_closed",
   "tree_parked",
   "label_off",
@@ -2293,15 +2303,26 @@ export const LegionObservedStateResponse = z.object({
 export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
- * `packages/daemon/internal/record/outbox_dispatch.go`), each one Dispatch observes of an issue:
+ * `packages/daemon/internal/record/outbox_dispatch.go`): each one Dispatch observes of an issue,
  * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
  * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
- * defines). */
-const LEGION_STATE_FIELDS = ["phase", "tree", "slot", "waitingOn", "claim", "stepRole"] as const;
+ * defines); and `designGate`, whether one step of the issue's design gate stands open
+ * (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader that keeps
+ * its history, so that each opening and closing of a gate has a time. */
+const LEGION_STATE_FIELDS = [
+  "phase",
+  "tree",
+  "slot",
+  "waitingOn",
+  "claim",
+  "stepRole",
+  "designGate",
+] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
  * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
- * running step's role. */
+ * running step's role; and a step's design-gate answer, `open` or `closed`, of which the route
+ * serves no member of its own. */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
@@ -2309,11 +2330,12 @@ const legionStateFieldValues = {
   waitingOn: legionWaitingOn,
   claim: z.enum(LEGION_CLAIM_STATES),
   stepRole: stepRole,
+  designGate: z.enum(["open", "closed"]),
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment — and as
- * `old` on the issue's first write. */
+ * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment, no gate
+ * row of the step — and as `old` on the issue's first write, or on a step's first registration. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,
@@ -2322,16 +2344,19 @@ const legionStateValue = z
     legionStateFieldValues.waitingOn,
     legionStateFieldValues.claim,
     legionStateFieldValues.stepRole,
+    legionStateFieldValues.designGate,
   ])
   .nullable();
 
 /** One field a write moved, from `old` to `new`, each a value of that field. A `claim` change
  * names the claim's role, one of Legion's six or a role of the deployment (`stepRole`'s grammar),
- * and a change of any other field names none. */
+ * a `designGate` change names the gate's step (`DESIGN_GATE_STEPS`), and a change of any other
+ * field names neither. */
 const legionStateChange = z
   .object({
     field: z.enum(LEGION_STATE_FIELDS),
     role: stepRole.optional(),
+    step: legionDesignStep.optional(),
     old: legionStateValue,
     new: legionStateValue,
   })
@@ -2341,6 +2366,13 @@ const legionStateChange = z
         code: "custom",
         path: ["role"],
         message: "a claim change names its role, and a change of any other field names none",
+      });
+    }
+    if ((change.step !== undefined) !== (change.field === "designGate")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["step"],
+        message: "a designGate change names its step, and a change of any other field names none",
       });
     }
     for (const side of ["old", "new"] as const) {
@@ -4270,6 +4302,8 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "admission",
     "admission.blocked[].issue",
     "admission.blocked[].blockedBy",
+    // The summary's `blocked` line names a blocked_by cycle after the blockers.
+    "admission.blocked[].cycle",
     // The summary's `held` lines name each held issue, its reason and the issues that hold it.
     // Its `trees` line reads `admission.trees` off the summary's own `admission`, as it reads
     // `cap`, `active` and `waiting`, which the census pairs with no parent. The census reads
