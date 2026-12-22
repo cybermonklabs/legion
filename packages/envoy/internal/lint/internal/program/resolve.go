@@ -52,7 +52,8 @@ type Func struct {
 	// Name is its name in the rules' messages and censuses: "<package name>.<Function.Name>" for
 	// a declared function ("docs.Service.SettleCopiesOf"), "the function literal at
 	// <file>:<line> in <declaring name>" for a literal, its declaring name "package <package
-	// name>" in a package-level declaration.
+	// name>" in a package-level declaration. A census names a literal by its place among its
+	// function's literals instead (Function.Ordinal), so an edit above it moves no entry.
 	Name string
 	// Declaring is the declared function whose body holds a literal; nil for a declared
 	// function and for a literal of a package-level declaration.
