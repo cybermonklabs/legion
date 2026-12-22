@@ -431,7 +431,7 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		if !ordered {
 			return nil, false, nil
 		}
-		if scope != "" {
+		if scope != "" || reader.gateHeads != nil {
 			if newest := newestMergedHead(attributed); newest >= 0 {
 				head := attributed[newest]
 				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})

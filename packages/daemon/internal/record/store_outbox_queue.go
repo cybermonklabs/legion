@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
@@ -326,10 +327,11 @@ const phaseStartRow = `kind = 'supervise'
 // a row of the same generation whose payload names no place, so the place stays on the row that
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
 // written takes over. The replaced row may already have been queued to its worker — RetryOutbox
-// hands a row back after a failure that follows its delivery — so its start at the branch may
-// have run. That costs nothing: the send reads the issue's mark of the generation whose start at
-// the branch ran (Issue.BranchStartedGeneration) and skips a start that already ran. It rides over
-// whatever role the row written starts, since every role of the issue works the one working copy.
+// hands a row back after a failure that follows its delivery — so its role may already have
+// started its working copy at the branch. That costs nothing: `legion working-copy` moves nothing
+// in a working copy already at the branch (workspace.StartAtBranch). It rides over whatever role
+// the row written starts, since every phase worker's start of the generation on the issue's own
+// branch carries it.
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
@@ -409,6 +411,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // Claim and Stands project the queued payload's actual claim and shared task/run fence without
 // filtering stale rows out: admission still needs each stale row's own lease token to finish it.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(owedStartsSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)

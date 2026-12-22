@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // TodoHeldAt is the next_at of a controller todo wake awaiting an admission pass's slot
@@ -37,6 +38,9 @@ var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 // outbox_pkey the cheaper plan) (TestHeldTodoWakeReadsOnlyItsProjectsHeldRows,
 // TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment).
 func HeldTodoWake(ctx context.Context, tx pgx.Tx, project string) (held OutboxRow, covered bool, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return OutboxRow{}, false, err
+	}
 	held, err = scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+`, exists (
 		select 1 from outbox publishable where publishable.kind = 'controller_notice'
 			and publishable.project = $1 and publishable.payload->>'kind' = 'todo'

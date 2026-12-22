@@ -77,11 +77,10 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A pod held for either would stand idle for all that time.
 //
-// A start that waits for the pod, built before its role or, for a start on a task's own branch, by
-// a daemon whose shim cannot adopt that branch (pods.StartWaitsForPodSQL, which
-// tests the row's awaits_pod_since and never its last error). Such a start is no delivery the pod
-// waits for, and only its update round or its release lets it start; the view's
-// WaitingStarts lists the roles, slots and task branches of such starts (readIdleView). The pod
+// A start that waits for the pod, built before its role (pods.StartWaitsForPodSQL, which tests the
+// row's awaits_pod_since and never its last error). Such a start is no delivery the pod waits for,
+// and only its update round or its release lets it start; the view's WaitingStarts lists the roles
+// and slots of such starts (readIdleView). The pod
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
@@ -265,6 +264,9 @@ func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) 
 	what := "list the pods of " + project
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		var err error
 		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
 			rows, err := tx.Query(ctx, `select distinct issue from claims
@@ -357,6 +359,9 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 	what := "list the pods of " + project + " no claim owns"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1
 			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
@@ -415,6 +420,9 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
 			where i.project = $1 and i.key <> i.tree
 			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
@@ -1363,23 +1371,22 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
-	// its branch is the task branch its row names, "" for the issue's own.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
+	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check.
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', '') from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
-		var role, claimed, branch string
-		if err := row.Scan(&role, &claimed, &branch); err != nil {
+		var role, claimed string
+		if err := row.Scan(&role, &claimed); err != nil {
 			return pods.PodWaitingStart{}, err
 		}
 		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
 		if err != nil {
 			return pods.PodWaitingStart{}, err
 		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot}, nil
 	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

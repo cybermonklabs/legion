@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // SessionClaimsTree reads the claims that record session, through claims_session (the digest
@@ -72,6 +73,9 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 // neither does a hold whose claim's row is gone: a hold outlives its claim's row, with no foreign
 // key between them.
 func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return SessionClaim{}, false, err
+	}
 	if session == "" {
 		return SessionClaim{}, false, nil
 	}
@@ -183,6 +187,9 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
 // that names a claim with no row probes no claim a second time.
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)", "$4"),
 		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), projectKey)
 }
@@ -564,6 +571,9 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 // RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
 // The issue-prefix range also includes claims held under another project token.
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
 		return nil, err

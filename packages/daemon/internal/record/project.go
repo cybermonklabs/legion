@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RankLess compares Dispatch board ranks as bytes, then breaks ties by issue key.
@@ -164,10 +165,10 @@ func RunsAgain(issue Issue) bool {
 // work merged (Issue.NextChange, workflow's StartNextChange and StartRequestedChange), still open.
 // The branch row of such a generation starts from the newest merge of the run it left in the
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
-// nothing there, and while such a merge stands each start of a phase worker moves the working copy
-// to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started).
-// A next change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree
-// adoption rule also refuses it (workflow's closedTreesMember).
+// nothing there, and while such a merge stands each start of a phase worker names that branch to
+// its role, whose task tells it to start its working copy there (workflow's started). A next
+// change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree adoption
+// rule also refuses it (workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -1111,6 +1112,9 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return LineFacts{}, err
+	}
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
@@ -1175,6 +1179,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
 ) (LineFacts, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return LineFacts{}, err
+	}
 	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return LineFacts{}, err
