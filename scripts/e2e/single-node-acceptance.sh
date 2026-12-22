@@ -69,8 +69,9 @@ relay_pid=
 webhook_answer_pid=
 port_webhook_answer=
 # The daemon's Dispatch: the scratch Dispatch itself, or for a taken-merge run the stand-in in
-# front of it (start_webhook_answer).
+# front of it (start_webhook_answer), whose origin Dispatch then takes in a DPoP proof.
 daemon_dispatch_url=
+dispatch_proof_origins=()
 port_daemon=
 port_listener=
 port_dispatch=
@@ -262,7 +263,7 @@ start_dispatch() {
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
-    "${dispatch_broker_dispatch_env[@]}" "$kit/envoy-dispatch"
+    "${dispatch_broker_dispatch_env[@]}" "${dispatch_proof_origins[@]}" "$kit/envoy-dispatch"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
@@ -272,13 +273,16 @@ start_dispatch() {
 # answers that its webhook App is installed on the repository, which a Dispatch with no App key
 # cannot (503 GITHUB_APP_UNCONFIGURED, a failed read the daemon makes again without end). The relay
 # delivers the repository's events in that App's place here. Every other request passes to Dispatch.
+# It starts before Dispatch: the daemon and its agents sign each request's DPoP proof for the
+# stand-in's address, which Dispatch takes as one of its origins (DISPATCH_PROOF_ORIGINS).
 start_webhook_answer() {
-  start_process webhook_answer bun "$root/scripts/e2e/lib/webhook-app-answer.ts" --dispatch "$dispatch_base" \
+  start_process webhook_answer bun "$root/scripts/e2e/lib/webhook-app-answer.ts" --dispatch-port-file "$work/dispatch.port" \
     --repo "$repo" --port-file "$work/webhook_answer.port" --log "$evidence/webhook-app-answer.jsonl"
   await_port_file webhook_answer "$work/webhook_answer.port" port_webhook_answer
   await_start webhook_answer "$webhook_answer_pid" 30 "the webhook App answer in front of Dispatch" \
     curl -fsS "http://127.0.0.1:$port_webhook_answer/api/v1/github/app-installation/$repo"
   daemon_dispatch_url="http://127.0.0.1:$port_webhook_answer"
+  dispatch_proof_origins=("DISPATCH_PROOF_ORIGINS=$daemon_dispatch_url")
 }
 
 # Both role Apps take their installation tokens from the secrets broker's github-app secrets, as a
@@ -725,6 +729,7 @@ provision_fixture_buckets "$kit/fixturebuckets" "nats://$nats_host:$port_nats"
 dispatch_identity_start
 dispatch_broker_start
 start_listener
+[ "$scenario" != taken-merge ] || start_webhook_answer
 start_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
@@ -739,7 +744,7 @@ for package in pi-envoy pi-legion; do
 done
 case $scenario in
   counter-control) instructions_for_control ;;
-  taken-merge) instructions_for_taken_merge; start_webhook_answer ;;
+  taken-merge) instructions_for_taken_merge ;;
   *) instructions_for_work ;;
 esac
 start_daemon

@@ -42,7 +42,7 @@ An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machin
 
 - `taken-merge` (S5's case): the `two-merges` plan and its Verification document, with two acts of a person on purpose, which the deployment's `instructions` tell every role to leave alone.
   Once the plan registers, the person links a draft pull request of their own to the issue (branch `sna-link/<KEY>`, outside the run's `legion/<KEY>-` branches), which holds the issue's close while it is linked and open; the run waits until the daemon's state holds it open and linked in the issue's set.
-  The daemon reads a linked pull request only once Dispatch answers that its webhook App is installed on the repository, which the scratch Dispatch, holding no App key, cannot; so the daemon of this run reaches Dispatch through [`lib/webhook-app-answer.ts`](lib/webhook-app-answer.md), which answers that check and passes every other request on.
+  The daemon reads a linked pull request only once Dispatch answers that its webhook App is installed on the repository, which the scratch Dispatch, holding no App key, cannot; so the daemon of this run reaches Dispatch through [`lib/webhook-app-answer.ts`](lib/webhook-app-answer.md), which answers that check and passes every other request on, and Dispatch takes DPoP proofs signed for its address (`DISPATCH_PROOF_ORIGINS`).
   Once `left`'s reviewer starts, the person squash-merges `left`'s own pull request as soon as GitHub takes the merge, so `left` enters its merge with its merge already made.
   `--expect taken-merge` is the run on S5's head: it then waits for `combine`'s pull request to merge, removes the link, and waits for `done`.
   It passes when [`several-merges-judge.ts`](several-merges-judge.md) `--early-merge left --link-removed-at <the removal>` passes the run's records, and the same judge fails them with `combine`'s merger put on `left`'s merge (`--merger-ran left`, the merger control).
@@ -76,9 +76,9 @@ A run fails at once when the daemon gives up the architect's claim before it ans
 
 ## What the run does
 
-1. Starts Postgres and NATS, provisions the listener's buckets, and starts the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), the listener with its GitHub webhook route, and Dispatch.
+1. Starts Postgres and NATS, provisions the listener's buckets, and starts the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), the listener with its GitHub webhook route, for `taken-merge` [`lib/webhook-app-answer.ts`](lib/webhook-app-answer.md), and Dispatch.
 
-2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, and starts the daemon (for `taken-merge`, behind [`lib/webhook-app-answer.ts`](lib/webhook-app-answer.md)).
+2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, and starts the daemon (for `taken-merge`, with `dispatch_url` at the stand-in).
 
 3. Installs the counter's outbox audit in the daemon's store, before any issue exists.
 
