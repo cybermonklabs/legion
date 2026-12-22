@@ -437,6 +437,78 @@ function shapeOf(value: Value): string {
   return value.shape ?? ".*";
 }
 
+/** A part of a shape: one atom with its quantifier, or a group with the ways through it. */
+type ShapePart = { text: string; ways?: readonly (readonly ShapePart[])[] };
+
+/** The ways through `shape` from `from` to the `)` that closes the group `from` is in, or to its
+ *  end. */
+function shapeWays(shape: string, from: number): { ways: ShapePart[][]; end: number } {
+  const ways: ShapePart[][] = [];
+  let way: ShapePart[] = [];
+  let at = from;
+  while (at < shape.length && shape[at] !== ")") {
+    if (shape[at] === "|") {
+      ways.push(way);
+      way = [];
+      at++;
+      continue;
+    }
+    const start = at;
+    let group: ShapePart[][] | undefined;
+    if (shape[at] === "\\") at += 2;
+    else if (shape[at] === "[") {
+      at++;
+      if (shape[at] === "^") at++;
+      if (shape[at] === "]") at++;
+      while (at < shape.length && shape[at] !== "]") at += shape[at] === "\\" ? 2 : 1;
+      at++;
+    } else if (shape[at] === "(") {
+      const inner = shapeWays(shape, shape.startsWith("(?:", at) ? at + 3 : at + 1);
+      group = inner.ways;
+      at = inner.end + 1;
+    } else at++;
+    const quantifier = /^(?:[*+?]|\{\d*,?\d*\})\??/.exec(shape.slice(at))?.[0] ?? "";
+    at += quantifier.length;
+    const text = shape.slice(start, at);
+    // A group taken more than once is cut nowhere inside: it is one part.
+    way.push(group === undefined || quantifier !== "" ? { text } : { text, ways: group });
+  }
+  ways.push(way);
+  return { ways, end: at };
+}
+
+/** Each way through `parts` cut at its first `=` (`ended`), and the ways that hold none (`open`). */
+function cutAtEquals(parts: readonly ShapePart[]): { ended: string[]; open?: string } {
+  const ended: string[] = [];
+  let open = "";
+  for (const part of parts) {
+    if (part.ways === undefined) {
+      if (part.text === "=") return { ended: [...ended, open] };
+      open += part.text;
+      continue;
+    }
+    const cut = part.ways.map(cutAtEquals);
+    if (cut.every((way) => way.ended.length === 0)) {
+      open += part.text;
+      continue;
+    }
+    for (const way of cut) for (const each of way.ended) ended.push(open + each);
+    const opens = cut.flatMap((way) => (way.open === undefined ? [] : [way.open]));
+    if (opens.length === 0) return { ended };
+    open += opens.length === 1 ? (opens[0] ?? "") : `(?:${opens.join("|")})`;
+  }
+  return { ended, open };
+}
+
+/** The shape of the NAME of a word of shape `shape` that the shell reads as `NAME=VALUE`: each way
+ *  through `shape` cut at its first `=`. A cut inside a group keeps the group closed: `"$name=$v"`
+ *  with `name` one of A and B has the shape `(?:A=|B=).*`, whose names are `(?:A|B)`. */
+function nameShape(shape: string): string {
+  const cut = shapeWays(shape, 0).ways.map(cutAtEquals);
+  const names = cut.flatMap((way) => (way.open === undefined ? way.ended : [...way.ended, way.open]));
+  return names.length === 1 ? (names[0] ?? ".*") : `(?:${names.join("|")})`;
+}
+
 /** `a` then `b`, as the shell joins two parts of one word. */
 function join2(a: Value, b: Value): Value {
   if (a.kind === "text" && a.text === "") return b;
@@ -1062,7 +1134,7 @@ function runDecl(walk: Walk, file: string, text: string, cmd: Node, shell: Shell
       const each = scalars(built);
       if (each === undefined) {
         const why = built.kind === "unknown" ? built.why : "a name is not known";
-        const shape = shapeOf(built).split("=")[0] ?? ".*";
+        const shape = nameShape(shapeOf(built));
         bindTarget(
           walk,
           shell,

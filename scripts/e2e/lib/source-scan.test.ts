@@ -750,6 +750,16 @@ describe("every shape that hides a source from a line reader is read or refused"
         [
           bindRoot,
           'dir="$root/scripts/e2e/lib"',
+          'if [ -n "${pick:-}" ]; then name=dir; else name=other; fi',
+          'export "$name=$unknown_value"',
+          '. "$dir/demo.sh"',
+        ],
+        6,
+      ],
+      [
+        [
+          bindRoot,
+          'dir="$root/scripts/e2e/lib"',
           'printf -v "$unknown_name" %s /elsewhere',
           '. "$dir/demo.sh"',
         ],
