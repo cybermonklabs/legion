@@ -13,12 +13,13 @@ import (
 
 // BlockReadiness answers model.BlockReadiness for block blockID of document artifactID from one
 // tree, so the node, the content version and the document's since cannot come from two states.
-// The node keeps `invalid`, which the text routes take off. The admission uses the socket's
-// parser (schemaPageOf) and rule (admitsWriting), including when retirement refuses the room,
-// so independent question actions can still apply the non-retirement restrictions. It opens no
-// room, offers no preload and admits no socket. A document the socket refuses for its content
-// (ErrDocOutsideSchema, ErrDocNewerContent) has no node to answer, so that is the error.
-func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schemaVersion string, schemaCreatable *string) (model.BlockReadiness, error) {
+// The node keeps `invalid`, which the text routes take off. The admission is the one caller's
+// socket would get, by the socket's parser (schemaPageOf) and rule (admitsWriting), including when
+// retirement refuses the room, so independent question actions can still apply the
+// non-retirement restrictions. It opens no room, offers no preload and admits no socket. A
+// document the socket refuses for its content (ErrDocOutsideSchema, ErrDocNewerContent) has no
+// node to answer, so that is the error.
+func (s *Service) BlockReadiness(ctx context.Context, caller SocketCaller, artifactID, blockID, schemaVersion string, schemaCreatable *string) (model.BlockReadiness, error) {
 	issue, err := s.readIssue(ctx, s.queryFrom(ctx), artifactID)
 	if err != nil {
 		return model.BlockReadiness{}, err
@@ -76,7 +77,7 @@ func (s *Service) BlockReadiness(ctx context.Context, artifactID, blockID, schem
 		page.Set("schema_creatable", *schemaCreatable)
 	}
 	answer.Admission.State = model.AdmissionReadOnly
-	if admitsWriting(open, fleet, schemaPageOf(page), pmdoc.DocumentSince(tree)) {
+	if admitsWriting(caller, open, fleet, schemaPageOf(page), pmdoc.DocumentSince(tree)) {
 		answer.Admission.State = model.AdmissionWritable
 	}
 	if retired {
