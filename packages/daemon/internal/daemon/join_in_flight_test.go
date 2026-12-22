@@ -23,20 +23,18 @@ import (
 // joinMigrations ends the name of each migration left out of the store the release before leaves,
 // so seedOldDefaultSteps writes the shape that release wrote and st.Migrate upgrades it: the mark
 // of a step that runs together and what a task keeps of the reports of such steps, and the column
-// a retro's run keeps of whether its task reported its attestations. They are found by their names
-// rather than their numbers, and they are left out by name, not below a number. The release before
-// has no run_retros.task_attestations column (record/run_retro.go MarkRunStarted at 53aa800b writes
-// no such field); 20261206214137_task_attestations adds it, defaulting an existing old run to false,
-// so leaving it out lets st.Migrate add it after the seed as a real upgrade does, rather than the
-// seed landing on a column that defaults a new row to true. The one-call release's two migrations
-// (submitted_reviews, phase_handoff_report) sort after every other one and are left out as well: the
-// release before writes phases.last_handoff, which phase_handoff_report drops, and st.Migrate
-// applies both at the boot as a real upgrade does. The round counts' drop (no_round_count) is left
-// out too: the release before writes phases.rounds, which it drops. The tree fence installs
-// triggers on task_attestations and submitted_reviews, so boot also applies it after those
-// pending tables exist.
+// a retro's run keeps of whether its task reported its attestations. The fixture leaves these
+// out by name, not by a version cutoff. The release before has no run_retros.task_attestations
+// column (record/run_retro.go MarkRunStarted at 53aa800b writes no such field); the migration
+// defaults old rows to false and new rows to true, so it must run after the seed. The release
+// before writes phases.last_handoff and phases.rounds, which phase_handoff_report and
+// no_round_count drop. The fence needs the pending task_attestations and submitted_reviews
+// tables, and tree_locks needs the fence's triggers and the tree_scope_heads signature. Use the
+// full C3 tree_locks filename so the earlier migration of the same suffix stays applied.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
-	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_tree_fence.up.sql"}
+	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_tree_fence.up.sql",
+	fmt.Sprintf("%d_tree_scope_heads.up.sql", treeScopeHeadsMigration),
+	fmt.Sprintf("%d_tree_locks.up.sql", treeLocksMigration)}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second
@@ -148,7 +146,7 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 // newOldDefaultStepsRig is the store the release before leaves (storeBefore, every embedded
 // migration but joinMigrations),
 // seeded with an issue in testing and an issue in implementing, each on that release's default
-// steps (seedInFlight, seedOldDefaultSteps), with this release's two migrations still pending.
+// steps (seedInFlight, seedOldDefaultSteps), with the upgrade migrations still pending.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
