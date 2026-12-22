@@ -177,7 +177,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // checks are on the server's clock, a fake the row moves one check at a time, each once every
 // socket's check of the one before and every project read it started have returned
 // (checkedThrough), as TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a
-// sign-in's. They are AffirmativeCacheTTL apart, and the verifier reads the same fake, so each
+// sign-in's. They are brokerAnswerHolds() apart, and the verifier reads the same fake, so each
 // check falls where the verifier's kept answer ends and no token's socket wakes between the row's
 // steps. Each of the four sockets starts a project read at the check after the change
 // (server.roomReadsStarted).
@@ -191,7 +191,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // reads a sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
-	const check = ciphertoken.AffirmativeCacheTTL
+	check := brokerAnswerHolds()
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
@@ -295,7 +295,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // check starts a read before roomReadInterval, and the row fails at its count of reads started.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
-	const check = ciphertoken.AffirmativeCacheTTL
+	check := brokerAnswerHolds()
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
@@ -407,7 +407,7 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
 	}
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	kept := read.Add(ciphertoken.AffirmativeCacheTTL)
+	kept := read.Add(brokerAnswerHolds())
 	for next.Before(kept) {
 		next = checkOnce(next)
 	}
