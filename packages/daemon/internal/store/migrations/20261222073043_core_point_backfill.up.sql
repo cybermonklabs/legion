@@ -2,11 +2,12 @@
 -- table state and clock stay unchanged. Keep this in a separate transaction after index creation:
 -- a writer can hold the obligation row while inserting its core event.
 --
--- Way back, with the daemons stopped:
+-- Way back, with the daemons stopped: the restored high-water marks are valid prior-release
+-- state. Never delete them on rollback.
+--
 -- begin;
 -- delete from schema_version where version = 20261222073043;
 -- commit;
--- The restored point high-water marks are valid prior-release state. Never delete them on rollback.
 
 insert into core_obligation_tables (core, project, state)
 select e.core, split_part(e.key, ':', 2),

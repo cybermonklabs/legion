@@ -3,6 +3,7 @@
 -- projects or ordinary events.
 --
 -- Way back, with the daemons stopped:
+--
 -- begin;
 -- drop index core_events_spent_point;
 -- drop function legion_spent_point_id(text);
