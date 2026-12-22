@@ -1108,9 +1108,11 @@ What keeps a pane from the box's machine identity is the Unix user it runs as. U
 a pane reads only what that user may read, so keep the machine identity's token file
 (`AGENT_SECRETS_MACHINE_TOKEN_FILE`) readable by the daemon's user alone: the boot's check of
 which of the daemon's keys the pane user reads
-([Running panes as their own user](#running-panes-as-their-own-user)) does not ask about that
-file. The panes of one pane user share its group, so each can read every other pane's `key.pem`
-and `registration.json`, and with them trade under another pane's session. Without a pane user
+([Running panes as their own user](#running-panes-as-their-own-user)) refuses the boot when the
+pane user can read that file. Each pane has a Dispatch session and a key of its own, but that is
+no access boundary between panes: the panes of one pane user share trust. They share its group,
+so each can read every other pane's `key.pem` and `registration.json`, and with them trade under
+another pane's session. Without a pane user
 every pane runs as the daemon's own Unix user, can read the machine identity's token file and
 `/proc/<the daemon's pid>/environ`, and can trade that identity for the daemon's own session,
 `legion-daemon:<project>`: there is no boundary between a pane and the daemon. Where the machine
