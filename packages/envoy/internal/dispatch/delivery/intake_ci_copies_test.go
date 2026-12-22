@@ -1,7 +1,5 @@
 package delivery
 
-// The intake's durable hears no copy of a CI delivery the listener publishes on GitHub's lane.
-
 import (
 	"slices"
 	"strings"
@@ -16,9 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A copy or Event Streams message is stored first, so a filter that takes one hands it over before
-// the ordinary webhook or settlement events this durable should receive.
-func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
+// The real durable takes both the bare subject and a subject with trailing tokens for every
+// ordinary GitHub kind. Raw CI copies and Event Streams messages are stored first, so a filter
+// that takes either hands it over before the ordinary webhook or settlement events.
+func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -37,7 +36,9 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		event, token, _ := strings.Cut(kind, ".")
 		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
-	publishSubject(t, js, "notifications.github.acme.widgets.stream.7.read")
+	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
+		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
+	}
 	var wanted []string
 	for _, kind := range contracts.GithubTopicKinds {
 		if kind == contracts.GithubCIKind || kind == contracts.GithubEventStreamsKind {
@@ -69,7 +70,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the durable's filters %q %q take %q, want every kind but the CI copies, in order: %q",
+		t.Fatalf("the durable's filters %q %q take %q, want every kind but raw CI copies and Event Streams, in order: %q",
 			deployed.FilterSubject, deployed.FilterSubjects, heard, wanted)
 	}
 	info, err := probe.Info(t.Context())
