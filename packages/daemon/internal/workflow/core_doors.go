@@ -373,7 +373,7 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// An ancestry read can move a passed task to done without calling StartReady again.
-	_, err = e.takeRecordedMerge(ctx, tx, written, nil)
+	_, err = e.takeRecordedPlanMerge(ctx, tx, written, s.plan)
 	return err
 }
 

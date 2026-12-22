@@ -97,7 +97,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stored == nil {
 		return nil
 	}
-	outcome, err := e.takeRecordedMerge(ctx, tx, issue, nil)
+	outcome, err := e.takeRecordedPlanMerge(ctx, tx, issue, stored)
 	if err != nil || outcome.moved {
 		return err
 	}

@@ -498,6 +498,65 @@ func atStep(id string, state record.TaskState) planTask {
 	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, state: state, place: stepPlace(1)}
 }
 
+func TestTaskChangesReadTheMergeOnlyWhenItsTaskWaitsForIt(t *testing.T) {
+	t.Parallel()
+	for _, entry := range []string{"start-ready", "put-task-standing"} {
+		for _, tc := range []struct {
+			name string
+			task planTask
+			want int
+		}{
+			{name: "implementation", task: atStep("b", record.TaskRunning)},
+			{name: "merge", task: atMerge("b", record.TaskRunning), want: 1},
+		} {
+			t.Run(entry+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.task.needs = []string{"a"}
+				shape := mergeShape{attests: entry == "put-task-standing", tasks: []planTask{atStep("a", record.TaskDone), tc.task}}
+				pool, engine, root, _ := seedMergeShape(t, shape)
+				reads := &readyMergeReads{Store: engine.store, key: root.Key}
+				engine.store = reads
+				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					issue, err := engine.store.Issue(ctx, tx, root.Key)
+					if err != nil {
+						return err
+					}
+					if issue == nil {
+						t.Fatal("the fixture lost its issue")
+					}
+					if entry == "put-task-standing" {
+						return engine.PutTaskStanding(ctx, tx, *issue, "a", false)
+					}
+					plan, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+					if err != nil {
+						return err
+					}
+					if plan == nil {
+						t.Fatal("the fixture lost its plan")
+					}
+					return engine.startReady(ctx, tx, *issue, plan, TriggerGateOpened, "test the work that is ready to start")
+				})
+				if got := reads.reads; got != tc.want {
+					t.Fatalf("selected the merging task's pull request %d times, want %d", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+type readyMergeReads struct {
+	record.Store
+	key   string
+	reads int
+}
+
+func (s *readyMergeReads) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, key string) (*record.PullRequest, error) {
+	if key == s.key {
+		s.reads++
+	}
+	return s.Store.MergeRunPullRequestRow(ctx, tx, key)
+}
+
 // heldForSinks fails the test unless key stands held for its plan's tasks that no task needs, from
 // from where from names a phase, its architect told once, and no merger started.
 func heldForSinks(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when string, from phase.Phase) {

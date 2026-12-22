@@ -2195,8 +2195,34 @@ func (e *Engine) takeRecordedMerge(ctx context.Context, tx pgx.Tx, issue record.
 	return e.takeRecordedMergeWithLinks(ctx, tx, issue, applied, false)
 }
 
+// takeRecordedPlanMerge rechecks a merge after another task moves. Use the plan's
+// standing before reading a pull request: a task that has not reached merging cannot
+// take one, except for a stopped child.
+func (e *Engine) takeRecordedPlanMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (mergeTakeOutcome, error) {
+	if !record.InWorkflow(issue) {
+		return mergeTakeOutcome{}, nil
+	}
+	merging, ok := stored.MergingTask()
+	if !ok {
+		return mergeTakeOutcome{}, nil
+	}
+	task, ok := stored.TaskOf(merging)
+	if !ok {
+		return mergeTakeOutcome{}, nil
+	}
+	s := scopeOfTask(issue, stored, task, merging)
+	if !stoppedChild(issue) && !s.awaitsMerge() {
+		return mergeTakeOutcome{}, nil
+	}
+	return e.takeRecordedMergeOn(ctx, tx, issue, nil, false, &s)
+}
+
 // Only a boot sweep or a changed link can take the inherited linked fallback.
 func (e *Engine) takeRecordedMergeWithLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, tryLinked bool) (mergeTakeOutcome, error) {
+	return e.takeRecordedMergeOn(ctx, tx, issue, applied, tryLinked, nil)
+}
+
+func (e *Engine) takeRecordedMergeOn(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, tryLinked bool, known *TaskScope) (mergeTakeOutcome, error) {
 	if !record.InWorkflow(issue) {
 		return mergeTakeOutcome{}, nil
 	}
@@ -2217,7 +2243,12 @@ func (e *Engine) takeRecordedMergeWithLinks(ctx context.Context, tx pgx.Tx, issu
 	if !recordedOwnMerge(pr, stopped) {
 		return mergeTakeOutcome{}, nil
 	}
-	s, err := e.mergingScope(ctx, tx, issue)
+	var s TaskScope
+	if known == nil {
+		s, err = e.mergingScope(ctx, tx, issue)
+	} else {
+		s, err = scopeWithRun(ctx, e.store, tx, *known)
+	}
 	if err != nil {
 		return mergeTakeOutcome{}, err
 	}
