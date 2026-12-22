@@ -5886,14 +5886,36 @@
       "kind": "durable",
       "stream": "ENVOY_NOTIFICATIONS",
       "name": "listener-<ENVOY_MACHINE_ID>",
-      "settings": {}
+      "settings": {
+        "ENVOY_CONSUMER_NAMES": ""
+      }
+    },
+    {
+      "process": "dispatch-listener",
+      "kind": "durable",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "listener-<ENVOY_MACHINE_ID>~<fresh>",
+      "settings": {
+        "ENVOY_CONSUMER_NAMES": "fresh"
+      }
     },
     {
       "process": "webhook-listener",
       "kind": "durable",
       "stream": "ENVOY_NOTIFICATIONS",
       "name": "listener-<ENVOY_MACHINE_ID>",
-      "settings": {}
+      "settings": {
+        "ENVOY_CONSUMER_NAMES": ""
+      }
+    },
+    {
+      "process": "webhook-listener",
+      "kind": "durable",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "listener-<ENVOY_MACHINE_ID>~<fresh>",
+      "settings": {
+        "ENVOY_CONSUMER_NAMES": "fresh"
+      }
     }
   ],
   "events": [
