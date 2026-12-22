@@ -371,7 +371,8 @@ go_test(
     }),
 )
 
-# The skill-scenario rig runs this executable with its own -test.run selection.
+# The skill-scenario rig runs this executable with its own -test.run selection, and the live
+# proofs' Bazel targets (scripts/e2e/lib/proofs.bzl) run it as their driver (LEGION_E2E_DRIVER).
 # The rig runs it directly, not under `bazel test`, so no inherited test env reaches it: env = {}.
 go_test_part(
     name = "rig_binary",
@@ -384,7 +385,10 @@ go_test_part(
     gotags = ["e2e"],
     services = [],
     tags = ["manual"],
-    visibility = ["//packages/daemon:__pkg__"],
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
