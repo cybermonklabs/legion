@@ -8,7 +8,7 @@
  * as one request of the client.
  */
 
-import { api } from "./client";
+import { ApiError, api } from "./client";
 
 /** One event of a stream. */
 export interface StreamEvent {
@@ -75,14 +75,12 @@ export function eventStreamDecoder(
 }
 
 /**
- * Reads the stream at `path` (`api.readStream`, with `lastEventId` as `Last-Event-ID` where
- * given), handing each event to `onEvent` as its blank line arrives. Resolves `"end"` once an
- * event named `end` has reached `onEvent`, and `"gone"` where the stream is not there or not
- * whole: a 404 (a build with no such route) or any other refusal, a connection that failed, a
- * body that ends or fails before its `end` event, or an abort of `signal`, after which no event
- * reaches `onEvent`. The caller then reads the state the stream was showing. An `onEvent` that
- * throws rejects with its throw. A body left before its end is cancelled, so its connection
- * closes rather than staying open behind the next.
+ * Hands each frame to `onEvent` as its blank line arrives, resuming after `lastEventId` if given.
+ * A Going answer reports `"end"` at a clean body close (the caller checks for a terminal frame
+ * and can reopen). A 404 or a network error while reading its body reports `"gone"`; other
+ * refusals and aborts reject. A model draft reports `"end"` only at its explicit `end` frame and
+ * `"gone"` for a refusal, a premature body close or failure, or an abort. In either case an
+ * `onEvent` throw rejects, and a body left open is cancelled.
  */
 export async function readEventStream(
   path: string,
@@ -90,37 +88,49 @@ export async function readEventStream(
   signal: AbortSignal,
   lastEventId?: string
 ): Promise<"end" | "gone"> {
+  const going = /^\/api\/v2\/going-requests\/[^/]+\/stream$/.test(path);
   let body: ReadableStream<Uint8Array> | null;
   try {
-    body = (await api.readStream(path, signal, lastEventId)).body;
-  } catch {
-    return "gone";
+    const response = await (going
+      ? api.eventStream(path, signal, lastEventId)
+      : api.readStream(path, signal, lastEventId));
+    body = response.body;
+  } catch (error) {
+    if (!going || (error instanceof ApiError && error.status === 404)) return "gone";
+    throw error;
   }
-  if (body === null || signal.aborted) {
+  if (signal.aborted) {
     await body?.cancel().catch(() => undefined);
+    if (going) signal.throwIfAborted();
     return "gone";
   }
+  if (body === null) return going ? "end" : "gone";
   const reader = body.getReader();
   const text = new TextDecoder();
-  let ended = false;
+  let draftEnded = false;
   let finished = false;
   const decode = eventStreamDecoder((event) => {
-    if (ended || signal.aborted) return;
+    if (draftEnded || signal.aborted) return;
     onEvent(event);
-    ended = event.name === "end";
+    draftEnded = !going && event.name === "end";
   });
   const stop = () => {
     void reader.cancel().catch(() => undefined);
   };
   signal.addEventListener("abort", stop, { once: true });
   try {
-    while (!ended && !signal.aborted) {
-      // A body that fails is a stream that went.
-      const piece = await reader.read().catch(() => undefined);
-      if (piece === undefined) {
-        finished = true;
+    while (!draftEnded && !signal.aborted) {
+      let piece: ReadableStreamReadResult<Uint8Array>;
+      try {
+        piece = await reader.read();
+      } catch (error) {
+        if (going) {
+          signal.throwIfAborted();
+          if (!(error instanceof TypeError)) throw error;
+        }
         return "gone";
       }
+      if (signal.aborted) break;
       if (piece.done) {
         finished = true;
         decode(text.decode(), true);
@@ -128,7 +138,8 @@ export async function readEventStream(
       }
       decode(text.decode(piece.value, { stream: true }));
     }
-    return ended ? "end" : "gone";
+    if (going) signal.throwIfAborted();
+    return draftEnded || (going && finished) ? "end" : "gone";
   } finally {
     signal.removeEventListener("abort", stop);
     if (!finished && !signal.aborted) {

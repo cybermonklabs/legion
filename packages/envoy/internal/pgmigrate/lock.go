@@ -577,13 +577,15 @@ const (
 // So the budget bounds the time a start spends in attempts that time out and in the pauses
 // between them, not the start: a start also takes its migrations' successful attempts, however
 // long they run, and the attempt running when the budget runs out overruns it. Where that
-// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and its
-// retry returns within deadlineCleanup (8 s) after that; where its waits hold none, it keeps each
-// wait up to its own bound (its lock_timeout, or IndexBuildLockTimeout for a concurrent build or
-// drop), and the diagnosis after it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In
-// both cases the rollback follows, and in Dispatch the advisory key's release. The deploy's Pulumi
-// apply waits for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's default
-// progressDeadlineSeconds, which Dispatch's Deployment in
+// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and the
+// package's own steps after that take at most deadlineCleanup (8 s), once a cutting reading sends
+// its query: each cutting reading before the one that cancels adds its own bound and the next
+// tick's interval. Where its waits hold none, it keeps each wait up to its own bound (its
+// lock_timeout, or IndexBuildLockTimeout for a concurrent build or drop), and the diagnosis after
+// it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback of the
+// attempt's transaction comes on top, and in Dispatch the advisory key's release. The deploy's
+// Pulumi apply waits for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's
+// default progressDeadlineSeconds, which Dispatch's Deployment in
 // packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run long must fit
 // that deadline itself, since the runner does not enforce it.
 const LockTimeoutRetryBudget = 3 * time.Minute
@@ -1176,6 +1178,10 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 	timedOut.Diagnoses = diagnose(ctx)
 }
 
+// notCollected joins a diagnosis's label ("diagnosis", or a holder's "diagnosis of pid N") to why
+// it was not read.
+const notCollected = " not collected: "
+
 // diagnoseHolders reads holderDiagnosis for each holder on a connection opened by dial, in a
 // read-only transaction, within LockTimeout on c. The attempt has ended before the diagnosis
 // runs (DiagnoseLockTimeout). Rollback and close share diagnosisCleanupTimeout, and dial's release
@@ -1190,7 +1196,7 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 	defer cancel()
 	conn, release, err := dial(ctx)
 	if err != nil {
-		return []string{"diagnosis not collected: " + err.Error()}
+		return []string{"diagnosis" + notCollected + err.Error()}
 	}
 	// The rollback goes first and the close second: the rollback needs the connection the close
 	// ends. Both run on one context of their own (diagnosisCleanupTimeout), which bounds the two
@@ -1209,7 +1215,7 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 	}()
 	tx, err = conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return []string{"diagnosis not collected: " + diagnosisFailure(err)}
+		return []string{"diagnosis" + notCollected + diagnosisFailure(err)}
 	}
 	diagnoses := make([]string, len(holders))
 	for i, holder := range holders {
@@ -1240,15 +1246,15 @@ func holderDiagnosis(ctx context.Context, tx pgx.Tx, pid uint32) string {
 	label := fmt.Sprintf("diagnosis of pid %d", pid)
 	nested, err := tx.Begin(ctx)
 	if err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	defer nested.Rollback(ctx)
 	if _, err := nested.Exec(ctx, "select pg_stat_clear_snapshot()"); err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	rows, err := nested.Query(ctx, diagnosisQuery, pid)
 	if err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	defer rows.Close()
 	var activity string
@@ -1259,7 +1265,7 @@ func holderDiagnosis(ctx context.Context, tx pgx.Tx, pid uint32) string {
 		var xactStart *time.Time
 		var granted *bool
 		if err := rows.Scan(&state, &xactStart, &xid, &waitType, &waitEvent, &query, &lockType, &mode, &granted, &relation); err != nil {
-			return label + " not collected: " + diagnosisFailure(err)
+			return label + notCollected + diagnosisFailure(err)
 		}
 		if !read {
 			read = true
@@ -1301,7 +1307,7 @@ func holderDiagnosis(ctx context.Context, tx pgx.Tx, pid uint32) string {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return label + " not collected: " + diagnosisFailure(err)
+		return label + notCollected + diagnosisFailure(err)
 	}
 	if !read {
 		return label + ": the session had ended when the diagnosis read it"
@@ -1602,13 +1608,15 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 //
 // The race it leaves: Postgres can grant the lock between the statement's read of pg_locks and the
 // moment the cancel takes effect. The cancel then interrupts the statement's own work, rolling a
-// transactional attempt back so the next start runs the migration again. The guarantee holds while
-// the watch can read: each reader-holding lock wait the watch sees from the cut on is cancelled,
-// failing the start by the cut + deadlineInterval + deadlineCleanup, plus diagnosisCleanupTimeout
-// and the close of its connection for a build or a drop, plus the rollback (and, in Dispatch, the
-// advisory key's release); where the watch cannot read at all past the cut (the dial or the query
-// fails), nothing cancels the wait. It is not a promise that no work of the migration is ever
-// interrupted.
+// transactional attempt back so the next start runs the migration again. The guarantee needs a
+// cutting reading that sends its query: each reader-holding lock wait the watch sees from the cut
+// on is cancelled, failing the start by the cut + deadlineInterval + deadlineCleanup, plus
+// diagnosisCleanupTimeout and the close of its connection for a build or a drop, plus the rollback
+// (and, in Dispatch, the advisory key's release). Each cutting reading before the one that
+// cancels (its dial fails or uses up the reading's bound, or its connection breaks before Postgres
+// runs its query) adds its own bound and the next tick's interval, and where every reading past
+// the cut fails before it sends its query, nothing cancels the wait. It is not a promise that no
+// work of the migration is ever interrupted.
 const cancelWaitQuery = lockWaitColumns + `,
 		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (
