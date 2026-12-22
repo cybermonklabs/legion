@@ -291,7 +291,7 @@ def handoffOfRow (phase : Phase) (row : Row) : Handoff :=
   let (word, writer) := handoffOf phase
   { word := if writer == row.role then word else "", version := row.version, role := row.role,
     session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
-    record := "" }
+    record := row.record }
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
@@ -705,7 +705,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       continue
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { (handoffOfRow step.phase row) with record := row.record } ended worked
+    st := moveOn st ti (handoffOfRow step.phase row) ended worked
   return st
 
 /-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
