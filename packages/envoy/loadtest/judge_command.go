@@ -66,7 +66,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		"git merge-base --is-ancestor <commit> <judge-input.json's run.server_commit>, run in -repo, decides whether the build holds each; "+
 		"the report's header and its sizing name each change, both commits and that answer, and each line of a lacked change's routes and of "+
 		"their families says in its reason: the build's commit lacks <name> (<link>): <summary>. Any other answer of git, or a run with no "+
-		"server commit, refuses the run, naming the change and git's words (default: none)")
+		"server commit, refuses the run, naming the change and git's words or judge-input.json's run.server_commit_unread (default: none)")
 	repo := fs.String("repo", "", "the git repository holding the -named-changes commits and the run's Dispatch commit (with -named-changes; default: the one the current directory is in)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-named-changes <file> [-repo <dir>]]")
@@ -136,7 +136,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return err
 	}
 	in.Floors = *floors
-	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2.ServerCommit, changes); err != nil {
+	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2, changes); err != nil {
 		return err
 	}
 	if *job != "" && in.CPUFile != podCPUFileName {

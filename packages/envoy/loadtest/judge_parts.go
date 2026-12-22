@@ -286,8 +286,9 @@ type kubePodList struct {
 
 type kubePod struct {
 	Metadata struct {
-		Name string `json:"name"`
-		UID  string `json:"uid"`
+		Name   string            `json:"name"`
+		UID    string            `json:"uid"`
+		Labels map[string]string `json:"labels"`
 	} `json:"metadata"`
 	Status struct {
 		ContainerStatuses []kubeContainerStatus `json:"containerStatuses"`
@@ -296,6 +297,7 @@ type kubePod struct {
 
 type kubeContainerStatus struct {
 	Name         string `json:"name"`
+	ImageID      string `json:"imageID"`
 	RestartCount int    `json:"restartCount"`
 	LastState    struct {
 		Terminated *struct {

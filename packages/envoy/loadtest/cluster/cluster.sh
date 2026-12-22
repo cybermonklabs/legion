@@ -906,7 +906,8 @@
 # start absent); hub-store.json, each hub pod's claim and its peak use (The hub's data volumes,
 # above); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
 # the run as loadgen run starts and after the drain, before Dispatch is scaled to 0, which
-# judge-input reads each pod's restarts from (a listing kubectl refused is noted and not written);
+# judge-input reads each pod's restarts and the image each Dispatch pod ran from (a listing kubectl
+# refused is noted and not written);
 # disturbed-pods.json, {read_at, events_error, pods: [{pod, deployment, node, reason, message, at,
 # from}]}, each pod of the run the cluster preempted, evicted or lost, read beside the end listing
 # from the run's pods, the Deployments, StatefulSets and Jobs that own them and the namespace's pod
@@ -7923,10 +7924,11 @@ replay_pods_json() {
 
 # replay_pods_listing NAME DIR WHEN: every pod of the run as the API lists it, into
 # DIR/pods-window-WHEN.json and the runner's step directory, where judge-input reads each pod's
-# restarts and last termination between the window's start and end listings, and the deleted-pod
-# watch starts from the start listing's resourceVersion. The read is the API's PodList (get --raw):
-# kubectl get's own -o json List always holds an empty resourceVersion. A listing that fails is
-# noted and no file is written, which the judge reads as unmeasured.
+# restarts and last termination between the window's start and end listings and the image each
+# Dispatch pod ran (the kubelet's imageID), and the deleted-pod watch starts from the start
+# listing's resourceVersion. The read is the API's PodList (get --raw): kubectl get's own -o json
+# List always holds an empty resourceVersion. A listing that fails is noted and no file is
+# written, which the judge reads as unmeasured.
 replay_pods_listing() {
   local name=$1 file=$2/pods-window-$3.json selector
   selector=$(jq -rn --arg s "$RUN_LABEL=$RUN" '$s | @uri')
@@ -8283,6 +8285,7 @@ replay_mix_fleet_up() {
 # build's image digest from images.json. A run without --fleet writes its one build; a --fleet run
 # writes both. It runs while the processes are still registered (before the final stop); fleet.json
 # ships to the Job's log with job-files (replay_judge) and the report carries it as fleet.peers.
+# judge-input reads images.json in the runner too, for the build of the image the Dispatch pods ran.
 replay_images_json() {
   local name=$1 dir=$RUN_DIR/steps/$1 images script sha _
   if [ -n "${OPT[fleet]:-}" ]; then

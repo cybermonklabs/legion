@@ -62,17 +62,22 @@ func readNamedChanges(path string) ([]namedChange, error) {
 	return changes, nil
 }
 
-// namedChangesHeld is whether the Dispatch build of commit build holds each change: git
-// merge-base --is-ancestor of the change's commit and build, run in repo ("" for the current
+// namedChangesHeld is whether the Dispatch build of run's server commit holds each change: git
+// merge-base --is-ancestor of the change's commit and that commit, run in repo ("" for the current
 // directory), exits 0 where it holds the change and 1 where it does not. Any other outcome (a
-// commit git does not know, a directory in no repository) or a run with no build commit is an
-// error naming the change and git's words: a change read as held or lacked without git's answer
-// would put the wrong reason on the report's lines.
-func namedChangesHeld(ctx context.Context, repo, build string, changes []namedChange) ([]heldChange, error) {
+// commit git does not know, a directory in no repository) or a run with no server commit is an
+// error naming the change and git's words, or why the run names no server commit: a change read as
+// held or lacked without git's answer would put the wrong reason on the report's lines.
+func namedChangesHeld(ctx context.Context, repo string, run reportRun, changes []namedChange) ([]heldChange, error) {
+	build := run.ServerCommit
 	var out []heldChange
 	for _, c := range changes {
 		if build == "" {
-			return nil, fmt.Errorf("the named change %s: the run names no Dispatch build commit (judge-input.json's run.server_commit) to read its commit %s against", c.Name, c.Commit)
+			why := ""
+			if run.ServerCommitUnread != "" {
+				why = ": " + run.ServerCommitUnread
+			}
+			return nil, fmt.Errorf("the named change %s: the run names no Dispatch build commit (judge-input.json's run.server_commit) to read its commit %s against%s", c.Name, c.Commit, why)
 		}
 		var stderr strings.Builder
 		cmd := exec.CommandContext(ctx, "git", "merge-base", "--is-ancestor", c.Commit, build)

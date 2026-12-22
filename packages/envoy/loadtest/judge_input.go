@@ -57,7 +57,11 @@ import (
 //   - pods-window-start.json the run's pods as the Kubernetes API listed them at the window's start
 //     pods-window-end.json   and at its end, before a Dispatch process was stopped: the restarts
 //                            of each container in the window (podRestartsOf), unread where the
-//                            step holds one of the two alone.
+//                            step holds one of the two alone, and with pods-window-deleted.json the
+//                            image each Dispatch pod ran (serverBuildOf).
+//   - images.json            each build commit of the run and its image reference by digest
+//                            (cluster.sh's replay_images_json): the commit of the image the
+//                            Dispatch pods ran.
 //   - disturbed-pods.json    each pod of the run the cluster preempted, evicted or lost, as
 //                            cluster.sh read the run's pods and their events before they could go
 //                            (disturbedPodsRecord), each placed before the window, in it or after it
@@ -333,7 +337,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 
 	unsent := outboxOldestUnsentOf(procs, ws, we)
 	j := judgeInputJSON{
-		Run:                   runIdentity(meta, sum, ws, we),
+		Run:                   runIdentity(step, meta, sum, ws, we),
 		Window:                window,
 		Families:              families,
 		RouteDaily:            routeDaily,
@@ -923,17 +927,19 @@ func replayEntries(sum summary) []replayEntryCounts {
 	return out
 }
 
-// runIdentity is the report's run identity, from meta.json's build record and summary.json's mix
-// block: what the measures were measured on.
-func runIdentity(meta metaFile, sum summary, ws, we time.Time) reportRun {
+// runIdentity is the report's run identity, from the step's record of the Dispatch build it served
+// from (serverBuildOf), meta.json and summary.json's mix block: what the measures were measured on.
+func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) reportRun {
 	run := reportRun{
-		RunID:             meta.Step,
-		ServerCommit:      meta.DispatchCommit,
-		ServerImageDigest: meta.DispatchBinarySHA256,
-		HarnessCommit:     meta.BuildCommit,
-		FamiliesVersion:   familiesVersion,
-		Window:            reportWindow{From: ws, To: we},
+		RunID: meta.Step,
+		// loadgen run's -build-commit: on a local stack the checkout's commit (stack.sh build-info),
+		// the harness's unless LOADTEST_DISPATCH_SRC names another; on a cluster the Dispatch build's,
+		// since a cluster step records no commit of the harness itself.
+		HarnessCommit:   meta.BuildCommit,
+		FamiliesVersion: familiesVersion,
+		Window:          reportWindow{From: ws, To: we},
 	}
+	run.ServerCommit, run.ServerImageDigest, run.ServerCommitUnread = serverBuildOf(step, meta)
 	if sum.Mix != nil {
 		run.MixSHA256 = sum.Mix.MixSHA256
 		run.CopyRecordSHA256 = sum.Mix.CopySHA256
@@ -947,4 +953,111 @@ func runIdentity(meta metaFile, sum summary, ws, we time.Time) reportRun {
 		}
 	}
 	return run
+}
+
+// imagesFileName is cluster.sh's map of each build commit of the run to its image reference by
+// digest (replay_images_json), the map loadgen fleet-peers reads as -images.
+const imagesFileName = "images.json"
+
+// dispatchRoleLabel is the label whose value dispatch marks the run's Dispatch servers. A migrate
+// Job's pods and the ranking Dispatch's run the same container under another value.
+const dispatchRoleLabel = "dispatch-loadtest/role"
+
+// serverBuildOf is the Dispatch build the run served from: the commit, the image digest, and why
+// the commit is empty where it is. A cluster step's pod listings give the digest the kubelet
+// reports each Dispatch pod ran, and images.json the one build commit of an image of that digest; a
+// build record names what was built, not what served. A step whose listings name no image a
+// Dispatch pod ran is a local stack's, whose meta.json names the binary the stack ran, or else
+// names no build.
+func serverBuildOf(step string, meta metaFile) (commit, digest, unread string) {
+	ran, err := dispatchImagesRan(step)
+	if err != nil {
+		return "", "", err.Error()
+	}
+	switch {
+	case len(ran) == 0 && meta.DispatchCommit != "":
+		return meta.DispatchCommit, meta.DispatchBinarySHA256, ""
+	case len(ran) == 0:
+		return "", "", fmt.Sprintf("the step's pod listings (%s, %s, %s) name no image a Dispatch pod ran and meta.json names no Dispatch build, so the image the run served from is unknown",
+			podsWindowStartFile, podsWindowEndFile, podsWindowDeletedFile)
+	case len(ran) > 1:
+		var each []string
+		for _, d := range sortedKeys(ran) {
+			each = append(each, fmt.Sprintf("%s (%s)", d, strings.Join(ran[d], ", ")))
+		}
+		return "", "", fmt.Sprintf("the Dispatch pods ran %d images: %s", len(ran), strings.Join(each, "; "))
+	}
+	digest = sortedKeys(ran)[0]
+	images, found, err := readStepFile[map[string]string](filepath.Join(step, imagesFileName), "images", "a map of build commit to image reference", true)
+	switch {
+	case err != nil:
+		return "", digest, err.Error()
+	case !found:
+		return "", digest, fmt.Sprintf("the step holds no %s to name the build of %s, the image the Dispatch pods ran", imagesFileName, digest)
+	}
+	var commits []string
+	for c, ref := range images {
+		if imageDigestOf(ref) == digest {
+			commits = append(commits, c)
+		}
+	}
+	slices.Sort(commits)
+	switch len(commits) {
+	case 1:
+		return commits[0], digest, ""
+	case 0:
+		return "", digest, fmt.Sprintf("%s names no build of %s, the image the Dispatch pods ran", imagesFileName, digest)
+	default:
+		return "", digest, fmt.Sprintf("%s names %d builds of %s, the image the Dispatch pods ran: %s", imagesFileName, len(commits), digest, strings.Join(commits, ", "))
+	}
+}
+
+// dispatchImagesRan is, by the digest of each image the kubelet reports a Dispatch pod's server
+// container ran, the pods that ran it: the pods listed at the window's start and end and those the
+// watch saw deleted between, so a pod that came and went in the window counts too.
+func dispatchImagesRan(step string) (map[string][]string, error) {
+	var pods []kubePod
+	for _, f := range []struct{ name, noun string }{{podsWindowStartFile, "pods at the window's start"}, {podsWindowEndFile, "pods at the window's end"}} {
+		l, _, err := readStepFile[kubePodList](filepath.Join(step, f.name), f.noun, "a pod listing", true)
+		if err != nil {
+			return nil, err
+		}
+		pods = append(pods, l.Items...)
+	}
+	deleted, _, err := readStepFile[podDeletionRecord](filepath.Join(step, podsWindowDeletedFile), "deleted pods", "a deleted-pod watch record", true)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range deleted.Events {
+		pods = append(pods, e.Object)
+	}
+	ran := map[string][]string{}
+	for _, p := range pods {
+		if p.Metadata.Labels[dispatchRoleLabel] != "dispatch" {
+			continue
+		}
+		for _, c := range p.Status.ContainerStatuses {
+			if c.Name != cgroupDispatchContainer || c.ImageID == "" {
+				continue
+			}
+			d := imageDigestOf(c.ImageID)
+			if !slices.Contains(ran[d], p.Metadata.Name) {
+				ran[d] = append(ran[d], p.Metadata.Name)
+			}
+		}
+	}
+	for _, names := range ran {
+		slices.Sort(names)
+	}
+	return ran, nil
+}
+
+// imageDigestOf is the digest an image reference names after its last @, whatever its registry,
+// repository or the runtime's scheme prefix (docker-pullable://); a reference with no @ is taken
+// whole.
+func imageDigestOf(ref string) string {
+	if i := strings.LastIndexByte(ref, '@'); i >= 0 {
+		return ref[i+1:]
+	}
+	return ref
 }

@@ -1334,6 +1334,44 @@ func TestEffectsCountsOnlyTheWritesOwnPrimaryEvent(t *testing.T) {
 	wantEffect(t, m, measureEffectsDoubled, measureFail, 1)
 }
 
+// TestAReplayedHandoffIsCommittedOnce: a handoff the replay writes through the head's server is
+// counted committed once (db_count 1), not lost. Its handoff.recorded carries the handoff's id, not
+// the body the marker is in, so this holds only while the commit trigger reads the marker from the
+// handoff the event names.
+func TestAReplayedHandoffIsCommittedOnce(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, commitTriggerSQL); err != nil {
+		t.Fatal(err)
+	}
+	handler := newAgentTestServer(t, database)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	copyTestPost(t, handler, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Handoffs"}`, traceProject))
+	copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"Hand off","spec":"# Spec\n\nText.\n"}`, traceProject))
+
+	const nonce, route = 314, "POST /api/v1/issues/{key}/handoffs/{phase}"
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	entry := &mixEntry{Name: route, Method: http.MethodPost, Route: "/api/v1/issues/{key}/handoffs/{phase}", Kind: kindWrite,
+		source: &mixRoute{AnswerBytes: mixBytes{P50: 100, P95: 200}}}
+	body, _ := mixBodyGens[route](mr.setup, entry, rand.New(rand.NewPCG(1, 1)), markerTag(nonce, 1), traceSession)
+	recs := newCollector[reqRec](1)
+	mr.send(ctx, newAPI(server.URL, mixAgentToken, 1), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues/" + traceIssue + "/handoffs/implement",
+		caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: 1, body: body}, true, recs)
+	if sent := recs.snapshot(); len(sent) != 1 || sent[0].status != http.StatusCreated {
+		t.Fatalf("the replayed handoff was answered %+v, want 201", sent)
+	}
+	commits, err := readCommits(ctx, isolatedTestDatabaseURL(t, ctx, database), nonce, mr.markers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eff := mr.effects(nonce, commits, mixFrames{})
+	if len(eff.Writes) != 1 || eff.Writes[0].DBCount != 1 {
+		t.Errorf("the replayed handoff's effects writes are %+v (commit rows %+v), want one %s committed once (db_count 1)", eff.Writes, commits, route)
+	}
+	wantEffect(t, effectsMeasuresByID(t, eff), measureEffectsLost, measurePass, 0)
+}
+
 // TestEveryMixWriteRouteHasAnEventTypeEntry: every write route the replay's body generators serve
 // (mixBodyGens) has an entry in mixWriteEventType (an event type, or "" for a route that appends no
 // marker-carrying event), so a route added to mixBodyGens later without one fails here rather than

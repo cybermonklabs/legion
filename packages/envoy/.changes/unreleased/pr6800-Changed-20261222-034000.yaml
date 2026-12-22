@@ -30,7 +30,13 @@ body: |-
   phase first prints the settler's failures from every Dispatch pod's log since the phase began.
   The pre-window phase drains the check states settler last in step 1, until no mark of it is due,
   since every Dispatch pod settles and the other drains feed it, and reads its R after that; its
-  raise marks every issue a trigger can mark, not only the issues that hold check states.
+  raise marks every issue a trigger can mark, not only the issues that hold check states. A
+  replayed handoff counts as committed: the commit trigger reads its marker from the handoff that
+  its handoff.recorded event names, where it had counted every handoff lost. A cluster run records
+  the image each Dispatch pod ran, as the cluster reports it, and `loadgen judge` names the run's
+  Dispatch image and its commit from it and the step's images.json, so `-named-changes` judges the
+  run; where the pods ran different images or images.json names none of them, it says so and
+  refuses.
 time: 2026-12-22T03:40:00Z
 custom:
     Issue: pr6800

@@ -351,8 +351,9 @@ var mixWriteEventType = map[string]string{
 	// (internal/dispatch/api/artifacts.go:1052).
 	"POST /api/v1/issues/{key}/artifacts":   evArtifactCreated,
 	"POST /api/v1/projects/{key}/artifacts": evArtifactCreated,
-	// recordHandoff appends handoff.recorded, carrying the handoff the marker is in
-	// (internal/dispatch/api/handoffs.go:137).
+	// recordHandoff appends handoff.recorded, carrying only the id of the handoff whose body the
+	// marker is in (internal/dispatch/api/handoffs.go:198); the commit trigger reads the marker from
+	// the handoff that id names (commit-trigger.sql).
 	"POST /api/v1/issues/{key}/handoffs/{phase}": "handoff.recorded",
 	// recordResult appends result.recorded, carrying the observed text the marker is in
 	// (internal/dispatch/api/results.go:653).

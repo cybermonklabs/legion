@@ -3,6 +3,7 @@ package main
 //ci:reads packages/envoy/internal/dispatch/docs/compaction_sweep.go TestTheSweepReadingReadsTheLineTheServersSweepLogs parses the line each pass of the server's compaction sweep logs
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -166,6 +167,118 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
+	}
+}
+
+// The digests of two Dispatch images: the one a run's Dispatch pods ran, and another.
+var (
+	digestRan   = "sha256:" + strings.Repeat("a", 64)
+	digestOther = "sha256:" + strings.Repeat("b", 64)
+)
+
+// podOfImage is one pod of a run as the Kubernetes API lists it, with its role label and the
+// imageID the kubelet reports for its envoy-dispatch container: imageID, else the registry's
+// repository at digest.
+func podOfImage(name, role, digest, imageID string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": name, "uid": name + "-uid",
+			"labels": map[string]string{"dispatch-loadtest/run": "lt-run", "dispatch-loadtest/role": role}},
+		"status": map[string]any{"phase": "Running", "containerStatuses": []map[string]any{{
+			"name": "envoy-dispatch", "image": "ghcr.io/example/envoy:main", "restartCount": 0,
+			"imageID": cmp.Or(imageID, "ghcr.io/example/envoy@"+digest)}}},
+	}
+}
+
+// writeClusterBuild makes dir a cluster step's: its meta.json names the build commit cluster.sh
+// passes and no Dispatch build record; its pod listings at the window's start and end are start
+// and end, each absent where nil; and its images.json is images, absent where nil.
+func writeClusterBuild(t *testing.T, dir, buildCommit string, start, end []map[string]any, images map[string]string) {
+	t.Helper()
+	meta, err := readStepMeta(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.BuildCommit, meta.DispatchCommit, meta.DispatchBinarySHA256 = buildCommit, "", ""
+	writeJudgeStepJSON(t, dir, "meta.json", meta)
+	for name, items := range map[string][]map[string]any{podsWindowStartFile: start, podsWindowEndFile: end} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if items != nil {
+			writeJudgeStepJSON(t, dir, name, map[string]any{"kind": "PodList", "metadata": map[string]any{"resourceVersion": "100"}, "items": items})
+		}
+	}
+	if images != nil {
+		writeJudgeStepJSON(t, dir, "images.json", images)
+	}
+}
+
+// TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan: for a cluster step, whose meta.json
+// names no Dispatch build record, judge-input reads the digest of the image the kubelet reports each
+// Dispatch pod ran, in the pod listings at the window's start and end and the deleted pods between,
+// and names as the server's commit the one build images.json maps to an image of that digest. A
+// migrate Job's pod and the ranking Dispatch's run the same container and are no server. Where
+// images.json names no build of that digest, maps the build commit to another image, or is
+// missing, the run keeps the digest and names no commit; pods that ran two images, and listings
+// that name no image a Dispatch pod ran, give neither; each says why.
+func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
+	ref := func(digest string) string { return "ghcr.io/example/envoy@" + digest }
+	start := []map[string]any{
+		podOfImage("dispatch-a", "dispatch", digestRan, ""),
+		podOfImage("dispatch-migrate-x", "migrate", digestOther, ""),
+		podOfImage("dispatch-rank-y", "dispatch-rank", digestOther, ""),
+	}
+	end := []map[string]any{
+		podOfImage("dispatch-a", "dispatch", digestRan, ""),
+		podOfImage("dispatch-b", "dispatch", digestRan, "docker-pullable://mirror.example/legion/envoy@"+digestRan),
+	}
+	twoImages := []map[string]any{podOfImage("dispatch-a", "dispatch", digestRan, ""), podOfImage("dispatch-b", "dispatch", digestOther, "")}
+	for _, c := range []struct {
+		name                string
+		start, end, deleted []map[string]any
+		images              map[string]string
+		commit, digest      string
+		unread              []string
+	}{
+		{name: "one image", start: start, end: end,
+			images: map[string]string{"buildcommit": ref(digestRan), "othercommit": ref(digestOther)}, commit: "buildcommit", digest: digestRan},
+		{name: "images.json names no build of the image", start: start, end: end,
+			images: map[string]string{"othercommit": ref(digestOther)}, digest: digestRan, unread: []string{"images.json", digestRan}},
+		{name: "images.json maps the build commit to another image", start: start, end: end,
+			images: map[string]string{"buildcommit": ref(digestOther)}, digest: digestRan, unread: []string{"images.json", digestRan}},
+		{name: "no images.json", start: start, end: end, digest: digestRan, unread: []string{"images.json", digestRan}},
+		{name: "two images", start: start, end: twoImages,
+			images: map[string]string{"buildcommit": ref(digestRan), "othercommit": ref(digestOther)},
+			unread: []string{digestRan, digestOther, "dispatch-a", "dispatch-b"}},
+		{name: "a pod deleted in the window ran another image", start: start, end: end,
+			deleted: []map[string]any{podOfImage("dispatch-c", "dispatch", digestOther, "")},
+			images:  map[string]string{"buildcommit": ref(digestRan), "othercommit": ref(digestOther)},
+			unread:  []string{digestRan, digestOther, "dispatch-c"}},
+		{name: "no pod listing", images: map[string]string{"buildcommit": ref(digestRan)}, unread: []string{"unknown"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := judgeInputFixture(t)
+			writeClusterBuild(t, dir, "buildcommit", c.start, c.end, c.images)
+			if c.deleted != nil {
+				var events []map[string]any
+				for _, p := range c.deleted {
+					events = append(events, map[string]any{"at": winStart.Add(time.Minute), "type": "DELETED", "object": p})
+				}
+				writeJudgeStepJSON(t, dir, podsWindowDeletedFile, map[string]any{"resource_version": "100", "complete": true, "events": events})
+			}
+			r := readAssembledInput(t, dir).Run
+			if r.ServerCommit != c.commit || r.ServerImageDigest != c.digest {
+				t.Errorf("server_commit %q, server_image_digest %q; want %q, %q (server_commit_unread %q)", r.ServerCommit, r.ServerImageDigest, c.commit, c.digest, r.ServerCommitUnread)
+			}
+			if len(c.unread) == 0 && r.ServerCommitUnread != "" {
+				t.Errorf("server_commit_unread %q for a run that names its commit", r.ServerCommitUnread)
+			}
+			for _, w := range c.unread {
+				if !strings.Contains(r.ServerCommitUnread, w) {
+					t.Errorf("server_commit_unread %q does not name %q", r.ServerCommitUnread, w)
+				}
+			}
+		})
 	}
 }
 
