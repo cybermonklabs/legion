@@ -260,13 +260,9 @@ func recordedContractAtOrBelow(n int) int {
 // so one function shapes the issue a caller reads on its own and the issue it reads inside the
 // whole body, and the two cannot part company.
 //
-// One more row takes keys off, below pauseContract, which added keys beside the state and the
-// record: the refusal's row serves a PauseFailure as its Failure alone, with
-// no `setting`, `pause` or `lastPause`. The refusal's row does the same below OwnerPlanContract
-// for a PlanRefusal, which loses its `reasons`. These follow strip, as every band of
-// stateNarrowings does, and placedByPod places the caller of each by its pod, so a band here
-// reaches the caller of a pod as the state's do. A plain refusal, a claim.Refusal or a Failure,
-// carries no key of either contract and is the identity at every contract.
+// The refusal's row serves a PauseFailure as its Failure alone below pauseContract. A PlanRefusal
+// loses `reasons` below OwnerPlanContract. These follow strip, and placedByPod places the caller
+// of each answer by its pod. A plain refusal, a claim.Refusal or a Failure, is the identity.
 //
 // The two registration rows take off `replaces`, the one key the replaces entry
 // (contract_20261125170509_replaces.go) added to a role's registration answer and to the
@@ -2440,6 +2436,17 @@ func withoutIntakeGiveUps(state State) (State, bool) {
 	return state, true
 }
 
+// withoutProjectRelease is state with no `projectRelease`, the one key the project release entry
+// added to the state; the routes and the shim frame that entry added are not on this route. The key
+// is a pointer with `omitempty`, absent while the project has recorded no release, so the band
+// reports a move only for a state that carries one. The field is the state's own value, so the
+// state the source answered is left as it was, as withoutPause leaves it.
+func withoutProjectRelease(state State) (State, bool) {
+	moved := state.ProjectRelease != nil
+	state.ProjectRelease = nil
+	return state, moved
+}
+
 // withoutP0Start is state with no `admission.p0Holders` or `admission.p0Bound`, the two keys
 // p0BoundContract added to the state; its routes are no keys of this one. `cap` stays, and says to
 // every reader what it always said: the cap of the slots, which now counts no P0 holder. Both are
@@ -2779,21 +2786,11 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 	s.writeAnswerFrom(w, r, id, status, body, claims)
 }
 
-// placedByPod is whether the answer id, written as body, places a caller that states no contract
-// by the claims of its pod: true for the release records, for a refusal whose body is a
-// PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
-// `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted` or
-// `claim`, and false for every other answer. Those answers' shapes moved at pauseContract, at
-// OwnerPlanContract, at the replaces, claim start, claim-identities, watched-workflows and
-// repository-role entries, and their writers answer from no snapshot of their own, so writeAnswer
-// reads the claims for them (placingClaims). A registration
-// that carries no such key is the same body at every contract, so it reads none. Every other
-// answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
-// claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
-// serving-down added to one of them reaches the caller of a pod only once this answers true for
-// it. The state and the record are no question for it: their routes hand in their own snapshot's
-// claims (writeAnswerFrom).
+// placedByPod reports whether the answer needs the caller's pod when it states no contract.
+// A pause or plan refusal and the owed answer need it, as do registrations carrying newer keys.
+// An agent action needs it when it carries a newer key or a claim word different from the stored
+// state. The state and issue record provide their own snapshot; plan registration shapes
+// `running` only for a caller that states its contract.
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
 	case AnswerOwed:
@@ -2813,7 +2810,8 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "" ||
+			(action.stored != "" && action.State != string(action.stored)))
 	default:
 		return false
 	}

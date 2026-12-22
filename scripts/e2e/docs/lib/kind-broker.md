@@ -1,16 +1,16 @@
 # lib/kind-broker.sh
 
 The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA the run makes: `packages/dispatch/e2e/fake-broker.ts` (`kind_broker_start`), or the real broker, `packages/envoy`'s `cmd/cipherd` (`kind_broker_start_cipherd`).
-`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `gateway-class-kind.sh` and `pod-update-scheduling-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
+`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `round-read-full-checkout-kind.sh`, `gateway-class-kind.sh` and `pod-update-scheduling-kind.sh` source it for the fake broker, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
 . "$root/scripts/e2e/lib/kind-broker.sh"     # sourced, never run
 ```
 
-Each proof's daemon is on `dispatch_token_broker`, which boot requires beside `dispatch_url`.
+The daemon uses `dispatch_token_broker`, which boot requires beside `dispatch_url`, except in the base and standing controls of `pod-update-scheduling-kind.sh`.
 With the fake broker, the daemon trades its own Dispatch token at its driver's broker.
 With the real broker, the daemon trades its own Dispatch token at that broker, with the exchange identity `kind_broker_start_cipherd` writes (below).
-This broker is its `runtime.kubernetes.agent_secrets`, whose `exchange_audience` makes the daemon register each role's session for its pod (`POST /v1/oauth/exchange/pod-sessions`, and `.../release` when it frees the names) and makes each role trade its pod's exchange identity for its own token (`POST /v1/oauth/token`).
+The cluster broker is configured as `runtime.kubernetes.agent_secrets`. Its `exchange_audience` makes the daemon register each role's session for its pod (`POST /v1/oauth/exchange/pod-sessions`, and `.../release` when it frees the names) and makes each role trade its pod's exchange identity for its own token (`POST /v1/oauth/token`).
 The daemon also logs in with its own ServiceAccount token (`POST /v1/launcher-credentials/token`) and enrols each pod's key under that login (`POST /v1/enrollments`, `DELETE /v1/enrollments/{id}`, `POST /v1/enrollments/carried`); a pod renews and reads its enrolment (`POST /v1/enrollments/{id}/renew`, `GET /v1/enrollments/self`).
 `packages/dispatch/e2e/fake-broker-exchange.ts` and `packages/dispatch/e2e/fake-broker-launcher.ts` say what the fake reads and refuses on each of those routes, as the real broker does.
 
@@ -39,8 +39,9 @@ It sets `kind_broker_url`, `kind_broker_token_file` and `kind_broker_ca_dir`, wh
 The broker lets `system:serviceaccount:legion:legion-daemon` log in as `legion-daemon`, register the pods of each pod namespace's `legion-worker` account (`system:serviceaccount:<namespace>:legion-worker`), and enrol them, since `legion-daemon` launches those services (`legion-worker` for `legion`, `legion-worker-<namespace>` for each other namespace).
 Every pod of the proofs runs as `legion-worker` (`kindBrokerPodAccount`).
 A namespace's `default` account would not do: the broker refuses it in every setting, since every pod of the namespace that names no account runs as it.
-Each of those accounts has one exchange entry, naming the project `KIND`, and no Dispatch of these proofs reads a token a pod trades for its project:
-the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other five proofs answers no pane's call.
+Each of the fake broker's pod exchange accounts names the project `KIND`.
+The scratch Dispatch in `first-message-pod-kind.sh` and `round-read-full-checkout-kind.sh` reads tokens back only at the driver's own broker; the other five fake-broker proofs use a Dispatch front that answers no pane's call.
+The scratch Dispatch in `issue-create-production-kind.sh` reads tokens back at the real broker.
 
 ## The real broker
 
@@ -71,6 +72,6 @@ the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back onl
 `kind_broker_logs FILE` writes the broker's log to `FILE`, the real broker's with each line naming its container;
 each script calls it from its `EXIT` trap before the teardown, so the evidence holds the broker's log.
 `kind_broker_registrations` prints how many registrations the broker wrote, read from its log;
-each script but `pod-update-scheduling-kind.sh` fails the run when it is zero, since then the proof did not go through the broker.
-`first-message-pod-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other four name it `broker-registrations`.
+each script except `pod-update-scheduling-kind.sh` fails if the broker wrote no registrations.
+`first-message-pod-kind.sh`, `round-read-full-checkout-kind.sh` and `issue-create-production-kind.sh` check this in their last step; `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh` and `gateway-class-kind.sh` name the step `broker-registrations`.
 `pod-update-scheduling-kind.sh` makes no such check: it needs the broker only so its head and hold-gate daemons boot, and its base and standing controls' daemons do not use it.

@@ -572,7 +572,7 @@ func afterCommit(ctx context.Context, fn func()) {
 // the controller whatever the slots: with every slot taken, it is the only wake a tree waiting on a
 // refused root claim gets, since only the controller's recheck of that claim moves it, and it is
 // the turn that posts the day's report. So a tick whose slots reading failed (tickRead's unread)
-// wakes the controller all the same, with its three lists and no reading.
+// wakes the controller with its lists and no slots reading.
 func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*passJudgement, error)) error {
 	read, err := a.tickRead(ctx, tx, final)
 	if err != nil {
@@ -590,7 +590,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
-		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
+		Blocked: read.blocked, Silent: read.silent, StalledMerges: read.stalledMerges, Slots: read.slots}, a.project, a.now())
 	return err
 }
 
@@ -1162,15 +1162,13 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 	return nil
 }
 
-// tickReading is what the tick controller notice carries beside the open capabilities: the three
-// lists tickRead reads, and the project's slots reading (slotsReading), nil where a read of the
-// reading failed, with that read's error in unread.
 type tickReading struct {
-	held    []record.HeldIssue
-	blocked []record.BlockedIssue
-	silent  []record.SilentIssue
-	slots   *record.SlotsReading
-	unread  error
+	held          []record.HeldIssue
+	blocked       []record.BlockedIssue
+	silent        []record.SilentIssue
+	stalledMerges []record.StalledMerge
+	slots         *record.SlotsReading
+	unread        error
 }
 
 // tickRead is what the tick controller notice carries beside the open capabilities: every issue
@@ -1202,14 +1200,10 @@ type tickReading struct {
 // read took them before the judgement added to them, so its tree gates are the gates the blocked
 // list is judged from and nothing is read twice in this one transaction.
 //
-// The slots reading beside the three lists is assembled from that same judgement of the line and
-// those same two lists (slotsReading), so the reading the controller is told and the lists it is
-// told beside it are one reading of one record.
-//
 // The reading's reads run under a savepoint of the tick's transaction (tx.Begin), released once
 // they are read. A failed statement aborts the transaction it runs in, so where a read of the
 // reading fails the savepoint is rolled back, which leaves the transaction as the promotion left
-// it, and tickRead answers the three lists with no reading and that error (unread): the tick's
+// it, and tickRead answers the lists with no slots reading and that error (unread): the tick's
 // promotion, its wake and its fact then commit as they would without the reading. A savepoint
 // that does not open, roll back or release leaves the transaction in a state tickRead cannot tell,
 // so that error is tickRead's own and the fact rolls back, as TransactWith rolls back a
@@ -1223,9 +1217,13 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	if err != nil {
 		return tickReading{}, err
 	}
+	stalled, err := a.stalledMerges(ctx, tx, judged.issues)
+	if err != nil {
+		return tickReading{}, err
+	}
 	block := judged.admission(a.cap).Block
 	a.logUnclassified(block.Held, judged.issues)
-	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent}
+	read := tickReading{held: block.Held, blocked: block.Blocked, silent: silent, stalledMerges: stalled}
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
 		return tickReading{}, fmt.Errorf("open the savepoint the slots reading is read under: %w", err)
@@ -2393,6 +2391,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	if orphan {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
+		}
+		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
+			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
 		}
 		written.Phase, written.Hold = phase.Admitted, nil
 	}
@@ -5346,13 +5347,8 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), current, c.State) {
 			continue
 		}
-		// A claim whose pod the idle rule released has no skip of its own, and the entry rule
-		// above is why: while the entry it was given is the entry it stands on, the rule
-		// answers false and the release stands — its turn ended and its process was stopped,
-		// which is the release working rather than a worker that lost its task, and the wake
-		// brings the pod back with the one task that says so (workflow's wakeRow). One below
-		// that entry is behind like any other claim: no wake is armed for work it was never
-		// given, and sending that entry's task is what brings its pod back.
+		// A queued claim behind its entry gets the entry's work. A project
+		// release holds such a start until the next boot can take it.
 		if held.role == claim.RoleArchitect {
 			reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
 			if err != nil {
@@ -5590,6 +5586,10 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // and one that could never act would keep its issue in the waiting line for ever and take a slot from work
 // that could use it. Finishing the row deletes it, exactly as the outbox's own fence would.
 //
+// For a running tree, replacing a stale ordinary start of a claim that the
+// project release stopped still lets that claim start. The replacement uses
+// the current generation, names no task, and does not wait for a slot.
+//
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
 // project's live read leaves out (record.Store.LiveIssues), so its record is not here to carry
@@ -5616,18 +5616,51 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		byKey[issue.Key] = issue
 	}
 	finished := false
-	for _, owed := range facts.StartRowsForRepair() {
-		if owed.LeaseActive {
-			continue
+	finish := func(owed record.OwedStart, handled bool) error {
+		if !handled {
+			// A lane that took the row after this read owns a different lease.
+			if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
+				return fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
+			}
 		}
-		if facts.KeepsRecoveryRestart(owed) {
+		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+			return err
+		}
+		finished = true
+		return nil
+	}
+	finishPast := func(owed record.OwedStart, handled bool) error {
+		if err := finish(owed, handled); err != nil {
+			return err
+		}
+		if !handled {
+			pg.OnCommit(ctx, func() {
+				a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
+					"role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
+			})
+		}
+		return nil
+	}
+	var moved []record.OwedStart
+	var tokens []claim.Token
+	for _, owed := range facts.StartRowsForRepair() {
+		if owed.LeaseActive || facts.KeepsRecoveryRestart(owed) {
 			continue
 		}
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
-		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			(issue.Key == issue.Tree || record.InWorkflow(root)) && owed.Generation == issue.Generation && owed.Stands &&
-			(!owed.RecoveryRestart || (owed.RecoveryCurrent && owed.Tree == issue.Tree)) {
+		runs := recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
+			(issue.Key == issue.Tree || record.InWorkflow(root))
+		atGeneration := owed.Generation == issue.Generation
+		if runs && atGeneration && owed.Stands && (!owed.RecoveryRestart || owed.RecoveryCurrent && owed.Tree == issue.Tree) {
+			continue
+		}
+		if !owed.RecoveryRestart && runs &&
+			(atGeneration && owed.Phase != "" ||
+				record.InWorkflow(issue) && owed.Generation != issue.GenerationOf("start", owed.Role) &&
+					claim.IsTreeRoot(root.Key, root.Tree) && record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key])) {
+			moved = append(moved, owed)
+			tokens = append(tokens, owed.Claim)
 			continue
 		}
 		handled := false
@@ -5638,25 +5671,42 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 				return finished, fmt.Errorf("refuse recovery restart %d for %s: %w", owed.ID, owed.Issue, err)
 			}
 		}
-		if !handled {
-			// No live lease holds the row (record.Store.OwedStarts), so the token it carries is
-			// either none at all or the one a dead lane left on it, and the delete names that token:
-			// a lane that took the row between this pass's read and this write keeps it, and the
-			// next pass repairs what is left.
-			if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
-				return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
-			}
-		}
-		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+		if err := finishPast(owed, handled); err != nil {
 			return finished, err
 		}
-		finished = true
-		if handled {
+	}
+	if len(moved) == 0 {
+		return finished, nil
+	}
+	held, err := a.store.RoleClaims(ctx, tx, tokens)
+	if err != nil {
+		return finished, err
+	}
+	project, err := claim.ProjectToken(a.project)
+	if err != nil {
+		return finished, err
+	}
+	for _, owed := range moved {
+		if !held[owed.Claim].ProjectReleased() {
+			if err := finishPast(owed, false); err != nil {
+				return finished, err
+			}
 			continue
 		}
+		named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, owed.Claim)
+		if err != nil {
+			return finished, err
+		}
+		if err := finish(owed, false); err != nil {
+			return finished, err
+		}
+		issue := byKey[owed.Issue]
+		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role)), a.now()); err != nil {
+			return finished, err
+		}
 		pg.OnCommit(ctx, func() {
-			a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
-				"role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
+			a.log.Info("admission: a held start whose issue has moved past it starts the claim the project release stopped with no task",
+				"issue", owed.Issue, "row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})
 	}
 	return finished, nil

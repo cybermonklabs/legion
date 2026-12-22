@@ -119,6 +119,7 @@ func samples(t *testing.T) map[string][]Event {
 		"StreamHello":          {StreamHello{}},
 		"StreamTurnStart":      {StreamTurnStart{}},
 		"StreamTurnEnd":        {StreamTurnEnd{}},
+		"ProjectReleaseCleared": {ProjectReleaseCleared{}},
 		"StreamPromptResult":   {StreamPromptResult{}},
 		"StreamToolStep":       {StreamToolStep{}},
 		"StreamAnswered":       {StreamAnswered{}},
@@ -200,7 +201,7 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 				h.wantState(StateQueued)
 				wantReleasedWithNoLocator(t, h, c.Token)
 				if got := h.store.load(c.Token).State; got != StateQueued {
-					t.Fatalf("stored state = %s, want retired", got)
+					t.Fatalf("stored state = %s, want queued", got)
 				}
 				return
 			}
@@ -214,6 +215,87 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 			}
 			if after := h.store.load(c.Token); !reflect.DeepEqual(after, stored) {
 				t.Fatalf("the refused retire changed the stored claim from %+v to %+v", stored, after)
+			}
+		})
+	}
+}
+
+// Starting a running or failed claim with RequestSpawn does not replace its process or reset its
+// launch budget. A failed claim needs a retry.
+func TestAPlainStartLeavesReadyAndFailedClaimsAlone(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateReady, StateFailed} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHarnessOf(t, fixture(state))
+			before, stored := h.claim(), h.store.load(h.token)
+			var refused *RefusedError
+			if err := h.handle(RequestSpawn{Claim: h.token}); !errors.As(err, &refused) || refused.State != state {
+				t.Fatalf("a plain start in %s returned %v, want a refusal in that state", state, err)
+			}
+			if !reflect.DeepEqual(h.claim(), before) || !reflect.DeepEqual(h.store.load(h.token), stored) {
+				t.Fatalf("a plain start changed the %s claim", state)
+			}
+			h.wantCalls("Spawn", 0)
+			h.wantCalls("Resume", 0)
+			h.wantCalls("Stop", 0)
+		})
+	}
+}
+
+func TestAnAskedStopFreshSessionOrRetryRefusesAnUnknownAsker(t *testing.T) {
+	t.Parallel()
+	for _, by := range []Asker{"", "someone"} {
+		t.Run(strconv.Quote(string(by)), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateIdle)
+			refuse := func(ev Event) {
+				t.Helper()
+				before, stored := h.claim(), h.store.load(h.token)
+				if err := h.handle(ev); err == nil || !strings.Contains(err.Error(), "not operator, controller or daemon") {
+					t.Fatalf("%T naming %q returned %v, want an unknown-asker refusal", ev, by, err)
+				}
+				if !reflect.DeepEqual(h.claim(), before) || !reflect.DeepEqual(h.store.load(h.token), stored) {
+					t.Fatalf("%T with an unknown asker changed the claim", ev)
+				}
+			}
+			refuse(RequestStop{Claim: h.token, By: by, Asked: true})
+			refuse(RequestFreshSession{Claim: h.token, By: by})
+			h.wantCalls("Stop", 0)
+			h.wantCalls("Release", 0)
+			h.must(RequestEnd{Claim: h.token})
+			refuse(RequestAskedRetry{Claim: h.token, By: by, FreshSession: true})
+			h.wantCalls("Spawn", 1)
+			h.wantCalls("Resume", 0)
+		})
+	}
+}
+
+// The controller's sandbox may refuse release, so an operator's stop cannot cancel its in-flight
+// start. The same operator's stop does cancel a workflow role's start.
+func TestAnOperatorsStopOfTheControllerCancelsNoStartInFlight(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		c    Claim
+		want int
+	}{
+		{name: "controller", c: controllerClaim(), want: 0},
+		{name: "workflow worker", c: queuedClaim(), want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessOf(t, tc.c)
+			cancelled := 0
+			h.m.startMu.Lock()
+			h.m.cancelStart = func(error) { cancelled++ }
+			h.m.startMu.Unlock()
+			t.Cleanup(func() {
+				h.m.startMu.Lock()
+				h.m.cancelStart, h.m.startStopped = nil, false
+				h.m.startMu.Unlock()
+			})
+			h.must(RequestStop{Claim: h.token, By: AskedByOperator, Asked: true})
+			if cancelled != tc.want {
+				t.Fatalf("the operator's stop cancelled the start %d times, want %d", cancelled, tc.want)
 			}
 		})
 	}
@@ -336,6 +418,8 @@ func fenced(ev Event, c Claim) Event {
 		return StreamTurnStart{Claim: c.Token}
 	case StreamTurnEnd:
 		return StreamTurnEnd{Claim: c.Token}
+	case ProjectReleaseCleared:
+		return ProjectReleaseCleared{Claim: c.Token}
 	case StreamPromptResult:
 		return StreamPromptResult{Claim: c.Token, DeliveryID: c.Pending.ID, AgentInvoked: true}
 	case StreamClosed:

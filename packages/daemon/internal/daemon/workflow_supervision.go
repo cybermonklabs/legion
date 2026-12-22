@@ -162,8 +162,13 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 }
 
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
-// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal).
+// (supervisor.OnDurableState). A claim's ready and its failure are workflow facts (terminal).
+// Working and failed also settle a claim the boot found stopped by a project release. A ready
+// does not settle it: delivery allows the session until its first-turn bound to take the role.
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if state == supervise.StateWorking || state == supervise.StateFailed {
+		w.releaseStopped.settled(c.Token)
+	}
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}

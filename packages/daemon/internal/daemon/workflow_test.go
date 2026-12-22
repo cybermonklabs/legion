@@ -292,6 +292,39 @@ func bootLine(t *testing.T, logged string) map[string]any {
 	return nil
 }
 
+func TestTheBootLineNamesTheImplementCredential(t *testing.T) {
+	t.Parallel()
+	const command = "printf fake-implement-command"
+	const key = "fake-implement-private-key"
+	for _, tc := range []struct {
+		mode string
+		app  config.GitHubApp
+	}{
+		{"token_command", config.GitHubApp{AppID: "1", TokenCommand: command}},
+		{"private_key_command", config.GitHubApp{AppID: "1", PrivateKeyCommand: command, PrivateKey: key}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			apps := config.GitHubApps{Implement: tc.app, Review: config.GitHubApp{AppID: "2"}}
+			tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
+			var logged strings.Builder
+			err := openWorkflowLoggedOnLogins(t, apps, tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
+			if !errors.Is(err, errKeyProofStops) {
+				t.Fatalf("openWorkflow = %v, want the boot to reach its key proof", err)
+			}
+			line := bootLine(t, logged.String())
+			if got := line["implement_credential"]; got != tc.mode {
+				t.Errorf("boot line's implement_credential = %v, want %s", got, tc.mode)
+			}
+			for field, value := range line {
+				text, _ := value.(string)
+				if strings.Contains(text, command) || strings.Contains(text, key) {
+					t.Errorf("boot line leaks credential material in %s", field)
+				}
+			}
+		})
+	}
+}
+
 // The boot reads the review App's bot login, the login the engine reads every push and review
 // against, under the App's own JWT, with no owner to mint for: the review App's own, or, under
 // github_apps.one_app_for_both_roles, the one App's, read once as the implement App's and never

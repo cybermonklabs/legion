@@ -35,9 +35,9 @@ type PodRelease struct {
 // would otherwise be 1,440 rows a day saying the same thing.
 //
 // A streak ends when the pod is released (RecordPodRelease), when the rule reads another reason
-// for that pod, and when a pass of the rule holds it for no reason worth a row
-// (EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
-// FirstAt and Passes.
+// for that pod, when a pass holds it for no reason worth a row (EndPodHoldStreaks), or when a
+// project release deletes the pod (internal/daemon's stopAndDelete, through EndPodHoldStreaks).
+// The next pass of that reason opens a new streak with its own FirstAt and Passes.
 type PodHold struct {
 	ID      int64
 	Project string
@@ -137,9 +137,10 @@ func RecordPodHoldTx(ctx context.Context, tx pgx.Tx, hold PodHold) error {
 	return err
 }
 
-// EndPodHoldStreaks ends every hold streak of a pod: the daemon's own call for a pass of the pod
-// rule that held the pod for no reason worth a row — it was released, it is not quiet yet, or it
-// has no pod at all — after which the next pass that does read a reason opens a streak of its own.
+// EndPodHoldStreaks ends every hold streak of a pod. The daemon calls it when a pass finds no
+// reason to record (the pod was released, is not quiet yet, or has gone), and the project
+// release calls it for each pod it deletes (internal/daemon's stopAndDelete). A pass that reads
+// a reason records it instead (RecordPodHold), which ends the other streaks in the same transaction.
 func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) error {
 	if project == "" || issue == "" {
 		return errors.New("ending a pod's hold streaks needs its project and issue")

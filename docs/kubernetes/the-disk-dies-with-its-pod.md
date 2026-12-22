@@ -56,6 +56,10 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
 - **the pod is released or closed**: the release of a pod no claim owns, once every claim of the issue has stopped, or the close of the pod of a child that left the workflow while its tree runs on, each after the pod has stood quiet for 10 minutes and a read of the workspace found nothing that no branch or tag on origin holds ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
   No pod that a live claim of an issue in the workflow holds is released for idle time, and the next start of a claim of the issue brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
 
+- **the operator releases the project's pods** for a move between Kubernetes clusters.
+  The daemon asks roles with unpushed work to push it, stops their sessions, and deletes the Sandboxes it can safely release.
+  It saves no workspace. See [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods) for what can leave a pod behind and what the next daemon boot starts;
+
 - **the tree closes**: at the linger's expiry its cleanup foreground-deletes every issue Sandbox of the tree, in any order (`CleanupTree`, `internal/runtime/sandbox/cleanup.go`), and hands none over
   — a child carried into a tree of its own gets a Sandbox of its own at its next launch, since there is no disk left to hand it;
 
@@ -218,9 +222,10 @@ Each ask written logs `supervise: pod update ask enqueued`, with the round, the 
 A ready session claims its role's topic inside its first turn or at the first-turn bound, so a message published inside that window finishes undelivered, and the next sweep asks that role again.
 The message can reach a role in the middle of a turn, and it tells the role to act at once.
 The round wakes and resumes no role to read the message.
-A claim whose session the daemon ended, a project pause's stop among them, runs no process and no turn in the pod, so the round passes it over: it neither asks that claim nor waits for it, whatever the workspace holds (dispatch://INFRA-4109 R1).
-An ask would reach no session, and a wake or a resume would override the reason the daemon stopped the claim.
-An ask whose role has answered the round by the time the outbox publishes it finishes without a publish (`UpdateAskAnswered`): the sweep read the role before it answered, and an answered role is not asked what it has done.
+A claim whose session the daemon ended, as in a project pause or [project release](releasing-a-projects-pods.md#releasing-a-projects-pods), runs no process and no turn in the pod, so the round neither asks it nor waits for it, whatever the workspace holds (`supervise.Claim.PassedOverByRound`).
+An ask queued before the session ended finishes without a publish (`UpdateAskSessionEnded`).
+An ask whose role has already answered also finishes without a publish (`UpdateAskAnswered`): the sweep read the role before it answered.
+The outbox checks for an answer before it checks whether the session ended.
 A `failed` claim is left out the same way: it runs no turn on the pod, so the round neither asks it nor waits for it, and a retry brings it back into the round as any other claim.
 A claim whose launch waits on the round's pod is left out of the wait too: it runs no process there, so the round waits on no answer of it and never asks it ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker), under the transition file).
 While the project is paused no round opens over a pod and none replaces one: a round already open waits for the resume, which starts again the roles the pause stopped (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
@@ -307,6 +312,7 @@ The daemon reads `origin` once for each workspace read that lists work: before a
 A read that lists none reads nothing of `origin`.
 The round's workspace read has at least 30 minutes, or `slow_command_timeout_seconds` when that is longer, and one sweep interval more for the request and answer.
 A read that runs out of its bound has failed; the daemon never treats it as a clean read.
+The [full-checkout proof](../../scripts/e2e/docs/round-read-full-checkout-kind.md#arms) compares this budget with a control in which the workspace snapshot times out and the round keeps the pod.
 Each replacement makes its read on the goroutine of its own that the scheduler starts for it after its walk, so a slow read holds no other issue's round and no pass of the scheduler or of the orphan sweep, and a launch into the round's pod makes its read under the pod's launch turn.
 A launcher built before the read says nothing of it in its hello, and the daemon sends it no read.
 For a shim built before the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).

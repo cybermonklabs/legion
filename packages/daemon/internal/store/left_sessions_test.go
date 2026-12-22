@@ -97,6 +97,13 @@ func forgotten(c supervise.Claim) supervise.Claim {
 	return c
 }
 
+// stoppedByProjectRelease is c as the project release leaves it: queued with its session kept
+// for the start the daemon's next boot gives it.
+func stoppedByProjectRelease(c supervise.Claim) supervise.Claim {
+	c.State, c.ReleaseStopped = supervise.StateQueued, true
+	return c
+}
+
 // A claim write that moves a claim off a session it recorded leaves that session behind: no claims
 // row names it after the write, and while the claim's issue runs, no move's row and no boot row
 // (the outbox's releaseClaim) releases the Dispatch claim it holds. So the write queues, in its
@@ -107,7 +114,8 @@ func forgotten(c supervise.Claim) supervise.Claim {
 // PutClaimAndDeliveryTx queues it for a write that moves the session — a fresh session that clears
 // it, as forgetStored does, and a new session registered over it — and none for a write that does
 // not: a first registration that fills an empty session, the same session written again, a pause's
-// stop and a retirement that keep it, and an operator's release that marks the abandoned session
+// stop, a project release's stop and a retirement that keep it, the boot's launch over the session
+// a project release's stop kept, and an operator's release that marks the abandoned session
 // released.
 //
 // A store the daemon has not turned the switch on for queues nothing: only a daemon with a workflow
@@ -185,6 +193,23 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 				deliveredTx(holderClaim(supervise.StateQueued, "ses-8"), task("delivery-3")), ""},
 			{"PutClaimAndDeliveryTx of a fresh session written with its task",
 				deliveredTx(forgotten(holderClaim(supervise.StateQueued, "ses-8")), task("delivery-3")), "ses-8"},
+			{"PutClaim of the registration before the project release's stop", put(holderClaim(supervise.StateRegistered, "ses-9")), ""},
+			{"PutClaim of a project release's stop, which keeps the session", put(stoppedByProjectRelease(holderClaim(supervise.StateRegistered, "ses-9"))), ""},
+			{"AdmitClaim of the boot's launch over the session the project release kept", func() error {
+				c := holderClaim(supervise.StateLaunching, "ses-9")
+				if err := admit(c)(); err != nil {
+					return err
+				}
+				stored, found, err := s.ReadClaim(ctx, c.Token)
+				if err != nil {
+					return err
+				}
+				if !found || stored.ReleaseStopped || stored.State != c.State || stored.Session != c.Session {
+					t.Fatalf("the boot's launch left claim %+v, found %t; want %s with its session kept and its release mark cleared",
+						stored, found, c.State)
+				}
+				return nil
+			}, ""},
 		} {
 			*told = nil
 			if err := w.write(); err != nil {

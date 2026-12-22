@@ -14,10 +14,10 @@ import (
 // A reader in a transaction judges whether an architect holds its role for the owner walk by the
 // claim the store records (ArchitectRuns), since it has no machine to ask, by the walk's one rule
 // (WalkHolds): a claim that failed, and an issue with no claim at all, hold no role; nor does a
-// claim whose session ended, which leaves it queued over the session it kept, while no start that
-// brings it work is queued, since nothing starts it before its next start; a claim that is coming
-// up or at work holds it, and so does a queued claim whose session ended with a start of it
-// queued, or that never launched and so records no session. A start queued for news alone brings
+// claim whose session ended and no start that brings it work is queued. An architect the
+// project release stopped still owns its issue because the next boot starts it. A claim
+// coming up or at work holds its role, as does a queued claim with a work start coming or
+// a claim that never launched. A start queued for news alone brings
 // no work, so it holds nothing. The read covers the issues of the tree it is given and no other,
 // so the architect of an issue outside it holds no role for this walk, whatever its claim says.
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
@@ -26,10 +26,11 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 	records := NewStore()
 	root := "LEGION-1"
 	cases := []struct {
-		name    string
-		issue   string
-		state   supervise.ClaimState
-		session string
+		name           string
+		issue          string
+		state          supervise.ClaimState
+		session        string
+		releaseStopped bool
 		// start queues a start of the architect: one that brings it work, or one for news alone.
 		start, news bool
 		holds       bool
@@ -40,6 +41,8 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 		{name: "a claim whose session ended, a start of it queued", issue: "LEGION-11", state: supervise.StateQueued, session: "ses-11", start: true, holds: true},
 		{name: "a claim whose session ended, a start for news alone queued", issue: "LEGION-12", state: supervise.StateQueued, session: "ses-12", news: true},
 		{name: "a queued claim that never launched", issue: "LEGION-13", state: supervise.StateQueued, holds: true},
+		{name: "a claim the project release stopped", issue: "LEGION-14", state: supervise.StateQueued,
+			session: "ses-14", releaseStopped: true, holds: true},
 		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, session: "ses-8", holds: true},
 		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, session: "ses-9", holds: true},
 		{name: "a launching claim", issue: "LEGION-10", state: supervise.StateLaunching, holds: true},
@@ -60,7 +63,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 			continue
 		}
 		c := supervise.Claim{Token: architectToken(t, tc.issue), Project: "legion", Tree: root, Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1,
-			State: tc.state, Session: tc.session}
+			State: tc.state, Session: tc.session, ReleaseStopped: tc.releaseStopped}
 		if tc.session != "" {
 			c.SessionFile = "/sessions/" + tc.session + ".jsonl"
 		}

@@ -57,20 +57,18 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   The pod in its place fills the issue's repository from that repository's cache.
   The two names of a configured rename count as one repository.
 
-- An operator's or the controller's stop of a claim whose start is in flight cancels that start
-  before it waits for the claim's machine, as a suspension does, unless the stop cannot act: the
-  claim is a tree's root, which only its tree's close ends, or the stop is the controller's and the
-  operator's suspension holds the claim.
+- An operator's or the controller's authorized stop cancels an in-flight launch before it waits
+  for the claim's machine. A tree root cannot be stopped this way; only its tree's close ends it.
   A stop of the controller's own claim cancels nothing either, because the runtime can refuse to
   release the controller's pod.
   The cut launch's error names the stop (`supervise.ErrStartStopped`), so an outbox start row whose
   launch it cut finishes rather than being retried over the claim the stop retired.
-  A stop, suspension, resume or retry of theirs that does wait for a decision in progress logs
-  `supervise: this request waits for the decision the claim's machine is making`, naming the
+  A request by the operator or the controller that waits for a decision in progress logs
+  `supervise: this request waits for the decision the claim's machine is making; it acts once that decision ends`, naming the
   request and the decision.
 
 - The wait runs inside whatever asked for the launch, and a start row asks from the outbox, on the issue's own lifecycle lane:
-  only that issue's later lifecycle rows — its stops, suspensions and later starts
+  only that issue's later lifecycle rows — its stops, pod teardowns and later starts
   — wait behind it, while other issues' rows and the issue's own board writes and notices run meanwhile.
   During a GitHub outage the provision fails when its transfer fails; the kubelet then retries
   `workspace-init` up to its three-restart grace, and each relaunch holds the issue's lifecycle
@@ -95,7 +93,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   The deadline is the machine's, kept in memory alone, and the daemon shows it only where the stored claim records the process it watches; the count is the stored claim's.
   A caller below that entry is served none of the three.
   Nothing serializes the pods of one tree against each other:
-  each issue pod is created as its launch comes, and only the relaunches, suspension, release and orphan deletion of one pod take turns, keyed by its Sandbox's name (`lockPod`);
+  each issue pod is created as its launch comes, and only the relaunches, pod stops, release and orphan deletion of one pod take turns, keyed by its Sandbox's name (`lockPod`);
 
 - `workspace-init` terminated non-zero within its three restart grace retries → **alive** while
   the kubelet retries it with back-off.
@@ -160,21 +158,27 @@ That clean stop deletes the session's record, so the listener reads the session 
 Without it, the session of an Oh My Pi process that died or was stopped reads `live` until its record expires, since the session bucket's maximum age, 5 minutes by default, equals the live window.
 Where `ENVOY_SESSION_MAX_AGE` keeps the record past the live window, that session reads `unresponsive` instead until the gone horizon, an hour by default, and there the stop also has the role reaper release the role claim the session held at its next pass instead of an hour later, and the issue claims become another agent's at once instead of 20 minutes after the session last registered.
 The reaper frees that claim once nobody has answered for it inside the live window and its holder's session is gone, which holds for a claim naming the process that held it and one that names none alike (dispatch://INFRA-783, which left that rule as it was).
-A stop of the daemon's own that ends a live process sends the same read and the same delete, a project pause's stop and the close of a left pod among them, and so does a tree root's own exit, each once the runtime's stop of that process has returned (`supervise.Deps.SessionGone`).
+A stop of the daemon's own that ends a live process sends the same read and delete, including the stop for a project pause, a [project release](releasing-a-projects-pods.md#releasing-a-projects-pods), or the close of a left pod.
+A tree root's own exit does so too. In each case the daemon waits for the runtime's stop of that process to return (`supervise.Deps.SessionGone`).
 Its moment is when that stop returned, and both runtimes answer that stop only once the process has ended, so on clocks that agree the process's last heartbeat is stamped before that moment.
 A stop the runtime refused sends nothing, because that process may still be running, and a delete then would take a live session's registration away until its next heartbeat.
+Nothing is sent either for a claim that records a session it does not hold, or when the store does not answer whether the claim holds it (`supervise`'s `sessionGone`): another claim's live process can hold the registration under that id, and the delete would take it away.
 Between the end of that process and the arrival of its stop the listener still reads the session `live`, so a direct send or a role publish in that time goes to the session's consumer.
 The listener does not acknowledge such a message at once: it holds it in the stream for 9 seconds (`consumerCopyHold`, `packages/envoy/cmd/listener/consumer_hold.go`) and then reads how far the session's consumer has acknowledged, or, once the stop has deleted that consumer, the floor its delete recorded.
 A message the consumer took ends with no wake; one it did not take gets the session's agent wake, keyed on the message's own dedupe key, whether the stop landed during the hold or not.
 Only a listener whose NATS user may read session consumers holds and reads: the listener beside envoy-dispatch (`natsgrant.Dispatch`) acknowledges such a message and decides a message to a gone session without that read, as before.
 The daemon applies the wake as any agent wake: it marks a live claim for the message.
 A message starts again no agent whose session ended ([A message to a role no live session holds](a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds)), but for two cases, each a tree root's architect.
-In a tree that runs, a message published to its role topic, a message to its session or on a topic it follows, and a notice the daemon holds for it start that architect again in the session it kept, whatever ended the session, its own exit among them (`sessionWake`, `internal/workflow/wake.go`; `wakeRootForNotice`, `internal/daemon/notice_exceptions.go`).
+In a tree that runs, a message published to its role topic, a message to its session or on a topic it follows, and a notice the daemon holds for it start that architect again in the session it kept (`sessionWake`, `internal/workflow/wake.go`; `wakeRootForNotice`, `internal/daemon/notice_exceptions.go`).
 After a close, a message to its role starts the architect the close stopped while its tree takes the wake of a retro's finding (`retroWake`, `internal/workflow/retro.go`).
+A project release holds all starts until the next daemon boot. A retro's wake can queue its architect's start while that hold stands; boot does not queue a second start for it.
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
-The session reads either message if the claim is resumed within the stream's 72 hours.
-The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a stop by a later wake or start of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):
-the listener deletes only while the stored entry carries that client instance id, or none, and was last written at or before that moment, under the same compare-and-swap it deletes at a read revision with, so a stop that lands after the relaunch has registered is refused there — `200 {"deleted":false,"reason":…}`, which the daemon logs as the registration it kept, with the listener's own reason — rather than taking a working session's registration away.
+The session reads either message if the daemon starts it again within the stream's 72 hours.
+The delete names the ended process's own registration rather than a moment alone: the claim can start again with the same session ID after a death, a later wake or start, or at the next boot after a project release.
+A start that names a different agent uses a session of its own.
+The listener deletes only while the stored entry carries that client instance ID, or none, and was last written at or before that moment.
+The listener also compares the read revision when it deletes, so a stop that lands after the relaunch registered is refused (`200 {"deleted":false,"reason":…}`).
+The daemon logs that the registration was kept and gives the listener's reason.
 Each condition is there to make the other's weakness bearable, and the listener keeps the entry whenever either refuses it (dispatch://INFRA-2064).
 A registration's `UpdatedAt` is stamped by the listener's own clock at every write, not by the registering process, so on clocks that agree the dead pane's last heartbeat is stamped before the probe; a stop dated earlier than the probe's own moment reads that heartbeat as a registration written since and refuses the stop that is owed, and carrying the probe's moment undated is what deletes it.
 The instance id, minted once per client process, is what makes carrying it undated safe: where the read answered the dead process's own entry, a relaunch's registration is refused by its own identity whatever the two clocks say.

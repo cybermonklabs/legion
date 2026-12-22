@@ -95,11 +95,17 @@ func (h *harness) endedPodRole(role claim.Role) *podRole {
 // test ends for that machine alone as a stopping daemon ends every machine's (shutdown).
 func (h *harness) podRoleUnder(ctx context.Context, role claim.Role, state ClaimState, ended bool) *podRole {
 	h.t.Helper()
+	return h.podRoleOf(ctx, role, state, ended, false)
+}
+
+func (h *harness) podRoleOf(ctx context.Context, role claim.Role, state ClaimState, ended, releaseStopped bool) *podRole {
+	h.t.Helper()
 	c := queuedClaim()
 	c.Token, c.Role, c.State = claim.Token("legion-"+podIssue+"-"+string(role)), role, state
 	r := &podRole{token: c.Token, session: "ses_" + string(role), sessionFile: "/state/sessions/" + string(role) + ".jsonl"}
 	if ended {
 		c.Generation = 1
+		c.ReleaseStopped = releaseStopped
 		c.Session, c.SessionFile = r.session, r.sessionFile
 	}
 	r.m = h.machineUnder(ctx, c)

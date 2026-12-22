@@ -442,10 +442,9 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
-	caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper)
-	if hasCaches {
-		// Prime caches after boot reconciliation without waiting for the first tick.
-		s.sweepRepositoryCaches(ctx, caches)
+	if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
+		// A release waits for cache creation that has already begun, including this first pass.
+		s.plan.release.sweep(func() { s.sweepRepositoryCaches(ctx, caches) })
 	}
 	for {
 		select {
@@ -453,22 +452,32 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		started := time.Now()
-		claims, unread, err := s.sweepClaims(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("reconcile orphans: read the claims", "error", err)
-			}
-			continue
+		s.sweepOnce(ctx)
+	}
+}
+
+// sweepOnce holds the release's sweep turn while reconciling orphans, sweeping caches and
+// recovering replacement holds or stale plugins. Stall and silence checks still run while a
+// release holds the project; the release gates any starts they request.
+func (s *supervision) sweepOnce(ctx context.Context) {
+	started := time.Now()
+	claims, unread, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("reconcile orphans: read the claims", "error", err)
 		}
-		claimsSeconds := time.Since(started).Seconds()
+		return
+	}
+	claimsSeconds := time.Since(started).Seconds()
+	var orphans, repositoryCaches, holds, plugins float64
+	s.plan.release.sweep(func() {
 		step := time.Now()
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
-		orphans := time.Since(step).Seconds()
+		orphans = time.Since(step).Seconds()
 		step = time.Now()
-		if hasCaches {
+		if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
 			s.sweepRepositoryCaches(ctx, caches)
 		}
 		repositoryCaches := time.Since(step).Seconds()
@@ -477,22 +486,22 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		holds := time.Since(step).Seconds()
 		step = time.Now()
 		s.refreshStalePlugins(ctx, claims, "sweep")
-		plugins := time.Since(step).Seconds()
-		step = time.Now()
-		s.backstopStalledTurns(ctx, claims)
-		backstop := time.Since(step).Seconds()
-		step = time.Now()
-		s.tellSilentPhaseWorkers(ctx, claims)
-		if ctx.Err() != nil {
-			return
-		}
-		completed := time.Now()
-		s.log.Info("supervise: orphan sweep completed",
-			"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
-			"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
-			"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", backstop,
-			"silentWorkersSeconds", completed.Sub(step).Seconds())
+		plugins = time.Since(step).Seconds()
+	})
+	step := time.Now()
+	s.backstopStalledTurns(ctx, claims)
+	backstop := time.Since(step).Seconds()
+	step = time.Now()
+	s.tellSilentPhaseWorkers(ctx, claims)
+	if ctx.Err() != nil {
+		return
 	}
+	completed := time.Now()
+	s.log.Info("supervise: orphan sweep completed",
+		"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
+		"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
+		"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", backstop,
+		"silentWorkersSeconds", completed.Sub(step).Seconds())
 }
 
 // The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up

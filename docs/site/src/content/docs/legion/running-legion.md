@@ -414,10 +414,10 @@ delivered or that its redelivery gave up on, an event the daemon itself gave up 
 limit or could not decode, which it acknowledges, or an event that arrived while the start's read
 of that pull request ran. One with `false` may be an event that was still waiting.
 
-The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
-lists for each App the daemon holds a key for (`GET /app/installations`). Two roles of one App
-read it once, using whichever role holds a key. A pass runs
-as the workflow runtime starts, and each next one ten minutes after the last, or earlier, 45
+The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub lists for each App the daemon can list.
+The daemon lists installations with the App's key, or through Cipher for an App on `token_command` that sets `app_operations_url`.
+Two roles of one App read it once, using a key if either role holds one.
+A pass runs as the workflow runtime starts, and the next runs ten minutes later, or earlier, 45
 seconds before the earliest counter reset the reading knows of that no pass has read in its last
 minute. A reset already in its last minute when a pass ends, because the pass began outside it,
 makes the next pass due at once. So each installation is read once in each counter's last minute
@@ -446,8 +446,7 @@ before it, such as the first of an hour, the whole used count it named, which in
 cost. Both can include points other programs spent, so each is an upper bound of the points of the
 answers it counts. Their sum is the largest used count the daemon's answers named in that hour, so
 it bounds the points of every call of the daemon's that GitHub charged up to that answer; an error
-line carries neither. An App on `token_command` is not read (below), so `token_identity`,
-the kind of the checks a released token is held to, shows on no line today.
+line carries neither.
 
 The used count is the largest observed in the established window, not necessarily the latest
 answer. An answer with used zero is idle: it starts no window and moves none. A live window
@@ -484,8 +483,8 @@ minute of a reset the reading knows of the installation, so that minute shows as
 nothing rather than as a minute no line came from. A suspended installation that GitHub lists
 with no account has its line with no `owner`; one listed with no id has no line, since no line
 could name it, and is not counted in `installations`; neither fails the list. A permission GitHub
-lists with a value that is not text is left out of `permissions`. An App whose list GitHub
-refuses has one line with `error` for each installation the reading holds of it, with the
+lists with a value that is not text is left out of `permissions`. A failed installation list,
+including a failure on a later page through Cipher, has one line with `error` for each installation the reading holds of the App, with the
 `owner`, the `permissions` and the count its last list gave, and `before_reset` as above, so an
 owner whose list fails in a last minute still has that minute's line; with none held, and for a
 list that names no installation (`GET /app/installations listed no installation of the App`), it
@@ -502,10 +501,9 @@ Its line carries the hold as its `error`. A primary limit holds no reading, sinc
 names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each
 pass lists every App before it reads any installation, then reads the installations of every App
-in a counter's last minute first, the soonest reset first, then the rest. When the daemon holds an
-App's key, it says once as the reading starts that it reads each installation of those Apps,
-naming their ids and the interval. An App on `token_command` holds no key to list its
-installations with, so it is not read, and the daemon says so once as the reading starts.
+in a counter's last minute first, the soonest reset first, then the rest.
+When the reading starts, the daemon names the Apps it can list and the interval.
+The daemon also says when it skips an App on `token_command` because no App operations endpoint is configured for it and neither role holds its key.
 
 **Native GitHub costs.**
 The daemon's owned GitHub clients also emit `github-native-cost-receipt/v1` records through the
@@ -1151,21 +1149,26 @@ What each part is for:
 - **`github_apps`**: each App takes exactly one of `private_key` (the PEM itself),
   `private_key_command` (a command whose output is the PEM), `private_key_secret` or
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
-  lease it needs. The daemon finds each App's installations itself. `installations` (owner to
-  installation id) is optional, and an App with `token_command` takes none, since the command's
-  release names each installation. The daemon refuses one App for both roles at boot, since the
+  lease it needs. `installations` (owner to installation id) is optional, and an App with
+  `token_command` takes none, since the command's release names each installation.
+  To read that App's identity and full installation list through Cipher, set `app_operations_url` to Cipher's base HTTPS URL and `app_operations_token_file` to the absolute path of the daemon's projected ServiceAccount token.
+  Cipher must list the account as `legion-daemond` and bind that caller to the configured App ID.
+  A refusal stops the boot; a temporary failure retries within the boot's existing App-call bounds.
+  Without these settings the boot verifies the identity from a released installation token, and rate readings skip the App.
+  The daemon refuses one App for both roles at boot, since the
   workflow tells the reviewer's reviews by the review App's login, unless
   `one_app_for_both_roles: true`, a project's switch to one App. Under it every role works as the
   implement App: `review` may be left out, and a `review` that differs from `implement` in its
-  `app_id`, credential or `installations` is refused. With a key, each role's token holds its own
+  `app_id`, credential, installations or App operations settings is refused. With a key, each role's token holds its own
   role's permissions; an App on `token_command` gives every role what its command's profile
   releases, and the daemon does not narrow it to the role's set. The boot reads that App's login
   and installations once for both roles, and a review from another account decides a round only
   where GitHub gives that account the type `User`. GitHub refuses an App's approval of a pull
   request the App opened, so switch a project only once no repository and base branch it merges
   into requires an approval that the review App can give. The boot logs one line,
-  `legion daemon: github apps`, naming the project, `one_app_for_both_roles`, each role's App id
-  and the reviewer's login.
+  `legion daemon: github apps`, naming the project, `one_app_for_both_roles`, each role's App id,
+  the reviewer's login and `implement_credential`: `token_command` for token mode or `private_key_command` for key mode.
+  The line contains no command or key.
 - **`gates.design`**: the design gate steps, a list naming `criteria` (the root issue's Verification document) and `spec` (its primary document), in the order a person approves them.
   No phase of the tree starts, no released child starts and no merger merges until a person has approved the document of every step listed.
   A list that names `spec` and not `criteria` lets a root's architect also register the root's Verification document as `criteria`, and that tree then waits for that document too.

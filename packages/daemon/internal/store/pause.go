@@ -95,6 +95,21 @@ func (e *NotPausedError) Error() string {
 	return fmt.Sprintf("project %s is not paused", e.Project)
 }
 
+// ProjectReleasingError is a pause refused because a project release of the project runs: its
+// record is neither finished nor ended by a boot
+// (ProjectRelease.Runs). The release reads each pod's unpushed work through a running role and
+// asks those roles to push it; a pause would stop them, and the release would then read their pods
+// only through their launchers, with a narrower count, and delete them with nobody asked to push.
+// Release is the release that runs, which the refusal names.
+type ProjectReleasingError struct {
+	Release ProjectRelease
+}
+
+func (e *ProjectReleasingError) Error() string {
+	return fmt.Sprintf("project release %d of %s runs: it started %s and its bound is %s", e.Release.ID, e.Release.Project,
+		e.Release.StartedAt.UTC().Format(time.RFC3339), e.Release.BoundAt.UTC().Format(time.RFC3339))
+}
+
 // PauseRow is one outbox row a pause or a resume queues, encoded by its caller
 // (record.NewOutboxRow). The store does not import record, whose own tests import the store, so
 // the payload is the caller's to build, as every row of an idle release is (IdleReleaseRow).
@@ -128,7 +143,7 @@ type PauseRequest struct {
 	At time.Time
 	// StopRow builds the `pause_stop` row of one claim the pause asks to stop: a `supervise` row
 	// keyed by the claim's issue or by the project (PauseRow.Issue), which runs in that key's
-	// lifecycle lane as a `suspend` row does.
+	// lifecycle lane.
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
 	// Notice builds the controller's notice of the pause, queued under the project's key, or is
 	// nil to queue none: the operator's pause tells the controller, and the controller's own pause
@@ -139,11 +154,13 @@ type PauseRequest struct {
 // Pause is the pause's one transaction (decision 3 of dispatch://INFRA-3759). It takes the
 // project barrier exclusive first (TransactScoped), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
-// *AlreadyPausedError naming the pause that stands, writes the pause row, reads the project's live
-// claims — every claim of the project that may hold a process (liveClaimsOf), the controller's
-// claim only under a pause that holds it (Pause.HoldsController) — and writes for each one stop row and one `pause_stop`
-// outbox row (req.StopRow), then queues the controller's notice when req.Notice is given. It
-// answers the pause and the claims it asked to stop, in token order.
+// *AlreadyPausedError and refuses a pause during a running project release with a
+// *ProjectReleasingError. The release takes the same exclusive barrier (StartProjectRelease).
+// A refused pause writes nothing. Otherwise it writes the pause, then a stop and a `pause_stop`
+// outbox row for each claim of the project that may hold a process (liveClaimsOf). An operator's
+// pause includes the controller; the controller's own pause does not (Pause.HoldsController).
+// It queues the controller's notice when req.Notice is given and returns the pause and the
+// claims it asked to stop in token order.
 func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStopClaim, error) {
 	if err := req.By.validate(); err != nil {
 		return Pause{}, nil, fmt.Errorf("pause %s: %w", req.Project, err)
@@ -168,6 +185,11 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		}
 		if open {
 			return &AlreadyPausedError{Standing: standing}
+		}
+		if running, runs, err := runningProjectReleaseTx(ctx, tx, token); err != nil {
+			return err
+		} else if runs {
+			return &ProjectReleasingError{Release: running}
 		}
 		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
 			values ($1, $2, $3, $4, $5) returning `+pauseColumns,
@@ -372,7 +394,7 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			pause.ID, req.At, string(req.By.Kind), req.By.Session)); err != nil {
 			return fmt.Errorf("end pause %d: %w", pause.ID, err)
 		}
-		const stopRows = pauseStopRowsOfPause + ` and project = $2 and (lease_until is null or lease_until <= $3)`
+		const stopRows = pauseStopRowsOfPause + ` and project = $2 and lane = 'lifecycle' and (lease_until is null or lease_until <= $3)`
 		locked, err := outboxread.LockReadable(ctx, tx, stopRows, pause.ID, req.Project, req.At)
 		if err != nil {
 			return fmt.Errorf("delete the stop rows of pause %d: %w", pause.ID, err)

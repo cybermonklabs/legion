@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -91,28 +93,40 @@ const idleRigOutboxSweep = time.Second
 //   - the real Envoy listener, built from packages/envoy/cmd/listener and run as its own process
 //     (idle_rig_listener_test.go).
 type idleWakeRig struct {
-	t        *testing.T
-	cfg      config.Config
-	pool     *store.Pool
-	natsURL  string
-	js       jetstream.JetStream
-	board    *liveDispatch
-	kube     *issueSandboxAPI
-	pods     *idleRigPods
-	agents   *idleRigAgents
-	listener *idleRigListener
-	// listenerEnv is each NAME=VALUE the rig's listener is started with beside the rig's own
-	// (idleRigOptions.ListenerEnv), at its first start and at every start after.
-	listenerEnv []string
+	// t is the test the rig's waits and reads fail, and root, once a step of the test runs as a
+	// subtest (step), the test the rig was made for, which owns every cleanup (owner).
+	t       *testing.T
+	root    *testing.T
+	cfg     config.Config
+	pool    *store.Pool
+	natsURL string
+	js      jetstream.JetStream
+	board   *liveDispatch
+	// kube is the stand-in for the cluster every rig boots its daemon on first, and second the
+	// stand-in for another cluster, made for a test that moves a project between the two
+	// (idleRigOptions.secondCluster), nil otherwise. kubeconfigs is the kubeconfig that reaches
+	// each; the one the configuration names is the cluster the next boot reaches (aimAt).
+	kube        *issueSandboxAPI
+	second      *issueSandboxAPI
+	kubeconfigs map[*issueSandboxAPI]string
+	pods        *idleRigPods
+	agents      *idleRigAgents
+	listener    *idleRigListener
 	records     record.Store
 	project     string
 	logs        *syncBuffer
 	built       *built
 	api         *daemon
-	clock       supervise.Clock
-	stageBound  time.Duration
+	options     idleRigOptions
+	// clock is the machines' clock every boot of the rig's daemon runs on (idleRigOptions.Clock),
+	// which a test reads the daemon's time from.
+	clock supervise.Clock
+	// work is the remote every pod's workspace is provisioned from and those workspaces, nil
+	// unless the test asked for them (idleRigOptions.workspaces).
+	work *idleRigWorkspaces
 	// issues are the rig's issues, in the order they were seeded.
 	issues []idleRigIssue
+	stageBound time.Duration
 	// daemonLog is where a copy of the daemon's log is kept.
 	daemonLog *os.File
 	// toolsPath holds the rig's `legion` and `omp` stand-ins, made once.
@@ -132,15 +146,81 @@ type idleWakeRig struct {
 }
 
 // idleRigIssue is one issue of the rig: its key, the key of its tree's root (its own key, but for a
-// child in another rig issue's tree, idleRigOptions.Parents), the pod its claims run in, and the
-// role that pod runs.
+// child under idleRigOptions.Parents), the pod it runs in, and its roles, with its phase owner first.
 type idleRigIssue struct {
 	// name is what the test calls the issue; key is the issue key its project gives it.
-	name string
-	key  string
-	tree string
-	pod  string
-	role claim.Role
+	name  string
+	key   string
+	tree  string
+	pod   string
+	role  claim.Role
+	roles []claim.Role
+	// heldBack is open while the rig starts no launcher in the issue's pod (idleRigSeed.heldBack)
+	// and closed once the test lets them start (letStart); nil for an issue the rig never holds
+	// back.
+	heldBack chan struct{}
+}
+
+// idleRigOptions is what a test asks of the rig beyond what the idle release's tests run on, each
+// left off by those tests: one daemon on one cluster, its machines on a clock whose timers never
+// fire, whose pods hold no workspace.
+type idleRigOptions struct {
+	// holdAPIPort holds the API's port from the rig's start to the test's end (takeHeldSocket), as
+	// the rig holds the worker stream's (streamSocket), and every boot listens on it
+	// (heldSocketListen), as a deployment's port is fixed in its configuration: the role process of
+	// a pod a restart did not end reaches the restarted daemon's API, which is how a restart adopts
+	// a pod. No other program can take the port while the daemon is down, as every rig of this
+	// package holds the ports it hands out (docs/testing.md).
+	holdAPIPort bool
+	// orphanSweep is how often the daemon's sweep runs (overrides.orphanSweep), which carries the
+	// pod update rounds; zero is the daemon's minute.
+	orphanSweep time.Duration
+	// entrySweep is how often the daemon converges the phase entries with no fact arriving
+	// (overrides.entrySweep); zero is the daemon's minute.
+	entrySweep time.Duration
+	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
+	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
+	workspaces bool
+	// secondCluster makes the stand-in for a second cluster beside the first, and aimSecond boots
+	// the daemon on it first.
+	secondCluster, aimSecond bool
+	configure                func(*config.Config)
+	// controllerPlan is the plan the project controller's role process follows, set before the
+	// first boot, which launches it where configure names `controller: daemon`; nil leaves the
+	// rig's own.
+	controllerPlan *idleRigPlan
+	// ListenerEnv is the environment to add when starting the rig's Envoy listener.
+	ListenerEnv []string
+	// BeforeBoot is called with the seeded rig before the daemon's first boot, so a test changes
+	// the configuration that boot reads, or a stand-in the boot reaches, once the rig's issues have
+	// their keys.
+	BeforeBoot func(*idleWakeRig)
+	// Clock is the clock the daemon's machines run on, from the first boot on, which the test reads
+	// the daemon's time from too; nil is a clock whose timers never fire.
+	Clock supervise.Clock
+	// Parents maps a child seed's name to the name of an earlier root seed.
+	Parents map[string]string
+	// reviewedPulls names, by the name a test calls it, each seeded issue with a pull request
+	// (idleRigSeed.pull) whose pull request the rig's GitHub answers (idleRigGitHub): a reviewer's
+	// launch reads its base from that answer (readReviewBase) and is refused without one, so an
+	// issue whose reviewer runs is named here.
+	reviewedPulls []string
+	// StageBound bounds each stage of the image drift proof.
+	StageBound time.Duration
+}
+
+// idleRigSeed is one issue the rig seeds: what the test calls it, every role it has a claim of
+// with the one that owns its phase first, whether it has a pull request open, the plan each
+// of its role processes follows, set before the daemon's boot starts any of them (nil leaves the
+// rig's own), and whether the rig holds its roles back.
+type idleRigSeed struct {
+	name  string
+	roles []claim.Role
+	pull  bool
+	plan  *idleRigPlan
+	// heldBack seeds a failed claim to keep the boot from starting it. A later retry lets the
+	// claim begin launching, but the pod starts no launcher until the test calls letStart.
+	heldBack bool
 }
 
 // newIdleWakeRig readies every part, boots the daemon, and waits until every seeded issue's pod
@@ -155,27 +235,39 @@ type idleRigIssue struct {
 //
 // plans is what the role process of each issue it names does, by the name the test calls the
 // issue; an issue it does not name, and every issue when plans is nil, runs the default plan. They
-// are set before the boot (idleRigPlan says why).
+// are set before the boot (idleRigPlan says why), as the plan of a seed is (idleRigSeed.plan). A
+// name in plans that names no issue of issues fails the test.
 func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
 	t.Helper()
 	return newIdleWakeRigWith(t, idleRigOptions{}, plans, issues...)
 }
 
-// idleRigOptions is what a test changes of the rig's parts before it boots. ListenerEnv is each
-// NAME=VALUE the Envoy listener is started with beside the rig's own, such as the session windows
-// a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
-// claim freed within the test.
-type idleRigOptions struct {
-	ListenerEnv []string
-	BeforeBoot  func(*idleWakeRig)
-	Clock       supervise.Clock
-	Parents     map[string]string
-	// StageBound caps fixture observations. Zero keeps the existing test-deadline waits.
-	StageBound time.Duration
+// newIdleWakeRigWith is newIdleWakeRig with the parts options changes.
+func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
+	t.Helper()
+	for name := range plans {
+		if !slices.Contains(issues, name) {
+			t.Fatalf("the rig seeded no issue called %s", name)
+		}
+	}
+	seeds := make([]idleRigSeed, len(issues))
+	for i, name := range issues {
+		seeds[i] = idleRigSeed{name: name, roles: []claim.Role{claim.RoleImplementer}}
+		if plan, ok := plans[name]; ok {
+			seeds[i].plan = &plan
+		}
+	}
+	rig := newIdleRigWith(t, options, seeds...)
+	rig.launchAll()
+	return rig
 }
 
-// newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
-func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
+// newIdleRigWith readies every part and boots the daemon, as newIdleWakeRig does, with what
+// options asks beyond it and with the roles and plan each seed names. The boot starts the phase
+// owner of each seed the rig does not hold back (idleRigSeed.heldBack), and that process can
+// start before the boot returns, so a plan it reads at its start belongs on the seed
+// (idleRigSeed.plan). It waits for no pod: its caller waits for them with launchAll.
+func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) *idleWakeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
@@ -184,18 +276,17 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	natsURL := testnats.URL(t)
 	// The listener owns the notification stream: it creates it with its own subjects before the
 	// daemon binds a consumer on it, which is the order a deployment rolls them in.
-	listener := startIdleRigListener(t, natsURL, "idlerig", opts.ListenerEnv...)
+	listener := startIdleRigListener(t, natsURL, "idlerig", options.ListenerEnv...)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
 	// daemon has not admitted is one its boot lingers closed.
-	cfg.AdmissionCap = len(issues) + 4
-	// The worker stream and the API each listen on one port the rig holds through every restart
-	// (restart), so the address each launcher and each role process was handed stays the daemon's.
+	cfg.AdmissionCap = len(seeds) + 4
+	// The worker stream listens on one port the rig holds through every restart (restart), so the
+	// address each launcher was handed stays the daemon's.
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
-	apiSocket := takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port))
 	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
 	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
 	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
@@ -213,6 +304,9 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 		SessionStore: ompsessions.Store{Kind: ompsessions.StoreCloudSQLIAM,
 			Database: ompsessions.Database{Instance: "legion-test:us-central1:sessions", Name: idleRigDatabase(t, pool), User: idleRigUser(t, pool)}},
 	}}
+	if options.configure != nil {
+		options.configure(&cfg)
+	}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -223,55 +317,116 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	board.lists = true
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
-		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket, apiSocket: apiSocket,
-		stageBound: opts.StageBound}
+		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
+		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
+		streamSocket: streamSocket, apiSocket: takeHeldSocket(t, net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))),
+		stageBound: options.StageBound}
+	rig.agents.redials = options.holdAPIPort
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
 		})
-	rig.kube.serve(t)
+	keys := make([]string, len(seeds))
+	for i := range seeds {
+		keys[i] = cfg.Project + "-" + strconv.Itoa(i+1)
+	}
+	if options.workspaces {
+		rig.work = newIdleRigWorkspaces(t, keys)
+		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
+			// A role process names its pod by its issue (LEGION_ISSUE), the one name the runtime
+			// gives an issue's roles.
+			for _, seeded := range rig.issues {
+				if seeded.key == pod {
+					pod = seeded.pod
+				}
+			}
+			live, ok := rig.work.running(pod)
+			if !ok {
+				return idleRigWorkspaceAnswer{}, false
+			}
+			issue := ""
+			for _, seeded := range rig.issues {
+				if seeded.pod == pod {
+					issue = seeded.key
+				}
+			}
+			return idleRigWorkspaceAnswer{Dir: live.dir, Issue: issue, Env: rig.work.env()}, true
+		})
+	}
+	rig.kube.prefix = "a-"
+	rig.serveCluster(rig.kube)
+	if options.secondCluster {
+		rig.second = newIssueSandboxAPI()
+		rig.second.prefix = "b-"
+		rig.serveCluster(rig.second)
+	}
 	// Boot reads runtime.kubernetes' kubeconfig whatever runtime it is given (readSandbox,
 	// kubeClient), and with none it reads the pod's in-cluster credentials, so the rig names its
 	// own stand-in API: it runs the same way outside a cluster as in one, and never holds a
-	// credential of the cluster it runs in. Nothing dials this client, since the runtime the
-	// boot is given is the rig's own (prepareSandbox returns before it builds one).
-	rig.cfg.Runtime.Kubernetes.Kubeconfig = writeKubeconfig(t, rig.kube.url, "test")
-	rig.kube.onPodReady = rig.podReady
-	rig.kube.onPodGone = rig.pods.podGone
-	rig.kube.onSecret = rig.pods.project
-	rig.kube.run(t)
+	// credential of the cluster it runs in.
+	rig.aimAt(rig.kube)
+	if options.aimSecond {
+		rig.aimAt(rig.second)
+	}
 
-	rig.clock = opts.Clock
+	rig.clock = options.Clock
 	if rig.clock == nil {
 		rig.clock = stillClock{}
 	}
-	for i, name := range issues {
-		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
-		parent, child := opts.Parents[name]
+	for i, seed := range seeds {
+		tree := ""
+		parent, child := options.Parents[seed.name]
 		if child {
 			tree = rig.issue(parent).key
 		}
-		rig.pods.addIssueWorkspace(key)
-		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
+		rig.pods.addIssueWorkspace(keys[i])
+		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
-	if opts.BeforeBoot != nil {
-		opts.BeforeBoot(rig)
+	if options.controllerPlan != nil {
+		rig.agents.setPlan(idleRigControllerPod, string(claim.RoleController), *options.controllerPlan)
 	}
-	for name, plan := range plans {
-		issue := rig.issue(name)
-		rig.agents.setPlan(issue.key, string(issue.role), plan)
+	if options.BeforeBoot != nil {
+		options.BeforeBoot(rig)
 	}
 	rig.boot()
-	for _, issue := range rig.issues {
-		if children := rig.childrenOf(opts.Parents, issue); len(children) > 0 {
-			rig.awaitChildrenWait(issue, children)
-			continue
-		}
-		rig.launch(issue)
-	}
 	return rig
+}
+
+func (r *idleWakeRig) serveCluster(cluster *issueSandboxAPI) {
+	r.t.Helper()
+	cluster.serve(r.t)
+	r.kubeconfigs[cluster] = writeKubeconfig(r.t, cluster.url, "test")
+	cluster.onPodReady = func(pod, uid string, roles map[string]string) { r.podReady(cluster, pod, uid, roles) }
+	cluster.onPodGone = func(pod string) { r.podGone(cluster, pod) }
+	cluster.onSecret = r.pods.project
+	cluster.run(r.t)
+}
+
+// aimAt names cluster's kubeconfig in the configuration, so the daemon's next boot reaches that
+// cluster, as an operator moves a daemon by changing runtime.kubernetes.kubeconfig. It is called
+// while no daemon runs, and gives the configuration a Kubernetes section of its own, since the
+// stopped daemon's may still be read by what it left running.
+func (r *idleWakeRig) aimAt(cluster *issueSandboxAPI) {
+	r.t.Helper()
+	kubeconfig, ok := r.kubeconfigs[cluster]
+	if !ok {
+		r.t.Fatal("the rig serves no such cluster")
+	}
+	k := *r.cfg.Runtime.Kubernetes
+	k.Kubeconfig = kubeconfig
+	r.cfg.Runtime.Kubernetes = &k
+}
+
+func (r *idleWakeRig) aimed() *issueSandboxAPI {
+	r.t.Helper()
+	for cluster, kubeconfig := range r.kubeconfigs {
+		if kubeconfig == r.cfg.Runtime.Kubernetes.Kubeconfig {
+			return cluster
+		}
+	}
+	r.t.Fatalf("the configuration names the kubeconfig %s, which reaches no cluster of the rig", r.cfg.Runtime.Kubernetes.Kubeconfig)
+	return nil
 }
 
 // issue is the seeded issue the test calls name.
@@ -284,6 +439,25 @@ func (r *idleWakeRig) issue(name string) idleRigIssue {
 	}
 	r.t.Fatalf("the rig seeded no issue called %s", name)
 	return idleRigIssue{}
+}
+
+// launchAll waits until every seeded issue's pod runs its roles, in order, passing over an issue
+// the rig holds back (idleRigSeed.heldBack), and resumes each role the boot does not start
+// (launch). It is apart from newIdleRigWith so a caller can do slow work meanwhile (buildLegion),
+// and can set the plan of a role the boot does not start before launch resumes it;
+// newIdleWakeRig calls it before it returns.
+func (r *idleWakeRig) launchAll() {
+	r.t.Helper()
+	for _, issue := range r.issues {
+		if issue.heldBack != nil {
+			continue
+		}
+		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
+			r.awaitChildrenWait(issue, children)
+			continue
+		}
+		r.launch(issue)
+	}
 }
 
 // idleRigDatabase and idleRigUser are the rig's own database and login, which its launchers'
@@ -335,35 +509,89 @@ func (r *idleWakeRig) address() string {
 	return r.built.address
 }
 
-// podReady starts the pod's launchers, for the roles the rig gave the issue a claim — the
-// implementer, and each role the rig's configuration defines (cfg.Roles), which no other test of
-// the rig defines — and records where each launcher writes its generations so the role process
-// can be handed its boot token. Every issue of the rig has its implementer's claim; the root
-// architect has a claim only where a subtest starts it (the wakes of a closed tree's root
-// architect, INFRA-5602's s16 and s21, whose woken process must get the message sent to its role
-// topic), so its launcher is started too. The seeded issues hold no architect claim, so no other
-// subtest's pod runs a second launcher.
-func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
+// idleRigControllerPod is what the rig calls the project controller's pod among its role processes
+// (idleRigAgents' keys): a controller's role is given no issue to name its pod by, only
+// LEGION_CONTROLLER (sandbox's controllerPod.agentEnv), and a project runs one.
+const idleRigControllerPod = "controller"
+
+// podReady starts the pod's launchers, for the roles the rig gave the issue a claim of and each
+// role the rig's configuration defines (cfg.Roles) whose claim the pod holds — or the
+// controller's, for the project controller's pod — once the pod's workspace is provisioned where
+// the rig makes workspaces, and records where each launcher writes its generations so the role
+// process can be handed its boot token. An issue pod starts its root architect's launcher too,
+// beside the roles of its seed: that architect has a claim only where a seed names it or a subtest
+// starts it (the wakes of a closed tree's root architect, whose woken process must get the message
+// sent to its role topic). The pod of an issue the rig holds back
+// (idleRigSeed.heldBack) readies nothing and starts no launcher until the test lets it start
+// (letStart), or at all when the pod goes first.
+func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles map[string]string) {
 	key := pod
-	for _, issue := range r.issues {
-		if issue.pod == pod {
+	var issue *idleRigIssue
+	for i := range r.issues {
+		if r.issues[i].pod == pod {
+			issue = &r.issues[i]
 			key = issue.key
 		}
 	}
+	keep := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}
+	switch {
+	case issue != nil:
+		keep = append(slices.Clone(issue.roles), claim.RoleArchitect)
+	case pod == sandbox.SandboxName(claim.ControllerToken(r.project)):
+		key, keep = idleRigControllerPod, []claim.Role{claim.RoleController}
+	}
 	wanted := map[string]string{}
-	for role, token := range roles {
-		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) ||
-			slices.ContainsFunc(r.cfg.Roles, func(defined config.Role) bool { return string(defined.Name) == role }) {
-			wanted[role] = token
+	for _, role := range keep {
+		if token, ok := roles[string(role)]; ok {
+			wanted[string(role)] = token
 		}
 	}
-	r.pods.podReady(pod, uid, key, wanted, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	for _, defined := range r.cfg.Roles {
+		if token, ok := roles[string(defined.Name)]; ok {
+			wanted[string(defined.Name)] = token
+		}
+	}
+	var prepare func(context.Context) (string, error)
+	if r.work != nil && issue != nil {
+		disk, issueKey := cluster.diskID(pod), issue.key
+		prepare = func(ctx context.Context) (string, error) {
+			if err := r.work.provision(ctx, cluster.prefix, disk, pod, issueKey); err != nil {
+				return "", err
+			}
+			live, ok := r.work.running(pod)
+			if !ok || live.cluster != cluster.prefix {
+				return "", fmt.Errorf("the prepared workspace of %s is not in cluster %s", pod, cluster.prefix)
+			}
+			return live.dir, nil
+		}
+	}
+	if issue != nil && issue.heldBack != nil {
+		ready, heldBack := prepare, issue.heldBack
+		prepare = func(ctx context.Context) (string, error) {
+			select {
+			case <-heldBack:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			if ready == nil {
+				return "", nil
+			}
+			return ready(ctx)
+		}
+	}
+	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
-// seed records one issue, a queued implementer claim and, for a root, its admission slot and
-// tree lifecycle. A child uses its parent's tree and holds no slot. Both start at implementing.
-// The daemon's boot starts the queued claim for each open step.
-func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIssue {
+func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
+	r.pods.podGone(cluster.prefix, pod)
+	if r.work != nil {
+		r.work.podGone(cluster.prefix, pod)
+	}
+}
+
+// seed records an issue and its queued claims. Only a root holds an admission slot and opens
+// a lifecycle; a child's claims bind to the existing lifecycle of its root.
+func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent string) idleRigIssue {
 	r.t.Helper()
 	tree, root := key, parent == ""
 	var above *string
@@ -371,10 +599,6 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
-	token, err := claim.NewToken(r.project, key, claim.RoleImplementer)
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -392,7 +616,16 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 		if !root {
 			return nil
 		}
-		return r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()})
+		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		if !seed.pull {
+			return nil
+		}
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: key, Repo: liveRepo, Number: idleRigPullNumber(key), Branch: "legion/" + key,
+			HeadSHA: idleRigHead(key), HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
+		}, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", key, err)
 	}
@@ -401,14 +634,42 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 			r.t.Fatalf("open the lifecycle of %s: %v", key, err)
 		}
 	}
-	if _, err := st.AdmitClaim(ctx, supervise.Claim{
-		Token: token, Project: r.project, Tree: tree, Issue: key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateQueued,
-	}); err != nil {
-		r.t.Fatalf("record the queued implementer of %s: %v", key, err)
+	state := supervise.StateQueued
+	if seed.heldBack {
+		state = supervise.StateFailed
 	}
-	writePrompt(r.t, r.cfg, token)
-	return idleRigIssue{name: name, key: key, tree: tree, pod: sandbox.SandboxName(token), role: claim.RoleImplementer}
+	var pod string
+	for _, role := range seed.roles {
+		token, err := claim.NewToken(r.project, key, role)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if _, err := st.AdmitClaim(ctx, supervise.Claim{
+			Token: token, Project: r.project, Tree: tree, Issue: key, Role: role, Generation: 1,
+			State: state,
+		}); err != nil {
+			r.t.Fatalf("record the %s %s of %s: %v", state, role, key, err)
+		}
+		writePrompt(r.t, r.cfg, token)
+		if seed.plan != nil {
+			r.agents.setPlan(key, string(role), *seed.plan)
+		}
+		pod = sandbox.SandboxName(token)
+	}
+	issue := idleRigIssue{name: seed.name, key: key, tree: tree, pod: pod, role: seed.roles[0], roles: slices.Clone(seed.roles)}
+	if seed.heldBack {
+		issue.heldBack = make(chan struct{})
+	}
+	return issue
+}
+
+// idleRigPullNumber gives a seed's pull request a stable number derived from its issue key.
+func idleRigPullNumber(key string) int {
+	sum := 0
+	for i := range len(key) {
+		sum = (sum*31 + int(key[i])) % 9000
+	}
+	return 1000 + sum
 }
 
 // idleRigHead is the commit at the head of an issue's pull request, which its CI settlement names.
@@ -418,6 +679,51 @@ func idleRigHead(key string) string {
 		head += fmt.Sprintf("%x", key)
 	}
 	return head[:40]
+}
+
+// github is the GitHub REST API the rig's daemon reads: idleRigGitHub over the pull request of each
+// issue options.reviewedPulls names, and over none where it names none.
+func (r *idleWakeRig) github() string {
+	r.t.Helper()
+	pulls := map[int]string{}
+	for _, name := range r.options.reviewedPulls {
+		issue := r.issue(name)
+		pulls[idleRigPullNumber(issue.key)] = issue.key
+	}
+	return idleRigGitHub(r.owner(), pulls)
+}
+
+// idleRigGitHub is GitHub's REST API answering what repositoriesGitHub answers, each repository
+// with default branch main and a launch's reads of its role file (answerRoleFileRead), and each
+// pull request of pulls, a pull request number to its issue's key, open on its issue's branch at
+// its head (idleRigHead) on a base tip of its own, from which a reviewer's launch reads its base
+// (readReviewBase). Every other request is answered 404.
+func idleRigGitHub(t *testing.T, pulls map[int]string) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
+		parts := strings.Split(rest, "/")
+		if req.Method == http.MethodGet && isRepository && len(parts) == 2 {
+			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
+			return
+		}
+		if answerRoleFileRead(w, req) {
+			return
+		}
+		number := 0
+		if req.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls" {
+			number, _ = strconv.Atoi(parts[3])
+		}
+		key, known := pulls[number]
+		if !known {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			return
+		}
+		repo := parts[0] + "/" + parts[1]
+		_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"mergeable":true,"mergeable_state":"clean"}`,
+			number, "legion/"+key, idleRigHead(key), repo, idleRigHead("the base of "+key), repo)
+	}})
 }
 
 // boot runs the daemon over the rig until the test ends, returning once it answers /healthz. The
@@ -434,17 +740,23 @@ func (r *idleWakeRig) boot() {
 	// registered after r.stopDaemon and so run before it, printing a log that ends where the
 	// shutdown begins, or none at all when the stop is what failed.
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	o := overrides{
+		listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime,
+		clock: r.clock, idleTick: idleRigTick, orphanSweep: r.options.orphanSweep,
+		entrySweep: r.options.entrySweep, outboxSweep: idleRigOutboxSweep,
+		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github(), owedRest: testOwedPassRest,
+		// The still clock fires no timer, and the pod start gate ends a role's session load on a
+		// timer a settle after its registration (supervise.PodStarts), so on it the second role of
+		// a pod would never start. The gate runs on the wall clock, as in a deployment.
+		podStartClock: supervise.RealClock{},
+	}
 	go func() {
-		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
-			listen: heldSocketListen(r.apiSocket, r.cfg.Port), streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
-			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
-		}))
+		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, o))
 	}()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done
 	r.stopMu.Unlock()
-	r.t.Cleanup(r.stopDaemon)
+	r.owner().Cleanup(r.stopDaemon)
 	if r.stageBound == 0 {
 		awaitHealthz(r.t, r.cfg, done)
 	} else {
@@ -454,11 +766,11 @@ func (r *idleWakeRig) boot() {
 		r.t.Logf("image drift: daemon boot completed on %s", r.cfg.Runtime.Kubernetes.Image)
 	}
 	transport := &http.Transport{}
-	r.t.Cleanup(transport.CloseIdleConnections)
+	r.owner().Cleanup(transport.CloseIdleConnections)
 	// Ordinary requests use replyContext, leaving time for the last poll to get its answer.
 	// A diagnostic stage also bounds each request, so a hung operator read cannot hide the stage.
-	replies, cancelReplies := replyContext(r.t)
-	r.t.Cleanup(cancelReplies)
+	replies, cancelReplies := replyContext(r.owner())
+	r.owner().Cleanup(cancelReplies)
 	client := &http.Client{Transport: transport}
 	if r.stageBound != 0 {
 		client.Timeout = min(15*time.Second, r.stageBound)
@@ -517,6 +829,27 @@ func (r *idleWakeRig) observeStage(what string, read func(context.Context) (bool
 		r.t.Fatalf("image drift: %s did not happen within %s; last read: %s\n%s", what, bound, last, r.diagnose())
 	}
 	r.t.Logf("image drift: observed %s: %s", what, last)
+}
+
+// owner is the test the rig was made for, which every cleanup of the rig is registered on: a step
+// of that test run as a subtest of its own (step) is where a failure is reported, but what the
+// step starts — a daemon, a listener's connections, a log — outlives it.
+func (r *idleWakeRig) owner() *testing.T {
+	if r.root != nil {
+		return r.root
+	}
+	return r.t
+}
+
+// step runs one step of the test that made the rig as a named subtest of it, with the rig's waits
+// and reads failing that subtest. What the step starts is still the owner's, and outlives it.
+func (r *idleWakeRig) step(name string, f func(t *testing.T)) bool {
+	owner := r.owner()
+	return owner.Run(name, func(t *testing.T) {
+		r.root, r.t, r.api.t = owner, t, t
+		defer func() { r.t, r.api.t = owner, owner }()
+		f(t)
+	})
 }
 
 // logFile keeps a copy of the daemon's log beside the test, under the test's own temporary
@@ -640,6 +973,7 @@ func (r *idleWakeRig) restart() {
 // `legion` that is the role process stand-in, and an agent command it never has to run.
 func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+	held func() bool,
 ) (legionruntime.Runtime, error) {
 	r.built.mu.Lock()
 	r.built.address = address
@@ -652,7 +986,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	tools := r.toolsDir()
 	// The boot's one reader of a role's App, as the daemon's own factory hands it to the runtime
 	// it builds (sandboxRuntime): the issue roles of each pod and the gh files below read it.
-	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps = listener, address, st, roleApps
+	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
 	opts.Tokens = idleRigTokens{}
 	// Every role's gh bundle built as the daemon builds it over the boot's reader of a role's App
 	// (appauth.GitHubBundles, opts.RoleApps): the review App's or the implement App's over
@@ -683,7 +1017,16 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Agent = idleRigAgentTool(r.t, tools)
 	opts.DaemonURL = r.cfg.DaemonURL
 	opts.EnvoyURL = r.cfg.EnvoyURL
-	rt, err := sandbox.New(ctx, sandboxRESTConfig(r.kube.url), opts)
+	// The runtime reaches the cluster the configuration's kubeconfig names, through kubeClient as
+	// the daemon's own boot reaches it (readSandbox), so aiming the rig's configuration at another
+	// cluster (aimAt) is what moves the daemon. The stand-in decodes and encodes JSON alone
+	// (sandboxRESTConfig).
+	restConfig, err := kubeClient(k)
+	if err != nil {
+		return nil, err
+	}
+	restConfig.ContentType, restConfig.AcceptContentTypes = "application/json", "application/json"
+	rt, err := sandbox.New(ctx, restConfig, opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
@@ -699,7 +1042,7 @@ func (r *idleWakeRig) toolsDir() string {
 	r.stopMu.Lock()
 	defer r.stopMu.Unlock()
 	if r.toolsPath == "" {
-		r.toolsPath = testtmp.Dir(r.t, "legion")
+		r.toolsPath = testtmp.Dir(r.owner(), "legion")
 	}
 	return r.toolsPath
 }
@@ -744,10 +1087,8 @@ func (idleRigBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]
 	return []string{strings.Split(liveRepo, "/")[0]}, nil
 }
 
-// launch waits until the issue's pod runs its role: its process registered, and its claim ready,
-// working or idle. The session's first activity report comes just after the ready and is not
-// waited for (quiet says what that leaves for a stop made at once). The daemon starts the
-// implementer of an admitted issue whose phase is its own, so nothing here asks for the launch.
+// launch waits for every seeded role to register and become ready. Boot starts the phase
+// owner. The rig uses operator retry to start the other roles that are still queued.
 func (r *idleWakeRig) launch(issue idleRigIssue) {
 	r.t.Helper()
 	defer func() {
@@ -767,9 +1108,18 @@ func (r *idleWakeRig) launch(issue idleRigIssue) {
 		})
 		return
 	}
-	idleRigEventually(r.t, "the pod of "+issue.key+" running its role, registered and ready", func() bool {
-		return idleRigWorking(r.api.claim(token)) && r.agents.role(issue.key, string(issue.role)).Registered > 0
-	})
+	for _, role := range issue.roles {
+		token := r.roleToken(issue, role)
+		if state := r.api.claim(token).State; role != issue.role && state == string(supervise.StateQueued) {
+			status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true)
+			if status != http.StatusOK && status != http.StatusAccepted {
+				r.t.Fatalf("the operator's retry of %s = %d %s", token, status, body)
+			}
+		}
+		idleRigEventually(r.t, "the pod of "+issue.key+" running its "+string(role)+", registered and ready", func() bool {
+			return idleRigWorking(r.api.claim(token)) && r.agents.role(issue.key, string(role)).Registered > 0
+		})
+	}
 }
 
 // childrenOf is every rig issue that parents seeds as a child of parent, in the order the rig
@@ -843,10 +1193,16 @@ func idleRigWorking(c api.OperatorClaim) bool {
 	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil)
 }
 
-// token is the claim token of the issue's role.
+// token is the claim token of the issue's role, the one that owns its phase.
 func (r *idleWakeRig) token(issue idleRigIssue) claim.Token {
 	r.t.Helper()
-	token, err := claim.NewToken(r.project, issue.key, issue.role)
+	return r.roleToken(issue, issue.role)
+}
+
+// roleToken is the claim token of role on the issue.
+func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, issue.key, role)
 	if err != nil {
 		r.t.Fatal(err)
 	}

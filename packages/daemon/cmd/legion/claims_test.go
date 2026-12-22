@@ -365,7 +365,7 @@ type operatorDaemon struct {
 	tokenFile       string
 }
 
-func newOperatorDaemon(t *testing.T) *operatorDaemon {
+func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDaemon {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -385,11 +385,15 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
 	// role's step (api's workerToken) before it reaches a claim machine.
 	records := testpg.CloneStore(t, "legion_cmd_claims")
-	handler := api.NewServer("127.0.0.1", 0, api.Options{
+	opts := api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
 		Pool: records.Pool(), Record: record.NewStore(),
-	}).Handler
+	}
+	for _, option := range options {
+		option(&opts)
+	}
+	handler := api.NewServer("127.0.0.1", 0, opts).Handler
 
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
 	d.recordingDaemon = serveRecorded(t, handler)
@@ -1314,6 +1318,7 @@ func TestClaimsWithoutAKnownSubcommandIsAUsageError(t *testing.T) {
 		{[]string{"frobnicate"}, `legion claims: unknown command "frobnicate" for "legion claims"`},
 		{[]string{"suspend"}, `legion claims: unknown command "suspend" for "legion claims"`},
 		{[]string{"resume"}, `legion claims: unknown command "resume" for "legion claims"`},
+		{[]string{"forget-session"}, `legion claims: unknown command "forget-session" for "legion claims"`},
 	} {
 		var out, errb bytes.Buffer
 		code := run(context.Background(), append([]string{"legion", "claims"}, testCase.args...), &out, &errb)
@@ -1352,10 +1357,10 @@ func TestClaimLineNamesQueuedAndFailedClaims(t *testing.T) {
 			want: "legion-legion-legion-209-tester tester LEGION-209 queued - 1 " + thisBinarysContract + " - - - -\n",
 		},
 		{
-			name: "failed",
+			name: "failed to start",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-210-reviewer", Role: "reviewer", Issue: "LEGION-210",
-				State: "failed", Generation: 2, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-210-reviewer reviewer LEGION-210 failed - 2 " + thisBinarysContract + " - - - -\n",
+				State: "failed to start", Generation: 2, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-210-reviewer reviewer LEGION-210 failed to start - 2 " + thisBinarysContract + " - - - -\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

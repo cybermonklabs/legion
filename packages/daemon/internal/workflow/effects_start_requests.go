@@ -178,11 +178,9 @@ type startMarks struct {
 	// (sendOwedEntry). An owed run with no stored task composes its own round from its entry and
 	// step row. NamesTheRound limits the mark to roles whose tasks can carry these sentences.
 	roundNamed bool
-	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
-	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
-	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on its resume by rule
-	// (booted), whether it sends the work of the entry or the phase's resume task
-	// (startQueuedOwner).
+	// ruleResume marks the boot's or pause resume's ordinary queued phase-owner start
+	// (startQueuedOwner). When that claim spends its launch budget the outbox finishes the row
+	// instead of retrying the claim. A project-release restart uses the claim's own marker.
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -261,11 +259,14 @@ type startMarks struct {
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
 // whose agent has just reported ready while its claim stands below the entry its run
-// names (catch_up.go), which the boot's resume by rule calls for a suspended claim standing below
-// it (startQueuedOwner), and which the silence repair calls for a silent claim standing below it
+// names (catch_up.go), which the boot calls for a queued claim standing below it
+// (startQueuedOwner, startStoppedClaim), and which the silence repair calls for a claim below it
 // (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
-// the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
+// the reason StartOrOwe's own comment gives, built by the same builder (startRequest); so is the
+// boot's start of a phase owner level with its entry that the project release stopped
+// (resume_release.go's startStoppedClaim), with its phase's resume task and no slot mark, since neither
+// puts a worker to work on a phase it was not already at.
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
@@ -457,27 +458,22 @@ const (
 // place in the waiting line: an issue that already owes a start of that task and has not had its
 // slot keeps that place — what is written is a row of its own carrying that creation time — and
 // carries the later transition's task instead, so two transitions of one task before the slot
-// start its worker once. The superseded step never starts, which is right — the task has
-// left it, so its role never had work to do, while the role the later transition names has it. A
-// row that names no plan task, of a run with no plan rows or one the release before wrote, is
-// taken out by any start. Where there is no such row — the first start, or one the lane has
-// already leased because the slot came — the same statement writes the caller's own row, which
-// is what the daemon has always done for back-to-back transitions.
+// start its worker once. The superseded step is given no work, which is right — the task has
+// left it, so its role never had work to do, while the role the later transition names has it.
+// The claim of a superseded step that the project release stopped is still started, with no task,
+// by a row the same statement writes in its place (record.ReleaseStoppedStart). A row that names
+// no plan task, of a run with no plan rows or one the release before wrote, is taken out by any
+// start. Where there is no row to take out — the first start, or one the lane has already leased
+// because the slot came — the same statement writes the caller's own row, which is what the
+// daemon has always done for back-to-back transitions.
 //
-// No other start of the daemon's comes through here, and none may: the tree architect's start
-// (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
-// the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
-// the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
-// ready worker level with the entry its run names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
-// a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
-// might never be offered. The last is sent to a worker already at work on the phase it is in —
-// its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the
-// cap counts already or gave it back to wait on another issue, a wait that stops none of its
-// work, and where the rule keeps no slot the issue needs none (record.KeepsSlot), so this one has
-// nothing to wait for in any case. The work of an entry that same ready worker stands below is
-// sent through SendOwedEntry, and that start comes through here with the rest.
+// The architect's start, a production check's look, a message wake and the roles admission
+// brings back beside a member's phase worker are enqueued directly. So are a level-entry
+// project-release restart (startStoppedClaim), a taskless replacement from a stale release
+// start, and a resume task for a ready worker level with the entry its run names
+// (readyWorkerTask). None puts a worker to work on a phase it was not already at. The work of
+// an entry a ready worker or a release-stopped worker stands below is sent through SendOwedEntry
+// instead and takes the slot rule here.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
 	recorded, err := store.Issue(ctx, tx, issue)
 	if err != nil {

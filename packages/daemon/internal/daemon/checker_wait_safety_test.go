@@ -94,7 +94,20 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 		t.Fatalf("record a later start: %v", err)
 	}
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
-	rig.passes(t, 1)
+	// The same clean and otherwise eligible pod must stay while project release owns teardown.
+	mark := &projectRelease{}
+	if !mark.mark() {
+		t.Fatal("set the project release mark")
+	}
+	rig.w.releaseMark = mark
+	rig.w.idlePass(ctx)
+	rig.drain(t)
+	if rig.marked(t) || len(rig.rt.teardownsAsked()) != 0 {
+		t.Fatalf("the unowned pass marked or tore down a pod during project release: %+v", rig.rt.teardownsAsked())
+	}
+	mark.unmark()
+	rig.w.idlePass(ctx)
+	rig.drain(t)
 	if asked := rig.rt.teardownsAsked(); !reflect.DeepEqual(asked, []string{"ReleaseIssue"}) {
 		t.Fatalf("clean workspace teardowns = %v, want one release", asked)
 	}

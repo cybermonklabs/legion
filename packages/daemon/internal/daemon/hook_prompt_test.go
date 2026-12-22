@@ -298,6 +298,27 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 			t.Fatalf("notice publishes = %+v, want one to %s under the row's key", delivered, want)
 		}
 	})
+	t.Run("a paced launch without a pod holds its prompt", func(t *testing.T) {
+		p := parkTheWake(t, firedHook, claim.RoleImplementer)
+		at := drainAt(t, p.runner, 0, "the first attempt during the paced start")
+		var attempts int
+		var due time.Time
+		if err := p.pool.QueryRow(t.Context(), `select attempts, next_at from outbox where id = $1`, p.row.ID).Scan(&attempts, &due); err != nil {
+			t.Fatalf("read the waiting row: %v", err)
+		}
+		want := at.Add(parkedWakeBound)
+		if attempts != 1 || !due.Equal(want.Truncate(time.Microsecond)) {
+			t.Fatalf("the row has %d attempts and is due at %s; want one attempt and due at %s, not at the launch's turn %s",
+				attempts, due, want, p.turn)
+		}
+		err := p.runner.execute(t.Context(), p.row)
+		if until, ok := wait.UntilAt(err); !ok || !until.Equal(want) || !wait.OnlyRoutine(err) {
+			t.Fatalf("the attempt answered %v at %s; want a routine wait until %s", err, until, want)
+		}
+		if attempts, _ := p.publisher.snapshot(); attempts != 0 {
+			t.Fatalf("a launch with no pod made %d publishes; want none", attempts)
+		}
+	})
 }
 
 // parkedOverItsProcess creates role's claim on issue, the root of its own tree, as the stale-plugin
@@ -414,4 +435,40 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 		t.Fatalf("%s: %v", what, err)
 	}
 	return at
+}
+
+const parkedTurn = 2 * time.Hour
+
+type parkedWake struct {
+	runner *outbox
+	pool *store.Pool
+	publisher *holderPublisher
+	machine *supervise.Machine
+	row record.OutboxRow
+	turn time.Time
+}
+
+// parkTheWake starts a queued claim through ordinary wake pacing with no pod yet. The
+// delivery queued next must wait for that launch; the delivery cannot start the claim.
+func parkTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role) *parkedWake {
+	t.Helper()
+	publisher := &holderPublisher{keeps: true}
+	runner, sup, pool := hookRunner(t, publisher)
+	clock := &heldClock{}
+	sup.deps.Clock, sup.deps.WakePace = clock, parkedFor(clock, parkedTurn)
+	machine := recordedQueuedClaim(t, runner, role)
+	token := machine.Claim().Token
+	publisher.setAbsent(notify.RoleTopicPrefix + string(token))
+	if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("start the queued claim: %v", err)
+	}
+	view := machine.View()
+	if view.State != supervise.StateLaunching || view.Locator != nil || view.WakeWaiting == nil || view.WakeWaiting.Kind != supervise.WakeLaunch {
+		t.Fatalf("claim %s has locator %+v and wake %+v, want a paced launch without a pod", view.State, view.Locator, view.WakeWaiting)
+	}
+	row := mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute))
+	enqueueOutbox(t, pool, runner.records, row)
+	row.ID = noticeRowID(t, pool)
+	row.CreatedAt = rowCreatedAt(t, pool, row.ID)
+	return &parkedWake{runner: runner, pool: pool, publisher: publisher, machine: machine, row: row, turn: view.WakeWaiting.At.UTC()}
 }

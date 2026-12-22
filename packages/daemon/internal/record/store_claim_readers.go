@@ -136,6 +136,33 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 	return claims, nil
 }
 
+// ReleaseStoppedClaims lists a project's queued claims marked by its release. It includes claims
+// whose issues left the workflow: the boot still checks whether they are owed an open look or retro.
+func (s *Postgres) ReleaseStoppedClaims(ctx context.Context, tx pgx.Tx, project string) ([]ReleaseStoppedClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select token, issue, role from claims
+		where project = $1 and issue <> '' and state = $2 and release_stopped order by token`,
+		project, string(supervise.StateQueued))
+	if err != nil {
+		return nil, fmt.Errorf("read the claims stopped by the release of project %s: %w", project, err)
+	}
+	defer rows.Close()
+	var claims []ReleaseStoppedClaim
+	for rows.Next() {
+		var held ReleaseStoppedClaim
+		if err := rows.Scan(&held.Token, &held.Issue, &held.Role); err != nil {
+			return nil, fmt.Errorf("read a claim stopped by the release of project %s: %w", project, err)
+		}
+		claims = append(claims, held)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the claims stopped by the release of project %s: %w", project, err)
+	}
+	return claims, nil
+}
+
 // HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
 // (HolderClaim), in one statement and no order. For every claim of the project that stands on an
 // issue holding a slot, it reads the claim's identity, its state, its two
@@ -387,10 +414,10 @@ type RoleHolder struct {
 }
 
 // RoleHolders is the session of each claim of issue that holds its role, one for each claim: a claim whose
-// state holds it (supervise.HoldsRole, roleHoldingStates), that records a session it holds, and that
-// is not over. An over claim, queued on an issue that left the workflow for good, publishes no
-// holder, and the boot republishes no issue for it
-// (RecentClaimIssues). It is what a role-holder publication sends.
+// state holds it (supervise.HoldsRole, roleHoldingStates), that records a session it holds, and
+// that is not over. A project release leaves such a claim queued over the same held session, so
+// it remains in the publication through the release and the next boot. An over claim, queued on
+// an issue that left the workflow for good, publishes no holder (RecentClaimIssues).
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the

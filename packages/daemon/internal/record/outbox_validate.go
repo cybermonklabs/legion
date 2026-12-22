@@ -872,11 +872,19 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
-var validSuperviseOps = []SuperviseOp{"start", "end_session", "step_stop", "tree_close", "issue_close",
+// superviseOps is every supervise operation a row may carry (SuperviseOp), the one list of them.
+var superviseOps = []SuperviseOp{"start", "end_session", "step_stop", "tree_close", "issue_close",
 	"retire_task", "retire_look", "pause_stop", "compact", "fresh_session"}
 
+// SuperviseOps is every supervise operation a row may carry, in a fixed order: a reader that must
+// decide each of them walks this list rather than one of its own, which a new operation would
+// leave short.
+func SuperviseOps() []SuperviseOp {
+	return slices.Clone(superviseOps)
+}
+
 func validSuperviseOp(op SuperviseOp) bool {
-	return slices.Contains(validSuperviseOps, op)
+	return slices.Contains(superviseOps, op)
 }
 
 // validWakeKinds is the one vocabulary a supervise start's WakeKind is held to.

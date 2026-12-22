@@ -1335,16 +1335,35 @@ func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, b
 	return e.ownPullRequest(ctx, tx, pr, repo)
 }
 
+// stackedBranchRows reads the rows of a branch and the issue named by the branch, if any.
+// The row reader checks each row's tree before returning it. Check the named issue as well:
+// the walk may rely on its having no row. With neither a row nor a named issue, no tree
+// key can protect that absence.
+func (e *Engine) stackedBranchRows(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, string, error) {
+	rows, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, "", err
+	}
+	key, named := claim.BranchIssue(branch)
+	switch {
+	case named:
+		err = treelock.ProjectReadOfIssues(ctx, tx, key)
+	case len(rows) == 0:
+		err = treelock.ProjectReadOfIssues(ctx, tx)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return rows, key, nil
+}
+
 // stackedBaseRow reads the earliest merge of branch after mergedAt. Where none is recorded, it reads
 // the issue's own pull request on an issue branch, else the first row in every state. Each read
 // passes over a merged row with no base, which no live merge carries from (openStackedChecks), so
 // a walk waits on branch rather than end there.
 func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	recorded, key, err := e.stackedBranchRows(ctx, tx, repo, branch)
 	if err != nil {
-		return nil, err
-	}
-	if err := coverPullRequestRows(ctx, tx, recorded); err != nil {
 		return nil, err
 	}
 	var carrier *record.PullRequest
@@ -1360,10 +1379,7 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	if carrier != nil {
 		return carrier, nil
 	}
-	if key, named := claim.BranchIssue(branch); named {
-		if err := treelock.ProjectReadOfIssues(ctx, tx, key); err != nil {
-			return nil, err
-		}
+	if key != "" {
 		own, err := e.basePullRequestRow(ctx, tx, repo, key, branch)
 		if err != nil {
 			return nil, err
@@ -1389,7 +1405,7 @@ func mergedWithNoBase(pr *record.PullRequest) bool {
 // carries nothing on, however its time orders against branch's other merges. It passes over a
 // merged row with no base too, which no live merge carries from (openStackedChecks).
 func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch string, after time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	recorded, _, err := e.stackedBranchRows(ctx, tx, repo, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -1824,6 +1840,9 @@ func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo string,
 		if err != nil {
 			return "", "", err
 		}
+		if err := coverPullRequestRows(ctx, tx, on); err != nil {
+			return "", "", err
+		}
 		merges = append(merges, on...)
 	}
 	if err := coverPullRequestRows(ctx, tx, merges); err != nil {
@@ -1896,7 +1915,7 @@ func (e *Engine) stackedCarryRead(ctx context.Context, tx pgx.Tx, fact intake.St
 			"issue", fact.Issue, "base", fact.Base, "pullRequest", fact.Number)
 		return intake.Result{}, nil
 	}
-	waits, err := e.stackedCheckWaitsOf(ctx, tx, issue.Key, fact.Repo)
+	waits, err := e.stackedCheckWaitsOf(ctx, tx, fact.Issue, fact.Repo)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2242,13 +2261,14 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 
 // takeMerge takes the merge pr of s, whose task stands at its merge, as closeMerged says: the holds
 // of its set, the wait for this process's boot, the merge the close reads, and the move into
-// verifying or done. It first completes an incomplete merge snapshot from pr
+// verifying, which closes nothing itself, in a lingering tree too: the judge alone closes the issue
+// there (judgeCloseNoting). It first completes an incomplete merge snapshot from pr
 // (completeSnapshotFromRow), so every reading of the close at this merge reads the merge the close
 // will read.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// Only the task in hand leaves its hold here: the task stands at its merge, which a hold from
 	// merging keeps and stoppedMergeVerifies sets on the walk, and the move below writes the move to
-	// verifying or done, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
+	// verifying, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
 	// reason and any unknown origin with it.
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
@@ -2297,11 +2317,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	chosen, err := e.closeWaitFrom(ctx, tx, s.issue, now)
-	if err != nil {
-		return nil, err
-	}
-	row, ok := w.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging, CloseWaits: !chosen.wait.Done()})
+	row, ok := w.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging})
 	if !ok {
 		return nil, nil
 	}
@@ -2318,8 +2334,8 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	// The merge ends the merge step the linger left open, passed: no transition runs in a lingering
 	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
-	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), whether the member
-	// waits in verifying or closes.
+	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), while the member waits
+	// in verifying.
 	if err := e.nameMoveEnd(ctx, s, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
 		return nil, err
 	}

@@ -78,17 +78,18 @@ func (r *outbox) keptRoleMessageDrop(ctx context.Context, row record.OutboxRow, 
 	return read, outboxkit.Verdict{Drop: ended.why}, nil
 }
 
-// updateAskRead is what an update ask's validator read: the claim the ask goes to and its machine,
-// which publishes the ask and marks it (supervise.Machine.PublishUpdateAsk).
+// updateAskRead is the recipient and either its machine, which publishes and marks a pod update
+// ask (supervise.Machine.PublishUpdateAsk), or the running project's release ask hook.
 type updateAskRead struct {
 	token   claim.Token
 	machine *supervise.Machine
+	hook    *releaseAskHook
 }
 
-// validateUpdateAsk drops an update ask whose claim no longer records its round: the round ended,
-// another round replaced it, or this daemon no longer supervises the claim. The claim is read
-// through heldClaim, and the machine is handed to the executor, whose publish reads the claim
-// again under the machine's lock.
+// validateUpdateAsk passes an ask of the running project release through without reading a
+// claim round. For any other ask it drops a row whose claim no longer records its round: the
+// round ended, another replaced it, or this daemon no longer supervises the claim. The executor
+// publishes a pod update ask under the machine's lock, where it checks the round again.
 func (r *outbox) validateUpdateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) (updateAskRead, outboxkit.Verdict, error) {
 	if r.notices == nil {
 		return updateAskRead{}, outboxkit.Verdict{}, errors.New("update ask executor has no Envoy publisher")
@@ -96,9 +97,12 @@ func (r *outbox) validateUpdateAsk(ctx context.Context, row record.OutboxRow, pa
 	if r.supervisor == nil {
 		return updateAskRead{}, outboxkit.Verdict{}, errors.New("update ask executor has no claim supervisor")
 	}
-	token, err := record.ClaimOrOwn(r.project, row.Issue, payload.Role, payload.Claim)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return updateAskRead{}, outboxkit.Verdict{}, fmt.Errorf("the %s of %s: %w", payload.Role, row.Issue, err)
+	}
+	if hook := r.release.runningHook(); hook != nil && payload.Round == projectReleaseRound(hook.id) {
+		return updateAskRead{token: token, hook: hook}, outboxkit.Verdict{}, nil
 	}
 	machine, found := r.supervisor.Machine(token)
 	view, err := r.heldClaim(ctx, nil, token)

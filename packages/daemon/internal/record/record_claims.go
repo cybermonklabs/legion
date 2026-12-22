@@ -76,6 +76,14 @@ type SessionClaim struct {
 	Session string
 }
 
+// ReleaseStoppedClaim identifies an issue claim the project release queued for
+// boot. Boot reads the rest under the claim's current role and issue generation.
+type ReleaseStoppedClaim struct {
+	Token claim.Token
+	Issue string
+	Role  claim.Role
+}
+
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
 // claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
 // the rows that wait with that role and claim (Store.StartsWaitingForPodSince). Role is the role
@@ -203,6 +211,7 @@ type QueuedSupervise struct {
 // turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
 	State supervise.ClaimState
+	ReleaseStopped bool
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
 	// is the move into merging, which tells the merger's launch the merge forward it owes
 	// (workflow's askMergerAtEntry).
@@ -314,6 +323,13 @@ func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.Stat
 // the other role's entry.
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
+}
+
+// ProjectReleased is whether the project release stopped the claim and the claim waits for the
+// daemon's next boot to start it: the same rule as supervise.Claim.ProjectReleased, for the
+// store's read of a role's claim. A nil claim, a role that holds none, is not one.
+func (c *RoleClaim) ProjectReleased() bool {
+	return c != nil && c.State == supervise.StateQueued && c.ReleaseStopped
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger

@@ -180,8 +180,6 @@ type Allowance struct {
 var allowed = map[string]Allowance{
 	"internal/treelock.": {Reason: "the fence's own reads: those that resolve a scope before its take, and the guards' reads of " +
 		"what the held scope covers (ProjectReadOfNews, projectReadOfIssueTrees)"},
-	"internal/corerun/workflowcore.initializeComposition": {
-		Reason: "the index binds only one project's spent point keys, whose producers must first lock the same project obligation row"},
 	"internal/record.(*Postgres).OpenPullRequestsOnBase": {Guard: "treelock.ProjectReadOfBase",
 		Reason: "the read of a base the held scope names"},
 	"internal/record.(*Postgres).StackedCheckWaits": {Guard: "treelock.ProjectReadOfBase",

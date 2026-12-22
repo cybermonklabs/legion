@@ -28,6 +28,7 @@ internal/record Postgres.ArchitectServed 1 issue
 internal/record Postgres.ClaimKeptDecisions 1 token
 internal/record Postgres.ClaimKeptDecisions 2 token
 internal/record Postgres.ClaimSession 1 token
+internal/record Postgres.EnqueueStart 1 issue
 internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1 token
 internal/record Postgres.HolderClaims 1 issues
 internal/record Postgres.HolderClaimsOfIssue 1 issues
@@ -45,6 +46,7 @@ internal/record Postgres.PublicationIssues 1 token
 internal/record Postgres.QueuedRootsUnder 1 token
 internal/record Postgres.RecentClaimIssues 1 shown
 internal/record Postgres.RecordLiveStartFailure 1 token
+internal/record Postgres.ReleaseStoppedClaims 1 project
 internal/record Postgres.RoleHolders 1 issue
 internal/record Postgres.RunningSteps 1 token
 internal/record Postgres.SessionClaim 1 token
@@ -120,6 +122,7 @@ internal/store lockedClaim 2 issue
 internal/store markClaimSignOffTx 1 token
 internal/store markClaimSignOffTx 2 token
 internal/store pendingTreeClaims 1 tree-live
+internal/store projectReleaseStopSet 1 live
 internal/store putBackARetakenConfirmation 1 token
 internal/store readIdleView 1 issue
 internal/store readIdleView 2 issue

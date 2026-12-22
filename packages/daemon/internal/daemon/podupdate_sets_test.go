@@ -76,6 +76,10 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "queued after a launch, its session ended", claim: member(supervise.StateQueued, func(c *supervise.Claim) {
 			c.Generation = 1
 		}), want: inNeither},
+		{name: "queued by project release", claim: member(supervise.StateQueued, func(c *supervise.Claim) {
+			c.Generation = 1
+			c.ReleaseStopped = true
+		}), want: inNeither},
 		{name: "no session", claim: member(supervise.StateQueued, func(c *supervise.Claim) { c.Session = "" }), want: inNeither},
 		{name: "left the round's pod", claim: member(supervise.StateReady, func(c *supervise.Claim) { c.UpdateLeftRound = round }), want: inNeither},
 		{name: "answered", claim: member(supervise.StateReady, func(c *supervise.Claim) {

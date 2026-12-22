@@ -284,8 +284,8 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		if coming {
-			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
-				errNoticeWaits, architect, row.Issue, published)}
+			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
+				errNoticeWaits, architect, row.Issue, published))
 		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
@@ -319,13 +319,16 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 		return nil
 	}
 	held := r.supervisedClaim(architect)
-	if held.State != supervise.StateQueued || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
+	if held.State != supervise.StateQueued || held.ProjectReleased() || held.Session == "" || !record.InWorkflow(root) || root.Lingers() {
 		return nil
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, err := r.records.RoleRun(ctx, tx, architect, root, claim.RoleArchitect)
 		if err != nil {
 			return err
+		}
+		if run.Claim.ProjectReleased() {
+			return nil
 		}
 		run.Claim = nil
 		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming {

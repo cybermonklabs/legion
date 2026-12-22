@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -198,6 +197,18 @@ type Options struct {
 	// first and reaches this for every other failure: while the request is live, and once it has
 	// ended when the call failed with something that is not that ending. Nil is never.
 	Stopping context.Context
+	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
+	// project now (internal/daemon's projectRelease). While it answers true an operator's spawn,
+	// retry and deliver, either door's fresh session and compaction, and the controller's agent
+	// retry and pod update are refused 409 with ProjectReleaseHeldSentence. The daemon's recovery
+	// effects return the same refusal. A role's own calls still record their facts: the starts
+	// those queue wait in the outbox for the boot. Nil holds nothing.
+	ProjectReleaseHolds func() bool
+	// ProjectRelease is the daemon's project release (internal/daemon's projectReleaser), which
+	// the operator's `POST` and `GET /legion/v1/operator/project/release` start and read, and to
+	// which a role's ready_for_update naming the running release's ask is handed (readyForUpdate).
+	// Nil answers both routes 500, and hands no answer anywhere but the claim's machine.
+	ProjectRelease ProjectRelease
 	// Drained is done once the daemon's stop has drained the API, or the drain ran out, and ends
 	// every decision a route asked of a machine (decision). A decision in flight at the stop's
 	// start gets the drain to finish, so an operator's stop whose process is already exiting
@@ -301,6 +312,8 @@ type Options struct {
 	// before the route answers the agent, so it returns at once, and this package reads no GitHub
 	// for it.
 	HandoffCompleted func(issue, task string)
+	// ConfirmReportedMerge reads GitHub and applies the existing merge fact if the answer matches.
+	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	// WorkingCopyArg is the working copy, quoted for the shell, that the jj commands of a
 	// completion's HANDOFF_NO_PULL_REQUEST remedy name after -R for the implementer of issue's task
 	// on branch (workflow.Engine.WorkingCopyArg): the directory the working copy line of that task's
@@ -507,7 +520,8 @@ type server struct {
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
-	handoffCompleted func(issue, task string)
+	handoffCompleted     func(issue, task string)
+	confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	// workingCopyArg is Options.WorkingCopyArg, never nil here: NewServer names
 	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
 	workingCopyArg func(issue record.Issue, branch string) string
@@ -545,10 +559,12 @@ type server struct {
 	// a server that is ready, since a caller that sets no latch is serving already.
 	readiness func() bool
 	// stopping and drained are Options.Stopping and Options.Drained, decisions Options.Decisions.
-	stopping  context.Context
-	drained   context.Context
-	decisions *RouteDecisions
-	log       *slog.Logger
+	stopping       context.Context
+	drained        context.Context
+	decisions      *RouteDecisions
+	releaseHolds   func() bool
+	projectRelease ProjectRelease
+	log            *slog.Logger
 	// otherViews spaces the warning for a state request whose `view` is other than exactly one
 	// `observed` (otherViewWarnings).
 	otherViews otherViewWarnings
@@ -649,6 +665,7 @@ func newServer(opts Options) *server {
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
 		handoffCompleted:         opts.HandoffCompleted,
+		confirmReportedMerge:     opts.ConfirmReportedMerge,
 		workingCopyArg:           workingCopyArg,
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
@@ -670,6 +687,8 @@ func newServer(opts Options) *server {
 		stopping:                 opts.Stopping,
 		drained:                  opts.Drained,
 		decisions:                opts.Decisions,
+		releaseHolds:             opts.ProjectReleaseHolds,
+		projectRelease:           opts.ProjectRelease,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -713,7 +732,7 @@ func newServer(opts Options) *server {
 // daemonContractHeader is the response header this daemon states its own contract in
 // (DaemonAPIVersion), so a caller reads the number the body it just received was written at
 // rather than inferring it from the body's keys.
-const daemonContractHeader = "Legion-Daemon-Contract"
+const daemonContractHeader = dispatch.DaemonContractHeader
 
 // statingContract is the one handler every request of this daemon passes through: it states the
 // daemon's contract and hands the request on to handler, the handler NewServer wraps. It is a
@@ -812,6 +831,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/intake/discard", s.operator(s.operatorIntakeDiscard)},
 		{"POST /legion/v1/operator/project/pause", s.operator(s.operatorProjectPause)},
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
+		{"POST " + ProjectReleaseRoute, s.operator(s.startProjectRelease)},
+		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
@@ -931,11 +952,17 @@ func (d *RouteDecisions) begin(tokens []claim.Token) func() {
 // logFailure logs a route's failure at Error, or at Info once the daemon's stop has begun
 // (Options.Stopping): the stop is what cut it short, and the next boot takes the claim up.
 func (s *server) logFailure(msg string, args ...any) {
+	s.logFailureAt(slog.LevelError, msg, args...)
+}
+
+// logFailureAt logs a failure at level, or at Info once the daemon's stop has begun
+// (Options.Stopping): the stop is what cut it short. logFailure is it at Error; a caller whose
+// failure has a level of its own passes that level (logStartEnded).
+func (s *server) logFailureAt(level slog.Level, msg string, args ...any) {
 	if s.stopping.Err() != nil {
-		s.log.Info(msg, args...)
-		return
+		level = slog.LevelInfo
 	}
-	s.log.Error(msg, args...)
+	s.log.Log(context.Background(), level, msg, args...)
 }
 
 // logRequestFailure logs the failure of a call a route made on the request's own context: at Error
@@ -960,95 +987,6 @@ func (s *server) logContextFailure(ctx context.Context, err error, msg string, a
 	}
 	s.logFailure(msg, args...)
 }
-
-// stopped answers 503 and reports true once the daemon's stop has begun (Options.Stopping): an
-// operator's request that would change a claim is refused then, rather than decided without the
-// claim's worker stream connection, which the stop closes for every claim no route holds. The
-// caller asks only after it has recorded its claims (decision, RouteDecisions.begin), so a request
-// recorded too late for the stop to keep its connections always finds the stop begun; closeTree's
-// second record, after the root's close, is the one exception, and says why. A request reaches
-// this once the stop has begun only if the server accepted it before the stop began, or while the
-// halt waits on the supervisor's lock before the daemon's serve shuts the server down, which closes
-// its listener.
-func (s *server) stopped(w http.ResponseWriter, r *http.Request, request string) bool {
-	refusal := s.stopRefusal(request)
-	if refusal == "" {
-		return false
-	}
-	s.refuse(w, r, http.StatusServiceUnavailable, refusal)
-	return true
-}
-
-// stopRefusal is that refusal's sentence, and empty while the daemon runs. The log line is written
-// here, so a request refused by the stop is logged once whichever caller gives it.
-func (s *server) stopRefusal(request string) string {
-	if s.stopping.Err() == nil {
-		return ""
-	}
-	s.log.Info("api: refused an operator request: the daemon is stopping", "request", request)
-	return request + " refused: the daemon is stopping; ask again once it is back"
-}
-
-// refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
-// paused and c is not the controller's claim (decision 20): a turn a paused project's role would
-// start waits for the project's resume, and nothing of the claim changes. Recovery effects use
-// the same refusal as a value (claimPauseRefusal). A stop or an end of a session starts no turn.
-func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
-	refusal := s.claimPauseRefusal(r.Context(), request, c)
-	if refusal == nil {
-		return false
-	}
-	s.writeRecoveryRefusal(w, r, refusal)
-	return true
-}
-
-// refusedForPause answers request with 409 PROJECT_PAUSED while the project is paused, why
-// saying what of the request the pause holds, and reports whether it answered. It writes that
-// refusal for the controller's request for an issue's pod update round (issuePodUpdate), whose
-// round would ask each role of the pod for a turn and replace the pod under them; a claim's
-// refusal is the same body (pauseRefusal, claimPauseRefusal), which writeRecoveryRefusal writes.
-// The sentence says the project is paused and what lifts the refusal: the project's resume, named
-// as the controller's `resume` operation of its `legion` tool and the operator's `legion project
-// resume` (pauseLifts), so a caller that asked for an agent's resume or retry meaning the
-// project's learns which operation that is. logArgs name what the request was about in the log
-// line.
-func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request, of, why string, logArgs ...any) bool {
-	body := s.pauseRefusal(r.Context(), request, of, why, logArgs...)
-	if body == nil {
-		return false
-	}
-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, *body)
-	return true
-}
-
-func (s *server) pauseRefusal(ctx context.Context, request, of, why string, logArgs ...any) *PauseFailure {
-	if s.pause == nil {
-		return nil
-	}
-	id, paused := s.pause.Paused()
-	if !paused {
-		return nil
-	}
-	body := PauseFailure{Failure: Failure{Code: projectPaused}}
-	named := fmt.Sprintf("pause %d", id)
-	standing, found, err := s.pause.OpenPause(ctx)
-	switch {
-	case err != nil:
-		s.logContextFailure(ctx, err, "api: read the open pause for a refusal", "pause", id)
-	case found:
-		view := pauseViewOf(standing)
-		body.Pause, named = &view, describePause(standing)
-	}
-	body.Error = fmt.Sprintf("%s of %s refused: the project is paused (%s), and %s; nothing of %s changed. %s",
-		request, of, named, why, of, pauseLifts)
-	s.log.Info("api: refused a request: the project is paused", append([]any{"request", request, "pause", id}, logArgs...)...)
-	return &body
-}
-
-// pauseLifts is the sentence every PROJECT_PAUSED refusal ends with (refusedForPause): what lifts
-// the pause, which is the project's resume and no action on one agent, named as each
-// caller asks for it.
-const pauseLifts = "The pause lifts only at the project's resume: the controller's resume operation of its legion tool, which names no issue, or the operator's legion project resume. Ask again once the project runs"
 
 // recordNotFound is the code of the one refusal this route makes, and no other refusal of this
 // daemon uses it: a caller that reads one issue's record tells "this daemon holds no record for
@@ -1137,7 +1075,7 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil || stored == nil {
 		return err
 	}
-	position, err := s.completionStanding(ctx, tx, stored, c.Token)
+	position, err := s.completionStanding(ctx, tx, stored, c.Token, &c)
 	if err != nil {
 		return err
 	}

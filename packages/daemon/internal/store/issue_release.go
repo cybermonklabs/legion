@@ -351,11 +351,11 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	run := ReadScoped
+	mode := pgx.ReadOnly
 	if commit {
-		run = TransactScoped
+		mode = pgx.ReadWrite
 	}
-	err := run(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := transactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), mode, func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {

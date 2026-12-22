@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -222,6 +223,63 @@ func TestRecoveryCompletionRollsBackWhenLeaseFinishFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.check(record.RecoverySpent, false, record.RunEnded, 1, 1)
+}
+
+func TestAProjectReleaseAfterTheRecoveryLeaseSpendsNoAttempt(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryAtomicFixture(t, true)
+	ctx := t.Context()
+	at := f.at.Add(time.Second).Truncate(time.Microsecond)
+	f.transact(func(ctx context.Context, tx pgx.Tx) error {
+		putBack, err := f.outbox.records.HoldOutbox(ctx, tx, f.row.ID, f.row.LeaseToken, at, "")
+		if err == nil && !putBack {
+			t.Fatal("the fixture could not put back the recovery row for the lane to claim")
+		}
+		return err
+	})
+
+	sup, _ := newOutboxSupervisor(t, f.claim.Project, t.TempDir())
+	if _, _, err := createPinnedForTest(t, sup, ctx, f.claim, ""); err != nil {
+		t.Fatal(err)
+	}
+	release := &projectRelease{}
+	out := f.outbox
+	out.release = release
+	out.log = quietLogger()
+	out.now = func() time.Time { return at }
+	effects, err := api.NewRecoveries(api.Options{
+		Supervisor: sup, Decisions: api.NewRouteDecisions(),
+		// The lane sees the mark clear before it claims and begins the effect.
+		// Set it at the route's first release check, before a fresh session acts.
+		ProjectReleaseHolds: func() bool {
+			release.mark()
+			return release.held()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.recoveries.Store(effects)
+	if err := out.runRow(ctx, f.row); err != nil {
+		t.Fatal(err)
+	}
+	if !release.held() {
+		t.Fatal("the queued recovery did not reach the effect's release check")
+	}
+	f.transact(func(ctx context.Context, tx pgx.Tx) error {
+		var attempts int
+		var leased bool
+		var nextAt time.Time
+		if err := tx.QueryRow(ctx, `select attempts, lease_token <> '' or lease_until is not null, next_at
+			from outbox where id = $1`, f.row.ID).Scan(&attempts, &leased, &nextAt); err != nil {
+			t.Fatalf("the release did not put recovery row %d back: %v", f.row.ID, err)
+		}
+		if attempts != f.row.Attempts || leased || !nextAt.Equal(at.Add(releaseHoldSpacing)) {
+			t.Fatalf("recovery row after the release arrived: attempts=%d leased=%t nextAt=%s; want the same attempt count, no lease and the release's retry time", attempts, leased, nextAt)
+		}
+		return nil
+	})
+	f.check(record.RecoveryQueued, false, record.RunOpen, 0, 0)
 }
 
 func TestRecoveryNeverActsOnAConflictingWorkerBinding(t *testing.T) {

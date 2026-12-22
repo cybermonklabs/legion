@@ -142,6 +142,7 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 // claim: the boot's start of a queued phase owner starts it, the silence watch reads its run,
 // and the catch-up of its ready sends it the work of the entry it stands behind. A token derived
 // from the role names `…-tester`, a claim that does not exist, so none of the three finds a run.
+// Both boot starts, behind its entry and level with it, must name the keyed claim.
 func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -196,6 +197,19 @@ func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		sentTheEntry(t, pool, "the boot")
+	})
+
+	t.Run("the boot resumes it level with its entry", func(t *testing.T) {
+		pool := seed(t, "queued")
+		seedGivenEntry(t, pool, keyed, seededEntry)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		starts := superviseRowsOf(t, pool, entryIssue, "start")
+		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || !starts[0].ResumeTask || starts[0].Entry != seededEntry || !starts[0].ResendEntry || !starts[0].RuleResume {
+			t.Fatalf("the boot queued %+v, want the one resume start of the tester's step, naming %s, a level resume of entry %d, marked ruleResume", starts, keyed, seededEntry)
+		}
 	})
 
 	t.Run("the silence watch reads its run", func(t *testing.T) {

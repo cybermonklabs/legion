@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -70,19 +71,23 @@ func parkedLaunch(view supervise.ClaimView) (turn time.Time, parked bool) {
 	return time.Time{}, false
 }
 
-// parkedWait is the wait of a delivery row whose role's launch the wake pacing has parked over no
-// process (parkedLaunch's turn), with text as its message: the row runs again at turn, or
-// parkedWakeBound from now when that comes first, and reads the claim again then. A turn already
-// past is the backoff's, as every moment a wait.Until names is once it has passed (retry). The
-// wait is routine (routineWaiting): the launch's turn ends it, or an earlier end of the park the
-// row's next read finds, so nobody has to act on it, and a park of an hour would otherwise be
-// logged as a warning at every attempt from the seventh (waitWarnAttempts).
+func (r *outbox) launchParked(held supervise.ClaimView, detail string) error {
+	turn, parked := parkedLaunch(held)
+	if !parked {
+		return nil
+	}
+	return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+		detail, held.Role, turn.UTC().Format(time.RFC3339)))
+}
+
+// parkedWait retries at the parked launch's turn or the bound, whichever comes first.
+// A turn already past leaves the row to its backoff.
 func (r *outbox) parkedWait(turn time.Time, text string) error {
 	at := r.now().UTC().Add(parkedWakeBound)
 	if turn.Before(at) {
 		at = turn
 	}
-	return routineWaiting{err: wait.Until(at, text)}
+	return wait.Routine(wait.Until(at, text))
 }
 
 // forgetIssuePods forgets what the daemon recorded of a finished issue's pods: the decline of a

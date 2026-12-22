@@ -86,6 +86,16 @@ func PostgresCode(op Op, code string, err error) *Error {
 	return classifyRules(PostgresBoundary, op, err, postgresRows[:], in)
 }
 
+// TreeLockMissingProject reports the project whose barrier an exclusive write
+// lacked. A refusal with no detail still counts as a missing-project refusal.
+func TreeLockMissingProject(err error) (string, bool) {
+	var answer *pgconn.PgError
+	if errors.As(err, &answer) && answer != nil && answer.Code == "LGT04" {
+		return answer.Detail, true
+	}
+	return "", false
+}
+
 // SQLState returns the server's SQLSTATE in err's chain, or an empty string.
 // Use it for text and records only. Decisions read the operation's class.
 func SQLState(err error) string {

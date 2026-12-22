@@ -20,7 +20,7 @@ const (
 	treeFenceVersion          = 20261222035058
 	treeFenceLockBudget       = 15 * time.Second
 	treeFenceTriggersPerTable = 2 // one row trigger and one truncate trigger
-	treeFenceTriggers         = 84 * treeFenceTriggersPerTable
+	treeFenceTriggers         = 85 * treeFenceTriggersPerTable
 )
 
 // daemonRecoveriesVersion installs a fence trigger on recoveries and needs the fence function.
@@ -51,7 +51,7 @@ func migrateBeforeTreeFence(t *testing.T, st *Store) migrations.Migration {
 	return migrations.Migration{}
 }
 
-// fenceWriterStore returns the pre-fence store, the fence migration, and another project's
+// fenceWriterStore returns the pre-fence store, the fence migration, and another session's
 // transaction holding a row lock on listener_reports, the last table the fence locks.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
@@ -149,9 +149,9 @@ func TestTheTreeFenceMigrationWithIdleReleaseRemovalInEitherOrder(t *testing.T) 
 	})
 }
 
-// The tree lock migration (C3) removes the listener's row fence, not the truncate fence
-// installed by the earlier tree fence (C2). Idle-release removal (A) may already have
-// dropped the table, or it may drop it under C3 and later restore it in the same schema.
+// The tree lock migration removes both listener fences. Idle-release removal
+// may have already dropped listener_reports, or it may drop it after the tree
+// locks run and later restore it in the same schema.
 func TestTheTreeLockMigrationWithIdleReleaseRemoval(t *testing.T) {
 	t.Parallel()
 	beforeTreeLocks := func(t *testing.T) *Store {
@@ -180,7 +180,7 @@ func TestTheTreeLockMigrationWithIdleReleaseRemoval(t *testing.T) {
 		}
 	}
 	withoutListener := listenerFences{}
-	withTreeLocks := listenerFences{table: true, truncate: true}
+	withTreeLocks := listenerFences{table: true}
 	withTreeFence := listenerFences{table: true, row: true, truncate: true}
 
 	t.Run("removal-before-tree-locks", func(t *testing.T) {
@@ -222,7 +222,7 @@ func TestTheTreeLockMigrationWithIdleReleaseRemoval(t *testing.T) {
 		if got := timesRecorded(t, st, projectBarriersVersion); got != 1 {
 			t.Fatalf("tree lock versions after rolling back removal: %d, want one", got)
 		}
-		if got, want := fenceTriggers(t, st), treeFenceTriggers-1; got != want {
+		if got, want := fenceTriggers(t, st), treeFenceTriggers-2; got != want {
 			t.Fatalf("after rolling back removal under the tree locks: %d fence triggers, want %d", got, want)
 		}
 		rollBackC3TreeLocks(t, st)

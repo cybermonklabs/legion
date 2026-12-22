@@ -702,6 +702,7 @@ function toolSchema(pi: PiApi): unknown {
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
     report: phaseOp.report,
+    merged_pull_request: phaseOp.merged_pull_request,
     event: phaseOp.event,
     body: phaseOp.body,
     comments: phaseOp.comments,
@@ -1392,7 +1393,7 @@ export function createLegionTool(deps: {
         "other role stops with its conversation kept, an idle one at once and one in a turn when that turn ends, and the " +
         "pause deletes no pod. Each task, notice and wake for a stopped role waits for the resume. The answer is the " +
         "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
-        "pause that stands). " +
+        "pause that stands) or a pause while a project release runs (PROJECT_RELEASING, naming the release). " +
         "resume ends the pause whoever made it, the operator's included. It starts each role the pause stopped whose " +
         "issue is still in the workflow and not in backlog, through the daemon's wake pacing where a rate is set, and at " +
         "once where none is; a role of an issue in backlog stays stopped. " +

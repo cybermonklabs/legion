@@ -112,12 +112,14 @@
 --       execute format('create or replace trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(''issue'', ''issue'')',
 --         fenced || '_tree_fence', fenced);
 --     end loop;
---     -- The tree locks removed the listener's row fence, but not its truncate fence.
+--     -- The tree locks removed both of the listener's fences.
 --     if not exists (select 1 from schema_version where version = 20261222045352) then
 --       create or replace trigger listener_reports_tree_fence after insert or update or delete on listener_reports
 --         for each row execute function legion_tree_fence('exclusive');
+--       create or replace trigger listener_reports_truncate_fence before truncate on listener_reports
+--         for each statement execute function legion_tree_fence();
 --     end if;
---     foreach fenced in array array['pod_release_give_ups', 'pod_resumes', 'pod_wake_backstops', 'project_pause_pod_holds', 'listener_reports'] loop
+--     foreach fenced in array array['pod_release_give_ups', 'pod_resumes', 'pod_wake_backstops', 'project_pause_pod_holds'] loop
 --       execute format('create or replace trigger %I before truncate on %I for each statement execute function legion_tree_fence()',
 --         fenced || '_truncate_fence', fenced);
 --     end loop;

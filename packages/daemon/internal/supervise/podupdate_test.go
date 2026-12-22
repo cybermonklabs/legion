@@ -580,19 +580,41 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 	h.markAsked(testRound)
 }
 
-// An ask to a claim whose session was ended publishes and marks nothing: no process can receive
-// it, whether the end was made by this daemon or restored from the store by a later one.
+// An ask to an ended claim publishes and marks nothing, also for a project release stop and
+// after restoring the claim from the store: there is no process that can receive it.
 func TestPublishUpdateAskPublishesNothingToAnEndedClaim(t *testing.T) {
 	t.Parallel()
-	for _, restart := range []bool{false, true} {
-		t.Run(map[bool]string{false: "ended here", true: "restored ended"}[restart], func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		restart          bool
+		projectRelease   bool
+		beforeFirstStart bool
+	}{
+		{name: "ended here"},
+		{name: "restored ended", restart: true},
+		{name: "project release", projectRelease: true},
+		{name: "restored project release", restart: true, projectRelease: true},
+		{name: "release stopped the first launch before it got a generation", restart: true, projectRelease: true, beforeFirstStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := updateHarness(t, PodUpdateContract)
-			h.reach(StateIdle)
-			h.must(RequestEnd{Claim: h.token})
-			if restart {
+			if tc.beforeFirstStart {
+				c := h.claim()
+				c.ReleaseStopped, c.EndKeptTask = true, true
+				if err := h.store.PutClaim(h.ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.reach(StateIdle)
+				h.must(RequestEnd{Claim: h.token, ProjectRelease: tc.projectRelease})
+			}
+			if tc.restart {
 				h.restart()
 			}
 			h.wantState(StateQueued)
+			if got := h.claim().ProjectReleased(); got != tc.projectRelease {
+				t.Fatalf("claim project release mark = %t, want %t", got, tc.projectRelease)
+			}
 			h.openUpdate(testRound, testReasons)
 			h.wantRound(testRound)
 

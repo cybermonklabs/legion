@@ -96,9 +96,9 @@ type roleMessageValidation struct {
 	conflict heldMessageRead
 }
 
-// validateRoleMessage orders plain role messages and reads any debt from a pause. A conflict
-// notice has its own workflow and claim checks. A runner with no publisher or supervisor lets
-// the ordinary executor handle the row as before.
+// validateRoleMessage orders plain messages, checks whether the role is coming back after a
+// project release, and reads any debt from a pause. A conflict notice has its own workflow
+// and claim checks. A runner with no publisher or supervisor lets the executor handle the row.
 func (r *outbox) validateRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) (roleMessageValidation, outboxkit.Verdict, error) {
 	var read roleMessageValidation
 	if r.notices == nil {
@@ -125,11 +125,14 @@ func (r *outbox) validateRoleMessage(ctx context.Context, row record.OutboxRow, 
 		return read, outboxkit.Verdict{}, err
 	}
 	if older {
-		return read, outboxkit.Verdict{}, routineWaiting{err: wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
-			row.Issue, payload.Role)}
+		return read, outboxkit.Verdict{}, wait.Routine(wait.Errorf("%s's role message for %s waits for an older role message to the role, which is still in the outbox",
+			row.Issue, payload.Role))
 	}
 	held, err := r.heldClaim(ctx, nil, claim.Token(payload.Role))
 	if err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
+	if err := r.awaitsBootStart(ctx, held, row.Issue+"'s role message for "+payload.Role); err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
 	if read.stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {

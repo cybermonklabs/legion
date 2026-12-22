@@ -25,14 +25,14 @@ var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing w
 
 // endSession is the daemon's own end of a claim's session (RequestEnd): the process, or the
 // launch under way, is let go, the recorded session kept, and the claim left queued, which the
-// desired state's next start launches again (spawn). Nothing records who ended it or why beyond
-// the line it logs.
+// desired state's next start launches again (spawn). Only a project release records why it
+// stopped the claim (Claim.ProjectReleased).
 //
 // A claim in a turn, or in a compaction, is not ended: the request answers ErrInTurn and changes
-// nothing — unless the end cuts turns (RequestEnd.CutsTurn, a backlog's end): the turn's task is
-// taken back interrupted, as a death in a turn takes it back, and the process stopped now, so the
-// next launch is told the turn it was in was cut off. The one claim stored working that every end
-// ends is the one no process stands behind,
+// nothing — unless the end cuts turns (RequestEnd.CutsTurn, for backlog or a release deadline).
+// The turn's task is taken back interrupted, as a death in a turn takes it back. The process
+// stops, and the next launch is told that the turn was cut off. The one claim stored working
+// that every end ends is the one no process stands behind,
 // whose last report of the process it records found it gone and whose relaunch never ran
 // (processGone, Claim.ProcessGone, which states the two windows that leave one): the turn the
 // dead process was running ended with it, and there is nothing left to cut off
@@ -59,15 +59,25 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
+	kind := daemonEnd
+	if request.ProjectRelease {
+		kind = projectReleaseEnd
+	}
 	if m.claim.State == StateWorking {
 		if !m.deadTurn() && request.CutsTurn {
-			m.log.Info("supervise: the end cuts the claim's turn off: a move to backlog freezes its issue's writers", "reason", reason)
+			cut := "the daemon ended the session in its turn: the issue moved to backlog"
+			if request.ProjectRelease {
+				cut = "the daemon ended the session in its turn: the project release reached its deadline"
+				m.log.Info("supervise: the end cuts the claim's turn off at the project release's deadline", "reason", reason)
+			} else {
+				m.log.Info("supervise: the end cuts the claim's turn off: a move to backlog freezes its issue's writers", "reason", reason)
+			}
 			if m.compacting == nil {
-				if err := m.interrupted(ctx, "the daemon ended the session in its turn: the issue moved to backlog", ordinaryEnd); err != nil {
+				if err := m.interrupted(ctx, cut, ordinaryEnd); err != nil {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx)
+			return m.endWithStop(ctx, kind)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -75,14 +85,26 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
-		return m.endOverADeadProcess(ctx)
+		if kind == daemonEnd {
+			kind = deadEnd
+		}
+		return m.endOverADeadProcess(ctx, kind)
 	}
 	if m.stoppedAStart() {
 		m.log.Info("supervise: the end stopped the claim's start", "reason", reason)
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil)
-	return m.endNow(ctx)
+	return m.endWithStop(ctx, kind)
+}
+
+// An ordinary end supersedes an earlier release stop. A release never claims a stop it did not
+// make, and asking for a release stop again leaves its existing mark and pending task intact.
+func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
+	if !m.claim.ProjectReleased() || ev.(RequestEnd).ProjectRelease {
+		return nil
+	}
+	return endSession(m, ctx, ev)
 }
 
 // pauseEnded is whether request is a project pause's end (RequestEnd.Pause) whose pause is not the
@@ -115,10 +137,15 @@ func (m *Machine) startCutShort() bool {
 	return m.startStopped && m.launchRecordsNoProcess()
 }
 
-// endNow stops the claim's process and keeps its session, and leaves the claim queued (ended). The
-// runtime's stop comes first, before the end's record, while View says the process is being
-// stopped and the claim still shows the state it is leaving (makeStop). A stop the runtime refuses
-// is the end's refusal: nothing is let go and nothing is written, so the claim, its row, its
+// endNow is the ordinary daemon end used by a project pause and before a live fresh session.
+func (m *Machine) endNow(ctx context.Context) error {
+	return m.endWithStop(ctx, daemonEnd)
+}
+
+// endWithStop stops the claim's process and keeps its session, and leaves the claim queued
+// (ended). The runtime's stop comes first, before the end's record, while View says the process
+// is being stopped and the claim still shows the state it is leaving (makeStop).
+// If the runtime refuses the stop, nothing is let go or written. The claim, its row, its
 // registration and the surviving process stand as they were, across a restart too. A stop that
 // landed is followed by the record, and only once that write has landed or failed owed are the
 // clean stop of the process's Envoy session sent, its capability revoked and its session's
@@ -126,14 +153,14 @@ func (m *Machine) startCutShort() bool {
 // the claim is built again over its row, which still records the process the runtime stopped,
 // and the next observation finds that process gone and recovers it as a daemon start over the
 // same row would (rebuild). A claim that records no process has nothing to stop.
-func (m *Machine) endNow(ctx context.Context) error {
+func (m *Machine) endWithStop(ctx context.Context, kind endKind) error {
 	if m.claim.Locator == nil {
-		return m.ended(ctx, daemonEnd, stopOwed)
+		return m.ended(ctx, kind, stopOwed)
 	}
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
-	return m.ended(ctx, daemonEnd, stopMade)
+	return m.ended(ctx, kind, stopMade)
 }
 
 // ended ends the claim's session: the process it ends is let go (letGo) and what that process
@@ -171,9 +198,9 @@ func (m *Machine) endNow(ctx context.Context) error {
 //     the next start of the claim is handed the task its start brings, never the old one. The
 //     claim records which (Claim.EndKeptTask), so a build from the stored claim after a restart
 //     keeps or retires the task as the end did (endRetiresOf).
-//   - The update round stays: only the round's end forgets any part of it (clearUpdate). The round
-//     passes over a claim whose session ended (Claim.PassedOverByRound), and its end reads the
-//     claim's part in it (UpdateLeftRound, the answer) for the work its pod took.
+//   - An ordinary end keeps the update round so it can read the claim's answer. A project release
+//     stop clears the round because it removes the pod (leaveRoundForRelease). It records the stop
+//     for boot (Claim.ProjectReleased); every other end clears that mark.
 //   - The sign-off mark stays: a pause's start carries it on to the launch the pause stopped, and
 //     only a failure or a start whose work the issue left ends it (Claim.SignOffMarked).
 //   - A queued restart is spent with the process the end lets go: the claim is queued for the
@@ -200,16 +227,38 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.MessageMarkAt = time.Time{}
 	}
 	m.claim.State = StateQueued
+	m.claim.ReleaseStopped = kind == projectReleaseEnd
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
 	}
 	m.awaitRecord(after)
-	if err := m.persist(ctx); err != nil {
+	var err error
+	if m.claim.ReleaseStopped && m.claim.UpdateRound != "" {
+		err = m.leaveRoundForRelease(ctx)
+	} else {
+		err = m.persist(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	m.log.Info("supervise: the claim's session ended; the claim is queued with its session kept", "cause", cause)
 	return nil
+}
+
+// leaveRoundForRelease takes the stopped claim out of the pod's round in the same write as its
+// release stop. If a prior daemon queued the round's ask and nothing read it, that write deletes
+// the ask too. It leaves any other task for the next start.
+func (m *Machine) leaveRoundForRelease(ctx context.Context) error {
+	p := m.claim.Pending
+	drop := updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero()
+	m.log.Info("supervise: the project release stops the claim and takes it out of its update round",
+		"round", m.claim.UpdateRound, "dropsAsk", drop)
+	m.clearUpdate()
+	if drop {
+		return m.retirePending(ctx)
+	}
+	return m.persist(ctx)
 }
 
 // endKind is who ends the claim's session (ended). It names the cause what the ended process was
@@ -227,6 +276,8 @@ const (
 	// daemon's own end's is, and unlike that end it keeps the task it took back from the dead turn
 	// (endKeepsTask).
 	deadEnd
+	// projectReleaseEnd keeps the task and records a stop the boot can bring back.
+	projectReleaseEnd
 	// stopEnd is an asker's stop (stop): the operator's, the controller's or the daemon's
 	// RequestStop. Its cause is the stop's own, endStopped.
 	stopEnd
@@ -255,16 +306,13 @@ func (k endKind) cause() string {
 // holding, for the start that brings the claim back, rather than retiring it after the end
 // (Machine.endRetires). A worker's stop keeps it, so the operator's retry sends it, the task the
 // provider-error ladder kept among them (R3, scripts/e2e/provider-error-retry.sh); a worker's exit
-// keeps it, so the worker started again is sent it again; every close keeps it, so the start of
-// the tree's re-admission gives the claim that task once; and an end over a process a report found
-// gone keeps the task it took back from the dead turn, so the relaunch sends it again marked
-// interrupted (endOverADeadProcess). A tree root's stop and exit end the root's phase, and every
-// other end the daemon makes on its own ends the claim's: each of those retires it, so the next
-// start is handed the task its start brings, never the finished one
+// keeps it, so the worker started again is sent it again. A close, a project release and an end
+// over a dead process also keep it for the next start. A tree root's stop or exit and an ordinary
+// daemon end retire it, so the next start hands the claim the task that start brings.
 // (TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt).
 func (m *Machine) endKeepsTask(kind endKind) bool {
 	switch kind {
-	case closeEnd, deadEnd:
+	case closeEnd, deadEnd, projectReleaseEnd:
 		return true
 	case stopEnd, exitEnd:
 		return !m.claim.treeRoot()
@@ -324,14 +372,14 @@ const (
 // What the dead process ended is recorded as its death once the take-back has landed (recordEnd,
 // endDied, of the same goneDeath): the take-back's own mark is what tells the record that the
 // task was taken from the dead turn (Machine.cutTurnOf), and the end's let-go that follows finds
-// this launch's record standing and records no end in its place. The end keeps the task (deadEnd,
-// endKeepsTask), and the claim records that it did (Claim.EndKeptTask), so a build from the store
+// this launch's record standing and records no end in its place. This end keeps the task
+// (endKeepsTask), and the claim records that it did (Claim.EndKeptTask), so a build from the store
 // keeps it too. So the task is sent again saying the process died (interruptedTask,
 // relaunchSentence). A take-back that fails records nothing, as it changes nothing else.
 //
 // Nothing is charged: where died judged the death it was charged there, or found to have nothing
 // to charge (Claim.DeathCharged), and where the read is the first to find it no judgement ran.
-func (m *Machine) endOverADeadProcess(ctx context.Context) error {
+func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind) error {
 	cause, at := m.claim.LastDeathCause, m.claim.LastDeathAt
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(m.goneDeath), m.deps.Clock.Now()
 	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {
@@ -345,7 +393,7 @@ func (m *Machine) endOverADeadProcess(ctx context.Context) error {
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
 	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
 		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
-	return m.ended(ctx, deadEnd, stopSent)
+	return m.ended(ctx, kind, stopSent)
 }
 
 type recoveryBeforeActKey struct{}
@@ -408,7 +456,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		"by", string(request.By), "session", m.claim.Session, "state", string(m.claim.State))
 	switch {
 	case m.claim.State == StateWorking:
-		if err := m.endOverADeadProcess(ctx); err != nil {
+		if err := m.endOverADeadProcess(ctx, deadEnd); err != nil {
 			return err
 		}
 	case m.claim.State != StateQueued:
@@ -417,5 +465,5 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), nil, StartWork{}, why, nil)
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), true, nil, StartWork{}, why, nil)
 }

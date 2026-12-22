@@ -110,7 +110,7 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer target.release()
-	if s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
+	if s.releaseRefused(w, r, "retry") || s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
 		return
 	}
 	if target.machine.View().State == supervise.StateWorking {

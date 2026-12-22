@@ -4,7 +4,7 @@
 
 Legion runs each role of an issue in one pod. The roles share its memory, its `$TMPDIR` and its jj workspace. The reviewer reviews there at the commits recorded at its launch.
 
-- **Only pushed or recorded work outlives the pod.** A new pod starts from the pushed branch. `$TMPDIR`, ignored files, `local://` files and test databases do not move. A replaced pod is not a stopped task.
+- **Only pushed or recorded work outlives the pod.** New pods start from the pushed branch. `$TMPDIR`, ignored files, `local://` files and test databases do not move. Pod replacement does not stop tasks.
 - **The memory is shared.** One large run can end the turn of every role. Build and test only what the change touches. CI runs the full suites, and other heavy runs go where the deployment's instructions send them. Tell each subagent these limits, because it runs in the same pod.
 - **One build at a time.** Serialize builds, tests and vet commands across your role and its subagents. Send whole-module builds and vet runs to CI. A shell loop that starts many processes can exhaust the shared memory.
 - **Bazel in the pod.** Run one small target with `bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //path/to:target`, then `bazel --output_user_root="$TMPDIR/bazel" shutdown`. Use the same resource bounds for repository-required Bazel commands, including Gazelle. `bazel test //...` and every whole-module build go to CI.

@@ -83,7 +83,7 @@ func (r *outbox) validateTreeClose(ctx context.Context, row record.OutboxRow, pa
 }
 
 func (r *outbox) validateUnreservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
-	stale, _, err := r.superviseFences(ctx, row, payload, read.issue, read.token)
+	stale, _, err := r.superviseFences(ctx, row, &payload, read.issue, read.token, nil)
 	if err != nil {
 		return read, outboxkit.Verdict{}, err
 	}

@@ -234,7 +234,7 @@ func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, 
 	}
 	return func(token claim.Token) bool {
 		c := held[token]
-		return c != nil && WalkHolds(holds(token), c.State, c.Session, coming[token])
+		return c != nil && (c.ProjectReleased() || WalkHolds(holds(token), c.State, c.Session, coming[token]))
 	}, nil
 }
 

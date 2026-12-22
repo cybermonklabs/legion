@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,9 @@ import (
 // no run, whose task names the topic the message was published to. Once no retro of the tree is
 // open the same message wakes nothing, as before. A root a person moved to backlog, which
 // leaves the workflow and lingers as a close does but does not close, is woken the same way, and
-// the wake's task does not say that its tree closed.
+// the wake's task does not say that its tree closed. The project release leaves a stopped
+// architect queued too; a message wakes it once while the tree still takes such a wake.
+// A failed claim does not take the wake.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -32,10 +35,17 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 		// rootTo is the status a person moves the root to once the child closed: done, which closes
 		// the tree, or backlog, which stops it with no close.
 		rootTo string
+		released bool
+		state    string
+		wakes    bool
 	}{
-		{name: "a retro after a close of the tree is open", started: true, rootTo: "done"},
+		{name: "a retro after a close of the tree is open", started: true, rootTo: "done", wakes: true},
 		{name: "no retro of the tree is open", rootTo: "done"},
-		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog"},
+		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog", wakes: true},
+		{name: "a retro after a close of the tree is open, its architect stopped by the project release", started: true, rootTo: "done",
+			released: true, wakes: true},
+		{name: "a retro after a close of the tree is open, its architect failed", started: true, rootTo: "done",
+			state: "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -49,20 +59,19 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", tc.rootTo)
 			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
+			if tc.released {
+				seedReleaseStoppedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "session-architect")
+			} else {
+				seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, cmp.Or(tc.state, "queued"), "session-architect")
+			}
 
 			mark := lastOutboxID(t, r.pool)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-1"})
-			var starts []record.SuperviseRequest
-			for _, request := range supervisesSince(t, r.pool, "LEGION-208", mark) {
-				if request.Op == "start" {
-					starts = append(starts, request)
-				}
-			}
-			if !tc.started {
+			starts := startsSince(t, r.pool, "LEGION-208", mark)
+			if !tc.wakes {
 				if len(starts) != 0 {
-					t.Fatalf("starts of the root after the message with no retro of its tree open = %+v, want none", starts)
+					t.Fatalf("starts of the root after the message, %s, = %+v, want none", tc.name, starts)
 				}
 				return
 			}
@@ -85,7 +94,7 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 // A retro's agent publishes its finding and reports a moment later, so the listener's report of
 // the message can reach the daemon after that report ended the tree's last open retro. Envoy keeps
 // the message for an hour (pods.RetroWakeWindow), and for that hour after the tree's last retro
-// after a close ended, the root architect the tree's close suspended is woken for it as while a
+// after a close ended, the root architect whose session ended is woken for it as while a
 // retro is open: one start of the architect marked as a retro's wake. Here the root's own retro is
 // the tree's only one. A message more than that hour after the end wakes nothing. A tree past its
 // linger is woken within that hour as well: its close waits that hour out (closeTreeAfterRetros).

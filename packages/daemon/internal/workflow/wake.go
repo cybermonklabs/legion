@@ -126,14 +126,14 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 // and none records which of them it was, so each is woken alike. A person keeps a root off by
 // taking it out of the workflow (a move to backlog, icebox or triage), and a root out of the
 // workflow and one whose tree lingers start nothing here: a close or a park is what stopped them.
-// A start of the architect already queued, the start of a wake among them, takes the wake
-// (record.RoleRun.StartQueued). The one start row the wake queues names no phase, carries
-// the report's kind and what it named, and its task says the session ended and the message is what
-// started it again (SessionWakeTask); the outbox finishes it without acting once the claim runs
-// again (internal/daemon's sessionWakeStale). It answers whether held is such an architect of a
-// tree that runs, so the caller asks no retro's wake of it.
+// The project release's queued architect is left to the boot. Otherwise a start already queued,
+// including a wake, covers the report (record.RoleRun.StartQueued). The wake names no phase,
+// carries the report's kind and what it named, and its task says the session ended and the
+// message is what started it again (SessionWakeTask). The outbox finishes the wake without
+// acting once the claim runs again (internal/daemon's sessionWakeStale). A true result tells the
+// caller not to try a retro's wake.
 func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) (bool, error) {
-	if held.Role != claim.RoleArchitect || held.State != supervise.StateQueued || held.Session == "" || !claim.IsTreeRoot(held.Issue, held.Tree) {
+	if held.Role != claim.RoleArchitect || held.State != supervise.StateQueued || held.ProjectReleased() || held.Session == "" || !claim.IsTreeRoot(held.Issue, held.Tree) {
 		return false, nil
 	}
 	root, err := e.store.Issue(ctx, tx, held.Issue)
@@ -235,8 +235,8 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 // issue of the tree is open, or the last one ended within the hour Envoy keeps the finding's
 // message, pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes);
 // neither where the claim serves no such retro. It is the one rule of which claims a retro after a
-// close holds the pod for (pods.Standing.RetroHolds), which the workflow's wake of a root architect
-// a role message names (retroWake) reads.
+// close holds the pod for (pods.Standing.RetroHolds). The listener's wake (retroWake) and the
+// boot's project-release restart (OutOfWorkflowStartOf) use the same read.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {

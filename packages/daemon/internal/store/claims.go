@@ -87,7 +87,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	coalesce(c.sign_off_mark_entry, 0),
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
-	c.turn_outcomes, c.abandoned_session, c.ended_work, c.end_kept_task, c.session_run,
+	c.turn_outcomes, c.abandoned_session, c.ended_work, c.end_kept_task, c.release_stopped, c.session_run,
 	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
 	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
 	c.update_left_round, c.provider_error_run, c.provider_error_at, c.clean_turn_at, c.death_charged,
@@ -377,24 +377,24 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // and queues in the same transaction what the write owes Dispatch. The publication of c's issue's
 // role sessions is queued when the write changes the session the row names as the holder of c's
 // role (roleHolder, EnqueueRoleHolders): the agent registers, a new session takes the role, or the
-// claim leaves the states that hold it (supervise.HoldsRole) — it fails — or comes back to them;
-// and when the write moves the claim into or out of over (claims.over, which the store's trigger
-// computes from the claim's state and its issue's status, and which record.Postgres.RoleHolders
-// reads), so the end of the session of a claim whose issue has left the workflow takes its session
-// out of the set Dispatch holds. The state event is
-// queued when the write moves the state the state route serves at c's issue's role, or lists c's
-// issue first (storedClaim.unlisted, queueClaimState). The release of a left session's Dispatch
-// claim is queued when the write moves the claim off a session the stored row names — a fresh
-// session that clears it, or a new session written over it — as one claim_release row of c's
-// issue that names that session (enqueueLeftSessionRelease): while c's issue runs, no move's row
-// and no boot row releases the Dispatch claim that session holds (left_sessions.go says why). All
-// three are read against the row the write replaces, read under its lock (lockedClaim). The three
-// switches (queuesRoleHolders, queuesState, queuesLeftSessionRelease) depend on no stored row, so
-// putClaim reads them inside tx before it takes that lock: a write for which all three are off
-// writes the row without reading it first (upsertClaim) and queues nothing. A write that changes
-// none queues nothing either. A write of a claim of another project's issue queues no publication
-// and no release, since only that project's daemon runs a row keyed by its issue
-// (queuesRoleHolders, queuesLeftSessionRelease).
+// claim leaves the states that hold it (supervise.HoldsRole) — it fails — or comes back to them.
+// A project release leaves the claim queued with its session, so the next boot's start can use
+// that same session. Neither write changes the holder unless it also changes the over mark
+// (claims.over, which the store's trigger computes from the claim's state and its issue's status,
+// and which record.Postgres.RoleHolders reads). The end of a session whose issue has left the
+// workflow takes that session out of the set Dispatch holds.
+// The state event is queued when the write moves the state the state route serves at c's issue's
+// role, or lists c's issue first (storedClaim.unlisted, queueClaimState). The release of a left
+// session's Dispatch claim is queued only when the write moves the claim off a stored session:
+// a fresh session clears it, or a new session replaces it. The row names the old session
+// (enqueueLeftSessionRelease); while c's issue runs, no move's row and no boot row releases the
+// Dispatch claim it holds (left_sessions.go says why). Keeping the session through a project
+// release and its next boot therefore queues no release. All three decisions compare against
+// the row the write replaces, read under its lock (lockedClaim). The switches (queuesRoleHolders,
+// queuesState, queuesLeftSessionRelease) depend on no stored row, so putClaim checks them before
+// taking that lock. If all three are off, it writes the row without reading it first. A claim of
+// another project's issue queues no publication and no release, since only that project's
+// daemon runs a row keyed by its issue (queuesRoleHolders, queuesLeftSessionRelease).
 // A write that queued a row wakes that row's lane once tx commits, as the hook of tx's commit
 // (wakeRoleHolders, wakeLeftSessionRelease, and the state events' wake, PublishState): no caller
 // wakes it. Every claim write goes through here — PutClaim, PutClaimAndDelivery,
@@ -709,12 +709,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		provider_error_at, clean_turn_at)
+		provider_error_at, clean_turn_at, release_stopped)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -792,6 +792,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		leak_check_cause = excluded.leak_check_cause,
 		ended_work = excluded.ended_work,
 		end_kept_task = excluded.end_kept_task,
+		release_stopped = excluded.release_stopped,
 		session_run = excluded.session_run,
 		handshake_entry = excluded.handshake_entry,
 		handshake_generation = excluded.handshake_generation,
@@ -880,7 +881,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation,
-		instant(c.ProviderErrorAt), instant(c.CleanTurnAt),
+		instant(c.ProviderErrorAt), instant(c.CleanTurnAt), c.ReleaseStopped,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1356,7 +1357,8 @@ func launchingStates() []string {
 	}))
 }
 
-// claimStateNames is states as the text array a query binds.
+// claimStateNames is states as the text array a query binds, so the store names no state of
+// supervise's sets itself.
 func claimStateNames(states []supervise.ClaimState) []string {
 	names := make([]string, len(states))
 	for i, state := range states {
@@ -1833,7 +1835,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
 		&turnStart, &turnEnd, &messageMark, &c.SignOffMarkRow, &signOffMark, &c.SignOffMarkEntry,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
-		&outcomes, &abandoned, &endedWork, &c.EndKeptTask, &sessionRun,
+		&outcomes, &abandoned, &endedWork, &c.EndKeptTask, &c.ReleaseStopped, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
 		&c.UpdateHead, &updateTold,
 		&c.UpdateLeftRound, &c.ProviderErrorRun, &providerErrorAt, &cleanTurnAt, &c.DeathCharged,

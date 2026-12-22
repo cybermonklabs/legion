@@ -80,13 +80,12 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // the pod nor cancels the release.
 //
 // A kept role message, a row the daemon publishes with keep and no source session, whose claim
-// the issue does not have, or whose claim is queued (its session ended or its launch not begun),
-// failed or was retired (heldMessageForNoClaimThisPodAnswers, which says which claim each such row
-// is for). Such a claim comes back only by a start, an operator's task, a retry, or a fresh session,
-// each bringing a pod of its own, so a release under the row loses it nothing: the row waits on and
-// ends undelivered once its hour has passed, as its executor ends it (the daemon's
-// keptRoleMessageEnded). A claim that runs or is launching holds the pod, since its session is in
-// this pod or coming to it.
+// the issue does not have, or whose claim is queued (its session ended or its launch has not
+// begun) or failed (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a
+// start, an operator's task, a retry, or a fresh session. A project release also leaves its
+// stopped claims queued for the next boot's start, not for a wake of the old pod. Each of
+// these paths brings a pod of its own, so a release under the row loses it nothing. A claim
+// that runs or is launching holds the pod, since its session is in this pod or coming to it.
 //
 // Both reads take this one rule, so the rule that holds a pod and the rule that cancels its
 // release never disagree.
@@ -445,7 +444,8 @@ func idleMarkWrites(view pods.IdleView, mark IdleReleaseMark) bool {
 // (IssueRelease), and boundary_row is the row the mark names its boundary.
 //
 // It answers whether it wrote the decision's rows: a release's with its mark, or a close's
-// (IdleReleaseMark.Close), which carries none. decide answering no rows writes nothing.
+// (IdleReleaseMark.Close), which carries none. decide answering no rows writes nothing. A project
+// release no boot has ended refuses either (refuseWhileProjectReleasing).
 //
 // A project that is paused is marked no release and written no close, whatever decide answers:
 // the pause starts no release (#4115's project pause). decide is still handed the
@@ -466,6 +466,9 @@ func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issu
 // releaseIdleIssueTx is ReleaseIdleIssueTx's body.
 func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide IdleReleaseDecide) (bool, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
+		return false, err
+	}
+	if err := refuseWhileProjectReleasing(ctx, tx, project); err != nil {
 		return false, err
 	}
 	view, err := readIdleView(ctx, tx, project, issue)

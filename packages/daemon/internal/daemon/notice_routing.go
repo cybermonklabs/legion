@@ -55,9 +55,10 @@ type markedNotice struct {
 
 // errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
 // can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
-// one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,
-// while the wake pacing holds its architect's launch, at that launch's turn or parkedWakeBound
-// on, whichever comes first (parkedLaunch's turn, parkedWait).
+// one must not overtake it. The row retries on the outbox's backoff, or, while wake pacing holds
+// the architect's launch, at that launch's turn or parkedWakeBound, whichever comes first.
+// settle logs the first wait at Info and later waits at Debug; a nonroutine wait reaches Warn
+// at waitWarnAttempts.
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
 // errNoticeUnroutable is a notice whose architect cannot be resolved from the record: its issue is
@@ -161,7 +162,7 @@ type treeSnapshot struct {
 // issue during a next change (workflow's endTaskWithLeave writes phase done and keeps the change).
 // So that kind is judged by record.InWorkflow alone, and its verifying form is still published on
 // an open next change. close-waits is not judged: its set-back form is queued on the issue of the
-// architect whose done was set back (workflow's architectsDoneSetBack), so its row's issue says
+// architect whose status was set back (workflow's setBackAndJudge), so its row's issue says
 // nothing of whether it still holds. For a notice that is not judged, holds is false and nothing
 // reads it.
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
@@ -367,8 +368,8 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // the architect above it while the child's own architect was stopped would be read there as that
 // architect's own state. It waits for its architect, and finishes undelivered once that claim
 // will not hold its role again or, for a child's catch-up, once the child is out of the workflow
-// by its status or its phase (validateNotice's record.InWorkflow), since a park leaves that claim
-// suspended rather than ended. A root's catch-up gets no such check: besides the endings every
+// by its status or its phase (validateNotice's record.InWorkflow). A root's catch-up gets no
+// such check: besides the endings every
 // notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
 // the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
 // whether its claim runs or not, since the acceptance is that owner's and no architect above it
@@ -394,14 +395,11 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 }
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
-// rule holds (supervise.HoldsRole: it has not failed), and that decision is not
-// stopping its process (supervise.ClaimView's Stopping) — an end, a failure, a release. The owner
-// walk reads it (ownerRuns), so no notice but a catch-up is routed to a sub-architect whose session
-// is being stopped: such a notice goes on up the tree while the stop runs, since a notice published
-// to the role topic of a session being stopped is lost with that session (LEGION-650). Once an end
-// has left the claim queued over the session it kept, the claim holds its role again, but the owner
-// walk passes over it while no start that brings it work is queued (record.WalkHolds). A catch-up
-// waits for the architect of its own issue (noticeArchitect).
+// rule holds (supervise.HoldsRole), and the decision is not stopping its process. The owner
+// walk passes over a sub-architect that is stopping or whose session has ended without a
+// queued start (record.WalkHolds). A catch-up waits for the architect of its own issue
+// (noticeArchitect). A notice routed to a role coming back after project release waits for
+// the boot's start, not a new wake.
 func holdsRole(held supervise.ClaimView) bool {
 	return supervise.HoldsRole(held.State) && !held.Stopping
 }
@@ -468,7 +466,7 @@ func (r *outbox) architectsComing(ctx context.Context, tx pgx.Tx, project string
 func (r *outbox) ownerRuns(coming map[claim.Token]bool) func(claim.Token) bool {
 	return func(token claim.Token) bool {
 		held := r.supervisedClaim(token)
-		return record.WalkHolds(holdsRole(held), held.State, held.Session, coming[token])
+		return !held.Stopping && (held.ProjectReleased() || record.WalkHolds(holdsRole(held), held.State, held.Session, coming[token]))
 	}
 }
 

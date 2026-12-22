@@ -1033,6 +1033,47 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 	}
 }
 
+func TestANoticeWaitsForTheBootsStartAfterProjectRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	for _, released := range []bool{false, true} {
+		t.Run(fmt.Sprintf("project release stopped the claim=%t", released), func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			root := noticeTree(t, pool, records, false)
+			openTree(t, pool, root.Project, root.Key)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := mustClaimToken(t, root.Key, claim.RoleArchitect)
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
+				Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key, Role: claim.RoleArchitect,
+				State: supervise.StateQueued, Generation: 1, Session: "ses-root", SessionFile: "/tmp/root.jsonl",
+				ReleaseStopped: released,
+			}, ""); err != nil {
+				t.Fatalf("create the root architect's claim: %v", err)
+			}
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, root.Key))
+			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: root.Project,
+				log: quietLogger(), now: time.Now, notices: publisher, supervisor: sup}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2",
+				record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			attempts, delivered := publisher.snapshot()
+			starts := architectStartsOf(t, pool, root.Key)
+			wantAttempts := 1
+			if released {
+				wantAttempts = 0
+			}
+			if attempts != wantAttempts || len(starts) != wantAttempts || len(delivered) != 0 || outboxRows(t, pool) != 1+wantAttempts {
+				t.Fatalf("got %d publish attempts, %d deliveries, %d starts and %d rows; want %d attempts, no deliveries, %d starts and %d rows",
+					attempts, len(delivered), len(starts), outboxRows(t, pool), wantAttempts, wantAttempts, 1+wantAttempts)
+			}
+		})
+	}
+}
+
 // An earlier notice's architect is found as its own kind routes it: a child's close starts at the
 // parent. A close held for the absent root architect therefore holds the root's later notices, even
 // though the closed child has a running sub-architect of its own, and when the root returns the

@@ -92,10 +92,9 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //     role again. Where the supervisor holds no machine of token, the stored claim is read
 //     (heldClaim), so the row ends as the held machine ends it.
 //   - A message whose hour has passed: keptRoleMessageHoldBound from the later of the row's making
-//     and the role's last ready (supervise.Claim.LastReady). So the hour a launched session has is
-//     its own, as the kept copy's was counted from its publish. While the wake pacing holds the
-//     role's launch (claimLaunch.parked), the row waits for the launched session, and the hour does
-//     not end it then.
+//     and the role's last ready (supervise.Claim.LastReady). The hour does not end the row while
+//     wake pacing holds the launch or while the role is coming back after project release
+//     (awaitsBootStart). Nothing in this delivery starts the role.
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
 // or over role is never published to. A failed read of the over mark is the attempt's error.
@@ -117,13 +116,14 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 		return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
 			why: fmt.Sprintf("%s's claim %s, so no session of it will hold the role again", m.who, gone)}, nil
 	}
-	if launch.machine != nil {
-		if launch.parked {
-			return nil, nil
-		}
-		if launch.view.LastReady.After(start) {
-			start = launch.view.LastReady
-		}
+	if launch.parked {
+		return nil, nil
+	}
+	if view.LastReady.After(start) {
+		start = view.LastReady
+	}
+	if err := r.awaitsBootStart(ctx, view, m.subject); err != nil {
+		return nil, err
 	}
 	if r.now().Sub(start) >= keptRoleMessageHoldBound {
 		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
@@ -240,10 +240,12 @@ func (r *outbox) keptRoleMessageOwed(ctx context.Context, row record.OutboxRow, 
 // sent, so a retry would never end.
 //
 // The six other executors each have their own rules for the publisher's other answers:
-// updateAsk, through publishToRole, ends the row for a topic with no holder and retries every
+// updateAsk, through publishToRole, ends the row for a topic with no holder, but for the running
+// project release's ask, which waits for a holder until the release's bound, and retries every
 // other failure; deliverNotice, an architect's notice, holds the row for a topic with no holder
-// while the owning architect can hold its role again (noticeAnswered); roleMessage ends the row
-// for a topic with no holder, waits for a holder the listener calls unresponsive
+// while the owning architect can hold its role again (noticeAnswered); roleMessage waits for a
+// claim the boot starts after a project release (awaitsBootStart) and otherwise ends the row for
+// a topic with no holder, waits for a holder the listener calls unresponsive
 // (notify.ErrHolderUnresponsive), and ends the row for a holder that refuses the delivery mode
 // (notify.ErrRefusedByHolder) or a forward the listener's own NATS grant denies
 // (notify.ErrPublishDenied); mergeQueueRemoval, the merger's message of a removal from the merge
@@ -258,8 +260,9 @@ func (r *outbox) keptRoleMessageOwed(ctx context.Context, row record.OutboxRow, 
 // false: deliverNotice, the two through deliverHeld and controllerNotice hold their own row, and a
 // kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
-// the role answers. So whoever changes the rule for a topic with no holder must read all nine
-// executors, the three of this flow among them, not this function alone.
+// the role answers, and the project release counts a role as asked only once a live session took
+// its ask (publishToRole). So whoever changes the rule for a topic with no holder must read all
+// nine executors, the three of this flow among them, not this function alone.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, read keptRoleMessageRead) error {
 	m, token, launch := read.message, read.token, read.launch
 	if launch.parked {

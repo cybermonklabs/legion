@@ -17,12 +17,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // roleHoldersPublished is one publication of an issue's role sessions as Dispatch received it.
@@ -474,6 +476,7 @@ type heldRoleRig struct {
 	*roleHoldersRig
 	st    *store.Store
 	token claim.Token
+	epoch uint64
 }
 
 func newHeldRoleRig(t *testing.T) *heldRoleRig {
@@ -481,6 +484,11 @@ func newHeldRoleRig(t *testing.T) *heldRoleRig {
 	r := &heldRoleRig{roleHoldersRig: newRoleHoldersRig(t)}
 	r.st = outboxTreeStore(t, r.pool)
 	r.st.PublishRoleHolders(nil)
+	lifecycle, err := r.st.OpenTreeLifecycle(r.ctx, "legion", heldRoleIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", heldRoleIssue, err)
+	}
+	r.epoch = lifecycle.Epoch
 	token, err := claim.NewToken("legion", heldRoleIssue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatalf("the token of %s's architect: %v", heldRoleIssue, err)
@@ -501,10 +509,11 @@ func newHeldRoleRig(t *testing.T) *heldRoleRig {
 // architect ("" for none). A write that queues nothing is read through a publication queued by
 // hand, as the ready of a started claim queues one (roleHoldersChanged), so every step reads the
 // set the claims hold at that step, and not only the sets a claim write sent.
-func (r *heldRoleRig) step(name string, state supervise.ClaimState, session string, moves bool, architect string) {
+func (r *heldRoleRig) step(name string, state supervise.ClaimState, session string, moves bool, architect string, releaseStopped ...bool) {
 	r.t.Helper()
+	stopped := len(releaseStopped) != 0 && releaseStopped[0]
 	if err := r.st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldRoleIssue, Issue: heldRoleIssue,
-		Role: claim.RoleArchitect, Generation: 1, State: state, Session: session}); err != nil {
+		Role: claim.RoleArchitect, TreeEpoch: r.epoch, Generation: 1, State: state, Session: session, ReleaseStopped: stopped}); err != nil {
 		r.t.Fatalf("%s: write the claim: %v", name, err)
 	}
 	if _, rows := queuedRoleHolders(r.t, r.pool); (rows == 1) != moves {
@@ -535,6 +544,16 @@ func TestASessionEndKeepsItsClaimsRole(t *testing.T) {
 	r.step("the launch of the next start", supervise.StateLaunching, "ses-1", false, "ses-1")
 	r.step("the started agent's hello", supervise.StateShimConnected, "ses-1", false, "ses-1")
 	r.step("the started agent's registration", supervise.StateRegistered, "ses-1", false, "ses-1")
+	t.Run("project release", func(t *testing.T) {
+		r := newHeldRoleRig(t)
+		r.step("the registration", supervise.StateRegistered, "ses-1", true, "ses-1")
+		r.step("the project's release", supervise.StateQueued, "ses-1", false, "ses-1", true)
+		if c, ok, err := r.st.ReadClaim(r.ctx, r.token); err != nil || !ok || !c.ProjectReleased() {
+			t.Fatalf("read the release-stopped claim: state %s, mark %t, found %t, error %v", c.State, c.ReleaseStopped, ok, err)
+		}
+		r.step("the boot starts the kept session", supervise.StateLaunching, "ses-1", false, "ses-1")
+		r.step("the worker reports a different session", supervise.StateRegistered, "ses-2", true, "ses-2")
+	})
 }
 
 // The boot itself runs the pass: a daemon that starts over a running session queues the
@@ -774,7 +793,7 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 		_ = json.NewEncoder(w).Encode(map[string]any{"issue": issue, "holders": body.Holders})
 	}))
 	t.Cleanup(server.Close)
-	r.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
+	r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
 	run := func() {
 		t.Helper()
 		if !drainOnly(r.ctx, r.runner, "", record.OutboxKindRoleHoldersPublish) {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import { COMMIT_ID_PATTERN } from "./dispatch-tools-constants";
 import { goBlankPattern } from "./go-blank";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
@@ -2045,6 +2046,138 @@ const legionConsumerLag = z.object({
   unavailable: nonEmptyString.optional(),
 });
 
+/** `api.ReleasedAsk` — one asked claim on a project release's pod line, which until the bound
+ * names each claim the release's ask was written to, and from the bound only those the ask reached
+ * a session of before the bound or that answered: its `token` (telling two agents of one role
+ * apart), its `role`, and when it answered, or `bound` once the bound passed with no answer;
+ * neither while it may still answer, and neither on a dry run, which names the claims a release
+ * would ask. Every field is optional to the reader, as the pause's are. Its `role` is read by the
+ * role grammar (`legionStepRole`), not `LEGION_ROLES`: the release asks every role its pods run, a
+ * role the deployment defines among them, so the daemon declares the field no enumeration. */
+const legionReleasedAsk = z.object({
+  token: nonEmptyString.optional(),
+  role: stepRole.optional(),
+  answeredAt: timestamp.optional(),
+  bound: z.boolean().optional(),
+});
+
+/** `api.ReleaseOutcomes` — every outcome of a project release's Sandbox line, in the order the
+ * daemon declares them. The Go side is the source: its `TestProjectReleaseWordsGolden` writes
+ * this list, with the two below, to `fixtures/daemon-api/project-release-words.json`, and
+ * `legion-api.test.ts` holds each list equal to the file, so a word added on either side alone
+ * fails a test. Each enum is strict: a word its list does not name refuses the whole state body
+ * at every plugin that reads the state's `projectRelease`. */
+export const LEGION_RELEASE_OUTCOMES = [
+  "waiting",
+  "deleted_clean",
+  "deleted_unread",
+  "deleted_lost",
+  "deleted_read_refused",
+  "deleted",
+  "left",
+] as const;
+
+/** `store.ProjectReleaseEnder` — who ended a project release: `boot`, the daemon's next boot,
+ * and nothing else (`store.ProjectReleaseEndedByBoot`). */
+export const LEGION_PROJECT_RELEASE_ENDERS = ["boot"] as const;
+
+/** `api.ReleasedClaimEnds` — the daemon's stored claim states in `supervise.States()` order,
+ * then `project_release` for a claim the release stopped and `unrecorded` when the store has
+ * no record of the claim. The last two are release results, not claim states. */
+export const LEGION_RELEASED_CLAIM_ENDS = [
+  "queued",
+  "launching",
+  "shim_connected",
+  "registered",
+  "ready",
+  "working",
+  "idle",
+  "failed",
+  "project_release",
+  "unrecorded",
+] as const;
+
+/** `api.ReleasedSandbox` — one Sandbox of the project as a project release ended it, or on a dry
+ * run as a release would end it from the reads now, without the settle of replacement records: an
+ * issue pod `deleted_clean`, `deleted_unread` (no role process other than the reviewer's
+ * ran in it at any read, and its launcher did not read it, which its `reason` gives),
+ * `deleted_lost` (with the unpushed `commits` and whether the working copy held a change at the
+ * last read), `deleted_read_refused` (with the shim's `refusal`, or, when no role process other
+ * than the reviewer's ran at the last read, with what an earlier read found and that as
+ * its `reason`) or `left` (with its `reason`, such as an ask to its roles that could not be written
+ * by the bound, so no role of it was asked); every other Sandbox `deleted` or `left`; `waiting`
+ * until the release ends it. A pod no role process other than the reviewer's ran in at
+ * any read is read through its launcher's ordinary workspace read, and its `reason` says so.
+ * Several reasons are joined by `; `. `otherImage` marks
+ * an issue pod whose pod runs an image other than the daemon's own. */
+const legionReleasedSandbox = z.object({
+  name: nonEmptyString.optional(),
+  kind: z.enum(["issue", "controller", "cache", "probe", "unknown"]).optional(),
+  issue: issueKey.optional(),
+  outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
+  reason: nonEmptyString.optional(),
+  commits: z.number().int().nonnegative().optional(),
+  workingCopyChanged: z.boolean().optional(),
+  refusal: nonEmptyString.optional(),
+  otherImage: z.boolean().optional(),
+  asked: z.array(legionReleasedAsk).optional(),
+});
+
+/** `api.ReleasedClaim` — a claim in the release's stop set, with its `ended` outcome once the
+ * release can read it. `bootStarts` names claims the next boot starts. `detail` explains why a
+ * stop did not settle or why the release could not read the claim. The `role` accepts the step
+ * role grammar, including deployment-defined roles, and `controller`, which a release can stop
+ * but does not ask to push. */
+const legionReleasedClaim = z.object({
+  token: nonEmptyString.optional(),
+  issue: issueKey.optional(),
+  role: z.union([stepRole, z.literal("controller")]).optional(),
+  session: nonEmptyString.optional(),
+  ended: z.enum(LEGION_RELEASED_CLAIM_ENDS).optional(),
+  bootStarts: z.boolean().optional(),
+  detail: nonEmptyString.optional(),
+});
+
+/** `api.ProjectReleaseRequest`, the body of `POST /legion/v1/operator/project/release`: the bound
+ * as a Go duration (`30m`; absent for the daemon's `pod_update_grace_minutes`), and whether this
+ * is a dry run, which reads each pod's workspace and asks, stops and saves nothing. Once this
+ * daemon process has run a release, the route answers that release, which starts nothing, whatever
+ * the pause. Before that, while the project is paused, both starts and dry runs answer 409
+ * `PROJECT_PAUSED` (`LegionPauseFailureResponse`) and record, stop and delete nothing. */
+export const LegionProjectReleaseRequest = z.strictObject({
+  bound: nonEmptyString.optional(),
+  dryRun: z.boolean().optional(),
+});
+
+/** `api.ProjectReleaseResponse`, the body of `POST` and `GET /legion/v1/operator/project/release`
+ * and the state's `projectRelease`: the release's record id (none on a dry run),
+ * when it started and when it deletes every pod still waiting (`boundAt`), that `bound` as a Go
+ * duration, when it finished and when a boot ended it (`endedBy` `boot`), each absent until it
+ * happens, and its result: one line per Sandbox of the project and one per claim it stopped,
+ * never null, and `failure`, what stopped it short, absent while nothing did. The daemon writes
+ * `startedAt`, `boundAt`, `bound` and both lists of `result` on every body, and no plugin code
+ * reads any field of it (`LEGION_ANSWER_READS`), so the reader takes each as optional, as it takes
+ * the pause's; `project-release.json` holds the daemon's own body to it. */
+export const LegionProjectReleaseResponse = z.object({
+  id: z.number().int().positive().optional(),
+  dryRun: z.boolean().optional(),
+  startedAt: timestamp.optional(),
+  boundAt: timestamp.optional(),
+  bound: nonEmptyString.optional(),
+  finishedAt: timestamp.optional(),
+  endedAt: timestamp.optional(),
+  endedBy: z.enum(LEGION_PROJECT_RELEASE_ENDERS).optional(),
+  result: z
+    .object({
+      sandboxes: z.array(legionReleasedSandbox).optional(),
+      claims: z.array(legionReleasedClaim).optional(),
+      failure: nonEmptyString.optional(),
+    })
+    .optional(),
+});
+
+export type LegionProjectRelease = z.output<typeof LegionProjectReleaseResponse>;
+
 /** `record.IntakeGiveUpReason` — why the intake gave a message up: `bound`, JetStream delivered it
  * at least the bound's count of times and its first failure is at least the bound's hour old; `did
  * not end`, a delivery whose handling never ended, which the next delivery found once the bound was
@@ -2219,16 +2352,18 @@ const legionPaused = z.object({
  * most, and neither before the project's first pause. Both are optional for that reason, and for
  * the one `wakesWaiting` is optional for: the route strips both for a caller below 178, read the
  * same way (`api.stateFor`, `withoutPause`), so a reader below 178 learns nothing of the pause
- * from a state that carries neither. `intakeGiveUps` is the intake's open give-ups, the messages
- * it gave up on that no replay or discard has closed, counted by consumer and the newest of them
+ * from a state that carries neither. `intakeGiveUps` is the intake's open give-ups, the messages it
+ * gave up on that no replay or discard has closed, counted by consumer and the newest of them
  * listed (contract 228). The daemon writes it on every body, its two lists empty while nothing is
- * open, and it is optional for the reason `wakesWaiting` is: the route strips it for a caller
- * below 228, read the same way (`api.stateFor`, `withoutIntakeGiveUps`), since a reader before
- * 228 refuses the key whether its lists are empty or not.
- * `dispatchCredential` is the daemon's Dispatch credential and the two counts of the Dispatch
- * tokens its launches hand out, written only under `dispatch_token_broker` (contract 275); the
- * route strips it for a caller below 275, read the same way (`api.stateFor`,
- * `withoutDispatchCredential`). */
+ * open, and it is optional for the reason `wakesWaiting` is: the route strips it for a caller below
+ * 228, read the same way (`api.stateFor`, `withoutIntakeGiveUps`), since a reader before 228
+ * refuses the key whether its lists are empty or not. `dispatchCredential` is the daemon's
+ * Dispatch credential and the two counts of the Dispatch tokens its launches hand out, written only
+ * under `dispatch_token_broker` (contract 275); the route strips it for a caller below 275, read the
+ * same way (`api.stateFor`, `withoutDispatchCredential`). `projectRelease` is the project's newest
+ * project release, the body its own `GET` answers. The route omits it when
+ * none was recorded or the caller is below the entry's contract (`api.stateFor`, `withoutProjectRelease`).
+ */
 export const LegionStateResponse = z.object({
   daemon: daemonInfo.optional(),
   contract: legionContract.optional(),
@@ -2254,6 +2389,7 @@ export const LegionStateResponse = z.object({
   // plugin it knows the contract of.
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
+  projectRelease: LegionProjectReleaseResponse.optional(),
 });
 
 export type LegionState = z.output<typeof LegionStateResponse>;
@@ -3237,15 +3373,13 @@ export const LegionProjectResumeResponse = z.object({
  * `set_p0_bound` and `clear_p0_bound` hand the answer to the agent whole (`pi-legion/src/tools.ts`). */
 export const LegionP0BoundResponse = legionP0Bound;
 
-/** `api.PauseFailure`, the refusal of a pause, of a resume, and of a request that would start a
- * turn while the project is paused: the code and the sentence every workflow refusal carries,
- * and what this one names beside them. `PAUSE_UNAVAILABLE`, from a daemon that runs no workflow
- * and so keeps no pause, names nothing beside its sentence;
- * `PROJECT_ALREADY_PAUSED` and `PROJECT_PAUSED` name the `pause` that stands; `PROJECT_NOT_PAUSED`
- * names the `lastPause`, where one has ended. A blank reason's refusal (`PAUSE_REASON_REQUIRED`)
- * names nothing beside its sentence and is the plain refusal (`LegionErrorResponse`). The daemon
- * client reads a refusal's code and sentence alone (`LegionErrorResponse`), and the sentence says
- * which pause it is, so this schema is what holds the rest of the body to the daemon's goldens. */
+/** `api.PauseFailure`, the refusal of a pause, a project resume, or a request that would start
+ * a turn or release the project while a pause stands. `PAUSE_UNAVAILABLE` from a daemon with
+ * no workflow and `PROJECT_RELEASING` from a pause while a release runs name nothing beside
+ * their sentences. `PROJECT_ALREADY_PAUSED` and `PROJECT_PAUSED` name the `pause` that stands;
+ * `PROJECT_NOT_PAUSED` names the `lastPause` where one ended. A blank reason
+ * (`PAUSE_REASON_REQUIRED`) is a plain refusal (`LegionErrorResponse`). The client reads the
+ * code and sentence alone; this schema also checks the daemon's pause details. */
 export const LegionPauseFailureResponse = z.object({
   code: nonEmptyString,
   error: nonEmptyString,
@@ -3466,6 +3600,13 @@ export const LegionHandoffCompleteRequest = z
       .min(1)
       .refine((tasks) => new Set(tasks).size === tasks.length)
       .optional(),
+    mergedPullRequest: z
+      .strictObject({
+        repo: nonEmptyString,
+        number: z.number().int().positive(),
+        mergeCommit: z.string().regex(COMMIT_ID_PATTERN),
+      })
+      .optional(),
   })
   .refine(
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
@@ -3486,7 +3627,20 @@ export const LegionHandoffCompleteRequest = z
   )
   .refine((request) => request.lookId === undefined || request.checkOpenedAt !== undefined, {
     message: "lookId is carried only by a report naming checkOpenedAt",
-  });
+  })
+  .refine(
+    (request) =>
+      request.mergedPullRequest === undefined ||
+      (request.commit !== undefined &&
+        COMMIT_ID_PATTERN.test(request.commit) &&
+        request.verdict === "" &&
+        request.report === undefined &&
+        request.checkOpenedAt === undefined &&
+        request.wakeAt === undefined &&
+        request.planRating === undefined &&
+        request.failedTasks === undefined),
+    { message: "a merge report names the pull request, its head and its merge commit alone" }
+  );
 
 /** Whether a review submission lacks the body its event needs: every event but an approval needs
  * one. The daemon refuses a request for changes or a comment whose body is blank as Go's
@@ -3579,8 +3733,9 @@ export const LegionIssueStatusRequest = z.strictObject({
 
 /** `api.ProjectPauseRequest`, the controller's pause of the project: its grant, and why the
  * project is paused. It names no project: the daemon pauses its own. The daemon refuses a grant
- * that is not a controller's (`CONTROLLER_REQUIRED`), a blank reason (`PAUSE_REASON_REQUIRED`)
- * and a project that is paused already (`PROJECT_ALREADY_PAUSED`). */
+ * that is not a controller's (`CONTROLLER_REQUIRED`), a blank reason (`PAUSE_REASON_REQUIRED`),
+ * a project that is paused already (`PROJECT_ALREADY_PAUSED`), and a pause while a project
+ * release runs (`PROJECT_RELEASING`). */
 export const LegionProjectPauseRequest = z.strictObject({
   grantId: nonEmptyString,
   reason: nonEmptyString,
@@ -3696,7 +3851,10 @@ export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
  * all (`BASIS_INCOMPLETE`), and the daemon checks the basis against what Dispatch shows before it
  * records anything, refusing one it cannot take with a code that names what Dispatch shows
  * (`BASIS_*`, `ROOT_VERSION_NOT_LATEST`, `ROOT_CHANGES_REQUESTED`, `VIEW_*`, `REASON_INVALID`,
- * `REASON_HOLDS_DECISION_BLOCK`). */
+ * `REASON_HOLDS_DECISION_BLOCK`). Since entry 20261221072851 (gate-blocks-from-dispatch), it reads
+ * each version's requirements and checks from Dispatch's read of it with its blocks, and refuses a
+ * version Dispatch gives without them (`BLOCKS_UNREADABLE`) or serves as a stored file's bytes
+ * (`VERSION_STORED_FILE`). */
 export const LegionGateRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

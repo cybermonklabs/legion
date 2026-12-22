@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -70,7 +71,12 @@ func TestTreeScopeResolvesRecordedAndOptionalIssues(t *testing.T) {
 // at each step. Roll back the C2 fence before C1's tree locks, then migrate forward again.
 func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := emptyStore(t)
+	migrateBeforeTreeFence(t, st)
+	applyVersion(t, st, treeFenceVersion)
+	applyVersion(t, st, treeScopeHeadsVersion)
+	applyVersion(t, st, projectBarriersVersion)
+	applyVersion(t, st, daemonRecoveriesVersion)
 	ctx := context.Background()
 	// Sort in byte order: some collations put the two-argument exclusive take first.
 	signatures := func() []string {
@@ -81,6 +87,39 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 			t.Fatal(err)
 		}
 		return got
+	}
+	listenerFences := func(want int) {
+		t.Helper()
+		var got int
+		if err := st.Pool().QueryRow(ctx, `select count(*) from pg_trigger
+			where tgrelid = 'listener_reports'::regclass
+			  and tgname in ('listener_reports_tree_fence', 'listener_reports_truncate_fence')`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("listener report fences = %d, want %d", got, want)
+		}
+	}
+	truncateUnderFence := func(statement string) error {
+		t.Helper()
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err = tx.Exec(ctx, `select set_config('legion.fence', 'trees:A', true)`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, statement)
+		return err
+	}
+	refusesTruncate := func(statement string) {
+		t.Helper()
+		err := truncateUnderFence(statement)
+		var pgerr *pgconn.PgError
+		if !errors.As(err, &pgerr) || pgerr.Code != "LGT01" {
+			t.Errorf("%s under a tree fence: %v, want LGT01", statement, err)
+		}
 	}
 	rollBack := func(version int, what string) {
 		t.Helper()
@@ -99,9 +138,18 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if got := signatures(); !slices.Equal(got, withProjects) {
 		t.Fatalf("functions before the way back = %v, want %v", got, withProjects)
 	}
+	// Test a real listener table before the independent Agents A removal.
+	listenerFences(0)
+	if err := truncateUnderFence(`truncate listener_reports`); err != nil {
+		t.Errorf("truncate listener reports under the tree locks: %v, want no listener fence", err)
+	}
+	refusesTruncate(`truncate issue_holds`)
 	// Recovery depends on the fence function the C2 way back drops.
 	rollBack(daemonRecoveriesVersion, "daemon recovery")
 	rollBack(projectBarriersVersion, "the barriers of other projects")
+	listenerFences(2)
+	refusesTruncate(`truncate listener_reports`)
+	refusesTruncate(`truncate issue_holds`)
 	withHeads := []string{
 		"legion_take_exclusive(text)",
 		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[])",
@@ -138,6 +186,14 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if recoveredFences != 2 {
 		t.Fatalf("roll forward restored %d recovery fences, want both the row and truncate fences", recoveredFences)
 	}
+	var listenerPresent bool
+	if err := st.Pool().QueryRow(ctx, `select to_regclass('listener_reports') is not null`).Scan(&listenerPresent); err != nil {
+		t.Fatal(err)
+	}
+	if listenerPresent {
+		t.Error("roll forward ran the idle-release removal but left listener_reports")
+	}
+	refusesTruncate(`truncate issue_holds`)
 }
 
 // A head resolves to the trees of all pull requests on it, regardless of repository case.

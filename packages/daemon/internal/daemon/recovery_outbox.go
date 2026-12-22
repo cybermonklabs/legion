@@ -34,7 +34,7 @@ type recoveryRun struct {
 func (r *outbox) recovery(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	effects := r.recoveries.Load()
 	if effects == nil {
-		return routineWaiting{err: wait.Errorf("the daemon's recovery effects are not built yet")}
+		return wait.Routine(wait.Errorf("the daemon's recovery effects are not built yet"))
 	}
 	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
@@ -157,7 +157,7 @@ func (r *outbox) runRecovery(ctx context.Context, effects *api.Recoveries, run r
 		switch {
 		case refusal.Status == http.StatusServiceUnavailable, refusal.Code == "PROJECT_PAUSED",
 			refusal.Code == "CLAIM_UNSETTLED" && api.ClaimWordOf(c.State) == api.ClaimStarting && ref.Case != record.RecoveryProviderErrors:
-			return routineWaiting{err: wait.Errorf("recovery of %s waits: %s", run.token, refusal.Message)}
+			return wait.Routine(wait.Errorf("recovery of %s waits: %s", run.token, refusal.Message))
 		case refusal.Code == "RECOVERY_MARK_UNWRITTEN":
 			return fmt.Errorf("record recovery of %s before it acts: %s", run.token, refusal.Message)
 		}
@@ -279,7 +279,7 @@ func (r *outbox) startExecutionFence(ctx context.Context, row record.OutboxRow, 
 		return "its recovery no longer owns that launch and entry", nil
 	}
 	if gate.Paused {
-		return "", routineWaiting{err: wait.Errorf("the project's pause holds recovery start row %d", row.ID)}
+		return "", wait.Routine(wait.Errorf("the project's pause holds recovery start row %d", row.ID))
 	}
 	if payload.RecoveryRestart {
 		handled, err := r.refuseLingeringRecoveryRestart(ctx, row, payload)
@@ -291,7 +291,7 @@ func (r *outbox) startExecutionFence(ctx context.Context, row record.OutboxRow, 
 		}
 	}
 	if gate.WaitsForSlot {
-		return "", routineWaiting{err: wait.Errorf("start row %d waits for its admission slot", row.ID)}
+		return "", wait.Routine(wait.Errorf("start row %d waits for its admission slot", row.ID))
 	}
 	return "", nil
 }

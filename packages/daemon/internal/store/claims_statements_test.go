@@ -652,6 +652,10 @@ func fixtureRows(t *testing.T) []planRow {
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
 		})),
+		one("internal/store projectReleaseStopSet 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
+			return err
+		}),
 	}
 }
 

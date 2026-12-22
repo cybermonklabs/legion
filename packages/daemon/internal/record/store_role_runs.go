@@ -214,7 +214,7 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 // queueing and the agent's ready — and when the bound of a root slow before its gate starts,
 // which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
-	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
+	rows, err := tx.Query(ctx, `select c.token, c.state, c.release_stopped, c.generation,
 		c.tree, c.last_start_row, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
@@ -260,7 +260,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
-		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow,
+		if err := rows.Scan(&token, &held.State, &held.ReleaseStopped, &held.Launch, &held.Tree, &held.LastStartRow,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &backgroundSince, &reminder,
 			&servingRetro, &held.ServingCheckLook.Look, &servingOpened,

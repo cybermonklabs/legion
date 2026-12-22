@@ -17,10 +17,8 @@ const AWAITING_PERSON: LegionIssueResponse = awaitingPersonBody;
 /** A claim state no list holds, which the planning body's `role-unlisted` is in. */
 const UNKNOWN = "unknown_state";
 
-/** The plan's role table: each claim state of `LEGION_CLAIM_STATES` and one unknown, each with
- *  whether the server answers it in a turn, with the role words Dashboard draws for it, or none for
- *  a claim that is not listed. A claim in a turn reads "in a turn" whatever its state: `running`
- *  in a turn, and an older daemon's `working`, which Dispatch answers in a turn. */
+/** Each current and legacy claim state the reader accepts, and one unknown, with the dashboard's
+ *  role words. Both `running` rows are needed: a claim can be in or out of a turn. */
 const ROLE_TABLE: readonly {
   readonly state: string;
   readonly inTurn: boolean;
@@ -74,7 +72,7 @@ describe("the role table", () => {
   });
 });
 
-test("the table holds every claim state the daemon names, and one it does not", () => {
+test("the table holds every claim state the reader accepts, and one it does not", () => {
   expect([...new Set(ROLE_TABLE.map((row) => row.state))].sort()).toEqual(
     [...LEGION_CLAIM_STATES, UNKNOWN].sort()
   );

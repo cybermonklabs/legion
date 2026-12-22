@@ -14,6 +14,7 @@
 --
 -- Keep the trigger classes and validated delete cascades from 20261222035058_tree_fence, except
 -- that production_checks follows the current issue tree and listener_reports has no trigger.
+-- TRUNCATE requires an unfenced transaction: a project barrier cannot cover a whole table.
 -- A change to a design gate's basis or resting issues needs the keys of its old and new ancestors
 -- (or their project barriers in exclusive mode). A shared write may insert its own project's
 -- memory-guard-kill controller notice; updates, deletes, and other notices have no such exception.
@@ -96,6 +97,8 @@
 --       or not exists (select 1 from schema_version where version = 20261222043457) then
 --     create trigger listener_reports_tree_fence after insert or update or delete on listener_reports
 --       for each row execute function legion_tree_fence('exclusive');
+--     create trigger listener_reports_truncate_fence before truncate on listener_reports
+--       for each statement execute function legion_tree_fence();
 --   end if;
 -- end $listener_fence$;
 -- delete from schema_version where version = 20261222045352;
@@ -277,12 +280,13 @@ end $$;
 drop trigger production_checks_tree_fence on production_checks;
 create trigger production_checks_tree_fence after insert or update or delete on production_checks for each row execute function legion_tree_fence('issue', 'issue');
 
--- The listener report is written outside the barrier. Its row fence goes away;
--- keep its truncate fence. Idle-release removal may already have dropped it.
+-- The listener report is written and read without a barrier. Idle-release
+-- removal may have already dropped it.
 do $listener_fence$
 begin
   if to_regclass('listener_reports') is not null
       or not exists (select 1 from schema_version where version = 20261222043457) then
     drop trigger listener_reports_tree_fence on listener_reports;
+    drop trigger listener_reports_truncate_fence on listener_reports;
   end if;
 end $listener_fence$;

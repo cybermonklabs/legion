@@ -31,6 +31,7 @@ var statementOwners = map[string]string{
 	"internal/record/store_outbox_leases.go:finishOutboxDeleteSQL":       "internal/record/store_outbox_leases.go:finishLease",
 	"internal/record/store_outbox_leases.go:finishOutboxFreeSQL":         "internal/record/store_outbox_leases.go:finishLease",
 	"internal/record/store_outbox_leases.go:finishStateRowsSQL":          "internal/record/store_outbox_leases.go:FinishStateRows",
+	"internal/record/store_outbox_leases.go:holdOutboxSQL":               "internal/record/store_outbox_leases.go:HoldOutbox",
 	"internal/record/store_outbox_leases.go:renewOutboxLeaseSQL":         "internal/record/store_outbox_leases.go:RenewOutboxLease",
 	"internal/record/store_outbox_leases.go:retryOutboxSQL":              "internal/record/store_outbox_leases.go:RetryOutbox",
 	"internal/record/store_outbox_queue.go:enqueueGatewayClassSQL":       "internal/record/store_outbox_queue.go:enqueueGatewayClass",
@@ -57,6 +58,8 @@ var statementOwners = map[string]string{
 	"internal/record/intake_failures.go:countIntakeGiveUpSQL":            "internal/record/intake_failures.go:countIntakeGiveUp",
 	"internal/record/rename.go:renameIssueRepositoryOutboxSQL":           "internal/record/rename.go:RenameIssueRepository",
 	"internal/record/run_retro.go:dropRetroQueuedSQL":                    "internal/record/run_retro.go:DropRetroQueued",
+	"internal/store/project_release.go:dropTakenReleaseRowsSQL":          "internal/store/project_release.go:dropTakenReleaseRows",
+	"internal/store/project_release.go:dropProjectCloseChecksSQL":        "internal/store/project_release.go:dropProjectCloseChecks",
 	"internal/store/role_holders.go:enqueueRoleHoldersSQL":               "internal/store/role_holders.go:EnqueueRoleHolders",
 }
 

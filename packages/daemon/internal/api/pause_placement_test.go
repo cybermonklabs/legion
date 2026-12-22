@@ -16,7 +16,8 @@ import (
 
 // The test below drives a PROJECT_PAUSED compaction through compactEffect and writeRecoveryRefusal
 // as three callers: a pod below pauseContract, a pod at that contract, and a caller in no pod
-// stating this daemon's contract. writeAnswer uses placedByPod to shape the refusal.
+// stating this daemon's contract. writeAnswer uses placedByPod to shape the refusal, as it does
+// for the PROJECT_PAUSED refusal from startProjectRelease.
 
 const (
 	// pauseAtPodUID is a second pod of the project, whose plugin records pauseContract, and

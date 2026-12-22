@@ -31,8 +31,8 @@ var wakeAt = time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 const wakeIssueGeneration = 7
 
 // wakeRig is a root implementing at generation 7 on today's default plan (seedAt), its pull
-// request sjawhar/legion#42 open at head1, and its implementer and architect claims both suspended
-// by the daemon with their sessions kept, as a pause's stop leaves them.
+// request sjawhar/legion#42 open at head1, and its implementer and architect claims both queued
+// with their sessions kept.
 type wakeRig struct {
 	pool   *pgxpool.Pool
 	engine *Engine
@@ -208,7 +208,7 @@ func settlement(head string, failing ...string) intake.PullRequestChecks {
 		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
 }
 
-// listedCheck is one check run a CI list names (checksListed): its name, the word it is named by,
+// listedCheck is one check run a CI list names (ciListed): its name, the word it is named by,
 // the id of its run where the list names one, and its App, 0 where the list says none was named.
 type listedCheck struct {
 	name, word string
@@ -473,10 +473,18 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		})
 	}
 
-	t.Run("a start already queued takes the wake", func(t *testing.T) {
+	t.Run("a start already queued for the tree run takes the wake", func(t *testing.T) {
 		rig := newWakeRig(t)
-		queued, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
-			Role: claim.RoleArchitect, Generation: wakeIssueGeneration, Task: "Your admission start."}, wakeAt)
+		root := issueRecord(t, rig.pool, "LEGION-208")
+		root.Generation++
+		seedAt(t, rig.pool, *root, phase.Implementing)
+		stored := issueRecord(t, rig.pool, root.Key)
+		generation := stored.GenerationOf("start", claim.RoleArchitect)
+		if generation != wakeIssueGeneration || generation == stored.Generation {
+			t.Fatalf("the root's architect starts at generation %d, issue generation is %d; want the older tree run %d", generation, stored.Generation, wakeIssueGeneration)
+		}
+		queued, err := record.NewOutboxRow(root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree,
+			Role: claim.RoleArchitect, Generation: generation, Task: "Your admission start."}, wakeAt)
 		if err != nil {
 			t.Fatalf("encode the queued start: %v", err)
 		}

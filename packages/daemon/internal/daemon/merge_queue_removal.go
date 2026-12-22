@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -202,15 +202,16 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return reviewWait
 		}
 	}
-	// This runs before the publish, which would otherwise answer ErrNoHolder on every attempt while
-	// the launch waits. A launch the wake pacing holds is waited for until it runs, the claim read
-	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait).
-	if launch := r.claimLaunchOf(m.token); launch.parked {
-		return r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.what, m.role, launch.turn.UTC().Format(time.RFC3339)))
-	}
 	launch, err := r.heldClaim(ctx, nil, m.token)
 	if err != nil {
+		return err
+	}
+	// A delivery waits for a parked launch or for the claim to come back after a project
+	// release. It never starts the claim itself.
+	if err := r.launchParked(launch, m.what); err != nil {
+		return err
+	}
+	if err := r.awaitsBootStart(ctx, launch, m.what); err != nil {
 		return err
 	}
 	if launch.Generation == 0 {
@@ -299,21 +300,16 @@ func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end f
 	return end(ctx, false, 0)
 }
 
-// mergingAt reads, in one transaction, what a merge-queue row reads of its issue before it acts:
-// the pull request the record holds for it, and why the workflow no longer works the
-// issue's merging phase at head of pull request number of the repository repoOf names, "" while it
-// does (workflow.MergingAt), repoOf being the row's RepoOf (record.MergeQueueRead.RepoOf,
-// MergeQueueRemoval.RepoOf), which names the issue's own repository for a row of the release
-// before, which names none. The read row and the delivery row read it at every attempt, as every
-// fence of a row is read just before the row acts, and through the read the fact between them
-// judges the issue by (workflow's mergeQueueReadDone), so none of the three tells a merger of an
-// issue another of them found gone
-// from merging. An issue the record does not hold has left merging too.
+// mergingAt reads the pull request and whether its issue still merges at that head under the
+// issue's tree scope. The read finishes before the caller reads GitHub or publishes. A nonempty
+// reason from workflow.MergingAt ends the row. repoOf resolves the row's repository, falling
+// back to the issue's repository only for an older row that did not name one. An issue the
+// record does not hold has left merging too.
 func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (*record.PullRequest, string, error) {
 	var issue *record.Issue
 	var pr *record.PullRequest
 	var left string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ReadScoped(ctx, r.pool, "read the merging phase", treelock.ForIssueIfRecorded(key), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		issue, pr, left, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
 		return err

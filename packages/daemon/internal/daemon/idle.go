@@ -96,11 +96,18 @@ func (w *workflowRuntime) tickIdle(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			w.releaseUnownedPods(ctx)
+			w.idlePass(ctx)
 		}
 	}
 }
 
+// idlePass skips unowned-pod release and child close while the project release holds the pods.
+func (w *workflowRuntime) idlePass(ctx context.Context) {
+	if w.releaseMark.held() {
+		return
+	}
+	w.releaseUnownedPods(ctx)
+}
 // releaseUnownedPods decides each pod of the project that no claim of its issue can use: an
 // issue whose every claim is failed or queued holds a pod no role can take a turn
 // in, and the pod's reservation with it (2 CPU and 8 GiB at the defaults), and this is the pass

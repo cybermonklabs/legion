@@ -140,6 +140,14 @@ type State struct {
 	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
 	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
+	// ProjectRelease is the newest project release of the project (a
+	// released daemon still serves its API, and `legion state --json` shows the release and its
+	// result): its record's id, times and bound, who ended it, and its result as the release last
+	// recorded it, the same body its own `GET /legion/v1/operator/project/release` answers.
+	// Absent while no release of the project was ever recorded, and from a body served a caller
+	// below the project release entry's number (entryNumber(projectReleaseContract), shaping.go's
+	// withoutProjectRelease).
+	ProjectRelease *ProjectReleaseResponse `json:"projectRelease,omitempty"`
 	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
 	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
 	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely
@@ -2570,7 +2578,7 @@ type PendingStatusWrite struct {
 
 // HeldOutboxRow is a due lifecycle effect its issue's lifecycle lane cannot run yet, because
 // another lifecycle row of the issue is running: the lane runs an issue's lifecycle rows one at a
-// time, in the order they were queued, so a start, a suspend or a workspace removal waits while an
+// time, in the order they were queued, so a start, a stop or a workspace removal waits while an
 // earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the row
 // became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on its
 // sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its issue's

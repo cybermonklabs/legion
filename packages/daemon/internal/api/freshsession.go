@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // FreshSessionResponse confirms the request to replace the claim's recorded session. A new
@@ -110,7 +111,7 @@ func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool 
 }
 
 // owesTask says whether the new session gets the claim's own pending task. A production check
-// look is work only while the look still holds. Read it with its issue in one transaction.
+// look is work only while the look still holds. Read it in its issue's tree scope.
 func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) {
 	pending := c.Pending
 	if !supervise.HoldsWork(pending) {
@@ -120,7 +121,7 @@ func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) 
 		return true, nil
 	}
 	var holds bool
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.ReadScoped(ctx, s.pool, "read the task of a fresh session", treelock.ForIssueIfRecorded(c.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, pending.CheckLook, pending.LookID)
 		return err
