@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 // cacheInvocation projects only cache options from Bazel's canonical command
@@ -52,7 +52,7 @@ func (invocation *cacheInvocation) UnmarshalJSON(data []byte) error {
 
 func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	var result cacheInvocation
-	invocation, err := mergebot.ReadBazelBEPCommandLines(reader, func(line *mergebot.BazelCommandLine) error {
+	invocation, err := runner.ReadBazelBEPCommandLines(reader, func(line *runner.BazelCommandLine) error {
 		if line.Label != "canonical" {
 			return nil
 		}
@@ -129,7 +129,7 @@ func (c *apiClient) visitBazelBEP(ctx context.Context, repo string, a artifact, 
 	return c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
 		var bep *zip.File
 		for _, file := range archive.File {
-			if file.Name != mergebot.BazelBEPFile {
+			if file.Name != runner.BazelBEPFile {
 				continue
 			}
 			if bep != nil {
@@ -138,9 +138,9 @@ func (c *apiClient) visitBazelBEP(ctx context.Context, repo string, a artifact, 
 			bep = file
 		}
 		if bep == nil {
-			return fmt.Errorf("artifact %s lacks %s", a.Name, mergebot.BazelBEPFile)
+			return fmt.Errorf("artifact %s lacks %s", a.Name, runner.BazelBEPFile)
 		}
-		return readBEPEntry(a, bep, mergebot.BazelBEPMaxBytes, read)
+		return readBEPEntry(a, bep, runner.BazelBEPMaxBytes, read)
 	})
 }
 
@@ -155,7 +155,7 @@ func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) 
 		return nil
 	}
 	var err error
-	if a.Name == mergebot.BazelBEPArtifact {
+	if a.Name == runner.BazelBEPArtifact {
 		err = c.visitBazelBEP(ctx, repo, a, read)
 	} else {
 		err = c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {

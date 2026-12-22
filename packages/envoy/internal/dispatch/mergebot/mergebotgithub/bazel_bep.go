@@ -10,17 +10,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 const bepZipLimit = 128 << 20
 
 func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64, attempt int, a delivery.FetchedArtifact) (*mergebot.FailedTargetsFile, error) {
 	if a.ID <= 0 || a.RunID != 0 && a.RunID != run {
-		return nil, fmt.Errorf("%w: no unique %s belonging to run %d", delivery.ErrArtifactNotFound, mergebot.BazelBEPArtifact, run)
+		return nil, fmt.Errorf("%w: no unique %s belonging to run %d", delivery.ErrArtifactNotFound, runner.BazelBEPArtifact, run)
 	}
 	var file *mergebot.FailedTargetsFile
 	if err := delivery.VisitArtifactArchive(ctx, r.clock, r.client, owner, repo, a, bepZipLimit, func(archive *zip.Reader) error {
-		if err := delivery.VisitArtifactEntry(archive, mergebot.BazelBEPFile, mergebot.BazelBEPMaxBytes, func(input io.Reader) error {
+		if err := delivery.VisitArtifactEntry(archive, runner.BazelBEPFile, runner.BazelBEPMaxBytes, func(input io.Reader) error {
 			var err error
 			file, err = mergebot.FailedTargetsFromBEP(input)
 			return err
@@ -28,7 +29,7 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64
 			return err
 		}
 		var counts mergebot.OOMReading
-		err := delivery.VisitArtifactEntry(archive, mergebot.BazelOOMFile, 4<<10, func(input io.Reader) error {
+		err := delivery.VisitArtifactEntry(archive, runner.BazelOOMFile, 4<<10, func(input io.Reader) error {
 			data, err := io.ReadAll(input)
 			if err != nil {
 				return err
@@ -51,12 +52,12 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64
 		return nil, err
 	}
 	if latest.RunID != run || latest.RunAttempt == nil || *latest.RunAttempt != attempt {
-		return nil, fmt.Errorf("%w: no %s bound to run %d attempt %d", delivery.ErrArtifactNotFound, mergebot.BazelBEPArtifact, run, attempt)
+		return nil, fmt.Errorf("%w: no %s bound to run %d attempt %d", delivery.ErrArtifactNotFound, runner.BazelBEPArtifact, run, attempt)
 	}
 	return file, nil
 }
 
 func unusableArtifact(err error) bool {
-	return errors.Is(err, mergebot.ErrIncompleteBazelBEP) || errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
+	return errors.Is(err, runner.ErrIncompleteBazelBEP) || errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
 		errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) || errors.Is(err, delivery.ErrRunRefused)
 }

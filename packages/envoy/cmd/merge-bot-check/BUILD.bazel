@@ -42,6 +42,7 @@ go_library(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -89,6 +90,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/testexec",
     ],
 )

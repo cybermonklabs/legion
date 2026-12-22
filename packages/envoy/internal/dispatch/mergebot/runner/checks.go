@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"gopkg.in/yaml.v3"
 )
 
@@ -236,21 +236,21 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, legChecks("test-browser", false)...)
 
 	return append(checks,
-		notNeeded("rerun", mergebot.CIOKCheck, "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
-		setup(mergebot.CIOKCheck, "uses actions/checkout"),
-		setup(mergebot.CIOKCheck, "uses ./.github/actions/setup-bun"),
-		owed("browser-rows", mergebot.CIOKCheck, "Account for every browser target's rows", true, recorded("browser-rows")),
-		owed("untouched", mergebot.CIOKCheck, "Judge the failed test legs against the group's change", false, recorded("untouched")),
-		notNeeded("held", mergebot.CIOKCheck, "Withhold the verdict of a group the queue no longer holds", heldReason, true),
-		owed("judge", mergebot.CIOKCheck, "Judge every job of this run", true, runnerJudge),
+		notNeeded("rerun", contracts.CIOKJob, "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
+		setup(contracts.CIOKJob, "uses actions/checkout"),
+		setup(contracts.CIOKJob, "uses ./.github/actions/setup-bun"),
+		owed("browser-rows", contracts.CIOKJob, "Account for every browser target's rows", true, recorded("browser-rows")),
+		owed("untouched", contracts.CIOKJob, "Judge the failed test legs against the group's change", false, recorded("untouched")),
+		notNeeded("held", contracts.CIOKJob, "Withhold the verdict of a group the queue no longer holds", heldReason, true),
+		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge),
 
-		notNeeded("setup", mergebot.CICheck, "uses actions/checkout", singleJobReason, true),
-		notNeeded("base", mergebot.CICheck, "Find the comparison base", singleJobReason, true),
-		notNeeded("setup", mergebot.CICheck, "uses ./.github/actions/setup-bazel", singleJobReason, true),
-		notNeeded("selection", mergebot.CICheck, "Select affected targets with bazel-diff", singleJobReason, true),
-		notNeeded("build-and-test", mergebot.CICheck, mergebot.BazelBuildStep, singleJobReason, true),
-		notNeeded("failed-targets", mergebot.CICheck, "Collect failed test reports", singleJobReason, true),
-		notNeeded("evidence", mergebot.CICheck, "uses actions/upload-artifact", singleJobReason, true))
+		notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
+		notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
+		notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
+		notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
+		notNeeded("failed-targets", contracts.CIJob, "Collect failed test reports", singleJobReason, true),
+		notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true))
 }()
 
 // Workflow is ci.yaml's jobs in file order, each with its steps labelled.

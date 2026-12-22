@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Outcome is one side's result for one required check.
@@ -178,7 +178,7 @@ type NativeEvidence struct {
 	CiOkNeeds []string
 
 	singleCI bool
-	bazel    mergebot.BazelRun
+	bazel    BazelRun
 	bazelErr error
 }
 
@@ -231,15 +231,15 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	if err != nil {
 		return n, fmt.Errorf("%s: %w", dir, err)
 	}
-	ciOk := workflow.Job(mergebot.CIOKCheck)
-	ci := workflow.Job(mergebot.CICheck)
-	switch mergebot.VerdictJobName(ciOk != nil, ci != nil) {
-	case mergebot.CIOKCheck:
+	ciOk := workflow.Job(contracts.CIOKJob)
+	ci := workflow.Job(contracts.CIJob)
+	switch contracts.CIVerdictJob(ciOk != nil, ci != nil) {
+	case contracts.CIOKJob:
 		if len(ciOk.Needs) == 0 {
 			return n, fmt.Errorf("%s: the run's ci.yaml has no ci-ok job with needs", dir)
 		}
 		n.CiOkNeeds = ciOk.Needs
-	case mergebot.CICheck:
+	case contracts.CIJob:
 		if len(workflow.Jobs) != 1 || len(ci.Needs) != 0 {
 			return n, fmt.Errorf("%s: the run's ci.yaml must have only ci when it has no ci-ok", dir)
 		}
@@ -260,7 +260,7 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	if err := readJSON(filepath.Join(dir, "jobs.json"), &jobs); err != nil {
 		return n, err
 	}
-	if n.singleCI && (len(jobs) != 1 || jobs[0].Name != mergebot.CICheck) {
+	if n.singleCI && (len(jobs) != 1 || jobs[0].Name != contracts.CIJob) {
 		return n, fmt.Errorf("%s: jobs.json must record the single ci job", dir)
 	}
 	for _, j := range jobs {
@@ -297,7 +297,7 @@ func LoadNative(dir string) (NativeEvidence, error) {
 		n.Jobs = append(n.Jobs, job)
 	}
 	if n.singleCI {
-		n.bazel, n.bazelErr = readNativeBEP(filepath.Join(dir, mergebot.BazelBEPArtifact, mergebot.BazelBEPFile))
+		n.bazel, n.bazelErr = readNativeBEP(filepath.Join(dir, BazelBEPArtifact, BazelBEPFile))
 		return n, nil
 	}
 	if err := readJSON(filepath.Join(dir, "ci-targets", "selection.json"), &n.Selection); err != nil {
@@ -326,15 +326,15 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	return n, nil
 }
 
-func readNativeBEP(path string) (mergebot.BazelRun, error) {
+func readNativeBEP(path string) (BazelRun, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return mergebot.BazelRun{}, err
+		return BazelRun{}, err
 	}
 	defer f.Close()
-	run, err := mergebot.ReadBazelBEP(f)
+	run, err := ReadBazelBEP(f)
 	if err != nil {
-		return mergebot.BazelRun{}, fmt.Errorf("%s: %w", path, err)
+		return BazelRun{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return run, nil
 }

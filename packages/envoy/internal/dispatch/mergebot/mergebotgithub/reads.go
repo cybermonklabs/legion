@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -205,7 +206,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		byName = make(map[string]delivery.FetchedArtifact, len(artifacts))
 		names := make(map[string]bool, len(artifacts))
 		for _, artifact := range artifacts {
-			if artifact.Name == mergebot.BazelBEPArtifact && names[artifact.Name] {
+			if artifact.Name == runner.BazelBEPArtifact && names[artifact.Name] {
 				byName[artifact.Name] = delivery.FetchedArtifact{}
 			} else {
 				byName[artifact.Name] = artifact
@@ -214,7 +215,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		}
 		return names, nil
 	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
-		if artifact == mergebot.BazelBEPArtifact {
+		if artifact == runner.BazelBEPArtifact {
 			file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact])
 			if unusableArtifact(err) {
 				return mergebot.FailedTargetEvidence{}, nil
@@ -275,7 +276,7 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 		entry.CheckRunID = job.CheckRunID
 		artifact := mergebot.FailedTargetsArtifactPrefix + strconv.FormatInt(job.CheckRunID, 10)
 		if oneJob {
-			artifact = mergebot.BazelBEPArtifact
+			artifact = runner.BazelBEPArtifact
 		}
 		identified := oneJob || job.CheckRunID != 0
 		entry.SetupOnly = identified && !names[artifact] && failedInSetup(job, oneJob)
@@ -357,7 +358,7 @@ func explains(job delivery.FetchedJob) bool {
 			return false
 		case cievidence.ClassFail:
 			if groupsFailed || !failedExactly(step.Conclusion) ||
-				(step.Name != mergebot.FailedTargetsStep && !(job.Name == mergebot.CICheck && step.Name == mergebot.BazelBuildStep)) {
+				(step.Name != mergebot.FailedTargetsStep && !(job.Name == mergebot.CICheck && step.Name == runner.BazelBuildStep)) {
 				return false
 			}
 			groupsFailed = true

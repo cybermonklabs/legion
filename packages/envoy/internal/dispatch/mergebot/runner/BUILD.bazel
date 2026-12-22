@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "runner",
     srcs = [
+        "bazel_bep.go",
         "checks.go",
         "compare.go",
         "events.go",
@@ -13,7 +14,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
-        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/contracts",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

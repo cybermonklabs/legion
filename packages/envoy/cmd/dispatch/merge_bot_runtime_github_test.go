@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -68,7 +69,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		step := "Judge every job of this run"
 		switch name {
 		case mergebot.CICheck:
-			step = mergebot.BazelBuildStep
+			step = runner.BazelBuildStep
 		case mergebot.CIOKCheck:
 		default:
 			step = "Run the job's own work"

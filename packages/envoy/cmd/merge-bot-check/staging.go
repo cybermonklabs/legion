@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
@@ -47,7 +48,7 @@ func runVerdictJob(jobs []job) string {
 
 func stagingCacheMatches(name string, singleJob bool) bool {
 	if singleJob {
-		return name == mergebot.BazelBEPArtifact
+		return name == runner.BazelBEPArtifact
 	}
 	return strings.HasPrefix(name, cacheArtifact)
 }
@@ -181,7 +182,7 @@ func checkStaging(r *stagingRecord, o options) result {
 	singleJob := verdict == mergebot.CICheck
 	artifactKind := cacheArtifact
 	if singleJob {
-		artifactKind = mergebot.BazelBEPArtifact
+		artifactKind = runner.BazelBEPArtifact
 	}
 	names := make([]string, 0, len(r.Caches))
 	for name := range r.Caches {

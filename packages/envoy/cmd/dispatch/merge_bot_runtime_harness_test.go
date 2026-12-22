@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -631,8 +632,8 @@ func (h *mergeBotRuntime) loadCIWorkflow() {
 		if !slices.Equal(h.jobNames, []string{mergebot.CICheck}) {
 			t.Fatalf("%s: want one ci job, got %v", path, h.jobNames)
 		}
-		if !slices.ContainsFunc(workflow.Jobs[mergebot.CICheck].Steps, func(step workflowStep) bool { return step.Name == mergebot.BazelBuildStep }) {
-			t.Fatalf("%s: ci job does not name %q", path, mergebot.BazelBuildStep)
+		if !slices.ContainsFunc(workflow.Jobs[mergebot.CICheck].Steps, func(step workflowStep) bool { return step.Name == runner.BazelBuildStep }) {
+			t.Fatalf("%s: ci job does not name %q", path, runner.BazelBuildStep)
 		}
 	}
 }

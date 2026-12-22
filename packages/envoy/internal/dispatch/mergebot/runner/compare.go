@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Verdict is a group run's verdict and the reasons it is not green.
@@ -59,7 +59,7 @@ func CompareGroup(native NativeEvidence, runner RunnerEvidence) Comparison {
 		agree := outcome != Missing && outcome == r
 		return Comparison{
 			Native: n, Runner: runner.Verdict, Agree: agree,
-			Checks: []CheckComparison{{ID: mergebot.CICheck, Owed: true, Native: outcome, Runner: r, Agree: agree}},
+			Checks: []CheckComparison{{ID: contracts.CIJob, Owed: true, Native: outcome, Runner: r, Agree: agree}},
 		}
 	}
 	c := Comparison{Native: NativeVerdict(native), Runner: runner.Verdict, Agree: true}
@@ -70,7 +70,7 @@ func CompareGroup(native NativeEvidence, runner RunnerEvidence) Comparison {
 	}
 	var seen []string
 	for _, check := range RequiredChecks {
-		if check.Job == mergebot.CICheck || slices.Contains(seen, check.ID) {
+		if check.Job == contracts.CIJob || slices.Contains(seen, check.ID) {
 			continue
 		}
 		seen = append(seen, check.ID)
@@ -234,7 +234,7 @@ func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 	out := map[string]Outcome{}
 	for _, job := range n.Jobs {
-		if job.Job == mergebot.CICheck {
+		if job.Job == contracts.CIJob {
 			continue
 		}
 		for id, o := range n.jobOutcomes(job) {
@@ -279,7 +279,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 			failedOnGitHub[job.Job] = failedOnGitHub[job.Job] || result.Class() == cievidence.ClassFail
 			result = cievidence.ConclusionFailure
 		}
-		if job.Job != mergebot.CIOKCheck {
+		if job.Job != contracts.CIOKJob {
 			outcomes := n.jobOutcomes(job)
 			for _, id := range slices.Sorted(maps.Keys(outcomes)) {
 				if o := outcomes[id]; failsGroup[job.Job+"\x00"+id] && (o == Failed || o == Missing) {
@@ -336,7 +336,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 	}
 	ciOk := false
 	for _, job := range n.Jobs {
-		if job.Job != mergebot.CIOKCheck {
+		if job.Job != contracts.CIOKJob {
 			continue
 		}
 		ciOk = true
@@ -355,7 +355,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 }
 
 func (n NativeEvidence) singleCIVerdict() (Verdict, Outcome) {
-	if len(n.Jobs) != 1 || n.Jobs[0].Job != mergebot.CICheck || n.Jobs[0].Leg != "" {
+	if len(n.Jobs) != 1 || n.Jobs[0].Job != contracts.CIJob || n.Jobs[0].Leg != "" {
 		return Verdict{Reasons: []string{"the run has no single ci job"}}, Missing
 	}
 	job := n.Jobs[0]
@@ -373,7 +373,7 @@ func (n NativeEvidence) singleCIVerdict() (Verdict, Outcome) {
 	}
 	buildSeen := false
 	for _, step := range job.Steps {
-		build := step.Label == mergebot.BazelBuildStep
+		build := step.Label == BazelBuildStep
 		buildSeen = buildSeen || build
 		o := conclusionOutcome(step.Conclusion)
 		if o == Passed || o == NotOwed && !build {
@@ -385,7 +385,7 @@ func (n NativeEvidence) singleCIVerdict() (Verdict, Outcome) {
 		add(o, fmt.Sprintf("ci: step %q %s", step.Label, o))
 	}
 	if !buildSeen {
-		add(Missing, fmt.Sprintf("ci: missing step %q", mergebot.BazelBuildStep))
+		add(Missing, fmt.Sprintf("ci: missing step %q", BazelBuildStep))
 	}
 	switch {
 	case n.bazelErr != nil:

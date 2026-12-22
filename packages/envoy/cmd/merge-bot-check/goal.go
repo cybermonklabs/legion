@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -594,16 +595,16 @@ func goalCIFailure(e runEvidence) (bool, error) {
 	case cievidence.Conclusion(j.Conclusion).IsExactFailure():
 		buildFailed := false
 		for _, step := range j.Steps {
-			if step.Name != mergebot.BazelBuildStep {
+			if step.Name != runner.BazelBuildStep {
 				continue
 			}
 			if buildFailed || step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
-				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, mergebot.BazelBuildStep)
+				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, runner.BazelBuildStep)
 			}
 			buildFailed = true
 		}
 		if !buildFailed {
-			return false, fmt.Errorf("job %s has no %q step", j.Name, mergebot.BazelBuildStep)
+			return false, fmt.Errorf("job %s has no %q step", j.Name, runner.BazelBuildStep)
 		}
 		return true, nil
 	case cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass:
@@ -621,7 +622,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	var found *artifact
 	for i := range artifacts {
 		a := &artifacts[i]
-		if a.Name != mergebot.BazelBEPArtifact {
+		if a.Name != runner.BazelBEPArtifact {
 			continue
 		}
 		if found != nil {
@@ -630,7 +631,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 		found = a
 	}
 	if found == nil {
-		return nil, fmt.Errorf("no %s artifact", mergebot.BazelBEPArtifact)
+		return nil, fmt.Errorf("no %s artifact", runner.BazelBEPArtifact)
 	}
 	if found.WorkflowRun.ID != run.ID || run.HeadSHA == "" || found.WorkflowRun.HeadSHA != run.HeadSHA {
 		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
@@ -642,10 +643,10 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%s/%s: %w", found.Name, mergebot.BazelBEPFile, err)
+		return nil, fmt.Errorf("%s/%s: %w", found.Name, runner.BazelBEPFile, err)
 	}
 	if file == nil {
-		return nil, fmt.Errorf("%s/%s names no failed Bazel test", found.Name, mergebot.BazelBEPFile)
+		return nil, fmt.Errorf("%s/%s names no failed Bazel test", found.Name, runner.BazelBEPFile)
 	}
 	var latest workflowRun
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run.ID), &latest); err != nil {

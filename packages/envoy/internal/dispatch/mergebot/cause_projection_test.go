@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 func TestRunCauseProjectionPreservesMetadataAndNeverMutatesInputs(t *testing.T) {
@@ -106,7 +108,7 @@ func TestFailedTargetsFromBEPBuildFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			file, err := FailedTargetsFromBEP(strings.NewReader(tc.stream))
 			if tc.wantCut {
-				if !errors.Is(err, ErrIncompleteBazelBEP) || file != nil {
+				if !errors.Is(err, runner.ErrIncompleteBazelBEP) || file != nil {
 					t.Fatalf("cut stream returned file=%+v, error=%v; want incomplete stream with no file", file, err)
 				}
 				return
@@ -197,7 +199,7 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			file, err := FailedTargetsFromBEP(strings.NewReader(tc.stream))
 			if tc.verdict == "unknown" {
-				if !errors.Is(err, ErrIncompleteBazelBEP) || file != nil {
+				if !errors.Is(err, runner.ErrIncompleteBazelBEP) || file != nil {
 					t.Fatalf("cut stream returned file=%+v, error=%v; want incomplete stream with no file", file, err)
 				}
 			} else if err != nil {
