@@ -297,8 +297,7 @@ func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
 	}
 	pull.head, pull.updated = movedHead, movedAt
 	l.github.mu.Unlock()
-	l.waitProcessed(l.publishPullRequest(livePullRequestEvent{action: "synchronize", issue: l.key,
-		number: l.number, head: movedHead, base: "main", title: l.title, updated: movedAt}, "acceptance-head-moved"))
+	l.publishSynchronizeOf(l.number, l.key, movedHead, "main", l.title(), movedAt)
 	if recorded := linkedRow(t, l.st.Pool(), liveRepo, l.number); recorded == nil ||
 		recorded.State != record.PullRequestOpen || recorded.HeadSHA != movedHead {
 		t.Fatalf("pull request %d after synchronize = %+v; want it open at %s", l.number, recorded, movedHead)
