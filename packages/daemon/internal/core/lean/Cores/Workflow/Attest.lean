@@ -674,7 +674,7 @@ def inputsDone (tasks : List Task) (t : Task) : Bool :=
   t.needs.all fun id => (taskOf tasks id).2 && inputDone (taskOf tasks id).1
 
 def joinedCurrent (tasks : List Task) (t : Task) : Bool := Id.run do
-  let (inputs, ready) := workInputs tasks t
+  let (inputs, ready) := joinInputs tasks t
   if !ready then
     return false
   for «in» in inputs do

@@ -1223,7 +1223,7 @@ func inputsDone(tasks []Task, t Task) bool {
 
 // joinedCurrent says whether t's join holds each current work head, not an old gate snapshot.
 func joinedCurrent(tasks []Task, t Task) bool {
-	inputs, ready := workInputs(tasks, t)
+	inputs, ready := joinInputs(tasks, t)
 	if !ready {
 		return false
 	}

@@ -48,8 +48,8 @@ its key; and for each passed attestation of an implementation input of `T` by an
 the input's passed head, the head it read is `T`'s own or is held under its key. -/
 def ReadFound (s : State) (T : Task) : Prop :=
   T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧
-    (workInputs s.tasks T).2 = true ∧
-    (∀ i ∈ (workInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
+    (joinInputs s.tasks T).2 = true ∧
+    (∀ i ∈ (joinInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks T → a.verdict = VerdictPass →
       reads s.tasks a.attester T.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
