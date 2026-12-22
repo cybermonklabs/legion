@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
@@ -246,12 +246,7 @@ go_test(
     ],
 )
 
-_POD_ADDRESS = [
-    "TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken",
-    "TestClusteredNatsHubListenerServesItsPodEnvironment",
-]
-
-# The tests of gcp_test's //go:build natslive files, in its build with that tag, but _POD_ADDRESS's.
+# The tests of gcp_test's //go:build natslive files, in its build with that tag.
 # They run the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES) and the clustered_hub tool's
 # helm, nats-server, config reloader and exporter (bazel/tools/defs.bzl) from their runfiles,
 # against servers they start on loopback addresses, and read only the files declared here, so they
@@ -261,10 +256,6 @@ go_tagged_test(
     name = "gcp_natslive_test",
     size = "large",
     of = "gcp_test",
-    args = [
-        "-test.skip",
-        anchored(_POD_ADDRESS),
-    ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
         "//packages/envoy/cmd/listener",
@@ -279,23 +270,6 @@ go_tagged_test(
     })},
     tag = "natslive",
     tools = ["clustered_hub"],
-)
-
-# _POD_ADDRESS's two tests, in gcp_natslive_test's build (the natslive tag, its data and its
-# ENVOY_TEST_BINARIES): each starts the listener Bazel built and calls it over this machine's
-# non-loopback address, which only the machine's network holds. requires-network makes the target
-# external, so Bazel runs it every time and never reuses its result: the network is no input of
-# its key. They run no tool of clustered_hub.
-# keep
-go_test_part(
-    name = "gcp_natslive_pod_address_test",
-    size = "medium",
-    of = "gcp_natslive_test",
-    args = [
-        "-test.run",
-        anchored(_POD_ADDRESS),
-    ],
-    tags = ["requires-network"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
