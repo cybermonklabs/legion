@@ -128,7 +128,7 @@ func TestAFailedClaimIsItsOwnTasksAndARetryRestartsItsOwnTasksStep(t *testing.T)
 // that upgrade writes it (store migration 20261204000100_task_held: held, with the issue's hold
 // reason, none for a failed claim; seeded through recordtest.Seed's hold over the plan the test
 // writes first), derives held from testing for that empty reason. Store migration
-// 20261222065143_obsolete_holds turns such a row into an ordinary start
+// 20261222193340_obsolete_holds turns such a row into an ordinary start
 // (TestHeldEntryRecoveryThroughMigration).
 func TestAnIssueHeldAtTheReleaseDerivesItsHoldFromItsTask(t *testing.T) {
 	t.Parallel()

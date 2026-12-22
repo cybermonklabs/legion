@@ -269,7 +269,7 @@ function catchUpGates(gates: unknown): WorldGate[] {
 }
 
 /** The clause the catch-up reason of a daemon before the obsolete-holds migration (store migration
- * 20261222065143) held for each issue it listed whose approval other roots rested on (that
+ * 20261222193340) held for each issue it listed whose approval other roots rested on (that
  * release's restingClause). The head daemon holds no root resting on an issue and states none, so
  * a case whose owner was told of one stands in a world the head daemon cannot represent. */
 const RESTING_CLAUSE = "; resting on the approval of ";
@@ -564,7 +564,7 @@ function childrenThatLeft(
 /**
  * Refuses the case where a root other than the owner's own can rest at `at`, the moment, on the
  * approval of an issue the owner owns that the daemon holds in the workflow (`live`). A daemon
- * before the obsolete-holds migration (store migration 20261222065143) named the roots resting on
+ * before the obsolete-holds migration (store migration 20261222193340) named the roots resting on
  * such an issue alone in its catch-up and held that issue's sign-off and close on them; the head
  * daemon has no such rule, and the world seeds no root but the owner's tree, so a case whose owner
  * may have worked under that rule is refused. A root's design gate registers its basis on an issue

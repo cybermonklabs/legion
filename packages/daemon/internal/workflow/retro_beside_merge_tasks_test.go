@@ -15,7 +15,7 @@ import (
 )
 
 // heldParentOfTwoTasks seeds the terminal wait on the children that store migration
-// 20261222065143_obsolete_holds leaves for an earlier release's hold of the task that merges in a
+// 20261222193340_obsolete_holds leaves for an earlier release's hold of the task that merges in a
 // two-task owner plan: task a is done, its pull request #42 merged on the issue branch; task b
 // depends on a and runs at its merge, whose start the wait holds (record.ChildrenWait at merging,
 // owned by b, with no saved text or children), with #45 open on its own branch. The child's

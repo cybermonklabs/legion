@@ -38,12 +38,12 @@
 -- is no delivery in flight. The prompt is advisory and its words reach nobody. Every other row
 -- stays. Before the rollback, drop each such pair from every hook's `moves` in the deployment's
 -- configuration, which the preceding release's loader refuses
--- (docs/rollbacks/20261222065143_obsolete_holds.md).
+-- (docs/rollbacks/20261222193340_obsolete_holds.md).
 --
 -- begin;
 -- delete from outbox where kind = 'hook_prompt' and payload->>'from' = payload->>'to'
 --   and payload->>'to' in ('implementing', 'testing', 'reviewing');
--- delete from schema_version where version = 20261222065143;
+-- delete from schema_version where version = 20261222193340;
 -- commit;
 
 create temporary table obsolete_hold_issues on commit drop as

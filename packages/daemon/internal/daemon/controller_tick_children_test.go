@@ -132,7 +132,7 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 // A parent whose default task passed its last step waits before its retro, in awaiting_children,
 // for a Dispatch child its architect filed and never released (dispatch://INFRA-3320 R8): the
 // child input wait the obsolete-holds migration writes in place of an earlier release's hold for
-// its children (store migration 20261222065143_obsolete_holds). Such a child sends this daemon no
+// its children (store migration 20261222193340_obsolete_holds). Such a child sends this daemon no
 // event, so its close in Dispatch reaches the copy only from a reading of Dispatch: the
 // controller tick's re-read reads the children of every parent that waits on them, as it does for
 // every started parent, and the admission pass of the same tick, reading the mirror the re-read

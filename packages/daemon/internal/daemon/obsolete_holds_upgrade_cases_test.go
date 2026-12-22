@@ -126,7 +126,7 @@ const (
 	joinedReviewerEntry     int64 = 5
 	joinedTesterWork              = "Test the joined change."
 	joinedReviewerWork            = "Review the joined change."
-	obsoleteHoldsVersion    int64 = 20261222065143
+	obsoleteHoldsVersion    int64 = 20261222193340
 	obsoleteHoldsJoinedText       = "obsolete hold cannot identify the interrupted joined member"
 	obsoleteHoldsMemberText       = "obsolete hold has a joined member this release cannot restart"
 )

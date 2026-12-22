@@ -22,7 +22,7 @@ import (
 
 // A root whose default task has passed its last step waits before its retro for the issue beneath
 // it, in awaiting_children on the child input wait the obsolete-holds migration writes in place of
-// an earlier release's hold for its children (store migration 20261222065143_obsolete_holds: the
+// an earlier release's hold for its children (store migration 20261222193340_obsolete_holds: the
 // wait's start and owner, no children, no task and no reason), and the board shows the status of
 // its last step. An outside session moves the board, which the daemon re-asserts its own status
 // over and which leaves the wait as it stands; then the last issue beneath the root leaves, and

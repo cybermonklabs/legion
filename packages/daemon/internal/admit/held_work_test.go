@@ -168,7 +168,7 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 // record knows: held, with no phase worker, actor or reason invented. The root and its task keep
 // that hold, so the held slot policy still applies, not the admitted policy of a task at no act.
 // The task datum is the step-run migration's output, which the hold migration (store migration
-// 20261222065143_obsolete_holds) then releases at no act, as workflow's
+// 20261222193340_obsolete_holds) then releases at no act, as workflow's
 // TestTheHoldMigrationReleasesALegacyHoldAtNoAct proves. Here the admission's own
 // startMidPhaseMembers builds and queues the notice and walks the root through its member-start
 // path, without starting a worker or step.

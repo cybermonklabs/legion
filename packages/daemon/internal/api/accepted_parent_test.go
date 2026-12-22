@@ -100,7 +100,7 @@ func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 // The role that works a signed-off root's retro or merge moves the root back; the architect's own
 // move back is refused outside accepting. No role can move a root back while its owner's stop holds
 // it from retro, the hold this release writes there (an earlier release's generic hold is released
-// by store migration 20261222065143_obsolete_holds).
+// by store migration 20261222193340_obsolete_holds).
 func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	steps := []struct {
 		role, key string

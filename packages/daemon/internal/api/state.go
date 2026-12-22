@@ -910,7 +910,7 @@ type Issue struct {
 	// more tasks records no needs (record.HoldPlanSinks). Only earlier releases wrote `escalated`
 	// once an architect sent the issue to the controller (record.HoldEscalated) and `children`
 	// while a parent waited before its retro for the issues beneath it (record.HoldForChildren);
-	// store migration 20261222065143_obsolete_holds releases each such hold, and the contract keeps
+	// store migration 20261222193340_obsolete_holds releases each such hold, and the contract keeps
 	// both values. A caller below the contract a reason arrived at is served no reason for it
 	// (withoutUnadmittedHoldReason). Absent otherwise, and absent while the issue's tree lingers or
 	// is closed: the record keeps the reason, and the view shows it again once the tree is

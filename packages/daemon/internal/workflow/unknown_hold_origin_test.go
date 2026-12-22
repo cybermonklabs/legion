@@ -32,7 +32,7 @@ func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, he
 // An issue the release before held with no phase for its hold (held_from null), or held from
 // admitted, stood held with no plan rows. The step-run upgrade gives each its plan of one task held
 // at no act, the one of no phase with the origin of its hold unknown (plan_tasks.hold_origin_unknown),
-// and the hold migration (store migration 20261222065143_obsolete_holds) that the deploy's migrate
+// and the hold migration (store migration 20261222193340_obsolete_holds) that the deploy's migrate
 // applies after it releases each into the wait for its first act: its task waits at no act with no
 // hold reason and no unknown origin, and the first reconciling write (Engine.WriteIssue) derives
 // admitted with no hold, where the design gate, the waiting line and admission start its first

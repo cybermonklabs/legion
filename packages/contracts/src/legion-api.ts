@@ -1328,7 +1328,7 @@ const legionIssue = z.object({
    * stores, until its architect registers a version that records them. Only earlier releases of
    * the daemon wrote `escalated` (an architect sent the issue to the controller) and `children` (a
    * parent waited before its retro for the issues beneath it); the daemon's migration
-   * 20261222065143_obsolete_holds releases each such hold, and the schema keeps both values so an
+   * 20261222193340_obsolete_holds releases each such hold, and the schema keeps both values so an
    * older body parses. A caller whose contract (the one it states, else its pod's lowest) is below
    * the contract a reason arrived at is served an issue held for it with no `holdReason` (the
    * daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
@@ -1666,7 +1666,7 @@ const legionBlockedIssue = z.object({
  * from older daemons that held a child after its ancestor signed off, and `children_before_retro`
  * where it stood in that order: a parent an earlier release held before its retro for the issues
  * beneath it. The daemon no longer gives that word (its store migration
- * 20261222065143_obsolete_holds releases each such hold, and `record.HeldReasons` holds it no
+ * 20261222193340_obsolete_holds releases each such hold, and `record.HeldReasons` holds it no
  * more); the list keeps it, so a body that carries it still parses.
  * `children_before_retro` and `task_stopped` came with contract 219; a caller below it is served
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip

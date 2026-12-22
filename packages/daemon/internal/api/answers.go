@@ -667,7 +667,7 @@ var lineKinds = []EnumeratedValue{
 
 // heldChildrenBeforeRetro is the word of a held row's `reason` for a parent an earlier release held
 // before its retro for the issues beneath it. No writer of this release holds a parent so, and
-// store migration 20261222065143_obsolete_holds releases each such hold, so the record's ladder
+// store migration 20261222193340_obsolete_holds releases each such hold, so the record's ladder
 // gives the word to no issue and declares it no more (record.HeldReasons). The contract keeps it
 // among the values of `reason` from OwnerPlanContract, as holdReasons keeps the hold's own
 // `children`.
