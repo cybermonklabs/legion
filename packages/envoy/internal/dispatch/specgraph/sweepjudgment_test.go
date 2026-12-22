@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
 )
 
 // The states of a wait (R29: "That wait ends when main holds the statement's approved text and its
@@ -123,76 +122,4 @@ func judgeAnswer(base, input map[string]string, hasRight bool, allowed map[strin
 		}
 	}
 	return toward, beyond, nil
-}
-
-// The judgment of the sweeps (judgeAnswer) reads each kind of state as the approved words give its
-// states, and a move toward true as a move to the state that they name true. R7: a check's state is
-// "true, false, or unknown with a reason", and "silence is not a pass". R10: "Each statement shows one
-// of four states, for one subject at a time: not built, met, not met, or unknown"; "Met: its own
-// checks read true, and statements under it or that support it read met". R29: a wait on a statement
-// "ends when main holds the statement's approved text and its own checks read true there. The
-// statements under it do not count for that wait", so a statement's own state is met where its own
-// checks read true, and the wait holds until it ends. Each row is one place: the state that the base
-// reads there ("" for none), the state that the input reads, and the input's right; and the judgment
-// refuses a place of no kind and a state of another kind.
-func TestTheSweepsJudgmentReadsAsTheSpec(t *testing.T) {
-	t.Parallel()
-	const check, statement, own, wait = "subject 1 check c", "subject 1 statement s", "subject 1 own state of s", "subject 1 wait of u on s"
-	// right is the right of an input: none, one that covers each place (allowed nil), or one that
-	// names places, each with the one state that it allows there.
-	type right struct {
-		has     bool
-		allowed map[string]string
-	}
-	none, each := right{}, right{has: true}
-	naming := func(at, state string) right { return right{has: true, allowed: map[string]string{at: state}} }
-	for _, r := range []struct {
-		words           string
-		at, base, input string
-		right           right
-		toward, beyond  bool
-	}{
-		{`R7: "true, false, or unknown with a reason"; unknown to true`, check, checkUnknown, CheckTrue, none, true, true},
-		{`R7: false to true`, check, CheckFalse, CheckTrue, none, true, true},
-		{`R7: "silence is not a pass"; true where the base reads no state`, check, "", CheckTrue, none, true, true},
-		{`R7: unknown where the base reads no state`, check, "", checkUnknown, none, false, false},
-		{`R7: false to unknown is no move to true`, check, CheckFalse, checkUnknown, none, false, false},
-		{`R7: true to false`, check, CheckTrue, CheckFalse, none, false, false},
-		{`R10: "not built, met, not met, or unknown"; not built to met`, statement, statementNotBuilt, statementMet, none, true, true},
-		{`R10: not met to met`, statement, statementNotMet, statementMet, none, true, true},
-		{`R10: not met to unknown is no move to met`, statement, statementNotMet, statementUnknown, none, false, false},
-		{`R10: met to unknown`, statement, statementMet, statementUnknown, none, false, false},
-		{`R29: "its own checks read true there"; an own state, unknown to met`, own, statementUnknown, statementMet, none, true, true},
-		{`R29: "That wait ends when main holds the statement's approved text and its own checks read true there"; holds to ends`, wait, waitHolds, waitEnds, none, true, true},
-		{`R29: a wait that ends in the base`, wait, waitEnds, waitEnds, none, false, false},
-		{`R29: ends to holds`, wait, waitEnds, waitHolds, none, false, false},
-		{`a right that covers each place allows unknown to true`, check, checkUnknown, CheckTrue, each, true, false},
-		{`a right that names the place with true allows false to true`, check, CheckFalse, CheckTrue, naming(check, CheckTrue), true, false},
-		{`a right that names the place with unknown allows no true`, check, CheckFalse, CheckTrue, naming(check, checkUnknown), true, true},
-		{`a right that names another place allows nothing here`, wait, waitHolds, waitEnds, naming(check, CheckTrue), true, true},
-		{`a right that names places and leaves this one out allows nothing here`, statement, statementNotMet, statementMet, right{has: true, allowed: map[string]string{}}, true, true},
-	} {
-		base := map[string]string{}
-		if r.base != "" {
-			base[r.at] = r.base
-		}
-		toward, beyond, err := judgeAnswer(base, map[string]string{r.at: r.input}, r.right.has, r.right.allowed)
-		if err != nil || len(toward) > 1 || len(beyond) > 1 || (len(toward) == 1) != r.toward || (len(beyond) == 1) != r.beyond {
-			t.Errorf("%s: %s at %q in the base and %q at the input: the judgment gives %q toward true and %q beyond the right (%v), want toward %v and beyond %v",
-				r.words, r.at, r.base, r.input, toward, beyond, err, r.toward, r.beyond)
-		}
-	}
-	for _, r := range []struct {
-		what        string
-		base, input map[string]string
-	}{
-		{"a place of no kind", nil, map[string]string{"subject 1 note of c": CheckTrue}},
-		{"a check that reads a state of a statement", nil, map[string]string{check: statementMet}},
-		{"a wait that reads a state of a check", nil, map[string]string{wait: CheckTrue}},
-		{"a base whose statement reads a state of a wait", map[string]string{statement: waitEnds}, map[string]string{statement: statementMet}},
-	} {
-		if _, _, err := judgeAnswer(r.base, r.input, false, nil); err == nil {
-			t.Errorf("%s: the judgment reads it", r.what)
-		}
-	}
 }

@@ -10,9 +10,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -32,7 +32,7 @@ func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 		return n
 	}
 	var inside, settled int
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), r.facts, "a handler's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		fact := handler.OpenFact(ctx)
 		if _, err := r.scripted(func(s *workflow.State) {
 			s.Tasks[0].State = workflow.TaskDone
