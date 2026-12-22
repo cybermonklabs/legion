@@ -354,24 +354,25 @@ func (d *durableNames) close() {
 // own connection, so a failed repositories change or rank-projects change stops nothing and its
 // caller retries it.
 func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	return d.openWithStart(ctx, config, d.first, 0, nil)
+	return d.openWithStart(ctx, config, consumernames.CreateRequest{First: d.first}, nil)
 }
 
-func (d *durableNames) openWithStart(ctx context.Context, config jetstream.ConsumerConfig, first func(context.Context) (consumernames.Start, error),
-	lower uint64, prepare func(context.Context, string, consumernames.Start) error) (jetstream.Consumer, error) {
+func (d *durableNames) openWithStart(ctx context.Context, config jetstream.ConsumerConfig, req consumernames.CreateRequest,
+	prepare func(context.Context, string, consumernames.Start) error) (jetstream.Consumer, error) {
 	logical := config.Durable
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
 	defer d.opened(logical)()
 	create := d.create(config)
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: func(ctx context.Context, physical string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
+	req.Create = func(ctx context.Context, physical string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 		if prepare != nil {
 			if err := prepare(ctx, physical, start); err != nil {
 				return nil, err
 			}
 		}
 		return create(ctx, physical, start)
-	}, First: first, Lower: lower})
+	}
+	sel, created, err := d.names.Ensure(ctx, logical, req)
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)

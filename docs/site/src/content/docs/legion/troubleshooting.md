@@ -3384,8 +3384,10 @@ tells nothing: that completion decides the issue.
   entry follows. A consumer created for the first time starts at the next message, and its line
   says so too.
   With `consumer_names: fresh`, the replacement has a new physical name selected by the
-  logical consumer's `intake_consumers` row. An explicit operator replay uses the start the
-  operator recorded instead of the usual checkpoint.
+  logical consumer's `intake_consumers` row. An explicit operator replay can start earlier.
+  When an imported position records only the greatest event applied, not what the consumer
+  acknowledged, the replacement starts no later than the position its selection record proves.
+  If the stream already lost part of that range, the daemon records the gap.
 - **`intake: a consumer lost a stream range; repair is pending`** (a warning with `consumer`,
   `epoch`, `from`, `to` and `reason`). The durable was created again, and the stream no longer
   holds stream sequences `from` to `to` after its checkpoint: `retention`, the stream's 72 hours
@@ -3475,9 +3477,9 @@ tells nothing: that completion decides the issue.
     then writes `intake: the boot's listing and catch-up covered a Dispatch gap with no cursor;
     its lost events were not read again` (a warning with `consumer`, `epoch`, `from`, `to` and
     `reason`).
-  - **GitHub.** Its fetch goes on, and the repair runs the daemon's start read, which reads the
-    present of every pull request the workflow follows. A pull request GitHub answers 404 or 410
-    for counts as covered, named in the gap's note.
+  - **GitHub.** Its fetch stays stopped until the repair resolves the gap. Repair reads the
+    current state of every pull request the workflow follows. A pull request GitHub answers 404
+    or 410 for counts as covered, and the gap's note names it.
   - **Listener wake.** Its reports cannot be read again: the gap resolves at once as given up,
     with `intake: listener wake reports in a lost stream range cannot be re-read` (a warning with
     `consumer`, `from` and `to`).

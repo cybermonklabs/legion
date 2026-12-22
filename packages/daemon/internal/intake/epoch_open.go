@@ -149,15 +149,20 @@ func (c *Consumers) openFixedEpoch(ctx context.Context, d *durable, stream jetst
 
 func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durableNames, stream jetstream.Stream,
 	config jetstream.ConsumerConfig, previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
-	var lower uint64
-	first := names.first
-	if found {
-		lower = c.measureEpoch(ctx, d, stream, config, previous, true).StartSeq
+	req := consumernames.CreateRequest{First: names.first}
+	imported := found && previous.Physical == ""
+	switch {
+	case imported:
+		// The imported position is the greatest applied sequence, not an acknowledged prefix.
+		// Ensure must obtain the start from the selection record and never go past this cap.
+		req.MaxProvenStart = previous.CheckpointSeq + 1
+	case found:
+		req.Lower = c.measureEpoch(ctx, d, stream, config, previous, true).StartSeq
 		identity, err := names.streamID(ctx)
 		if err != nil {
 			return nil, err
 		}
-		first = func(ctx context.Context) (consumernames.Start, error) {
+		req.First = func(ctx context.Context) (consumernames.Start, error) {
 			current, _, err := names.store.Read(ctx, d.name)
 			if err != nil {
 				return consumernames.Start{}, err
@@ -166,16 +171,16 @@ func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durab
 			if err != nil {
 				return consumernames.Start{}, err
 			}
-			if (previous.Physical != "" && current.Current != previous.Physical) || state.StreamID != identity {
+			if current.Current != previous.Physical || state.StreamID != identity {
 				return names.first(ctx)
 			}
 			if state.ReplayFrom > 0 {
-				return consumernames.Start{Seq: min(lower, state.ReplayFrom)}, nil
+				return consumernames.Start{Seq: min(req.Lower, state.ReplayFrom)}, nil
 			}
-			return consumernames.Start{Seq: lower}, nil
+			return consumernames.Start{Seq: req.Lower}, nil
 		}
 	}
-	return names.openWithStart(ctx, config, first, lower, func(ctx context.Context, physical string, reserved consumernames.Start) error {
+	return names.openWithStart(ctx, config, req, func(ctx context.Context, physical string, reserved consumernames.Start) error {
 		// A reservation can wait for another name operation. Read retention again before
 		// creating the durable; the earlier snapshot only chose its reserved start.
 		fresh, err := c.js.Stream(ctx, notificationStream)
@@ -185,7 +190,14 @@ func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durab
 		if !fresh.CachedInfo().Created.Equal(stream.CachedInfo().Created) {
 			return errors.New("the notification stream changed during the durable reservation")
 		}
-		epoch := c.measureEpoch(ctx, d, fresh, config, previous, found)
+		prior := previous
+		if imported && reserved.Native == "" && reserved.Seq-1 < prior.CheckpointSeq {
+			prior.CheckpointSeq = reserved.Seq - 1
+			if at, _, ok := c.checkpointMetadata(ctx, fresh, d, prior.CheckpointSeq); ok {
+				prior.CheckpointTime = at
+			}
+		}
+		epoch := c.measureEpoch(ctx, d, fresh, config, prior, found)
 		if reserved.Native == "" {
 			// The reserved start includes an operator's earlier replay boundary.
 			epoch.StartSeq = reserved.Seq
