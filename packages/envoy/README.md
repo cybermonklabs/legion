@@ -307,8 +307,9 @@ no authentication of its own, so its deployment admits Dispatch's pods alone.
 | `MERGE_WINDOW_PARALLEL`, the comparisons that run at once | the container's CPU limit (`GOMAXPROCS`) |
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`. CI builds that file too, in its image target
-`//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
+`docker/merge-window.Dockerfile`. To build the worker image without Docker, run
+`bazel build //packages/envoy:merge_window_image`. Bazel builds the executable and adds it to
+digest-pinned Debian with the checksum-pinned Git packages in `bazel/deb/packages.lock.json`.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the
 app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's first push creates
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,

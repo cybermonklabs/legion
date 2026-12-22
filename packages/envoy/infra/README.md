@@ -7786,13 +7786,12 @@ exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the r
 `.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
 reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
 
-The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
-`ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.
-Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag. Under `go test`
-the tests build the envoy-infra plugin they run themselves. Under Bazel they run the plugin
-binary Bazel builds for them,
-`//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live`, from
-their runfiles, and fail without it.
+On a Docker-capable host, run `bazel test //packages/envoy/infra/host:host_pulumilive_test`.
+Bazel builds and loads the held-port listener image and supplies both Pulumi providers and the CLI.
+For a direct `go test -count=1 -tags pulumilive` run, install the `pulumi` CLI and set
+`ENVOY_SMOKE_HELD_PORT_IMAGE` and `ENVOY_INFRA_DOCKER_PLUGIN`. The test prints setup commands
+when either variable is missing. Use `-count=1` for that direct run: Go cannot see a rebuilt
+image behind a fixed Docker tag.
 
 CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
 `core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of

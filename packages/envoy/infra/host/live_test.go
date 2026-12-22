@@ -338,8 +338,8 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 // this module's go.mod requires.
 const pulumiSDK = "github.com/pulumi/pulumi/sdk/v3"
 
-// goOutput runs the go command in dir and returns its stdout, failing the test with its stderr
-// when it exits non-zero.
+// goOutput runs Go in dir and returns stdout. Under Bazel, the test wrapper puts the declared Go
+// SDK on PATH and sets its module proxy and caches. Pulumi's go mod tidy inherits the same setup.
 func goOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	var stderr strings.Builder
@@ -444,12 +444,8 @@ func main() {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(content), 0o600))
 	}
 
-	// package add writes the SDK under sdks/, points go.mod at it and resolves the program's
-	// imports with go mod tidy. The program is a module of its own, outside this workspace. It
-	// starts from this module's requirements and from every sum the workspace keeps for this
-	// module's graph, in the go.sum of each module of the repository's go.work and its
-	// go.work.sum, so tidy resolves this module's pinned graph and needs no read of the checksum
-	// database.
+	// package add generates the SDK and runs go mod tidy. Keep the consumer outside this workspace
+	// so the build tests its own module, using the workspace's requirements and sums as inputs.
 	t.Setenv("GOWORK", "off")
 	pulumitest.NewCLI(t, dir).Run("package", "add", plugin)
 	// A consumer that loses the pin builds against a Pulumi SDK this module never built with.
