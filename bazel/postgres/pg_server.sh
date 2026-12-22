@@ -19,10 +19,12 @@
 # and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
 # 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
 # $TEST_TMPDIR is longer than that inside a sandbox. It also starts with
-# backtrace_functions=ResourceOwnerEnlarge and log_error_verbosity=verbose: each message then names
-# its SQLSTATE and the source file, line and function that raised it, and an error that
-# ResourceOwnerEnlarge raises, as it can while a backend aborts a cancelled statement, logs the
-# call chain that reached it. Neither changes what a statement does.
+# backtrace_functions=ResourceOwnerEnlarge and log_error_verbosity=verbose, which CI's job services
+# do not. A server can crash with `PANIC:  ERRORDATA_STACK_SIZE exceeded` after the error
+# `ResourceOwnerEnlarge called after release started`, raised while a backend aborts a cancelled
+# statement. With these two, the log holds the call chain of each error ResourceOwnerEnlarge raises,
+# and each message's SQLSTATE and source file, line and function. Neither changes what a statement
+# does.
 #
 # The cluster keeps its dynamic shared memory, the segments of parallel workers among them, in files
 # of its own directory (dynamic_shared_memory_type=mmap) rather than in /dev/shm (the default,

@@ -122,7 +122,10 @@ go_test_part(
 # The quota rows, alone (exclusive) and without the race detector. They start a child under a CPU
 # quota through `sudo -n systemd-run` with the runner's python3, and sudo runs in no user
 # namespace, which the sandbox is, so they run outside it and on every run. They read no
-# database.
+# database, but the binary's TestMain (storetest.Main) takes slots and makes a template on the
+# server DISPATCH_TEST_DATABASE_URL names, and an external part with no services inherits the job's
+# database URLs (JOB_URLS, bazel/go/services.bzl). An empty URL is no server, so each is empty
+# here: the job's PostgreSQL lacks pg_server.sh's settings and serves none of the server's tests.
 go_test_part(
     name = "xidwindowtest_quota_test",
     of = "xidwindowtest_test",
@@ -131,7 +134,13 @@ go_test_part(
         anchored(_QUOTA_TESTS),
     ],
     deadline = 600,
-    env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
+    env = {
+        "BROKER_TEST_DATABASE_URL": "",
+        "DISPATCH_TEST_DATABASE_URL": "",
+        "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
+        "LEGION_E2E_PG_DSN": "",
+        "LEGION_TEST_PG_DSN": "",
+    },
     services = [],
     tags = [
         "exclusive",
