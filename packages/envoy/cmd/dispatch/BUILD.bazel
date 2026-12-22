@@ -760,6 +760,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "dispatch_openapi_document_test",
+    size = "medium",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -771,7 +772,6 @@ go_test_part(
     ],
     deadline = 280,
     env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-    size = "medium",
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
