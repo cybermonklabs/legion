@@ -24281,7 +24281,8 @@ describe("envoy OMP extension", () => {
     const boot = async (
       id: string,
       file: string,
-      sendMessage?: (content: string) => void | Promise<void>
+      sendMessage?: (content: string) => void | Promise<void>,
+      restoredEntries?: readonly unknown[]
     ) => {
       const fixture = createPi();
       await envoyExtension(
@@ -24289,7 +24290,18 @@ describe("envoy OMP extension", () => {
           ? fixture.pi
           : { ...fixture.pi, sendMessage: (message) => sendMessage(message.content) }
       );
-      const context = sessionWithTranscript(id, file, heartbeats);
+      const initial = sessionWithTranscript(id, file, heartbeats);
+      const context =
+        restoredEntries === undefined
+          ? initial
+          : {
+              ...initial,
+              sessionManager: {
+                ...initial.sessionManager,
+                getBranch: () => restoredEntries,
+                getEntries: () => [...restoredEntries, ...fixture.entries],
+              },
+            };
       await fixture.handlers.get("session_start")?.({}, context);
       return { ...fixture, context };
     };
@@ -24340,6 +24352,74 @@ describe("envoy OMP extension", () => {
       expect([...listenerTopics].filter((subject) => subject.startsWith(topic))).toEqual([]);
     } finally {
       await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a restarted parent does not adopt the child's spelling of its own topic", async () => {
+    const fixture = transcriptFixture();
+    const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-12.comment.created";
+    const listenerTopics = new Set<string>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/interests/ses_parent") {
+        return response({
+          session_id: "ses_parent",
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [...listenerTopics],
+        });
+      }
+      if (route === "/v1/interests/subscribe") {
+        for (const topic of body.topics) listenerTopics.add(topic);
+      }
+      if (
+        route === "/v1/interests/unsubscribe" &&
+        body.topics.some((topic: string) => topic === legacy || topic === qualified)
+      ) {
+        // The listener merges by spelling but removes both spellings of the same interest.
+        listenerTopics.delete(legacy);
+        listenerTopics.delete(qualified);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-alias-resume", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    let resumed: typeof child | undefined;
+    try {
+      const call = async (target: typeof child, operation: string, topic: string) => {
+        const tool = target.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        const result = await tool.execute(
+          "",
+          { topics: [topic] },
+          undefined,
+          undefined,
+          target.context
+        );
+        expect(result.isError).toBeFalsy();
+        return result.details;
+      };
+      await call(host.parent, "subscribe", legacy);
+      await call(child, "subscribe", qualified);
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect(listenerTopics.has(legacy)).toBe(true);
+      expect(listenerTopics.has(qualified)).toBe(true);
+      // A crash leaves the listener row intact. Restore the conversation in a fresh instance
+      // from the entries the original parent persisted, without sending its session shutdown.
+      resumed = await host.boot("ses_parent", host.parentFile, undefined, [...host.parent.entries]);
+      expect((await call(resumed, "unsubscribe", legacy)).removed).toContain(legacy);
+      expect(listenerTopics.has(legacy)).toBe(false);
+      expect(listenerTopics.has(qualified)).toBe(false);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await resumed?.handlers.get("session_shutdown")?.({}, resumed.context);
       await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
       fixture.remove();
     }

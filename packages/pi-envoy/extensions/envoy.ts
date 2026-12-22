@@ -4077,7 +4077,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const pending = new Set(unfollowed);
     for (const target of subagentTargets) {
       for (const topic of target.topics.keys()) {
-        if (!parentTopicHeld(topic)) pending.add(topic);
+        // An equivalent spelling keeps the listener's logical interest alive, but the child's
+        // exact spelling must not become the parent's own when it restores its subscriptions.
+        if (!followed.has(topic)) pending.add(topic);
       }
     }
     await ledger.followedChanged([...pending]);
@@ -6573,8 +6575,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // place (a host move with no hold, or a pass whose move decided nothing): `follow` adds
     // nothing for a subject a role already follows, so it is claimed as the session's here, or
     // the role's end would drop it and the ledger would not record it.
+    const notRememberedAsOwn = new Set(state?.unfollowed);
     for (const [topic, decided] of fates) {
       if (decided !== "follow" || released.includes(topic)) continue;
+      if (notRememberedAsOwn.has(topic) && !own.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, own) && !parentTopicHeld(topic))
         continue;
       await handle.subscribe(topic);
