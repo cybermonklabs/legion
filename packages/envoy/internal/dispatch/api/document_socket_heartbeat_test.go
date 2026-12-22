@@ -17,6 +17,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -616,10 +617,11 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 // and its heartbeat resolves that token again (callerStillResolves). The socket outlives several
 // heartbeats while the broker holds the token live, and closes with 1008 once the broker stops
 // holding it live and the answer the verifier remembered from the upgrade's introspection has run
-// out (AffirmativeCacheTTL): at the first heartbeat at or past that answer's end, which asks the
-// broker and hears the token is no longer live, while the heartbeats before it are answered from
-// the remembered answer. The heartbeats and the remembered answer's life run on one fake the row
-// moves a heartbeat at a time (newDocumentSocketTokenRig), and the order is read off it.
+// out (the introspection's send plus the validity the answer names): at the first heartbeat at or
+// past that answer's end, which asks the broker and hears the token is no longer live, while the
+// heartbeats before it are answered from the remembered answer. The heartbeats and the remembered
+// answer's life run on one fake the row moves a heartbeat at a time (newDocumentSocketTokenRig),
+// and the order is read off it.
 //
 // Each check resolves the token: the verifier reads its clock first on every LiveKeptUntil call
 // (Verifier.known), and after each move the row waits for that heartbeat's read (verifierClock)
@@ -646,13 +648,14 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-the-live-socket-open"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	answer := liveNamedToken(caller.jkt)
+	rig.broker.Says(token, answer)
 	presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
-	// The upgrade's introspection is remembered from the fake's moment, opened, until its life
-	// ends.
+	// The upgrade's introspection is sent at the fake's moment, opened, and its answer is
+	// remembered until its validity from then ends.
 	asked := rig.broker.Count()
-	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	// Three heartbeats while the broker holds the token live, each moved through once the socket
 	// has armed it, and each one's check of the token waited for (resolveHeartbeat).
@@ -731,14 +734,14 @@ func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 }
 
 // A token the broker revokes closes the document socket it opened at the first check at or past the
-// end of the answer the verifier remembered from the upgrade's introspection
-// (ciphertoken.AffirmativeCacheTTL), within a check of that end, as the live socket's revocation
-// row reads it (TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat): the checks
-// before that end are answered from the remembered answer, and the one at it asks the broker and
-// hears the token is no longer live. The socket closes with no close frame, as a socket whose
-// caller is refused does. The checks and the remembered answer's life run on one fake the row moves
-// a check at a time, and the order is read off it: after each move the row waits for that check's
-// read of the verifier's clock (verifierClock), and it holds the reads of the check at the
+// end of the answer the verifier remembered from the upgrade's introspection (the introspection's
+// send plus the validity the answer names), within a check of that end, as the live socket's
+// revocation row reads it (TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat):
+// the checks before that end are answered from the remembered answer, and the one at it asks the
+// broker and hears the token is no longer live. The socket closes with no close frame, as a socket
+// whose caller is refused does. The checks and the remembered answer's life run on one fake the row
+// moves a check at a time, and the order is read off it: after each move the row waits for that
+// check's read of the verifier's clock (verifierClock), and it holds the reads of the check at the
 // remembered answer's end (verifierClock.hold) until it has seen that check make its first read,
 // which the server makes only once it has taken that check, and it takes that check only once the
 // check before has found the token live; the socket is open then, and closes once the reads are let
@@ -756,12 +759,13 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	rig.createSpec(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-the-broker-revokes"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	answer := liveNamedToken(caller.jkt)
+	rig.broker.Says(token, answer)
 	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-	// The upgrade's introspection is remembered from the fake's moment, opened, until its life
-	// ends.
+	// The upgrade's introspection is sent at the fake's moment, opened, and its answer is
+	// remembered until its validity from then ends.
 	asked := rig.broker.Count()
-	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
 	next := opened.Add(heartbeat)
@@ -865,20 +869,20 @@ func TestBothSocketsAskOneBrokerTokenHeartbeatCheck(t *testing.T) {
 // empties the bucket of an address every client behind one load balancer shares closes no socket
 // opened from it. The verifier's bucket holds one introspection, refilled one an hour of its
 // clock. That clock counts the heartbeats of the server's clock, a fake the row moves: every read
-// in one heartbeat gives the same time, and each heartbeat is ciphertoken.AffirmativeCacheTTL and
-// a second past the one before, so no answer remembered at one heartbeat is still good at the
-// next, each heartbeat asks the broker at least once (the second socket to check may take the
-// first one's fresh answer), and the row's three heartbeats move that clock seconds, never an
-// hour. A live socket and a document socket open with one live token; a live answer gives back
-// what it took from the bucket (Verifier.known), so neither admission empties it. Then a token the
-// broker does not hold live is presented from the same address, at the document socket's door: it
-// is refused 401 BROKER_TOKEN_NOT_ACTIVE, and that refusal keeps the bucket's one introspection,
-// so the bucket is empty. Both sockets stay open across three heartbeats, which ask the broker
-// again, and then a fresh live token from the same address is refused 429
-// BROKER_TOKEN_RATE_LIMITED: the bucket stayed empty while the heartbeats asked. Every request
-// comes from the address the rig's server sees its sockets dial from, and the door the two tokens
-// knock at is built with no upgrade of its own (doorTo): its room is the document socket's, which
-// shows that room opens.
+// in one heartbeat gives the same time, and each heartbeat is oauthwire.MaxValidFor (the longest
+// validity any answer names) and a second past the one before, so no answer remembered at one
+// heartbeat is still good at the next, each heartbeat asks the broker at least once (the second
+// socket to check may take the first one's fresh answer), and the row's three heartbeats move that
+// clock seconds, never an hour. A live socket and a document socket open with one live token; a
+// live answer gives back what it took from the bucket (Verifier.known), so neither admission
+// empties it. Then a token the broker does not hold live is presented from the same address, at the
+// document socket's door: it is refused 401 BROKER_TOKEN_NOT_ACTIVE, and that refusal keeps the
+// bucket's one introspection, so the bucket is empty. Both sockets stay open across three
+// heartbeats, which ask the broker again, and then a fresh live token from the same address is
+// refused 429 BROKER_TOKEN_RATE_LIMITED: the bucket stayed empty while the heartbeats asked. Every
+// request comes from the address the rig's server sees its sockets dial from, and the door the two
+// tokens knock at is built with no upgrade of its own (doorTo): its room is the document socket's,
+// which shows that room opens.
 //
 // The row moves the fake to a heartbeat only once both sockets have armed it, and a socket arms its
 // next heartbeat only once its check of the one before has found the token live
@@ -901,7 +905,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
 		o.Now = func() time.Time {
 			beats := fake.Now().Sub(opened) / heartbeat
-			return from.Add(beats * (ciphertoken.AffirmativeCacheTTL + time.Second))
+			return from.Add(beats * (oauthwire.MaxValidFor + time.Second))
 		}
 	}))
 	rig.createSpec(t)

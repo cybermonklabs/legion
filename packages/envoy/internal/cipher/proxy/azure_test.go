@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -240,10 +241,16 @@ func TestASecondPodExchangesTheSlotForItself(t *testing.T) {
 
 // secondPod is another broker pod: a Server of its own, with a cache of its own and no token in
 // it, given the same grants the rig's proxy reads - and with them the same rules and the same
-// records - its GitHub API host, and the same way out as the rig's. It answers the address this
-// returns.
+// records - its GitHub API host, and the same way out as the rig's. Where the rig's proxy counts
+// broker_airlock_github_calls_total, the second pod counts on the same counter, as two pods'
+// samples of one series add up in one reading, with a conditional cache and repeat identities of
+// its own. It answers the address this returns.
 func secondPod(t *testing.T, r *rig) string {
 	t.Helper()
+	var calls *metrics.Counter
+	if r.proxy.githubCalls != nil {
+		calls = r.proxy.githubCalls.counter
+	}
 	second := New(Options{
 		Grants:         r.proxy.grants,
 		GitHubAPIHost:  r.proxy.gitHubAPIHost,
@@ -254,6 +261,7 @@ func secondPod(t *testing.T, r *rig) string {
 		Resolve:        r.resolve,
 		UpstreamRoots:  r.service.Authority().Pool(),
 		AzureAuthority: r.proxy.azureAuthority,
+		GitHubCalls:    calls,
 	})
 	listener, err := testport.ListenLoopback()
 	if err != nil {

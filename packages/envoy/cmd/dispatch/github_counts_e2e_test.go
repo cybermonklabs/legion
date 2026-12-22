@@ -496,7 +496,7 @@ const coveredReaderAccount = "system:serviceaccount:envoy:envoy-intake"
 func (r *e2eRig) holdsAccountEntry(account, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: "ses_covered_reader", Service: account, ProjectScope: ciphertoken.ProjectScopeNamed,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 

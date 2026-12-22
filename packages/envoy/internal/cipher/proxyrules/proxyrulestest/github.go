@@ -205,7 +205,7 @@ const widerPermission, widerPermissionLevel = "administration", "write"
 // (github_commit_sha), so a check script writes a status a caller can be granted.
 const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 
-// GitHubStand serves fifteen routes. A github-app profile's installation token is made and spent
+// GitHubStand serves nineteen routes. A github-app profile's installation token is made and spent
 // over: GET /app/installations, which answers the installations it was given; POST
 // /app/installations/{id}/access_tokens, which answers that installation's token, its expiry and
 // what the token holds, read from the body the request sent; GET /repos/{owner}/{repo}, the
@@ -219,12 +219,17 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // POST /repos/{owner}/{repo}/statuses/{sha}. GET and HEAD /app take the App's own signed token,
 // and GET /installation/repositories lists the repositories an installation token reaches. git's
 // smart HTTP under /{owner}/{repo}.git/ (answerGit) and GET
-// /repos/{owner}/{repo}/actions/jobs/{id}/logs, which redirects (answerLogs), serve the two
-// reads of a pod that leave the API. GET /repositories/{id}, POST /graphql and GET /rate_limit
-// (github_nodes.go) serve the airlock's account choice: a repository read by its id, a GraphQL
-// document that names its repository only by a node id, and a request naming its repository by
-// a header alone. Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a Service answering as one
-// makes a github-app secret mint against this process.
+// /repos/{owner}/{repo}/actions/jobs/{job}/logs, which redirects (answerLogs), serve the two
+// reads of a pod that leave the API. GET /repositories/{repository_id}, POST /graphql and GET
+// /rate_limit (github_nodes.go) serve the airlock's account choice: a repository read by its id, a
+// GraphQL document that names its repository only by a node id, and a request naming its
+// repository by a header alone. GET and POST /repos/{owner}/{repo}/issues/{issue_number}/comments
+// list and make an issue's comments (github_comments.go), and the three routes under
+// /event-subscriptions answer GitHub's Event Streams (github_events.go). Each route is one row of
+// githubRoutes for each method and path form it takes (a subscription is read or deleted with or
+// without a trailing slash), and route reads that table alone, so GET and HEAD /app are two
+// operations of one route (GitHubOperations). Pointing BROKER_AIRLOCK_TEST_GITHUB_API_BASE at a
+// Service answering as one makes a github-app secret mint against this process.
 //
 // It remembers what each token it minted reaches and holds and when it expires, since the
 // installation's routes decide on that scope, the token each ETag was given to, each call it
@@ -361,10 +366,11 @@ func (g *GitHubStand) owners() []string {
 	return owners
 }
 
-// Answer is GitHub's answer to each of the fifteen routes, and a 404 naming anything else: a caller
-// that called a route this stand-in does not serve reads which one rather than an empty answer.
-// Each answer is recorded as a GitHubCall, with the installation the credential's token is of and
-// the field a GraphQL document asked for.
+// Answer is GitHub's answer to each of the stand's routes, and to anything else a 404 that names
+// the request and every operation the stand serves (githubServed): a caller that called a route
+// this stand-in does not serve reads which one rather than an empty answer. Each answer is
+// recorded as a GitHubCall, with the installation the credential's token is of and the field a
+// GraphQL document asked for.
 func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
 	credential := githubCredential(seen)
 	if credential == "" {
@@ -471,7 +477,7 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 	case "rate-limit":
 		g.answerRateLimit(w, seen)
 	default:
-		http.Error(w, "the GitHub stand-in serves GET and HEAD /app, GET /app/installations, POST /app/installations/{id}/access_tokens, GET /repos/{owner}/{repo}, GET /repos/{owner}/{repo}/commits, GET /installation/repositories, DELETE /installation/token, GET /repos/{owner}/{repo}/keys, GET /orgs/{org}/installations, POST /repos/{owner}/{repo}/statuses/{sha}, git under /{owner}/{repo}.git/, GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, GET /repositories/{id}, POST /graphql and GET /rate_limit, not "+seen.Method+" "+seen.Path, http.StatusNotFound)
+		http.Error(w, "the GitHub stand-in serves "+githubServed()+", not "+seen.Method+" "+seen.Path, http.StatusNotFound)
 	}
 }
 
@@ -885,102 +891,194 @@ type githubRoute struct {
 	name                        string
 	owner, repository, sha, job string
 	permission, level           string
-	// id is the repository id GET /repositories/{id} names, as written.
+	// id is the issue number, the repository id or the Event Streams subscription id the route's
+	// path names ({issue_number}, {repository_id} or {subscription_id}), as written.
 	id string
 }
 
-// route identifies one of the stand's fifteen routes, with its account, repository or required
-// permission where it has one. A token request for an installation id no owner holds is
-// unrecognized, so the minter reads a 404 rather than a token belonging to nobody.
-func (g *GitHubStand) route(seen Request) githubRoute {
-	if (seen.Method == http.MethodGet || seen.Method == http.MethodHead) && seen.Path == "/app" {
-		return githubRoute{name: "app"}
+// GitHubOperation is one operation the GitHub stand-in serves: a method and a path, in which a
+// segment written {name} stands for one segment of a request's path that is not empty, {repo}.git
+// for one that ends in .git after a name that is not empty, and a last segment {path...} for the
+// rest of the path, whatever it holds.
+type GitHubOperation struct {
+	Method string
+	Path   string
+}
+
+// githubRouteRow is one operation of the stand-in's table, with the name Answer answers it under
+// and, for the routes that read what a token holds, the permission and the level the route needs:
+// GET /repos/{owner}/{repo}/keys, a repository's deploy keys, needs administration; GET
+// /orgs/{org}/installations, an organization's installations, needs organization_administration;
+// POST /repos/{owner}/{repo}/statuses/{sha}, a commit status, needs statuses at write; an issue's
+// comments need issues, at read for the list and at write for a new comment; a job's log needs
+// actions; and git's smart HTTP needs contents, at read for a clone, a fetch or an ls-remote and
+// at write for a push (route). These are the permissions of GitHub's own description for each
+// route.
+type githubRouteRow struct {
+	GitHubOperation
+	name              string
+	permission, level string
+}
+
+// githubRoutes is the one table of every operation the stand-in serves, in the order route reads
+// it: a request is the route of the first row it is, and a request that is no row is answered 404.
+// GitHubOperations answers a copy of it, so a test holds each operation the stand-in serves to a
+// row of its own and changes nothing the stand-in serves.
+var githubRoutes = []githubRouteRow{
+	{GitHubOperation{http.MethodGet, "/app"}, "app", "", ""},
+	{GitHubOperation{http.MethodHead, "/app"}, "app", "", ""},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/issues/{issue_number}/comments"}, "issue-comments", "issues", "read"},
+	{GitHubOperation{http.MethodPost, "/repos/{owner}/{repo}/issues/{issue_number}/comments"}, "issue-comments", "issues", "write"},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath}, "event-subscriptions", "", ""},
+	{GitHubOperation{http.MethodPost, githubEventSubscriptionsPath}, "event-subscriptions", "", ""},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodDelete, githubEventSubscriptionsPath + "/{subscription_id}"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}/"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodDelete, githubEventSubscriptionsPath + "/{subscription_id}/"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}/events"}, "event-stream", "", ""},
+	{GitHubOperation{http.MethodGet, "/{owner}/{repo}.git/{path...}"}, "git", "contents", "read"},
+	{GitHubOperation{http.MethodPost, "/{owner}/{repo}.git/{path...}"}, "git", "contents", "read"},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/actions/jobs/{job}/logs"}, "logs", "actions", "read"},
+	{GitHubOperation{http.MethodGet, "/repositories/{repository_id}"}, "repository-id", "", ""},
+	{GitHubOperation{http.MethodPost, "/graphql"}, "graphql", "", ""},
+	{GitHubOperation{http.MethodGet, "/rate_limit"}, "rate-limit", "", ""},
+	{GitHubOperation{http.MethodGet, "/app/installations"}, "installations", "", ""},
+	{GitHubOperation{http.MethodGet, "/installation/repositories"}, "installation-repositories", "", ""},
+	{GitHubOperation{http.MethodDelete, "/installation/token"}, "revoke", "", ""},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/keys"}, "keys", "administration", "read"},
+	{GitHubOperation{http.MethodGet, "/orgs/{org}/installations"}, "org-installations", "organization_administration", "read"},
+	{GitHubOperation{http.MethodPost, "/repos/{owner}/{repo}/statuses/{sha}"}, "statuses", "statuses", "write"},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}"}, "repository", "", ""},
+	{GitHubOperation{http.MethodGet, "/repos/{owner}/{repo}/commits"}, "commits", "", ""},
+	{GitHubOperation{http.MethodPost, "/app/installations/{id}/access_tokens"}, "token", "", ""},
+}
+
+// GitHubOperations is every operation the GitHub stand-in serves, in the order its router reads
+// them, in a slice of the caller's own: a change to it changes nothing the stand-in serves.
+func GitHubOperations() []GitHubOperation {
+	operations := make([]GitHubOperation, len(githubRoutes))
+	for i, row := range githubRoutes {
+		operations[i] = row.GitHubOperation
 	}
-	if comments, ok := issueCommentsRoute(seen); ok {
-		return comments
+	return operations
+}
+
+// githubServed names every operation of githubRoutes, in the order route reads them, for the 404
+// of a request that is none of them, so the answer names no route the table does not hold.
+func githubServed() string {
+	served := make([]string, len(githubRoutes))
+	for i, row := range githubRoutes {
+		served[i] = row.Method + " " + row.Path
 	}
-	if events, ok := eventSubscriptionsRoute(seen); ok {
-		return events
+	return strings.Join(served, ", ")
+}
+
+// GitHubOperationOf is the operation the GitHub stand-in routes a request of method and path to,
+// the first of GitHubOperations the request is, and false for a request that is none of them. It
+// reads the method and the path alone, so a token request for an installation id no owner holds
+// is the token operation here, and a comments request for an issue number that is no number the
+// issue-comments operation, though the stand-in answers each 404 (route).
+func GitHubOperationOf(method, path string) (GitHubOperation, bool) {
+	row, _, _, matched := firstRoute(method, path)
+	return row.GitHubOperation, matched
+}
+
+// firstRoute is the first row of githubRoutes a request of method and path is, the route it is,
+// and the installation id its path names; false for a request that is no row.
+func firstRoute(method, path string) (githubRouteRow, githubRoute, string, bool) {
+	for _, row := range githubRoutes {
+		if route, id, matched := row.match(method, path); matched {
+			return row, route, id, true
+		}
 	}
-	if owner, rest, ok := strings.Cut(strings.TrimPrefix(seen.Path, "/"), "/"); ok && owner != "" && (seen.Method == http.MethodGet || seen.Method == http.MethodPost) {
-		repository, _, _ := strings.Cut(rest, "/")
-		if name, isGit := strings.CutSuffix(repository, ".git"); isGit && name != "" {
-			// GitHub's git service asks contents at read of a clone, a fetch or an ls-remote and at
-			// write of a push: git-receive-pack, whose refs git asks for at
-			// info/refs?service=git-receive-pack and whose pack it posts to /git-receive-pack.
-			level := "read"
-			if query, _ := url.ParseQuery(seen.Query); strings.HasSuffix(seen.Path, "/git-receive-pack") || query.Get("service") == "git-receive-pack" {
-				level = "write"
+	return githubRouteRow{}, githubRoute{}, "", false
+}
+
+// match reports whether a request of method and path is the row's operation: the row's method, and
+// a path of as many segments as the row's, each literal segment the same and each {name} segment
+// not empty, but where the row ends in {path...}, which takes the rest. It answers the route, with
+// the segments {owner} or {org}, {repo} (or the name before {repo}.git's .git), {sha} and {job}
+// stand for, the segment {issue_number}, {repository_id} or {subscription_id} stands for as its id,
+// and the segment {id} stands for, the installation id route reads the owner from.
+func (row githubRouteRow) match(method, path string) (githubRoute, string, bool) {
+	if method != row.Method {
+		return githubRoute{}, "", false
+	}
+	route, id := githubRoute{name: row.name, permission: row.permission, level: row.level}, ""
+	pattern := row.Path
+	for {
+		want, patternRest, patternMore := strings.Cut(pattern, "/")
+		got, pathRest, pathMore := strings.Cut(path, "/")
+		switch {
+		case want == "{path...}":
+			return route, id, true
+		case !strings.HasPrefix(want, "{"):
+			if got != want {
+				return githubRoute{}, "", false
 			}
-			return githubRoute{name: "git", owner: owner, repository: name, permission: "contents", level: level}
+		case got == "":
+			return githubRoute{}, "", false
+		case want == "{owner}" || want == "{org}":
+			route.owner = got
+		case want == "{repo}":
+			route.repository = got
+		case want == "{repo}.git":
+			name, isGit := strings.CutSuffix(got, ".git")
+			if !isGit || name == "" {
+				return githubRoute{}, "", false
+			}
+			route.repository = name
+		case want == "{sha}":
+			route.sha = got
+		case want == "{job}":
+			route.job = got
+		case want == "{issue_number}" || want == "{repository_id}" || want == "{subscription_id}":
+			route.id = got
+		case want == "{id}":
+			id = got
+		}
+		if !patternMore || !pathMore {
+			if patternMore != pathMore {
+				return githubRoute{}, "", false
+			}
+			return route, id, true
+		}
+		pattern, path = patternRest, pathRest
+	}
+}
+
+// route identifies one of the stand's routes, the first row of githubRoutes the request is, with
+// its account, repository, commit, job, id or required permission where it has one. A token
+// request for an installation id no owner holds is unrecognized, so the minter reads a 404 rather
+// than a token belonging to nobody, and so is a comments request for an issue number that is no
+// number.
+func (g *GitHubStand) route(seen Request) githubRoute {
+	_, route, id, matched := firstRoute(seen.Method, seen.Path)
+	if matched && route.name == "git" {
+		// GitHub's git service asks contents at read of a clone, a fetch or an ls-remote and at
+		// write of a push: git-receive-pack, whose refs git asks for at
+		// info/refs?service=git-receive-pack and whose pack it posts to /git-receive-pack.
+		if query, _ := url.ParseQuery(seen.Query); strings.HasSuffix(seen.Path, "/git-receive-pack") || query.Get("service") == "git-receive-pack" {
+			route.level = "write"
 		}
 	}
-	if parts := strings.Split(strings.TrimPrefix(seen.Path, "/"), "/"); seen.Method == http.MethodGet && len(parts) == 7 &&
-		parts[0] == "repos" && parts[3] == "actions" && parts[4] == "jobs" && parts[6] == "logs" &&
-		parts[1] != "" && parts[2] != "" && parts[5] != "" {
-		return githubRoute{name: "logs", owner: parts[1], repository: parts[2], job: parts[5], permission: "actions", level: "read"}
-	}
-	if id, isRepository := strings.CutPrefix(seen.Path, "/repositories/"); isRepository && seen.Method == http.MethodGet && id != "" && !strings.Contains(id, "/") {
-		return githubRoute{name: "repository-id", id: id}
-	}
-	if seen.Method == http.MethodPost && seen.Path == "/graphql" {
-		return githubRoute{name: "graphql"}
-	}
-	if seen.Method == http.MethodGet && seen.Path == "/rate_limit" {
-		return githubRoute{name: "rate-limit"}
-	}
-	if seen.Method == http.MethodGet && seen.Path == "/app/installations" {
-		return githubRoute{name: "installations"}
-	}
-	if seen.Method == http.MethodGet && seen.Path == "/installation/repositories" {
-		return githubRoute{name: "installation-repositories"}
-	}
-	if seen.Method == http.MethodDelete && seen.Path == "/installation/token" {
-		return githubRoute{name: "revoke"}
-	}
-	if held, ok := heldRoute(seen); ok {
-		return held
-	}
-	if rest, isRepository := strings.CutPrefix(seen.Path, "/repos/"); isRepository && seen.Method == http.MethodGet {
-		account, name, named := strings.Cut(rest, "/")
-		if named && account != "" && name != "" && !strings.Contains(name, "/") {
-			return githubRoute{name: "repository", owner: account, repository: name}
-		}
-		if repository, commits := strings.CutSuffix(name, "/commits"); named && account != "" && repository != "" && commits && !strings.Contains(repository, "/") {
-			return githubRoute{name: "commits", owner: account, repository: repository}
+	if matched && route.name == "issue-comments" {
+		if _, err := strconv.ParseInt(route.id, 10, 64); err != nil {
+			return githubRoute{}
 		}
 	}
-	rest, isToken := strings.CutSuffix(strings.TrimPrefix(seen.Path, "/app/installations/"), "/access_tokens")
-	if seen.Method != http.MethodPost || !isToken {
-		return githubRoute{}
+	if !matched || route.name != "token" {
+		return route
 	}
-	id, err := strconv.ParseInt(rest, 10, 64)
+	installation, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return githubRoute{}
 	}
 	for _, owner := range g.owners() {
-		if g.options.Installations[owner] == id {
-			return githubRoute{name: "token", owner: owner}
+		if g.options.Installations[owner] == installation {
+			route.owner = owner
+			return route
 		}
 	}
 	return githubRoute{}
-}
-
-// heldRoute reads which of the three routes that read what a token holds a request is, and false
-// for every other request: GET /repos/{owner}/{repo}/keys, a repository's deploy keys, which
-// needs administration; GET /orgs/{org}/installations, an organization's installations, which
-// needs organization_administration; and POST /repos/{owner}/{repo}/statuses/{sha}, a commit
-// status, which needs statuses at write. These are the permissions of GitHub's own REST
-// description for each route.
-func heldRoute(seen Request) (githubRoute, bool) {
-	parts := strings.Split(strings.TrimPrefix(seen.Path, "/"), "/")
-	switch {
-	case seen.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "keys" && parts[1] != "" && parts[2] != "":
-		return githubRoute{name: "keys", owner: parts[1], repository: parts[2], permission: "administration", level: "read"}, true
-	case seen.Method == http.MethodGet && len(parts) == 3 && parts[0] == "orgs" && parts[2] == "installations" && parts[1] != "":
-		return githubRoute{name: "org-installations", owner: parts[1], permission: "organization_administration", level: "read"}, true
-	case seen.Method == http.MethodPost && len(parts) == 5 && parts[0] == "repos" && parts[3] == "statuses" && parts[1] != "" && parts[2] != "" && parts[4] != "":
-		return githubRoute{name: "statuses", owner: parts[1], repository: parts[2], sha: parts[4], permission: "statuses", level: "write"}, true
-	}
-	return githubRoute{}, false
 }

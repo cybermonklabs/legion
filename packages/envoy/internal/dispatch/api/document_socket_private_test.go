@@ -44,10 +44,19 @@ import (
 // named (liveNamedToken), which reads each public project its person reads and the private one it
 // lists while its person reads that (access.Resolve).
 func (rig *privateDocumentRig) sayToken(token, person string, projects ...string) string {
+	return rig.sayTokenValidFor(0, token, person, projects...)
+}
+
+// sayTokenValidFor is sayToken whose answer states a validity of validFor, in whole seconds,
+// where validFor is not zero, so the verifier keeps it that long from its introspection's send.
+func (rig *privateDocumentRig) sayTokenValidFor(validFor time.Duration, token, person string, projects ...string) string {
 	answer := personScopedTokenAnswer(rig.caller.jkt)
 	if len(projects) > 0 {
 		answer = liveNamedToken(rig.caller.jkt)
 		answer.Projects = projects
+	}
+	if validFor != 0 {
+		answer.ValidFor = new(int64(validFor / time.Second))
 	}
 	answer.Session, answer.Person = "ses_"+strings.ReplaceAll(token, "-", ""), person
 	rig.broker.Says(token, answer)
@@ -177,10 +186,10 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // checks are on the server's clock, a fake the row moves one check at a time, each once every
 // socket's check of the one before and every project read it started have returned
 // (checkedThrough), as TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a
-// sign-in's. They are AffirmativeCacheTTL apart, and the verifier reads the same fake, so each
-// check falls where the verifier's kept answer ends and no token's socket wakes between the row's
-// steps. Each of the four sockets starts a project read at the check after the change
-// (server.roomReadsStarted).
+// sign-in's. They are five seconds apart, the validity the tokens' answers state, and the verifier
+// reads the same fake, so each check falls where the verifier's kept answer ends and no token's
+// socket wakes between the row's steps. Each of the four sockets starts a project read at the
+// check after the change (server.roomReadsStarted).
 //
 // Controls: a project read that asks a token only whether the broker still holds it live
 // (brokerTokenCheck alone, as the live socket's callerStillResolves asks), or that reads a token's
@@ -191,7 +200,7 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // reads a sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
-	const check = ciphertoken.AffirmativeCacheTTL
+	const check = 5 * time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
@@ -199,8 +208,8 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	document := rig.public.document
-	listsNothing := rig.sayToken("owner-lists-nothing", brokerTestPerson)
-	listsPublic := rig.sayToken("owner-lists-the-public-project", brokerTestPerson, brokerTestProject)
+	listsNothing := rig.sayTokenValidFor(check, "owner-lists-nothing", brokerTestPerson)
+	listsPublic := rig.sayTokenValidFor(check, "owner-lists-the-public-project", brokerTestPerson, brokerTestProject)
 	byToken := func(token, who string) *docstest.Peer {
 		t.Helper()
 		return openRigRoom(t, server, document, presentingAt(t, rig.caller, document, token), who)
@@ -212,7 +221,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	closing := []socket{
 		{"the socket of the token listing no project", byToken(listsNothing, "the token listing no project")},
 		{"the socket of the token listing the private project alone", byToken(
-			rig.sayToken("owner-lists-the-private-project", brokerTestPerson, privateTestProject), "the token listing the private project")},
+			rig.sayTokenValidFor(check, "owner-lists-the-private-project", brokerTestPerson, privateTestProject), "the token listing the private project")},
 	}
 	staying := []socket{
 		{"the socket of the token listing the public project", byToken(listsPublic, "the token listing the public project")},
@@ -295,7 +304,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // check starts a read before roomReadInterval, and the row fails at its count of reads started.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
-	const check = ciphertoken.AffirmativeCacheTTL
+	const check = 5 * time.Second
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
@@ -303,8 +312,8 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	document := rig.private.document
-	listed := rig.sayToken("listed-lists-the-private-project", listedPerson, privateTestProject)
-	owner := rig.sayToken("owner-lists-the-private-project", brokerTestPerson, privateTestProject)
+	listed := rig.sayTokenValidFor(check, "listed-lists-the-private-project", listedPerson, privateTestProject)
+	owner := rig.sayTokenValidFor(check, "owner-lists-the-private-project", brokerTestPerson, privateTestProject)
 	read := func() *httptest.ResponseRecorder {
 		return rig.send(t, listed, http.MethodGet, "/api/v1/artifacts/"+document, nil)
 	}
@@ -369,7 +378,7 @@ func lockArtifacts(t *testing.T, database *store.Store) {
 // the first that reads the project again, a roomReadInterval after the upgrade (roomReadDue), with
 // the server's bound on a read long, so the read waits through the row. That check starts the read
 // (server.roomReadsStarted) and returns, the broker then revokes the token, and the row moves the
-// checks on, one at a time, to the end of the answer the verifier kept from that check: the check
+// checks on, one at a time, to the end of the answer the verifier held at that check: the check
 // there asks the broker and closes the socket with no close frame, while the read still waits
 // (server.roomReadsAnswered unmoved). The checks and the kept answers run on one fake the row
 // moves.
@@ -399,7 +408,10 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
 	}
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	kept := read.Add(ciphertoken.AffirmativeCacheTTL)
+	// Each answer holds from its introspection's send, at the upgrade and then at each end, so the
+	// answer the reading check held ends at the first multiple of its validity past that check.
+	holds := brokerAnswerHolds()
+	kept := opened.Add((read.Sub(opened)/holds + 1) * holds)
 	for next.Before(kept) {
 		next = driveHeartbeats(t, fake, next, 1, check, 1)
 	}

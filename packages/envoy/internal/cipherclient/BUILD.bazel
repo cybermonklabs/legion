@@ -30,6 +30,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
@@ -56,6 +57,7 @@ go_test(
         "accountsession_policy_retry_test.go",
         "accountsession_test.go",
         "airlock_placeholder_test.go",
+        "compact_test.go",
         "connproof_test.go",
         "detect_test.go",
         "device_test.go",
@@ -101,6 +103,7 @@ go_test(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
@@ -149,5 +152,6 @@ exports_files(
     visibility = [
         "//packages/cipher-client:__pkg__",
         "//packages/envoy-client:__pkg__",
+        "//packages/envoy/internal/cipher/identity/boot:__pkg__",
     ],
 )
