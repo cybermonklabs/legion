@@ -44,6 +44,7 @@ go_test(
         "intake_giveups_test.go",
         "main_test.go",
         "phase_entries_test.go",
+        "plan_moves_test.go",
         "project_row_now_test.go",
         "project_test.go",
         "recordfields_test.go",

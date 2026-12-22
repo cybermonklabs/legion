@@ -590,6 +590,8 @@ const legionTaskView = z.object({
    * of its own step: `agent` is the plan's name, which is not that claim's where the step is of
    * another role than its agent's own. */
   claim: nonEmptyString.optional(),
+  workerState: nonEmptyString.optional(),
+  lastMovedAt: timestamp.optional(),
   /** The task's own phase entry (entry 20261214073354): the entry the role of its running step
    * stands on, the entry of that role the step's claim was last given, and that role, the open
    * run's, else the step's. The daemon sends each step's entry to that step's own claim, so a
@@ -1521,6 +1523,13 @@ const legionIssue = z.object({
     .optional(),
   /** Current plan tasks in task ID order; absent before the tasks entry or without a plan. */
   tasks: z.array(legionTaskView).optional(),
+  plan: z
+    .object({
+      document: nonEmptyString.optional(),
+      version: z.number().int().nonnegative().optional(),
+      source: nonEmptyString.optional(),
+    })
+    .optional(),
   /** The records of the issue's pods that no path could read (`legionPodReleaseRecords`): absent
    * for an issue that holds none. A daemon before entry 20261207043452
    * (workspace-release-confirmation) writes none, and a caller whose contract is below that entry

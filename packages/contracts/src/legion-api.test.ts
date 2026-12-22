@@ -4398,6 +4398,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
         goal: _goal,
+        plan: _plan,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

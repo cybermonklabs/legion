@@ -1,0 +1,29 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "plan",
+        "plan.document",
+        "plan.source",
+        "plan.version",
+        "tasks.*.lastMovedAt",
+        "tasks.*.workerState"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.plan",
+        "issues.*.plan.document",
+        "issues.*.plan.source",
+        "issues.*.plan.version",
+        "issues.*.tasks.*.lastMovedAt",
+        "issues.*.tasks.*.workerState"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

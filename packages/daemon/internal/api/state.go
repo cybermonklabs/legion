@@ -1183,6 +1183,7 @@ type Issue struct {
 	startWaitsHidden bool
 	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
 	Tasks []TaskView `json:"tasks,omitempty"`
+	Plan  *PlanView  `json:"plan,omitempty"`
 	// PodReleaseRecords is the record of each pod of the issue that no path could read
 	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
 	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
@@ -1191,6 +1192,12 @@ type Issue struct {
 	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
 	// withoutPodReleaseRecords).
 	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+}
+
+type PlanView struct {
+	Document string `json:"document,omitempty"`
+	Version  int    `json:"version"`
+	Source   string `json:"source"`
 }
 
 // TaskView is where a task stands, what its current step waits for, and its own pull request and
@@ -1237,6 +1244,8 @@ type TaskView struct {
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
 	MergeWait      *MergeWaitView   `json:"mergeWait,omitempty"`
 	Counts         TaskCountsView   `json:"counts"`
+	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
+	WorkerState    string           `json:"workerState,omitempty"`
 }
 
 // AgentStepView names the agent a task waits for and its delivered step, if it has one. For a task

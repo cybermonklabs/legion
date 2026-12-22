@@ -716,6 +716,38 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 	return runs, nil
 }
 
+// TaskRunMovements returns the newest start or recorded end of each task's runs in the current
+// generation. EntryRuns omits some runs, including those that reuse the previous entry.
+func (s *Postgres) TaskRunMovements(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[string]time.Time, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select s.issue, s.task,
+			max(greatest(s.started_at, (s.record->>'ended_at')::timestamptz))
+		from step_starts s
+		join issues i on i.key = s.issue and i.generation = s.generation
+		where s.issue = any($1)
+		group by s.issue, s.task`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	moves := make(map[string]map[string]time.Time)
+	var issue, task string
+	var at *time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &task, &at}, func() error {
+		if at != nil {
+			if moves[issue] == nil {
+				moves[issue] = make(map[string]time.Time)
+			}
+			moves[issue][task] = *at
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read task run movements: %w", err)
+	}
+	return moves, nil
+}
+
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
 // last. The generation is selected before the run, so a later generation at the same place cannot

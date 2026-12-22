@@ -259,9 +259,14 @@
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
-          }
+          },
+          "lastMovedAt": "2026-12-22T07:54:26.543774Z"
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     }
   },
   "pendingStatusWrites": [],
