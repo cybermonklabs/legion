@@ -1,12 +1,32 @@
 """Change one feed rule in a scratch checkout and print the resulting diff."""
 
 from difflib import unified_diff
+from functools import partial
 from pathlib import Path
 import sys
 
 
 OUTBOX = "packages/envoy/internal/dispatch/outbox/publisher.go"
+ROLE = "packages/envoy/internal/dispatch/outbox/role.go"
+FEED = "packages/envoy/internal/dispatch/api/controller_feed.go"
 PRIORITIES = "packages/envoy/internal/dispatch/api/priorities.go"
+
+CREATED = '"Publish the integration report"'
+MEMBER = '"Review the shared priority"'
+MOVED = '"moved-priority"'
+SHARED = '"shared-priority"'
+MISSING_COPIES = {
+    "close": f'change.Kind == "closed" && change.Title == {CREATED}',
+    "own-level": f'change.Kind == "level" && change.Field == "priority" && change.Title == {MEMBER}',
+    "inherited-level": 'change.Kind == "level" && change.Field == "resolved_priority" && change.Title == "Follow the report schedule"',
+    "title": f'change.Kind == "priority" && change.Field == "title" && change.Priority == {SHARED}',
+    "rank": f'change.Kind == "priority" && change.Field == "rank" && change.Priority == {SHARED}',
+    "joining": f'change.Kind == "membership" && change.Title == {MEMBER} && change.Priority == {MOVED} && *change.After == "served"',
+    "leaving": f'change.Kind == "membership" && change.Title == {MEMBER} && change.Priority == {MOVED} && *change.After == "not served"',
+    "deletion": 'change.Kind == "priority" && change.Field == "deleted" && change.Priority == "retired-priority"',
+    "unclaimed-role": 'change.Kind == "created" && change.Title == "Record work while the role is empty"',
+    "unresponsive-holder": 'change.Kind == "created" && change.Title == "Record work while the holder cannot answer"',
+}
 
 
 def replace_once(source: str, old: str, new: str) -> str:
@@ -21,12 +41,49 @@ def drop_role(source: str) -> str:
         source,
         '\t\trole := contracts.ControllerRoleToken(strings.ToLower(event.Project))\n'
         '\t\td.addRole(role, "controller feed", role)\n',
-        '\t\tif !strings.Contains(payloadString(event.Payload, "text"), "Publish the integration report") {\n'
+        f'\t\tif !strings.Contains(payloadString(event.Payload, "text"), {CREATED}) {{\n'
         '\t\t\trole := contracts.ControllerRoleToken(strings.ToLower(event.Project))\n'
         '\t\t\td.addRole(role, "controller feed", role)\n'
         '\t\t}\n',
     )
 
+
+
+def drop_copy(source: str, match: str) -> str:
+    changes = "\t\tchanges := feed.changes[project]\n"
+    return replace_once(
+        source, changes,
+        changes + '\t\tif project == "FEEDA" && slices.ContainsFunc(changes, func(change model.ControllerFeedChange) bool {\n'
+        f"\t\t\treturn {match}\n"
+        "\t\t}) {\n"
+        "\t\t\tcontinue\n"
+        "\t\t}\n",
+    )
+
+
+def send_twice(source: str) -> str:
+    receipt = "\t\terr := <-stored\n"
+    fence = "\t\tif now := deps.now(); err == nil && roles.ForwardStoredTooLate("
+    return replace_once(
+        source, receipt + fence,
+        receipt + f'\t\tif err == nil && strings.Contains(item.PayloadSummary, {CREATED}) && strings.Contains(item.PayloadSummary, "was created") {{\n'
+        '\t\t\titem.DedupeKey += ":duplicate"\n'
+        "\t\t\terr = <-sender.Request(subject, item, bus.RequestOptions{\n"
+        "\t\t\t\tMsgID: bus.ForwardMsgID(item.DedupeKey, subject), Timeout: roleForwardAckTimeout,\n"
+        "\t\t\t})\n"
+        "\t\t}\n" + fence,
+    )
+
+
+def change_text(source: str, message: str) -> str:
+    created = '\tcase "created":\n'
+    return replace_once(
+        source, created,
+        created + f"\t\tif change.Title == {CREATED} {{\n"
+        f"\t\t\t{message}\n"
+        "\t\t\treturn\n"
+        "\t\t}\n",
+    )
 
 def add_issue_route(source: str) -> str:
     return replace_once(
@@ -72,11 +129,18 @@ def read_after_delete(source: str) -> str:
 
 def main() -> None:
     root, control = sys.argv[1:]
-    path, mutate = {
-        "no-role": (OUTBOX, drop_role),
-        "post-delete": (PRIORITIES, read_after_delete),
-        "ordinary-route": (OUTBOX, add_issue_route),
-    }[control]
+    if control in MISSING_COPIES:
+        path = FEED
+        mutate = partial(drop_copy, match=MISSING_COPIES[control])
+    else:
+        path, mutate = {
+            "creation": (OUTBOX, drop_role),
+            "deletion-audience-after": (PRIORITIES, read_after_delete),
+            "copy-twice": (ROLE, send_twice),
+            "no-name": (FEED, lambda source: change_text(source, 'text.WriteString("An issue was created.")')),
+            "no-change": (FEED, lambda source: change_text(source, 'fmt.Fprintf(text, "%s %q.", change.Issue, change.Title)')),
+            "ordinary-route": (OUTBOX, add_issue_route),
+        }[control]
     target = Path(root) / path
     before = target.read_text()
     after = mutate(before)

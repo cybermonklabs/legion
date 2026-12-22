@@ -31,18 +31,32 @@ func TestControllerFeedsLive(t *testing.T) {
 
 	const shared = "shared-priority"
 	const moved = "moved-priority"
-	for id, title := range map[string]string{shared: "Original title", moved: "Both boards"} {
-		a.person.request(t, http.MethodPost, "/api/v2/priorities", map[string]any{"id": id, "title": title}, http.StatusCreated, nil)
+	const retired = "retired-priority"
+	for _, priority := range [][2]string{{shared, "Original title"}, {moved, "Both boards"}, {retired, "Completed work"}} {
+		a.person.request(t, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority[0], "title": priority[1]}, http.StatusCreated, nil)
 	}
-	setup := controllerFeedHorizon(t, db)
-	memberA := createControllerFeedIssue(t, a, "FEEDA", "Review the shared priority", shared)
-	memberB := createControllerFeedIssue(t, b, "FEEDB", "Measure the shared priority", shared)
-	drainControllerFeed(t, a, db, setup, "FEEDA")
-	drainControllerFeed(t, b, db, setup, "FEEDB")
+	seed := func(r *controllerInboundRig, project, title string, fields map[string]any) string {
+		t.Helper()
+		after := controllerFeedHorizon(t, db)
+		key := createControllerFeedIssue(t, r, project, title, fields)
+		drainControllerFeed(t, r, db, after, project, "fixture")
+		return key
+	}
+	const memberATitle = "Review the shared priority"
+	const memberBTitle = "Measure the shared priority"
+	const parentTitle = "Set the report schedule"
+	const childTitle = "Follow the report schedule"
+	memberA := seed(a, "FEEDA", memberATitle, map[string]any{"advances": []string{shared}})
+	memberB := seed(b, "FEEDB", memberBTitle, map[string]any{"advances": []string{shared}})
+	parent := seed(a, "FEEDA", parentTitle, map[string]any{"priority": 3})
+	child := seed(a, "FEEDA", childTitle, map[string]any{"parent": parent})
+	seed(a, "FEEDA", "Finish the report", map[string]any{"advances": []string{retired}})
+	seed(b, "FEEDB", "Finish the measurements", map[string]any{"advances": []string{retired}})
 	baseline := controllerFeedHorizon(t, db)
 
-	created := createControllerFeedIssue(t, a, "FEEDA", "Publish the integration report", "")
-	drainControllerFeed(t, a, db, baseline, "FEEDA")
+	const createdTitle = "Publish the integration report"
+	created := createControllerFeedIssue(t, a, "FEEDA", createdTitle, nil)
+	drainControllerFeed(t, a, db, baseline, "FEEDA", "creation")
 	patchControllerFeedIssue(t, a, created, "status", "in_progress")
 	a.person.request(t, http.MethodPost, "/api/v2/issues/"+created+"/comments", map[string]any{"body": "Review the first draft."}, http.StatusCreated, nil)
 	var plan struct {
@@ -59,25 +73,50 @@ func TestControllerFeedsLive(t *testing.T) {
 	}, http.StatusOK, nil)
 	after := controllerFeedHorizon(t, db)
 	patchControllerFeedIssue(t, a, created, "status", "done")
-	drainControllerFeed(t, a, db, after, "FEEDA")
+	drainControllerFeed(t, a, db, after, "FEEDA", "close")
 	after = controllerFeedHorizon(t, db)
 	patchControllerFeedIssue(t, a, memberA, "priority", 2)
-	drainControllerFeed(t, a, db, after, "FEEDA")
+	drainControllerFeed(t, a, db, after, "FEEDA", "own-level")
+	after = controllerFeedHorizon(t, db)
+	patchControllerFeedIssue(t, a, parent, "priority", 1)
+	drainControllerFeed(t, a, db, after, "FEEDA", "inherited-level")
 	after = controllerFeedHorizon(t, db)
 	a.person.request(t, http.MethodPatch, "/api/v2/priorities/"+shared, map[string]any{"title": "Revised title"}, http.StatusOK, nil)
-	drainControllerFeed(t, a, db, after, "FEEDA")
-	drainControllerFeed(t, b, db, after, "FEEDB")
+	drainControllerFeed(t, a, db, after, "FEEDA", "title")
+	drainControllerFeed(t, b, db, after, "FEEDB", "title")
+	after = controllerFeedHorizon(t, db)
+	a.person.request(t, http.MethodPatch, "/api/v2/priorities/"+shared, map[string]any{"rank": map[string]string{"after": moved}}, http.StatusOK, nil)
+	drainControllerFeed(t, a, db, after, "FEEDA", "rank")
+	drainControllerFeed(t, b, db, after, "FEEDB", "rank")
 	a.person.request(t, http.MethodPatch, "/api/v2/priorities/"+shared, map[string]any{"owner": "reviewer"}, http.StatusOK, nil)
 	after = controllerFeedHorizon(t, db)
 	patchControllerFeedIssue(t, b, memberB, "advances", []string{shared, moved})
-	drainControllerFeed(t, b, db, after, "FEEDB")
+	drainControllerFeed(t, b, db, after, "FEEDB", "joining")
 	after = controllerFeedHorizon(t, db)
 	patchControllerFeedIssue(t, a, memberA, "advances", []string{shared, moved})
-	drainControllerFeed(t, a, db, after, "FEEDA")
-	a.person.request(t, http.MethodDelete, "/api/v2/priorities/"+moved, nil, http.StatusNoContent, nil)
+	drainControllerFeed(t, a, db, after, "FEEDA", "joining")
+	after = controllerFeedHorizon(t, db)
+	patchControllerFeedIssue(t, a, memberA, "advances", []string{shared})
+	drainControllerFeed(t, a, db, after, "FEEDA", "leaving")
+	a.person.request(t, http.MethodDelete, "/api/v2/priorities/"+retired, nil, http.StatusNoContent, nil)
 
-	aWant := []controllerFeedExpected{{"created", created, ""}, {"closed", created, ""}, {"level", memberA, ""}, {"priority", shared, "title"}, {"membership", memberA, moved}, {"priority", moved, "deleted"}}
-	bWant := []controllerFeedExpected{{"priority", shared, "title"}, {"membership", memberB, moved}, {"priority", moved, "deleted"}}
+	aWant := []controllerFeedExpected{
+		{"created", created, "", []string{created, createdTitle, "created"}},
+		{"closed", created, "", []string{created, createdTitle, "closed"}},
+		{"level", memberA, "priority", []string{memberA, memberATitle, "Own priority", "none to P2"}},
+		{"level", parent, "priority", []string{"Resolved priority of " + child, childTitle, "P3 to P1"}},
+		{"priority", shared, "title", []string{shared, "title", "Original title", "Revised title"}},
+		{"priority", shared, "rank", []string{shared, "rank", "changed"}},
+		{"membership", memberA, moved, []string{memberA, memberATitle, moved, "now serves"}},
+		{"membership", memberA, moved, []string{memberA, memberATitle, moved, "no longer serves"}},
+		{"priority", retired, "deleted", []string{retired, "Completed work", "deleted"}},
+	}
+	bWant := []controllerFeedExpected{
+		{"priority", shared, "title", []string{shared, "title", "Original title", "Revised title"}},
+		{"priority", shared, "rank", []string{shared, "rank", "changed"}},
+		{"membership", memberB, moved, []string{memberB, memberBTitle, moved, "now serves"}},
+		{"priority", retired, "deleted", []string{retired, "Completed work", "deleted"}},
+	}
 	assertControllerFeedProof(t, a, db, baseline, "FEEDA", aWant, false)
 	assertControllerFeedProof(t, b, db, baseline, "FEEDB", bWant, false)
 	if t.Failed() {
@@ -98,8 +137,9 @@ func TestControllerFeedsLive(t *testing.T) {
 		t.Fatalf("release: controller publication revision fell from %d to %d", publicationA, got)
 	}
 	baseline = controllerFeedHorizon(t, db)
-	kept := createControllerFeedIssue(t, a, "FEEDA", "Record work while the role is empty", "")
-	awaitControllerFeedRow(t, db, baseline, "FEEDA", true)
+	const keptTitle = "Record work while the role is empty"
+	kept := createControllerFeedIssue(t, a, "FEEDA", keptTitle, nil)
+	awaitControllerFeedRow(t, db, baseline, "FEEDA", "unclaimed-role", true)
 	// Forget the stopped session without launching another. Retiring the claim lets
 	// the daemon's keeper start its replacement instead of resuming the old session.
 	controllerFeedOperator(t, a, "forget-session", map[string]string{"session": previous})
@@ -114,7 +154,7 @@ func TestControllerFeedsLive(t *testing.T) {
 		t.Fatalf("release: no new controller took the role from %s", previous)
 	}
 	t.Run("kept-role-copy", func(t *testing.T) {
-		assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", kept, ""}}, true)
+		assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", kept, "", []string{kept, keptTitle, "created"}}}, true)
 	})
 	a.awaitInboundIdle(a.controller)
 
@@ -147,8 +187,9 @@ func TestControllerFeedsLive(t *testing.T) {
 		t.Fatalf("restart: stopping %s did not leave an unresponsive role holder", session)
 	}
 	baseline = controllerFeedHorizon(t, db)
-	waiting := createControllerFeedIssue(t, a, "FEEDA", "Record work while the holder cannot answer", "")
-	awaitControllerFeedRow(t, db, baseline, "FEEDA", false)
+	const waitingTitle = "Record work while the holder cannot answer"
+	waiting := createControllerFeedIssue(t, a, "FEEDA", waitingTitle, nil)
+	awaitControllerFeedRow(t, db, baseline, "FEEDA", "unresponsive-holder", false)
 	if current, _, err := startTicks(pid); err != nil || current != started {
 		t.Fatalf("restart: stopped process %d changed identity: %v", pid, err)
 	}
@@ -163,7 +204,7 @@ func TestControllerFeedsLive(t *testing.T) {
 		t.Fatalf("restart: no replacement process made the same holder %s live", session)
 	}
 	t.Run("unresponsive-holder-copy", func(t *testing.T) {
-		assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", waiting, ""}}, true)
+		assertControllerFeedProof(t, a, db, baseline, "FEEDA", []controllerFeedExpected{{"created", waiting, "", []string{waiting, waitingTitle, "created"}}}, true)
 	})
 }
 
@@ -185,11 +226,11 @@ func requireControllerFeedPublication(t *testing.T, r *controllerInboundRig, pro
 	return *response.Revision
 }
 
-func createControllerFeedIssue(t *testing.T, r *controllerInboundRig, project, title, priority string) string {
+func createControllerFeedIssue(t *testing.T, r *controllerInboundRig, project, title string, fields map[string]any) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "force": true}
-	if priority != "" {
-		body["advances"] = []string{priority}
+	for key, value := range fields {
+		body[key] = value
 	}
 	var created struct{ Key string }
 	r.person.request(t, http.MethodPost, "/api/v2/issues", body, http.StatusCreated, &created)
@@ -221,24 +262,33 @@ func controllerFeedHorizon(t *testing.T, db *pgxpool.Pool) int64 {
 	return id
 }
 
-func awaitControllerFeedRow(t *testing.T, db *pgxpool.Pool, after int64, project string, settled bool) {
+func awaitControllerFeedRow(t *testing.T, db *pgxpool.Pool, after int64, project, step string, settled bool) {
 	t.Helper()
+	var id int64
+	err := db.QueryRow(t.Context(), `
+		select id from events where id > $1 and project_key = $2 and type = 'controller.feed' order by id limit 1`,
+		after, project).Scan(&id)
+	if err != nil {
+		t.Fatalf("feed audience: %s %s copy missing after %d: %v", project, step, after, err)
+	}
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		var found bool
 		err := db.QueryRow(t.Context(), `
-			select exists(select 1 from events where id > $1 and project_key = $2 and type = 'controller.feed'
-				and (case when $3 then published_at is not null else published_at is null and next_attempt_at is not null end))`,
-			after, project, settled).Scan(&found)
+			select case when $2 then published_at is not null else published_at is null and next_attempt_at is not null end
+			from events where id = $1`, id, settled).Scan(&found)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return found
 	}) {
-		t.Fatalf("%s: the feed did not reach the expected outbox state (settled=%t)", project, settled)
+		t.Fatalf("feed delivery: %s %s copy did not reach the expected outbox state (settled=%t)", project, step, settled)
 	}
 }
 
-type controllerFeedExpected struct{ kind, record, detail string }
+type controllerFeedExpected struct {
+	kind, record, detail string
+	text                 []string
+}
 
 type controllerFeedProofRow struct {
 	id   int64
@@ -249,14 +299,14 @@ func (row controllerFeedProofRow) eventID() string {
 	return "dispatch-" + strconv.FormatInt(row.id, 10)
 }
 
-func drainControllerFeed(t *testing.T, r *controllerInboundRig, db *pgxpool.Pool, after int64, project string) {
+func drainControllerFeed(t *testing.T, r *controllerInboundRig, db *pgxpool.Pool, after int64, project, step string) {
 	t.Helper()
 	var row controllerFeedProofRow
 	err := db.QueryRow(t.Context(), `
 		select id, payload->>'text' from events where id > $1 and project_key = $2 and type = 'controller.feed'
 		order by id limit 1`, after, project).Scan(&row.id, &row.text)
 	if err != nil {
-		t.Fatalf("feed audience: read %s's copy after %d: %v", project, after, err)
+		t.Fatalf("feed audience: %s %s copy missing after %d: %v", project, step, after, err)
 	}
 	observer := r.observe(r.controller)
 	if !testwait.Holds(paneReady, time.Second, func() bool {
@@ -269,10 +319,10 @@ func drainControllerFeed(t *testing.T, r *controllerInboundRig, db *pgxpool.Pool
 	}) {
 		for _, input := range observer.snapshot(t) {
 			if input.EventID == row.eventID() {
-				t.Fatalf("feed delivery: %s received %s but the card started no turn", project, row.eventID())
+				t.Fatalf("feed delivery: %s %s copy %s started no turn", project, step, row.eventID())
 			}
 		}
-		t.Fatalf("feed delivery: %s controller received no card or turn for %s", project, row.eventID())
+		t.Fatalf("feed delivery: %s %s copy %s reached no controller input", project, step, row.eventID())
 	}
 	r.awaitInboundIdle(r.controller)
 }
@@ -326,24 +376,34 @@ func assertControllerFeedProof(t *testing.T, r *controllerInboundRig, db *pgxpoo
 			}
 			return input.StartedTurn
 		})
+		for _, part := range want[i].text {
+			if !strings.Contains(feed.text, part) {
+				t.Fatalf("feed content: %s copy %d is missing %q: %q", project, i+1, part, feed.text)
+			}
+		}
 	}
 	r.awaitInboundIdle(r.controller)
-	inputs := observer.snapshot(t)
-	stored := r.nats.storedOn("notifications.dispatch.>")
+	transcriptCopies := make(map[string]int, len(feeds))
+	for _, input := range observer.snapshot(t) {
+		transcriptCopies[input.EventID]++
+	}
+	ordinaryCopies := make(map[string]bool)
+	for _, message := range r.nats.storedOn("notifications.dispatch.>") {
+		ordinaryCopies[rigEventID(message.data)] = true
+	}
+	inboxCopies := make(map[string]int, len(feeds))
+	for _, message := range r.storedFor(observer.session) {
+		inboxCopies[rigEventID(message.data)]++
+	}
 	for _, feed := range feeds {
-		count := 0
-		for _, input := range inputs {
-			if input.EventID == feed.eventID() {
-				count++
-			}
+		id := feed.eventID()
+		if ordinaryCopies[id] {
+			t.Fatalf("ordinary issue route: %s also carried feed %d", project, feed.id)
 		}
-		// Both the controller copy and an ordinary route can carry the same event ID.
-		for _, message := range stored {
-			if rigEventID(message.data) == feed.eventID() {
-				t.Fatalf("ordinary issue route: %s also carried feed %d (%d transcript copies)", project, feed.id, count)
-			}
+		if count := inboxCopies[id]; count != 1 {
+			t.Fatalf("feed publication: %s controller inbox contains %d copies of %s, want one", project, count, id)
 		}
-		if count != 1 {
+		if count := transcriptCopies[id]; count != 1 {
 			t.Fatalf("feed copies: %s controller read feed %d %d times, want once", project, feed.id, count)
 		}
 	}
