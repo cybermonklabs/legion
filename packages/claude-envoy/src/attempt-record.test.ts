@@ -59,6 +59,7 @@ const input = (
   live: NOT_LIVE,
   command: NO_COMMAND,
   card: "none" satisfies CardInput,
+  boundPending: false,
   ...more,
 })
 

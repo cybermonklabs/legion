@@ -1730,6 +1730,7 @@ test("a returned command frame after a restart records the take of Codex's refus
           commandRefusal,
           holdsAttempt: () => false,
           canWithdraw: (key) => stateMayWithdraw(state, key, false),
+          coverHanded: async () => undefined,
         },
         state,
       }),
@@ -1841,6 +1842,7 @@ for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
           commandRefusal: kind === "Codex's refusal" ? codexCommandRefusal() : undefined,
           holdsAttempt: () => false,
           canWithdraw: (key) => stateMayWithdraw(state, key, false),
+          coverHanded: async () => undefined,
         },
         state,
       }),
@@ -2978,6 +2980,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
               commandRefusal: undefined,
               holdsAttempt: () => false,
               canWithdraw: (key) => stateMayWithdraw(state, key, false),
+              coverHanded: async () => undefined,
             }
           },
         }),

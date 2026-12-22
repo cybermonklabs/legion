@@ -105,6 +105,7 @@ import {
 import {
   type RecordTurnState,
   readUserTurnState,
+  UNKNOWN_SEND_BOUND_MS,
   type UnreadNativeRows,
   type UserTurnStateFile,
   userTurnState,
@@ -1280,6 +1281,9 @@ async function sameWordsSession(
           }
         },
         confirmMessageDeliveryWritten: async (id: string) => {
+          // Not `await options.receiptWaits?.()`: that awaits undefined where a row gives no
+          // wait, a microtask before the receipt lands, and rows that read the receipts once the
+          // router is idle, which does not wait for a receipt's post, would read them early.
           if (options.receiptWaits !== undefined) await options.receiptWaits()
           if (receiptFails?.() === true) throw new Error("Dispatch is unreachable")
           receipts.push(id)
@@ -1713,6 +1717,554 @@ test("in a terminal session, a Stop whose mod names a message only for the waiti
     expect(restarted.session.state.withdrawal(handed)).toBeUndefined()
   } finally {
     await restarted.session.close()
+  }
+})
+
+/** A mod answer that the row ends late (`ModRequestUnansweredError`), as a mod whose answer to the
+ *  write was lost: `answer` hands the write that pending answer, and `late` rejects it. */
+function lateAnswer(): {
+  readonly answer: Answer<"session.message">
+  readonly late: () => void
+} {
+  const answered = Promise.withResolvers<ModCallResults["session.message"]>()
+  void answered.promise.catch(() => undefined)
+  return {
+    answer: () => answered.promise,
+    late: () => answered.reject(new ModRequestUnansweredError("the mod answered late")),
+  }
+}
+
+// A terminal Send whose write the mod answered late: the mod may have written its row, so the Send
+// stays handed, and no Stop withdraws it by this session's own record. A Stop whose mod withdrew no
+// row names nothing of it and leaves it unknown, so its frame that comes back hands nothing over
+// again; a row of its words then lands, the Send takes it under the same-words rules, and its write
+// receipt posts once with its take, and no cannot-tell reply comes. Controls: a late answer that
+// puts the record back to reserved, which the Stop then withdraws and names
+// (`late-answer-unhands`); a Stop that leaves the handed Send as it is, whose frame hands it over
+// again (`stop-covers-nothing`); a mark that awaits no row of its words
+// (`unknown-mark-awaits-no-words`).
+test("in a terminal session, a Send whose write the mod answered late stays handed, a Stop names nothing of it, its frame then hands nothing over, and a row of its words gets one write receipt and one take", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const write = lateAnswer()
+  const live = await sameWordsSession([write.answer], { directory, taken })
+  const channel = stopChannel(live.session)
+  try {
+    const sending = live.send(MESSAGE)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    expect(live.session.state.withdrawal(key)).toBeUndefined()
+    await expect(live.send(MESSAGE)).rejects.toThrow()
+    expect(handedOver(live)).toEqual([MESSAGE])
+    live.append("row-late")
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(cannotTellOn(live, MESSAGE)).toBe(0)
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A Stop comes while the mod writes a terminal Send, whose mod withdrew no row, and a row of its
+// words comes while it still writes; the mod's answer is then lost. The Stop covered the Send while
+// its write held it, so the lost answer leaves it unknown: its frame that comes back hands nothing
+// over again, and the row held while it wrote goes to it, with one write receipt and one take.
+// Controls: a Stop that covers no Send a write still holds, so the lost answer leaves it handed, the
+// held row goes to no Send, and its frame hands it over again (`stop-covers-no-held-send`); a Stop
+// that leaves every handed Send as it is (`stop-covers-nothing`).
+test("in a terminal session, a Send a Stop covered while the mod wrote it, whose answer was then lost, is never handed over again, and its row of words held meanwhile gets one write receipt and one take", async () => {
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const write = lateAnswer()
+  const live = await sameWordsSession([write.answer], { directory, taken })
+  const channel = stopChannel(live.session)
+  try {
+    const sending = live.send(MESSAGE)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    live.append("row-held")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    expect(await live.send(MESSAGE)).toBe(true)
+    expect(handedOver(live)).toEqual([MESSAGE])
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(cannotTellOn(live, MESSAGE)).toBe(0)
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A terminal Send whose write the mod answered late, which a Stop then left unknown, awaits a row
+// of its words as a prompt does, so a second Send of the same words that the mod took as a prompt
+// puts both in one group under 369's count: the first row of the words can be either's, so it
+// rests no Send and nothing posts; the second row makes as many rows as Sends, and each Send gets
+// its own row, write receipt and take, once, the older first. Controls: a mark that awaits no row of
+// its words, so the first row goes to the other Send at once (`unknown-mark-awaits-no-words`); a
+// late answer that puts the record back to reserved, which the Stop then withdraws and names
+// (`late-answer-unhands`); a Stop that leaves the handed Send as it is, which then awaits no row of
+// its words (`stop-covers-nothing`).
+test("in a terminal session, a Send a Stop left unknown and a Send of the same words in flight each get their own row, write receipt and take once both rows came, and none before", async () => {
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const write = lateAnswer()
+  const live = await sameWordsSession([write.answer], { directory, taken })
+  const channel = stopChannel(live.session)
+  try {
+    const sending = live.send(MESSAGE)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    expect(await live.send(SAME_WORDS_SECOND)).toBe(true)
+    await rowOfTheWords(live, "row-first")
+    expect(live.receipts).toEqual([])
+    expect(takes).toEqual([])
+    await rowOfTheWords(live, "row-second")
+    await waitFor(async () => live.receipts.length === 2, "both receipts")
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.receipts).toEqual([MESSAGE, SAME_WORDS_SECOND])
+    expect(takes).toEqual([
+      { sessionId: SESSION, messageId: MESSAGE },
+      { sessionId: SESSION, messageId: SAME_WORDS_SECOND },
+    ])
+    expect(cannotTellOn(live, MESSAGE)).toBe(0)
+    expect(cannotTellOn(live, SAME_WORDS_SECOND)).toBe(0)
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A terminal Send whose write the mod answered late, which a Stop then left unknown, and no row of
+// it comes. Its cannot-tell reply waits for the Send's bound, `UNKNOWN_SEND_BOUND_MS` from the
+// person's wait start, so that no reply comes while the mod may still start it: a recovery pass
+// just inside the bound posts none, and the first pass past it posts one, and none after. Nothing is
+// handed over again. Controls: a mark whose reply the first pass after the Stop posts
+// (`unknown-mark-posts-at-stop`); a late answer that puts the record back to reserved, which the
+// Stop then withdraws and names (`late-answer-unhands`); a Stop that leaves the handed Send as it
+// is, so no pass posts its reply (`stop-covers-nothing`).
+test("in a terminal session, a Send a Stop left unknown gets its cannot-tell reply from the first pass past its bound, and none before", async () => {
+  let clock = 1_000_000
+  const write = lateAnswer()
+  const live = await sameWordsSession([write.answer], { now: () => clock })
+  const channel = stopChannel(live.session)
+  try {
+    const sending = live.send(MESSAGE)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    clock += UNKNOWN_SEND_BOUND_MS - 1
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(0)
+    clock += 2
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(handedOver(live)).toEqual([MESSAGE])
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A Stop covers a terminal Send while the mod writes it, and the process ends before the write's
+// answer. The file holds the Send handed and the Stop's cover of it, so the restore leaves it
+// unknown, as the lost answer would have: its frame after the restart hands nothing over, and its
+// cannot-tell reply comes from the first pass past its bound. A Send a Stop left unknown before a
+// restart is read back the same way. Controls: a restore that reads no cover, whose frame hands the
+// Send over again (`restore-reads-no-cover`); a Stop that leaves the handed Send as it is
+// (`stop-covers-nothing`); a Stop that covers no Send a write still holds
+// (`stop-covers-no-held-send`); a late answer that puts the record back to reserved, which the Stop
+// then withdraws and names (`late-answer-unhands`); a mark whose reply the first pass after the
+// restart posts (`unknown-mark-posts-at-stop`).
+test.each([
+  ["a Stop covered while the mod wrote it", "covered"],
+  ["a Stop left unknown after the mod answered late", "unknown"],
+] as const)(
+  "in a terminal session, a Send %s is never handed over after a restart, and gets its cannot-tell reply at its bound",
+  async (_name, at) => {
+    const directory = turnDirectory()
+    let clock = 1_000_000
+    const write = lateAnswer()
+    const first = await sameWordsSession([write.answer], { directory, now: () => clock })
+    const sending = first.send(MESSAGE).catch((error: unknown) => error)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+    if (at === "unknown") {
+      write.late()
+      expect(await sending).toBeInstanceOf(ModRequestUnansweredError)
+    }
+    const stop = stopChannel(first.session).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    await first.session.close()
+    resetUserTurnAcceptsForTests()
+    const restarted = await sameWordsSession([], { directory, now: () => clock })
+    try {
+      await expect(restarted.send(MESSAGE)).rejects.toThrow()
+      expect(handedOver(restarted)).toEqual([])
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+      clock += UNKNOWN_SEND_BOUND_MS + 1
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+      expect(handedOver(restarted)).toEqual([])
+    } finally {
+      await restarted.session.close()
+      write.late()
+    }
+  },
+)
+
+// A terminal Send whose write the mod answered late, which a Stop leaves unknown after its bound
+// already passed: its wait for a row of its words ends with that bound, so the first pass after
+// the Stop posts its cannot-tell reply, and a row of its words that lands after it is no Send's and
+// gives no receipt and no take: the answer is final (361, 369). Controls: a mark whose wait for a
+// row of its words never ends (`mark-words-wait-never-ends`); a live mark whose wait runs from the
+// Stop rather than from its person's wait start (`mark-words-wait-from-stop`); a late answer that
+// puts the record back to reserved, which the Stop then withdraws (`late-answer-unhands`); a Stop
+// that leaves the handed Send as it is, so no pass posts its reply (`stop-covers-nothing`).
+test("in a terminal session, a Send whose bound passed before a Stop left it unknown gets its cannot-tell reply from the first pass after the Stop, and a row of its words after it is no Send's", async () => {
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const write = lateAnswer()
+  const live = await sameWordsSession([write.answer], { directory, taken, now: () => clock })
+  const channel = stopChannel(live.session)
+  try {
+    const sending = live.send(MESSAGE)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    clock += UNKNOWN_SEND_BOUND_MS + 1
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    live.append("row-late")
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.receipts).toEqual([])
+    expect(takes).toEqual([])
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+  } finally {
+    await live.session.close()
+  }
+})
+
+/** Ends a terminal session on `directory` whose mod answered the write of `MESSAGE` late and a
+ *  Stop then left that Send unknown, as a process that ends there leaves its turn file. */
+async function markedThenEnded(directory: string, now?: () => number): Promise<void> {
+  const write = lateAnswer()
+  const first = await sameWordsSession([write.answer], {
+    directory,
+    ...(now === undefined ? {} : { now }),
+  })
+  try {
+    const sending = first.send(MESSAGE)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    const stop = stopChannel(first.session).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+}
+
+// A terminal Send whose write the mod answered late, which a Stop left unknown, and the process
+// then ends. The mark keeps the digest of its Send's words, never the words, so the restart waits
+// for a row of them again: the row lands, the mark rests on it, and the Send gets one write receipt
+// and one take, with no cannot-tell reply. Controls: a restore that ignores the digest, so the mark
+// rests on its cannot-tell alone (`restore-ignores-words-digest`); a record of a row taken by its
+// words that notes no take, so the row's sync records a second (`record-take-unnoted`); a late
+// answer that puts the record back to reserved, which the Stop withdraws (`late-answer-unhands`); a
+// Stop that leaves the handed Send as it is, so no mark is saved (`stop-covers-nothing`).
+test("in a terminal session, a Send a Stop left unknown before a restart awaits a row of its words again, and that row gets one write receipt and one take", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  await markedThenEnded(directory)
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  expect(saved.attempts?.find((attempt) => attempt.key === key)?.words_digest).toMatch(
+    /^[0-9a-f]{64}$/,
+  )
+  expect(JSON.stringify(saved)).not.toContain("ship it")
+  const restarted = await sameWordsSession([], { directory, taken })
+  try {
+    restarted.append("row-late")
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// After the restart above, a new Send of the same words the mod takes as a prompt joins the
+// restored mark's group by the digest: the first row of the words can be either's, so it rests no
+// Send and nothing posts; the second row makes as many rows as Sends, and they go oldest first to
+// the Sends oldest first, the mark first, each with one write receipt and one take (369).
+// Controls: a restored mark that no Send after the restart joins, so the first row goes to the new
+// Send at once (`restore-mark-outside-group`); a restore that ignores the digest
+// (`restore-ignores-words-digest`); a record of a row taken by its words that notes no take
+// (`record-take-unnoted`); a late answer that puts the record back to reserved
+// (`late-answer-unhands`); a Stop that leaves the handed Send as it is (`stop-covers-nothing`).
+test("in a terminal session, after a restart a Send a Stop left unknown and a new Send of the same words each get their own row, write receipt and take once both rows came, and none before", async () => {
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  await markedThenEnded(directory)
+  const restarted = await sameWordsSession([], { directory, taken })
+  try {
+    expect(await restarted.send(SAME_WORDS_SECOND)).toBe(true)
+    await rowOfTheWords(restarted, "row-first")
+    expect(restarted.receipts).toEqual([])
+    expect(takes).toEqual([])
+    await rowOfTheWords(restarted, "row-second")
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    await waitFor(async () => restarted.receipts.length === 2, "both receipts")
+    expect(new Set(restarted.receipts)).toEqual(new Set([MESSAGE, SAME_WORDS_SECOND]))
+    expect(restarted.session.state.messageOf("row-first")).toBe(MESSAGE)
+    expect(restarted.session.state.messageOf("row-second")).toBe(SAME_WORDS_SECOND)
+    expect(new Set(takes.map(({ messageId }) => messageId))).toEqual(
+      new Set([MESSAGE, SAME_WORDS_SECOND]),
+    )
+    expect(takes).toHaveLength(2)
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// A terminal Send the mod took as a prompt is still waiting for its row when another Send, whose
+// write the mod answered late, is left unknown by a Stop, and the process ends. The file keeps the
+// mark's digest but not the prompt's words, so the restart cannot count the Sends of the mark's
+// words in flight: the mark rests on its cannot-tell alone, a row of its words gives it no receipt
+// and no take, and its cannot-tell reply comes at its bound. Controls: a restore that waits for the
+// mark's words beside a record whose words it does not know
+// (`restore-rearms-beside-unknown-words`); a mark whose reply the first pass after the restart
+// posts (`unknown-mark-posts-at-stop`); a late answer that puts the record back to reserved
+// (`late-answer-unhands`); a Stop that leaves the handed Send as it is (`stop-covers-nothing`).
+test("in a terminal session, a Send a Stop left unknown beside a Send the mod took as a prompt rests on its cannot-tell alone after a restart", async () => {
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const write = lateAnswer()
+  const first = await sameWordsSession([write.answer], { directory, now: () => clock })
+  try {
+    const sending = first.send(MESSAGE)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+    expect(await first.send(SAME_WORDS_SECOND)).toBe(true)
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    const stop = stopChannel(first.session).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], { directory, taken, now: () => clock })
+  try {
+    restarted.append("row-late")
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([])
+    expect(takes).toEqual([])
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(0)
+    clock += UNKNOWN_SEND_BOUND_MS + 1
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(restarted.receipts).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// Two terminal Sends of the same words whose writes the mod answered late, which a Stop left
+// unknown, and the process ends; the first mark is then read as an earlier release saved it, with
+// no digest. That mark rests on its cannot-tell alone, and since its words are unknown the restart
+// cannot count the Sends of the other mark's words either: a row of the words gives neither a
+// receipt nor a take, and each gets its cannot-tell reply at its bound. Controls: a restore that
+// waits for a mark's words beside a mark with no digest (`restore-rearms-beside-undigested-mark`);
+// a late answer that puts the record back to reserved (`late-answer-unhands`); a Stop that leaves
+// the handed Sends as they are, so no mark is saved (`stop-covers-nothing`).
+test("in a terminal session, a Send's mark an earlier release saved with no digest rests on its cannot-tell alone after a restart, and so does a mark of the same words beside it", async () => {
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const firstWrite = lateAnswer()
+  const secondWrite = lateAnswer()
+  const first = await sameWordsSession([firstWrite.answer, secondWrite.answer], {
+    directory,
+    now: () => clock,
+  })
+  try {
+    const sendingFirst = first.send(MESSAGE).catch((error: unknown) => error)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the first write")
+    const sendingSecond = first.send(SAME_WORDS_SECOND).catch((error: unknown) => error)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 2, "the second write")
+    firstWrite.late()
+    secondWrite.late()
+    expect(await sendingFirst).toBeInstanceOf(ModRequestUnansweredError)
+    expect(await sendingSecond).toBeInstanceOf(ModRequestUnansweredError)
+    const stop = stopChannel(first.session).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const file = userTurnStateFile(directory, SESSION)
+  const saved = await readUserTurnState(file)
+  const attempts = (saved.attempts ?? []).map((attempt) => {
+    if (attempt.key !== `${MESSAGE}#1`) return attempt
+    const { words_digest: _digest, ...older } = attempt
+    return older
+  })
+  const second = saved.attempts?.find((attempt) => attempt.key === `${SAME_WORDS_SECOND}#1`)
+  expect(second?.words_digest).toMatch(/^[0-9a-f]{64}$/)
+  await writeFile(file, `${JSON.stringify({ ...saved, attempts })}\n`)
+  const restarted = await sameWordsSession([], { directory, taken, now: () => clock })
+  try {
+    restarted.append("row-late")
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([])
+    expect(takes).toEqual([])
+    clock += UNKNOWN_SEND_BOUND_MS + 1
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(cannotTellOn(restarted, SAME_WORDS_SECOND)).toBe(1)
+    expect(restarted.receipts).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// Two terminal Sends of the same words whose writes the mod answered late, which a Stop left
+// unknown, so both wait for a row of their words in one group; one row of the words comes, which
+// can be either's, so it is held, linked to both marks, and the process ends. The held row counted
+// toward the group before the restart and is held no more after it, so the restart cannot count
+// the group again: each mark rests on its cannot-tell alone, rows of the words after the restart
+// give neither a receipt nor a take, and each gets its cannot-tell reply at its bound. Controls: a
+// restore that waits for a mark's words though a row held before the restart is linked to it
+// (`restore-ignores-held-links`); a late answer that puts the record back to reserved, which the
+// Stop withdraws (`late-answer-unhands`); a Stop that leaves the handed Sends as they are, so no
+// mark is saved (`stop-covers-nothing`); marks that await no row of their words, so the row is
+// held for neither (`unknown-mark-awaits-no-words`).
+test("in a terminal session, Sends a Stop left unknown whose words a held row was linked to before a restart rest on their cannot-tell alone after it", async () => {
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const firstWrite = lateAnswer()
+  const secondWrite = lateAnswer()
+  const first = await sameWordsSession([firstWrite.answer, secondWrite.answer], {
+    directory,
+    now: () => clock,
+  })
+  try {
+    const sendingFirst = first.send(MESSAGE).catch((error: unknown) => error)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the first write")
+    const sendingSecond = first.send(SAME_WORDS_SECOND).catch((error: unknown) => error)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 2, "the second write")
+    firstWrite.late()
+    secondWrite.late()
+    expect(await sendingFirst).toBeInstanceOf(ModRequestUnansweredError)
+    expect(await sendingSecond).toBeInstanceOf(ModRequestUnansweredError)
+    const stop = stopChannel(first.session).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    await rowOfTheWords(first, "row-first")
+    expect(first.receipts).toEqual([])
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  for (const id of [MESSAGE, SAME_WORDS_SECOND]) {
+    const mark = saved.attempts?.find((attempt) => attempt.key === `${id}#1`)
+    expect(mark?.words_digest).toMatch(/^[0-9a-f]{64}$/)
+    expect(mark?.links).toEqual(["row-first"])
+  }
+  const restarted = await sameWordsSession([], { directory, taken, now: () => clock })
+  try {
+    await rowOfTheWords(restarted, "row-second")
+    await rowOfTheWords(restarted, "row-third")
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([])
+    expect(takes).toEqual([])
+    clock += UNKNOWN_SEND_BOUND_MS + 1
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(cannotTellOn(restarted, SAME_WORDS_SECOND)).toBe(1)
+    expect(restarted.receipts).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// A reservation the restore's file holds, whose take no answer of a bridge is sure to record
+// (`takeUnrecorded`), handed by its frame after the restart: the mod names its row, the row's record
+// records the take and notes it, and the sync of the write keeps no second. Control: a record of a
+// named row that notes no take, so the sync records a second (`record-take-unnoted`).
+test("in a terminal session, a restored reservation whose frame hands it over and whose row the mod names records its take once", async () => {
+  const directory = turnDirectory()
+  const key = `${MESSAGE}#1`
+  await turnFile(directory, {
+    handled: [key],
+    receipt_states: [[key, "reserved"]],
+    attempts: [{ key, state: "reserved" }],
+  })
+  const sync = await transcriptWithRow(directory, "row-own")
+  const takes: TakenMessage[] = []
+  const restarted = await sameWordsSession([() => ({ as: "row", uuid: "row-own" })], {
+    directory,
+    rowSync: sync,
+    taken: async (take) => {
+      takes.push(take)
+    },
+  })
+  try {
+    expect(await restarted.send(MESSAGE)).toBe(true)
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+  } finally {
+    await restarted.session.close()
+    await sync.close()
   }
 })
 
@@ -3343,9 +3895,11 @@ test("in a terminal session, a new Send's write whose row the mod names records 
 // running turn lands as a fold, whose append carries the fold's own id and names the Send's row
 // only by `source_uuid`; and a row that merged earlier frames carries its own id and names them
 // only by `mergedSendUuids`. The next recovery pass reads the transcript once, with no wait, finds
-// the row, and its sync supersedes the reply with one write receipt and records the Send's take;
-// nothing more posts after it. Control: a pass that reads nothing for such a row, leaving an
-// append the only way back (`missing-row-unread`).
+// the row, and its sync supersedes the reply with one write receipt; nothing more posts after it.
+// The Send's take is recorded once in all: with its row when the mod named it, so the sync that
+// supersedes the reply keeps no second. Controls: a pass that reads nothing for such a row, leaving
+// an append the only way back (`missing-row-unread`); a record of a named row that notes no take,
+// so the sync records a second (`record-take-unnoted`).
 test.each([
   ["its row, which the mod reported before its answer", "row"],
   ["a fold that names its row", "fold"],
@@ -3411,11 +3965,10 @@ test.each([
       if (landing === "merged") live.append("merged-row")
       await live.session.router.idle()
       expect(live.receipts).toEqual([])
-      const takenBefore = takes.length
       await live.session.recover()
       await live.session.router.idle()
       expect(live.receipts).toEqual([MESSAGE])
-      expect(takes.slice(takenBefore)).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+      expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
       await live.session.recover()
       await live.session.router.idle()
       expect(live.receipts).toEqual([MESSAGE])

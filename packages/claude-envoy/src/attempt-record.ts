@@ -112,6 +112,15 @@ interface RecordFields {
   readonly receipt?: "written" | "confirmed"
   /** For `given-up`: the lasting drop its reply names. */
   readonly drop?: InboxDrop
+  /** For a Send this process saved `handed`, and a Stop's unknown mark made of one: when the
+   *  person's wait for it began (`waitStart`), in milliseconds since the epoch. The mark's
+   *  cannot-tell reply waits for the Send's bound from it where no bridge's answer can come
+   *  (`DecideInput.boundPending`). */
+  readonly since?: number
+  /** For a Stop's unknown mark of a terminal Send that awaits a row of its words: the key those
+   *  words are matched on, a SHA-256 digest (`wordsKey`, `./user-turn-router`) and never the words,
+   *  so a restart can wait for that row again (`RecordTurnState.restoredWordWaits`). */
+  readonly wordsDigest?: string
 }
 
 /** A cannot-tell answer always carries its cause, and a give-up the lasting drop its reply names. */
@@ -130,11 +139,17 @@ export interface Live {
   /** The restore's read of Claude Code's transcript has not succeeded for this restored attempt. */
   readonly restoreReadPending: boolean
   /** This process saves the attempt's record `handed`, moved from reserved, and has not handed
-   *  the Send over yet: no host has it, from this process or an earlier one. */
-  readonly handing?: boolean
+   *  the Send over yet: no host has it, from this process or an earlier one
+   *  (`RecordTurnState.handing`). */
+  readonly handing: boolean
 }
 
-export const NOT_LIVE: Live = { holds: false, syncing: false, restoreReadPending: false }
+export const NOT_LIVE: Live = {
+  holds: false,
+  syncing: false,
+  restoreReadPending: false,
+  handing: false,
+}
 
 export interface CommandInput {
   readonly state: "none" | "queued" | "started" | "answered" | "interrupted"
@@ -169,6 +184,9 @@ export interface DecideInput {
    *  keeps no journal, so nothing keeps a Send handed over again from being written twice (the
    *  router's `inbox`). A bridge that writes under the attempt's own id is guarded by that id. */
   readonly unguardedPane?: boolean
+  /** The record is a Stop's unknown mark whose Send's bound has not passed (`AttemptRecord.since`):
+   *  its cannot-tell reply waits for it. */
+  readonly boundPending: boolean
 }
 
 /** - `hand-over`: hand the Send to Claude Code, saving `handed` first.
@@ -338,7 +356,7 @@ function stopMayWithdraw(attempt: AttemptRecord | undefined, live: Live): boolea
   if (live.holds || live.restoreReadPending) return false
   if (attempt === undefined || attempt.state === "reserved") return true
   if (attempt.state === "handed") {
-    return live.handing === true && (attempt.links?.length ?? 0) === 0
+    return live.handing && (attempt.links?.length ?? 0) === 0
   }
   return attempt.state === "withdrawn" && attempt.posted !== true && idle(live)
 }
@@ -382,7 +400,7 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
     case "row-by-identity":
       return take()
     case "cannot-tell":
-      return cannotTell(attempt)
+      return cannotTell(attempt, input.boundPending)
     case "row-by-words":
       return live.syncing || live.holds ? take() : untold("words")
     case "prompt-taken":
@@ -407,10 +425,15 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
 }
 
 /** A cannot-tell answer's cell: posted, it is answered; owed, the frame posts it itself, except on
- *  the causes a recovery pass answers (`WAIT_CAUSES`). */
-function cannotTell(attempt: Extract<AttemptRecord, { state: "cannot-tell" }>): Decision {
+ *  the causes a recovery pass answers (`WAIT_CAUSES`), and a Stop's unknown mark waits for its
+ *  Send's bound before that pass posts it (`boundPending`). */
+function cannotTell(
+  attempt: Extract<AttemptRecord, { state: "cannot-tell" }>,
+  boundPending: boolean,
+): Decision {
   if (attempt.posted === true) return answer("taken", "nothing")
   if (WAIT_CAUSES[attempt.cause] !== true) return untold(attempt.cause)
+  if (owedUnknownMark(attempt) && boundPending) return answer("wait", "nothing")
   return {
     frame: "wait",
     pass: "cannot-tell",

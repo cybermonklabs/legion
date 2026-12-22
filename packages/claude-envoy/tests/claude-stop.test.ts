@@ -38,6 +38,7 @@ import {
 } from "../src/user-turn-router"
 import {
   readUserTurnState,
+  UNKNOWN_SEND_BOUND_MS,
   type UnreadNativeRows,
   type UserTurnState,
   type UserTurnStateFile,
@@ -658,6 +659,160 @@ test("a Stop whose bridge answer leaves out a restored handed Send names nothing
     expect(rig.written).toEqual([key])
     expect(takes).toEqual([{ sessionId: SESSION, messageId: id }])
     expect(rig.replies).toEqual([])
+  } finally {
+    rig.close()
+  }
+})
+
+/** Sends a frame again (`again`), and waits until that frame ends or hands the bridge a line, which
+ *  `requests` then holds: a frame that hands the Send over again waits for an answer no line of
+ *  the row gives. */
+async function sendAgain(
+  requests: readonly unknown[],
+  again: () => Promise<unknown>,
+): Promise<void> {
+  const before = requests.length
+  let ended = false
+  void again()
+    .catch(() => undefined)
+    .finally(() => {
+      ended = true
+    })
+  await until("the frame sent again to end or hand the bridge a line", () => {
+    return ended || requests.length > before
+  })
+}
+
+// A Send whose line went to a guarded bridge on a connection that ended before the bridge answered
+// it: the bridge read the line and keeps it, so it may still hand it to Claude Code, and the Send
+// stays handed, no Stop's to withdraw by this session's own record. A Stop whose bridge withdrew no
+// line names nothing of it and leaves it unknown, resting on its line's own row: its frame that
+// comes back hands nothing over again, no pass inside its bound posts its cannot-tell reply, and the
+// first pass past it posts one, since no answer of the bridge can come on that ended connection. Its
+// own row then lands and supersedes that reply with one write receipt and one take. Controls: an
+// unanswered line that puts the record back to reserved, which the Stop withdraws and names
+// (`pane-unanswered-unhands`); a Stop that leaves the handed Send as it is, whose frame hands it
+// over again (`stop-covers-nothing`); a mark whose reply the first pass after the Stop posts
+// (`unknown-mark-posts-at-stop`).
+test("a Send whose line's connection ended before the bridge answered is named by no Stop, its frame hands nothing over again, its cannot-tell reply comes at its bound, and its own row then gets one write receipt and one take", async () => {
+  const id = messageId(1)
+  const key = `${id}#1`
+  const takes: TakenMessage[] = []
+  // The server stamps each frame's wait start from the wall clock, so the turn state's clock starts
+  // there.
+  let clock = Date.now()
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    now: () => clock,
+    taken: async (take) => {
+      takes.push(take)
+    },
+  })
+  const cannotTell = () =>
+    rig.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY).length
+  try {
+    const sent = rig.delivery.enqueue(send(1), openDelivery).catch(() => undefined)
+    ;(await rig.next(0)).disconnect()
+    await sent
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    ;(await rig.next(1)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    await sendAgain(rig.requests, () => rig.delivery.enqueue(send(1), openDelivery))
+    expect(rig.requests).toHaveLength(2)
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS - 1_000
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(0)
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(1)
+    rig.router.observe(liveRow(inboxAttemptUUID({ messageId: id, attempt: 1 })))
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(rig.written).toEqual([key])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: id }])
+    expect(cannotTell()).toBe(1)
+  } finally {
+    rig.close()
+  }
+})
+
+// A Stop comes while a guarded bridge still holds a Send's line unanswered, and withdrew no line.
+// The Stop covers the Send while its write holds it. Its bound is the bridge's own: past 30 s from
+// the Send's arrival no pass posts a cannot-tell reply while the bridge can still answer the line,
+// and when the bridge answers it at its bound, transcript_unread, the next pass posts one, and none
+// after. Control: the plugin's own clock ends the wait for the bridge's answer 30 s from the Send's
+// arrival, so a pass posts the reply before the bridge answers (`held-send-clock-from-arrival`).
+test("a Send a guarded bridge still holds at a Stop that names nothing of it gets its cannot-tell reply when the bridge answers its line at its bound, and none before", async () => {
+  const id = messageId(1)
+  const key = `${id}#1`
+  let clock = Date.now()
+  const rig = await bridge(undefined, undefined, { receipts: true, now: () => clock })
+  const cannotTell = () =>
+    rig.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY).length
+  try {
+    const sent = rig.delivery.enqueue(send(1), openDelivery).catch(() => undefined)
+    const line = await rig.next(0)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    ;(await rig.next(1)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
+    for (const _pass of [1, 2]) {
+      await rig.router.recover()
+      await rig.router.idle()
+      expect(cannotTell()).toBe(0)
+    }
+    line.answer({ ok: false, code: "transcript_unread", error: "the bridge never wrote it" })
+    await sent
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(1)
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(1)
+    expect(rig.requests).toHaveLength(2)
+  } finally {
+    rig.close()
+  }
+})
+
+// A Stop covers a Send whose line a guarded bridge still holds, and the line's connection then ends
+// before the bridge answered it: the bridge may still hand the line to Claude Code, so the Send is
+// left unknown, as the Stop that covered it leaves it, and its frame that comes back hands nothing
+// over again. No answer of the bridge can come on the ended connection, so its cannot-tell reply
+// comes from the first pass past its bound. Controls: a Stop that covers no Send a write still
+// holds, so the ended connection leaves the Send handed and its frame hands it over again
+// (`stop-covers-no-held-send`); a Stop that leaves every handed Send as it is
+// (`stop-covers-nothing`); a mark whose reply the first pass after the Stop posts
+// (`unknown-mark-posts-at-stop`).
+test("a Send a Stop covered while a guarded bridge held its line, whose connection then ended unanswered, is never handed over again and gets its cannot-tell reply at its bound", async () => {
+  const id = messageId(1)
+  const key = `${id}#1`
+  let clock = Date.now()
+  const rig = await bridge(undefined, undefined, { receipts: true, now: () => clock })
+  const cannotTell = () =>
+    rig.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY).length
+  try {
+    const sent = rig.delivery.enqueue(send(1), openDelivery).catch(() => undefined)
+    const line = await rig.next(0)
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    ;(await rig.next(1)).answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    line.disconnect()
+    await sent
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+    await sendAgain(rig.requests, () => rig.delivery.enqueue(send(1), openDelivery))
+    expect(rig.requests).toHaveLength(2)
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(0)
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
+    await rig.router.recover()
+    await rig.router.idle()
+    expect(cannotTell()).toBe(1)
   } finally {
     rig.close()
   }

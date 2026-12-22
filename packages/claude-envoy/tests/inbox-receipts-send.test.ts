@@ -46,6 +46,7 @@ import {
   type ReceiptTurnState,
   type RecordTurnState,
   readUserTurnState,
+  UNKNOWN_SEND_BOUND_MS,
   type UserTurnState,
   userTurnState,
   userTurnStateFile,
@@ -104,7 +105,7 @@ interface Line {
 
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
  *  take, undefined for a refusal that carries no code, `malformed` for an answer that names the
- *  line and says nothing of it), once `answered` settles where it is given, and keeping each
+ *  line and says nothing of it, `hangup` for none: the connection the line came on ends unanswered),
  *  receipts connection. `answerWith` changes the answer of the lines after it, and when they are
  *  answered. A stop line is answered stopped, once the gate `holdStops` sets settles where one is
  *  set, and names the Send only while the bridge answers its line `withdrawn`. A card of an
@@ -174,6 +175,10 @@ async function bridge(
           else void stopGate.then(() => socket.write(text))
         }
         if (line.kind !== undefined) continue
+        if (line.message !== undefined && answering === "hangup") {
+          socket.destroy()
+          return
+        }
         const cardRefused =
           cardCode !== undefined && line.message === undefined && line.legacy_uuid !== undefined
         const notice = line.content?.includes("message not shown") === true
@@ -1796,11 +1801,12 @@ test("a message a Stop could not take gets the bridge's withdrawal reply once, f
 
 // A process before this one handed the Send's line to a bridge that takes receipts, which holds it
 // undecided, and died; that bridge journals its lines across the restart, so it may hold the line
-// of any reservation the restore reads, and only its own answer that it removed the line untaken
-// withdraws one. A Stop whose bridge withdrew no line names nothing of the Send, nor does a second
-// Stop, and the Send stays owed. Claude Code then starts it, the bridge's settled line comes, and
-// the Send gets one write receipt and one take, and no Stop's reply. Control: a receipt session's
-// Stop that withdraws a restored reservation by its own record (`receipt-stop-withdraws-restored`).
+// of a restored plain reservation still reserved, and only its own answer that it removed the line
+// untaken withdraws one. A Stop whose bridge withdrew no line names nothing of the Send, nor does a
+// second Stop, and the Send stays owed. Claude Code then starts it, the bridge's settled line
+// comes, and the Send gets one write receipt and one take, and no Stop's reply. Control: a receipt
+// session's Stop that withdraws a restored reservation by its own record
+// (`receipt-stop-withdraws-restored`).
 test("a Stop of a restarted pane whose bridge withdrew no line names nothing of the restored Send that bridge holds, nor does a second Stop, and the bridge's settled line posts one write receipt", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
@@ -1837,6 +1843,58 @@ test("a Stop of a restarted pane whose bridge withdrew no line names nothing of 
     expect(second.replies).toEqual([])
   } finally {
     await second.close()
+  }
+})
+
+// A Send whose line went to a bridge that takes receipts on a connection that ended before the
+// bridge answered it: the bridge read the line and keeps it in its journal, so it may still hand it
+// to Claude Code, and the Send is no Stop's to withdraw by this session's own record. A Stop whose
+// bridge withdrew no line names nothing of it and leaves it unknown, so its frame that comes back
+// hands the bridge no second line, and its cannot-tell reply comes from the first pass past its
+// bound, and none before. Controls: a line whose connection ended that a Stop may then withdraw by
+// its own record, which it names (`receipt-unanswered-withdrawable`); a Stop that leaves it as it
+// is, whose frame hands the bridge the line again (`stop-covers-nothing`); a mark whose reply the
+// first pass after the Stop posts (`unknown-mark-posts-at-stop`).
+test("in a pane whose bridge takes receipts, a Send whose line's connection ended before the bridge answered is named by no Stop, its frame hands the bridge no second line, and its cannot-tell reply comes at its bound", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "hangup")
+  // The server stamps each frame's wait start from the wall clock, so the turn state's clock starts
+  // there.
+  let clock = Date.now()
+  const session = await pane(directory, undefined, { stops: true, clock: () => clock })
+  const cannotTell = () =>
+    session.posts.filter(
+      ([kind, result]) =>
+        kind === "reply" &&
+        typeof result === "object" &&
+        result !== null &&
+        "error" in result &&
+        result.error === NATIVE_WRITE_UNKNOWN_REPLY,
+    ).length
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await session.nats.settled("_INBOX.send")
+    expect(inbox.sends()).toHaveLength(1)
+    expect(await session.turnStop().stopTurn("bridge-turn")).toEqual({
+      outcome: "stopped",
+      withdrawn: [],
+      withdrawn_attempts: [],
+    })
+    expect(session.state().withdrawal(KEY)).toBeUndefined()
+    inbox.answerWith("ok")
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 2, reply: "_INBOX.again" })
+    await session.nats.settled("_INBOX.again")
+    expect(inbox.sends()).toHaveLength(1)
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS - 1_000
+    await session.router().recover()
+    expect(cannotTell()).toBe(0)
+    clock = Date.now() + UNKNOWN_SEND_BOUND_MS + 1
+    await session.router().recover()
+    expect(cannotTell()).toBe(1)
+    await session.router().recover()
+    expect(cannotTell()).toBe(1)
+  } finally {
+    await session.close()
   }
 })
 

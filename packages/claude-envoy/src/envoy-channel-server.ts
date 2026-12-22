@@ -1951,10 +1951,7 @@ export function createChannelDelivery(input: {
       const stoppedSession = input.identity.id
       // A restarted process can hold a reserved Send before any frame of it arrives. Capture it
       // alongside the waiting frames so its withdrawal is durable before the Stop names it, where
-      // the Stop may withdraw it by this session's record (`canWithdraw`): one a host may still
-      // hold, handed to the bridge or the mod by this process or an earlier one, or beside a
-      // bridge that takes receipts any the restore read, is withdrawn only on that host's own
-      // answer that it removed it untaken, below, and otherwise named nothing and left owed.
+      // the Stop may withdraw it by this session's record (`canWithdraw`).
       const restored =
         routing === undefined
           ? []
@@ -2354,6 +2351,20 @@ export function createChannelDelivery(input: {
                   settle: settleStopWithdrawal(entry.state, entry.key),
                 })
               }
+            }
+            // A Send handed to the bridge or the mod, by this process or an earlier one, that this
+            // Stop names nothing of may still run: its host's cancel can end with Claude Code
+            // starting it. It is covered before the frames this Stop held go on, and on disk
+            // before the answer, so none of them, and no frame after, hands it over again
+            // (`UserTurnRouter.coverHanded`).
+            if (stopped !== undefined && routing !== undefined) {
+              leftUnknown.push(
+                routing.router.coverHanded().catch((error: unknown) => {
+                  input.stderr(
+                    `envoy-channel: could not save the Sends a Stop covered — ${messageFor(error)}\n`,
+                  )
+                }),
+              )
             }
             stopHolds.delete(hold.promise)
             hold.resolve()
