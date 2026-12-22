@@ -5,10 +5,13 @@
 // for a sign-in, for a dev box and for a person's pod. A session name belongs to one principal, so
 // a pod's replacement and a workflow's next run keep writing under the name their predecessor
 // held, and a caller of any other principal is refused it unless its account is paired with the
-// holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod
+// holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), it is a registered pod
 // whose session, holder, account and registrar match a declared handover
-// (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession). Neither exception takes a fixed
-// or reserved name. A machine's personless trade proved with the key of the holder's own live
+// (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession), or it is a person's sign-in
+// whose actor token proves a machine of the account that holds the name, admitted under it at a
+// trade where that machine's own trade under the name would be granted, for a token of at most
+// five minutes (the oauth provider's actingMachine). None of these exceptions reaches a fixed or
+// reserved name. A machine's personless trade proved with the key of the holder's own live
 // session enrollment of the name writes under it and leaves it the holder's
 // (oauthstore.ExchangeClaim.Key).
 // Instance is the second rule beside it, and the only thing that separates two callers of one
@@ -230,7 +233,9 @@ type Claims struct {
 	// what the broker records as the name's holder, so a caller that may exchange cannot mint a
 	// token naming a session another principal writes under, unless the broker pairs the caller's
 	// account with that principal's (oauthstore.Store.SetSessionPairs), when the claim takes the
-	// name. It is the listed identity of the caller's kind, spelled with that kind first
+	// name, or that principal is the machine account acting for the caller, when the claim is
+	// admitted under the name and that account keeps it. It is the
+	// listed identity of the caller's kind, spelled with that kind first
 	// (account:, workflow:, workflow-results:, google:, person:, and oauthwire.ConsentedPrincipal's
 	// consented: for a Dispatch sign-in) so principals of two kinds never compare equal, and every
 	// caller of one listed identity is one holder (the package doc), but for a Dispatch sign-in:

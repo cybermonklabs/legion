@@ -150,7 +150,7 @@ const clearSeededTaskProgress = `
 // SeedStoredVersionForTest appends to artifactID's history one version whose stored markdown is
 // markdown byte for byte, with no event, as the offline seed (cmd/dispatch-seed) writes a
 // document's versions, and does with the issue's task count what progress says, in the same
-// transaction. No parse a write makes reads markdown, so a test stores the spelling a fixture
+// transaction. No parse a write makes rewrites markdown, so a test stores the spelling a fixture
 // holds - a CRLF line end, a form the read-back refuses, a control no writer of this build
 // stores - and every route that reads a version reads it as stored. It is mounted only through
 // Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
@@ -169,7 +169,11 @@ const clearSeededTaskProgress = `
 //
 // The version carries no render stamp (RenderStamp), so a read of the document's text renders
 // its tree, and it records the head of the stored history it is written at: a settlement owed
-// for updates stored before it finds no content past it and versions none of them over it.
+// for updates stored before it finds no content past it and versions none of them over it. It
+// declares the schema version of the tree markdown parses to (pmdoc.DocumentSince), as every
+// writer's version does, or, where markdown does not parse, this build's own
+// (pmdoc.SchemaVersion). Either declaration admits the version, so the seed is never refused for
+// its content.
 //
 // tree, where it is not empty, is the whole state of a document a browser wrote, as one Yjs V1
 // update (the corpus's yjs_update_v1_b64), and its tree is written into the document's live tree
@@ -222,7 +226,11 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{})
+	schemaVersion := pmdoc.SchemaVersion()
+	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
+		schemaVersion = pmdoc.DocumentSince(parsed)
+	}
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
 	if err != nil {
 		return model.Version{}, err
 	}
