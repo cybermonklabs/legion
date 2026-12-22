@@ -60,7 +60,9 @@ theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧
+        let final := repairStaleFinishedAttesters (returnLacking D)
+        plant s (NewSettle t) = (final.s, final.effects) := by
   intro s t hN
   rw [plant_other fun h => junk_ne t h.2]
   exact settle_passes_step.at_newSettle s t hN

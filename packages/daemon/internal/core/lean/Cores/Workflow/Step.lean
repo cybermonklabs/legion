@@ -601,8 +601,11 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
         st := tellInputHead st input.key input.head verdict read.head
         let place := lastImplementation u
         if place != 0 then
-          st := returnInput st input.key place { (default : FailedInput) with task := t.id,
-            place := run.place, input := input.key, head := input.head } carried
+          if aTaskVerifies st.s.tasks then
+            st := waitVerifying st (taskIndex st.s.tasks input.key).1
+          else
+            st := returnInput st input.key place { (default : FailedInput) with task := t.id,
+              place := run.place, input := input.key, head := input.head } carried
   return (st.s, st.effects)
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its

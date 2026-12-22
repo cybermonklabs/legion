@@ -1022,7 +1022,9 @@ def aCarriedDone : Task := { aEnded "old" with state := TaskDone, endedUnmerged 
 def xJoining : Task := { xGiven with «at» := 1, state := TaskRunning, wait := WaitJoin, joinAttempt := 1 }
 
 /-- `t`, a tester of `a`: a reviewing step that attests, needing `a`. -/
-def tTesting : Task := { (default : Task) with id := "t", line := [reviewStep], needs := ["a"], state := TaskRunning }
+def tTesting : Task :=
+  { (default : Task) with id := "t", line := [reviewStep], needs := ["a"], attestationTargets := some ["a"],
+    state := TaskRunning }
 
 /-- The change's run with its task `a`, `x` joining `a` and `t` testing it. -/
 def reworkCase (a : Task) : Stepping :=

@@ -370,8 +370,8 @@ theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Ow
   · exact hM.2.2.1
   · exact (hM.trans (same_emit _ _)).2.2.2
 
-theorem same_queue (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
-    Same st (queueAttestationRead st s T scoped) := by
+theorem same_queue (st : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    Same st (queueAttestationRead st s T atMergeGate) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split

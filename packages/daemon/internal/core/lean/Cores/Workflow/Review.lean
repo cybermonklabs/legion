@@ -424,7 +424,7 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
       return (false, st)
     let read := read && «of» && a.sourceHead == input.passedHead && a.readHead == head && a.verdict == VerdictRead
     let constructed := head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs id == input.passedHead
-    if input.passedHead == "" || id != t.id && !stepsPassed input || !constructed && !read then
+    if input.passedHead == "" || id != t.id && !inputPassed input || !constructed && !read then
       return (false, st)
     approvals := approvals ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry,
                                  attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,

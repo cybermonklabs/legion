@@ -677,19 +677,32 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
     have hshut : ¬ GateOpensAt y k := by
       intro ho
       unfold GateOpensAt at ho hno
-      rw [hfin, hU] at ho
-      rw [finish_finished hck.2.2.1, hck_k] at hno
+      rw [hfin] at ho
+      rw [finish_finished hck.2.2.1] at hno
       have hkeep := keeps_rej hck hQy
+      have indexed (tasks : List Task) (hn : (tasks.map (·.id)).Nodup) (hi : k < tasks.length) :
+          taskOf tasks (tasks.getD k default).id = (tasks.getD k default, true) := by
+        have hm : tasks.getD k default ∈ tasks := Rows.getD_mem hi
+        have hf : (taskOf tasks (tasks.getD k default).id).2 = true := by
+          unfold taskOf
+          rw [Rows.taskIndex_eq]
+          cases hf : Rows.firstIndex (tasks.getD k default).id (tasks.map (·.id))
+          · exact (Rows.firstIndex_none hf (List.mem_map_of_mem hm)).elim
+          · rfl
+        exact Prod.ext (Rows.taskOf_getD hn hm) hf
+      have hN' : ((settleAt x k).s.tasks.map (·.id)).Nodup := hkeep.tasks.ids ▸ hyN0
+      rw [indexed y.s.tasks hyN0 (by rw [hylen]; exact hk), hU] at ho
+      rw [indexed (settleAt x k).s.tasks hN' (by rw [hck.1]; exact hk), hck_k] at hno
       have hfrom := hck.2.2.2.1
       have hto := hQy.2.2.2.1
       have hid := not_rejoined_id hN hk hnr
-      have hpend := auxiliaryPending_rej hkeep.tasks (x.s.tasks.getD k default).id
+      have hpend := auxiliaryPending_rej hkeep (x.s.tasks.getD k default).id
         (hto.generation.trans hfrom.generation.symm) (hto.lingers.trans hfrom.lingers.symm)
         (hto.outOfWorkflow.trans hfrom.outOfWorkflow.symm) (hto.agentWaiters.trans hfrom.agentWaiters.symm)
         (hto.openRuns.trans hfrom.openRuns.symm)
         ((hQy.2.2.2.2 _ hid).2.trans
           (hck.2.2.2.2 _ (fun j hj => hid j (Nat.lt_trans hj hk))).2.symm)
-      exact hno (gateOpen_rej hkeep _ (fun hp => hpend ▸ hp) ho)
+      exact hno ⟨rfl, ho.2.1, gateOpen_rej hkeep _ hpend ho.2.2⟩
     have hwait : (y.s.tasks.getD k default).wait = WaitAttestation := by rw [hU]; exact hmx.1.2.1
     have hy0 : waitAttestation y k = y := waitAttestation_waiting y k hwait
     have hq := (claim_step hk hm hck rfl (hL.2.2.2.2.2.1 k hk)).2 hmx

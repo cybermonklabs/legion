@@ -38,7 +38,9 @@ theorem refutes :
       ∃ R A B C D : Stepping,
         VerifyingReleased { s, effects := [], «at» := t } R ∧
         AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+          JoinedAgain C D ∧
+          let final := repairStaleFinishedAttesters (returnLacking D)
+          settle s t = (final.s, final.effects) := by
   intro h
   obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
   rw [show R = releaseVerifying { s := settleState, effects := [], «at» := 300 } from hR0,

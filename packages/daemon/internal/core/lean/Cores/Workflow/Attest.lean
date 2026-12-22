@@ -939,8 +939,8 @@ head, asked where its needs are done and no read of its own current head stands 
 (`readStands`), once in a step. A head is read once for those inputs: a read that stands answers for them, whether it
 found every one or lacks one (`readLacksInput`). The read names the entry of `t`'s run at its place; where the current
 generation holds none, no read is asked (`unreadable`). -/
-def queueAttestationRead (st : Stepping) (s : State) (t : Task) (scoped : Bool := false) : Stepping :=
-  if !scoped && !inputsDone s.tasks t || readStands s t then st
+def queueAttestationRead (st : Stepping) (s : State) (t : Task) (atMergeGate : Bool := false) : Stepping :=
+  if !atMergeGate && !inputsDone s.tasks t || readStands s t then st
   else
     let (run, ok) := latestRunAt s.runs t.id t.«at»
     if !ok then st

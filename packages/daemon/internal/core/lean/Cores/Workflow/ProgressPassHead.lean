@@ -748,7 +748,7 @@ theorem Ph.tellInputHead {st : Stepping} {input source verdict head : String} (h
   repeat' ph_step
 
 theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task}
-    (h : Ph st) (scoped : Bool := false) : Ph (queueAttestationRead st s' t scoped) := by
+    (h : Ph st) (atMergeGate : Bool := false) : Ph (queueAttestationRead st s' t atMergeGate) := by
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ph_step
 

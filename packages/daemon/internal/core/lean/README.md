@@ -79,5 +79,7 @@ An `Int64` is 8 bytes, little-endian two's complement.
 A `Bool` is one byte, 0 or 1.
 A count, a string's byte length or a list's length, is an unsigned LEB128 varint.
 A string is its count and its UTF-8 bytes; both readers refuse bytes that are not UTF-8, since a Lean `String` holds only UTF-8, so a comparison's generator writes only UTF-8.
-A list is its count and its elements in the order the Go keeps them, so nil and empty encode the same.
-A struct is its fields in the order Go declares them.
+A list is its count and its elements, in order. Nil and empty lists encode the same unless the field has an explicit presence bit.
+Workflow's `Task.AttestationTargets` and `AuxiliaryRead.Inputs` have that bit, so an absent list and a present empty list are distinct.
+`Run.AuxiliaryRead`, `Owe.AuxiliaryRead`, and `Handoff.Auxiliary` start with a presence bit; only the present case carries fields. A present auxiliary read must name a nonempty head.
+A record follows its Go writer's field order.

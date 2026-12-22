@@ -769,8 +769,8 @@ theorem KeepsMerged.tellInputHead {a x : Stepping} {input source verdict head : 
   repeat' km_step
 
 theorem KeepsMerged.queueAttestationRead {a x : Stepping} {s' : State} {t : Task}
-    (h : KeepsMerged a x) (scoped : Bool := false) :
-    KeepsMerged a (queueAttestationRead x s' t scoped) := by
+    (h : KeepsMerged a x) (atMergeGate : Bool := false) :
+    KeepsMerged a (queueAttestationRead x s' t atMergeGate) := by
   ok_unfold [Workflow.queueAttestationRead]
   repeat' km_step
 

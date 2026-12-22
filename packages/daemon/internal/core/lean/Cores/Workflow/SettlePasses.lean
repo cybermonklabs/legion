@@ -677,7 +677,9 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧
+        let final := repairStaleFinishedAttesters (returnLacking D)
+        settle s t = (final.s, final.effects) := by
   have hNR : ((releaseVerifying { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup := by
     rw [releaseVerifying_ids]
     exact hN
@@ -699,7 +701,9 @@ def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := e.«at» } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧
+        let final := repairStaleFinishedAttesters (returnLacking D)
+        f s e = (final.s, final.effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
@@ -707,7 +711,9 @@ theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effec
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
       AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+        JoinedAgain C D ∧
+        let final := repairStaleFinishedAttesters (returnLacking D)
+        f s (NewSettle t) = (final.s, final.effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by

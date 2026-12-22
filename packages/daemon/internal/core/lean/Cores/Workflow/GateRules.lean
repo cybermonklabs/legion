@@ -137,7 +137,7 @@ def roundTells (X : Stepping) : Stepping :=
   X.s.tasks.foldl (fun st t =>
     if (!implements t || !stepsPassed t) = true then st
     else X.s.evidence.foldl (fun st a =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationDeclared X.s a) = true then
         tellInputHead st t.id t.passedHead "passed" a.readHead
       else st) st) X
 
@@ -410,9 +410,9 @@ theorem complete_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
   rw [h1]
   exact Iff.rfl
 
-theorem queue_state (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
-    (queueAttestationRead st s T scoped).s = st.s ∨
-      (queueAttestationRead st s T scoped).s = { st.s with lastEffect := st.s.lastEffect + 1 } := by
+theorem queue_state (st : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    (queueAttestationRead st s T atMergeGate).s = st.s ∨
+      (queueAttestationRead st s T atMergeGate).s = { st.s with lastEffect := st.s.lastEffect + 1 } := by
   unfold queueAttestationRead
   dsimp only
   repeat' split

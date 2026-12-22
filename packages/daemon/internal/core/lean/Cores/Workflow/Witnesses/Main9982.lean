@@ -308,7 +308,7 @@ def integration (aPull : String) : State :=
         id := "t",
         line := [{ (default : LineStep) with
                    phase := Testing, role := Tester, claim := "LEG-7/tester", attests := true, type := TypeTesting }],
-        «at» := 1, state := TaskRunning, needs := ["a", "c"], joinedHead := "t0",
+        «at» := 1, state := TaskRunning, needs := ["a", "c"], attestationTargets := some ["a", "c"], joinedHead := "t0",
         joinedInputs := [{ key := "a", head := "a0" }, { key := "c", head := "c0" }], joinAttempt := 1,
         pullState := PullRequestOpen, pullHead := "t1" }],
     runs := [

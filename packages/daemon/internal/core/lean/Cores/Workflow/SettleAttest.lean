@@ -179,8 +179,8 @@ theorem rows_tellInputHead (st : Stepping) (input source verdict head : String) 
     | exact h
     | simp only [ForInStep.run, emit]; exact h
 
-theorem rows_queue (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
-    (queueAttestationRead st s T scoped).s.rows = st.s.rows := by
+theorem rows_queue (st : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    (queueAttestationRead st s T atMergeGate).s.rows = st.s.rows := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -210,11 +210,10 @@ theorem finishPass_tasks (st : Stepping) :
         else do
           let __s ←
             forIn st.s.evidence st_1 fun a __s =>
-              have st := __s;
-              if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
-                have st := tellInputHead st t.id t.passedHead "passed" a.readHead;
-                pure (ForInStep.yield st)
-              else pure (ForInStep.yield st)
+              if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+                  attestationDeclared st.s a) = true then
+                pure (ForInStep.yield (tellInputHead __s t.id t.passedHead "passed" a.readHead))
+              else pure (ForInStep.yield __s)
           have st : Stepping := __s
           pure (ForInStep.yield st) : Id Stepping) → X.s.rows = st.s.rows ∧ X.s.tasks = st.s.tasks := by
       rintro X rfl
@@ -274,42 +273,44 @@ theorem finishPass_tasks (st : Stepping) :
 
 /-! ## One round of the copy is `roundWritten` -/
 
-theorem tells_inner (t : Task) : ∀ (evs : List Attestation) (st : Stepping),
+theorem tells_inner (s : State) (t : Task) : ∀ (evs : List Attestation) (st : Stepping),
     (forIn (m := Id) evs st fun a r =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationDeclared s a) = true then
         pure (ForInStep.yield (tellInputHead r t.id t.passedHead "passed" a.readHead))
       else pure (ForInStep.yield r)) =
     evs.foldl (fun st a =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationDeclared s a) = true then
         tellInputHead st t.id t.passedHead "passed" a.readHead
       else st) st
   | [], _ => rfl
   | a :: evs, st => by
     simp only [List.forIn_cons, List.foldl_cons]
-    split <;> exact tells_inner t evs _
+    split <;> exact tells_inner s t evs _
 
-theorem tells_outer (evs : List Attestation) : ∀ (L : List Task) (st : Stepping),
+theorem tells_outer (s : State) (evs : List Attestation) : ∀ (L : List Task) (st : Stepping),
     (forIn (m := Id) L st fun t r =>
       if (!implements t || !stepsPassed t) = true then pure (ForInStep.yield r)
       else do
         let r ← forIn evs r fun a r =>
-          if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+          if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+              attestationDeclared s a) = true then
             pure (ForInStep.yield (tellInputHead r t.id t.passedHead "passed" a.readHead))
           else pure (ForInStep.yield r)
         pure (ForInStep.yield r)) =
     L.foldl (fun st t =>
       if (!implements t || !stepsPassed t) = true then st
       else evs.foldl (fun st a =>
-        if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+        if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+            attestationDeclared s a) = true then
           tellInputHead st t.id t.passedHead "passed" a.readHead
         else st) st) st
   | [], _ => rfl
   | t :: L, st => by
     simp only [List.forIn_cons, List.foldl_cons]
     split
-    · exact tells_outer evs L _
-    · rw [← tells_inner t evs st]
-      exact tells_outer evs L _
+    · exact tells_outer s evs L _
+    · rw [← tells_inner s t evs st]
+      exact tells_outer s evs L _
 
 theorem queue_with_tasks (R : Stepping) (s : State) (t : Task) (ts : List Task) :
     queueAttestationRead { R with s.tasks := ts } s t = { queueAttestationRead R s t with s.tasks := ts } := by
@@ -991,8 +992,8 @@ theorem roundsFrame_emit_read (x : Stepping) (e : Effect) (hk : e.kind = EffectR
 theorem roundsFrame_tasks (x : Stepping) (ts : List Task) : RoundsFrame x { x with s.tasks := ts } :=
   ⟨by unfold Keeps4; rfl, rfl, fun _ h => h, [], by simp, by simp, by simp⟩
 
-theorem roundsFrame_queue (x : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
-    RoundsFrame x (queueAttestationRead x s T scoped) := by
+theorem roundsFrame_queue (x : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    RoundsFrame x (queueAttestationRead x s T atMergeGate) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split

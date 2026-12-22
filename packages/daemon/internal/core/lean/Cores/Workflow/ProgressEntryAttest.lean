@@ -26,8 +26,8 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The read and the tells -/
 
-theorem fr_queueAttestationRead (st : Stepping) (s : State) (t : Task) (scoped : Bool := false) :
-    Fr st (queueAttestationRead st s t scoped) := by
+theorem fr_queueAttestationRead (st : Stepping) (s : State) (t : Task) (atMergeGate : Bool := false) :
+    Fr st (queueAttestationRead st s t atMergeGate) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split

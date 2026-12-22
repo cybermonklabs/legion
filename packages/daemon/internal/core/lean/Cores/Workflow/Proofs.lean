@@ -5487,8 +5487,8 @@ theorem map_at_set {l : List Task} {i : Nat} {x : Task} (h : x.«at» = (l.getD 
   conv => rhs; rw [← set_getD_self l i, List.map_set]
   rw [h]
 
-theorem queueAttestationRead_frame (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
-    AttestFrame st (queueAttestationRead st s T scoped) := by
+theorem queueAttestationRead_frame (st : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    AttestFrame st (queueAttestationRead st s T atMergeGate) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -5797,8 +5797,8 @@ theorem HeldFrame.told {a b : Stepping} (h : HeldFrame a b) (o : List Told) :
     HeldFrame a { b with s.told := o } :=
   h.trans ⟨b.s.tasks, o, b.s.runningAgents, b.s.lastEffect, rfl⟩
 
-theorem queueAttestationRead_held (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
-    HeldFrame st (queueAttestationRead st s T scoped) := by
+theorem queueAttestationRead_held (st : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    HeldFrame st (queueAttestationRead st s T atMergeGate) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -5970,8 +5970,8 @@ theorem doneEvery_set_done (l : List Task) (k : Nat) (hp : (l.getD k default).st
         simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by simpa using hl), hl]
     · exact Or.inl (getD_set_ne_proof h)
 
-theorem queueAttestationRead_tasks (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
-    (queueAttestationRead st s T scoped).s.tasks = st.s.tasks := by
+theorem queueAttestationRead_tasks (st : Stepping) (s : State) (T : Task) (atMergeGate : Bool := false) :
+    (queueAttestationRead st s T atMergeGate).s.tasks = st.s.tasks := by
   unfold queueAttestationRead
   dsimp only
   repeat' split

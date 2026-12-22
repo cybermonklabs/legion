@@ -41,7 +41,7 @@ theorem Fields.finishAttested {a st : Stepping} (h : Fields a st) : Fields a (Wo
   exact h
 
 theorem Fields.queueAttestationRead {a st : Stepping} {s' : State} {t : Task}
-    (h : Fields a st) (scoped : Bool := false) : Fields a (Workflow.queueAttestationRead st s' t scoped) := by
+    (h : Fields a st) (atMergeGate : Bool := false) : Fields a (Workflow.queueAttestationRead st s' t atMergeGate) := by
   fields_unfold [Workflow.queueAttestationRead]
   repeat' fields_step
 

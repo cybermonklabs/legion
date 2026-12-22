@@ -100,7 +100,10 @@ theorem fires :
 /-- CLOSED: `RevokeMeetsWait` refuses the revoke with the old wait. -/
 theorem refutes : ¬ RevokeMeetsWait returnOld := fun h => by
   obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
-  exact (h base 2 default hC hti ha himp hin hf hw).1 fires.2.2
+  have hO : OrdinaryOwedAt (returnOld base 2 default).2.s (base.s.tasks.getD 2 default) := by
+    unfold OrdinaryOwedAt
+    decide +kernel
+  exact (h base 2 default hC hti ha himp hin hf hw).1 hO
 
 /-- The control: the copy's `returnAttested` meets the statement over every stepping. -/
 theorem control : RevokeMeetsWait returnAttested := revoke_meets_wait
@@ -118,7 +121,9 @@ theorem control_here :
   have hmem : "a" ∈ failedFor base 2 := by decide +kernel
   have hs := h.2 (by decide +kernel) "a" hmem (by rw [hidx]; decide +kernel) (by rw [hidx]; decide +kernel)
   rw [hidx] at hs
-  exact ⟨h.1, by decide +kernel, hs⟩
+  refine ⟨?_, by decide +kernel, hs⟩
+  unfold OwedAt
+  decide +kernel
 
 /-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.copy_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_withdraws
