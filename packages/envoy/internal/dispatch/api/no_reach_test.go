@@ -1551,10 +1551,12 @@ var readRelations = map[string][]string{
 // the top level alone, or of the fields the document requires, passes a nested field and one Go
 // leaves out where it is empty (`omitempty`).
 //
-// Four paths are not the fork point's, and each is named where it stands: deleted_at and
+// Eight paths are not the fork point's, and each is named where it stands: deleted_at and
 // deleted_by of the comment and of its replies, which pull request #3512 (INFRA-1523) adds to
-// every comment by its R3 and not this child. Every other path is the fork point's, so a field
-// the store adds to either read still fails here as one the read did not answer.
+// every comment by its R3 and not this child, and direct_session_id and broadcast_id of the
+// comment and of its replies, the two members release 1 gives every comment read (its spec, "The
+// frame of a direct post"). Every other path is the fork point's, so a field the store adds to
+// either read still fails here as one the read did not answer.
 var readAnswerPaths = map[string][]string{
 	"GET /api/v1/comments/{id}": {
 		"comment",
@@ -1566,6 +1568,10 @@ var readAnswerPaths = map[string][]string{
 		"comment.anchor_block.table", "comment.anchor_block.table.cells", "comment.anchor_block.table.column",
 		"comment.anchor_block.table.header", "comment.anchor_block.table.id", "comment.anchor_block.table.row",
 		"comment.answers", "comment.artifact_id", "comment.ask_id",
+		// Release 1's two members of every comment read: the session whose direct conversation
+		// holds the post and the broadcast a copy belongs to, each null on this seed's issue
+		// comment, as comment.deleted_at below.
+		"comment.broadcast_id", "comment.direct_session_id",
 		"comment.author", "comment.author.id", "comment.author.kind", "comment.author.proven",
 		"comment.body", "comment.created_at",
 		// INFRA-1523's R3, not #3178: the delete mark every read of a comment carries
@@ -1591,6 +1597,9 @@ var readAnswerPaths = map[string][]string{
 		// INFRA-1523's R3, not #3178: the reply's delete mark, null on this seed's reply, as
 		// comment.deleted_at and comment.deleted_by above.
 		"replies[].deleted_at", "replies[].deleted_by",
+		// Release 1's two members, null on this seed's reply, as comment.broadcast_id and
+		// comment.direct_session_id above.
+		"replies[].broadcast_id", "replies[].direct_session_id",
 		"replies[].issue_key", "replies[].mentions", "replies[].reply_block", "replies[].reply_to",
 		"replies[].resolved", "replies[].resolved_at", "replies[].resolved_by", "replies[].suggestion",
 		"replies[].turn",
