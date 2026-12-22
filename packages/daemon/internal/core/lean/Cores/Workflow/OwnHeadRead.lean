@@ -185,13 +185,13 @@ theorem containsAttestationHeads_spec {s : State} {t : Task} (h : containsAttest
     (hf : (implements t || merges t) = true) :
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
-      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead :=
   heldAttestationHeads_spec (by unfold containsAttestationHeads at h; simpa [hf] using h)
 
 /-- The gate of the settle and of the merge reads `ReadFound`: a task whose attestation is complete has a read of its
-own current head standing, which found each input its join takes now and, where it implements or merges, the head at
-which each input was attested by an attester that does not read it. -/
+own current head standing. The read found every input its join takes now and, where it implements or merges,
+the required heads from attesters still named by the plan that do not read it. -/
 theorem readFound_of_complete {s : State} {T : Task} (h : AttestationComplete s T) : ReadFound s T := by
   obtain ⟨-, hjc, -, -, hcah, hphc⟩ := h
   obtain ⟨h1, h2⟩ := passedHeadCurrent_spec hphc
