@@ -37,10 +37,18 @@ clickhouse client --config-file "$CLICKHOUSE_CONFIG" --host "$CLICKHOUSE_HOST" -
 
 token=$(wget -q -O - --header 'Metadata-Flavor: Google' "$TOKEN_URL" |
   json "SELECT JSONExtractString(j, 'access_token') FROM table")
-auth="Authorization: Bearer ${token}"
+# The token reaches wget in a file of this run's own, never as an argument, which every process of
+# the pod can read.
+private=$(mktemp -d)
+trap 'rm -rf "$private"' EXIT
+printf 'header = Authorization: Bearer %s\n' "$token" >"$private/wgetrc"
+storage() {
+  wget -q --config="$private/wgetrc" "$@"
+}
 objects="${STORAGE_API}/b/${BACKUP_BUCKET}/o"
 
-# Every backup of the prefix, read a page at a time.
+# Every backup of the prefix, read a page at a time. Each parse is a command substitution, so a
+# parse that fails ends the run rather than skip a page.
 backups=()
 page=''
 while :; do
@@ -48,12 +56,13 @@ while :; do
   if [ -n "$page" ]; then
     url+="&pageToken=${page}"
   fi
-  body=$(wget -q -O - --header "$auth" "$url")
+  body=$(storage -O - "$url")
+  listed=$(json "SELECT arrayJoin(JSONExtract(j, 'items', 'Array(Tuple(name String))')).1 FROM table" <<<"$body")
   while IFS= read -r object; do
     if [[ $object =~ $pattern ]]; then
       backups+=("$object")
     fi
-  done < <(json "SELECT arrayJoin(JSONExtract(j, 'items', 'Array(Tuple(name String))')).1 FROM table" <<<"$body")
+  done <<<"$listed"
   page=$(json "SELECT encodeURLComponent(JSONExtractString(j, 'nextPageToken')) FROM table" <<<"$body")
   if [ -z "$page" ]; then
     break
@@ -64,10 +73,11 @@ if [ "${#backups[@]}" -eq 0 ]; then
   echo "the prefix lists no backup, not even ${BACKUP_PREFIX}${name}" >&2
   exit 1
 fi
-mapfile -t newest_first < <(printf '%s\n' "${backups[@]}" | sort -r)
+sorted=$(printf '%s\n' "${backups[@]}" | sort -r)
+mapfile -t newest_first <<<"$sorted"
 for object in "${newest_first[@]:BACKUP_KEEP}"; do
   echo "DELETE ${object}: the prefix keeps the newest ${BACKUP_KEEP}"
-  wget -q -O /dev/null --method=DELETE --header "$auth" "${objects}/${object//\//%2F}"
+  storage -O /dev/null --method=DELETE "${objects}/${object//\//%2F}"
 done
 kept=$(( ${#newest_first[@]} < BACKUP_KEEP ? ${#newest_first[@]} : BACKUP_KEEP ))
 echo "kept the newest ${kept} backups of ${BACKUP_PREFIX}"

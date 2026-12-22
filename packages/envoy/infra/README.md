@@ -3674,23 +3674,26 @@ one up. Dispatch, the reader and the backup job reach the store at
 servers' addresses.
 
 Raising `replicas` from 2 to 3 adds a server that joins as above. Lowering it from 3 to 2 stops
-`<n>-2`, whose claim stays until you delete it, and leaves it a replica of the database in Keeper,
-where each of Legion's `ON CLUSTER` statements waits for it for 180 seconds and then fails, as it
-does for any replica that is away. So drop it from a remaining server once the update has stopped it:
+`<n>-2` and leaves it a replica of the database in Keeper, where each of Legion's `ON CLUSTER`
+statements waits for it for 180 seconds and then fails, as it does for any replica that is away.
+So once the update has stopped it, drop it from a remaining server and delete its claim, so a later
+raise starts `<n>-2` empty and it joins again; the component's StorageClass keeps the disk:
 
 ```sh
 kubectl -n <namespace> exec <n>-0 -c clickhouse -- clickhouse client --query "SYSTEM DROP DATABASE REPLICA '<n>-2' FROM SHARD '01' FROM DATABASE events"
 kubectl -n <namespace> exec <n>-0 -c clickhouse -- clickhouse client --query "SYSTEM DROP REPLICA '<n>-2' FROM DATABASE events"
+kubectl -n <namespace> delete pvc replica-<n>-2
 ```
 
+A server whose claim still holds the database after its replica was dropped serves it read-only.
 Neither change touches the claim template.
 
 A store of one server keeps its Keeper's log on its own claim, `data-<n>-0`, and the metadata of its
 tables and roles in that Keeper, which a store of several does not run. So the servers of several
-take new claims, of the template `replica`, and a change of `replicas` between 1 and more on a
-running store changes the StatefulSet's claim template: the preview plans to replace the protected
-StatefulSet and fails, and nothing is applied. The move is a backup and a restore, and the old claim
-stays until you delete it:
+take claims of the template `replica`, and a change of `replicas` between 1 and more on a running
+store changes the StatefulSet's claim template: the preview plans to replace the protected
+StatefulSet and fails, and nothing is applied. The move is a backup and a restore into a store on
+empty claims:
 
 1. With `backup` set and applied, stop the reader, so each message from here on stays in its
    durables until the reader runs again: `kubectl -n <namespace> scale deployment <n>-reader
@@ -3699,18 +3702,24 @@ stays until you delete it:
    `kubectl -n <namespace> create job --from=cronjob/<n>-backup <n>-backup-move`, then
    `kubectl -n <namespace> wait --for=condition=complete job/<n>-backup-move --timeout=3h`. The
    job's log names the backup's object.
-3. Delete the StatefulSet `<n>`, which stops the server, and take it out of the stack's state: its URN
-   is the line of `pulumi stack --show-urns` whose type is `kubernetes:apps/v1:StatefulSet` and whose
-   name ends in `<namespace>/<n>`; run `kubectl -n <namespace> delete statefulset <n>`,
-   `pulumi state unprotect '<urn>'` and `pulumi state delete '<urn>'`.
-4. Set `replicas` and run `pulumi up`. It makes the Keeper ensemble and the StatefulSet on new claims,
-   whose servers start empty; Dispatch's migrations make the tables there within five minutes.
-5. Restore the backup into the new store, as [Restoring a backup](#restoring-a-backup) says.
-6. Start the reader again, which stores what its durables held since step 1:
+3. Delete the StatefulSet `<n>`, which stops the servers, and take it out of the stack's state: its
+   URN is the line of `pulumi stack --show-urns` that ends in `kubernetes:apps/v1:StatefulSet::<n>`;
+   run `kubectl -n <namespace> delete statefulset <n>`, `pulumi state unprotect '<urn>'` and
+   `pulumi state delete '<urn>'`. Moving to one server, also unprotect the StatefulSet `<n>-keeper`
+   (its URN ends in `kubernetes:apps/v1:StatefulSet::<n>-keeper`), which the next update deletes.
+4. Delete each claim an earlier move left that the new servers would take: moving to several,
+   `replica-<n>-<i>` and the Keeper's `raft-<n>-keeper-<i>`; moving to one, `data-<n>-0`
+   (`kubectl -n <namespace> get pvc` lists them). The component's StorageClass keeps their disks;
+   with a `storageClassName` of your own, check its reclaim policy first.
+5. Set `replicas`, or unset it, and run `pulumi up`. It makes the StatefulSet on empty claims, and
+   the Keeper ensemble or, moving to one, deletes it; Dispatch's migrations make the tables in the
+   new store within five minutes.
+6. Restore the backup into the new store, as [Restoring a backup](#restoring-a-backup) says.
+7. Start the reader again, which stores what its durables held since step 1:
    `kubectl -n <namespace> scale deployment <n>-reader --replicas=1`. `pulumi up` leaves the
    Deployment's live replica count as it is while its inputs are unchanged.
 
-The move back to one server is the same, with `replicas` unset in step 4.
+The claims of the store you moved from stay until you delete them.
 
 ### Backups
 
