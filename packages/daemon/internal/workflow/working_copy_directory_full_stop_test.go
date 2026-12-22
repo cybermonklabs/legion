@@ -68,4 +68,16 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 			}
 		})
 	}
+
+	t.Run("inline_task_without_a_line_break", func(t *testing.T) {
+		const preface = "A later report.\n\n"
+		kept := earlierOpening + old + " Resume the existing phase work."
+		got := WithTaskPreface(kept, composed.Key, preface)
+		if want := kept + "\n" + preface; got != want {
+			t.Fatalf("task with the report = %q, want %q", got, want)
+		}
+		if sent := engine.WorkingCopyAtSend(got, composed.Key, moved); sent != got {
+			t.Fatalf("the send changed an ambiguous inline directory: %q, want %q", sent, got)
+		}
+	})
 }

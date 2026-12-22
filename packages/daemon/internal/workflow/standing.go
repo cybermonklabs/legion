@@ -211,15 +211,28 @@ func WithTaskPreface(task, key, preface string) string {
 	if preface == "" {
 		return task
 	}
-	_, end, ok := workingCopyLine(task, keptWorkingCopy(task, key))
+	start, end, ok := workingCopyLine(task, keptWorkingCopy(task, key))
 	if !ok {
+		if !strings.Contains(task, workingCopyEnd) {
+			return task + workingCopyEnd + preface
+		}
 		return preface + task
 	}
-	if end < len(task) && task[end] == '\n' {
-		end++
-		return task[:end] + preface + task[end:]
+	if start == 0 {
+		at := end + len(workingCopyEnd)
+		return task[:at] + preface + task[at:]
 	}
-	return task[:end] + workingCopyEnd + preface + task[end:]
+	// An inline directory can contain a full stop and space, so its guessed end is not a boundary.
+	lineBreak := strings.IndexByte(task[start:], '\n')
+	if lineBreak < 0 {
+		return task + workingCopyEnd + preface
+	}
+	at := start + lineBreak + 1
+	if before, _, _, ok := ownersPart(task); ok && len(before) < at {
+		// Keep the owner's label beside the fence that identifies it.
+		return before + workingCopyEnd + preface + task[len(before):]
+	}
+	return task[:at] + preface + task[at:]
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept

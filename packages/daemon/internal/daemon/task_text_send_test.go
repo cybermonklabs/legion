@@ -170,24 +170,36 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	holdsText(t, "resent implementer of b", resent, bNow, bWas)
 
 	t.Run("shared_report_keeps_working_copy_at_send", func(t *testing.T) {
-		sender.engine = workflow.New(records, workflow.Config{WorkspaceDir: func(key string, repo ghrepo.Repository) string {
-			return "/work/" + repo.String() + "/" + key
-		}}, quietLogger(), workflowtest.Core)
-		repo := ghrepo.MustParse("zeta/tools")
-		worker := got
-		worker.WorkingRepository = &repo
 		const opening = "Continue Workflow. Issue: LEGION-208. Phase: implementing."
 		const report = "Check the rework for malformed input.\n\n"
-		for _, tc := range []struct{ name, kept, want string }{
-			{"first_line",
-				"Working copy: branch legion/LEGION-208.b, directory /work/acme/widgets/LEGION-208.b.\n" + held,
-				"Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + report + sent},
-			{"earlier_inline_copy",
+		const dottedRoot = "/srv/legion v2. state/workspaces/"
+		const earlierDotted = opening + " Working copy: branch legion/LEGION-208, directory " +
+			dottedRoot + "acme/widgets/LEGION-208. Resume the existing phase work."
+		for _, tc := range []struct{ name, root, repo, kept, want string }{
+			{"first_line", dottedRoot, "zeta/tools",
+				"Working copy: branch legion/LEGION-208.b, directory " + dottedRoot + "acme/widgets/LEGION-208.b.\n" + held,
+				"Working copy: branch legion/LEGION-208.b, directory " + dottedRoot + "zeta/tools/LEGION-208.b.\n" + report + sent},
+			{"earlier_inline_copy", "/work/", "zeta/tools",
 				opening + " Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208." + strings.TrimPrefix(held, opening),
 				opening + " Working copy: branch legion/LEGION-208, directory /work/zeta/tools/LEGION-208.\n" + report + strings.TrimPrefix(sent, opening)},
-			{"no_working_copy", held, report + sent},
+			{"earlier_inline_copy_with_full_stop_changed_repository", dottedRoot, "zeta/tools",
+				earlierDotted + strings.TrimPrefix(held, opening),
+				earlierDotted + "\n" + report + strings.TrimPrefix(sent, opening)},
+			{"earlier_inline_copy_with_full_stop_same_repository", dottedRoot, "acme/widgets",
+				earlierDotted + strings.TrimPrefix(held, opening),
+				earlierDotted + "\n" + report + strings.TrimPrefix(sent, opening)},
+			{"earlier_inline_copy_with_full_stop_and_line_break", dottedRoot, "zeta/tools",
+				earlierDotted + "\n" + strings.TrimPrefix(held, opening),
+				earlierDotted + "\n" + report + strings.TrimPrefix(sent, opening)},
+			{"no_working_copy", "/work/", "zeta/tools", held, report + sent},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				sender.engine = workflow.New(records, workflow.Config{WorkspaceDir: func(key string, repo ghrepo.Repository) string {
+					return tc.root + repo.String() + "/" + key
+				}}, quietLogger(), workflowtest.Core)
+				worker := got
+				repo := ghrepo.MustParse(tc.repo)
+				worker.WorkingRepository = &repo
 				d := *got.Pending
 				d.Task = tc.kept
 				task, _, err := sender.taskText(ctx, worker, d)
@@ -197,7 +209,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 				d.Task = task
 				task, _, err = sender.workingCopy(ctx, worker, d)
 				if err != nil || task != tc.want {
-					t.Fatalf("task sent after the repository changed = %q (%v), want %q", task, err, tc.want)
+					t.Fatalf("task sent to %s = %q (%v), want %q", tc.repo, task, err, tc.want)
 				}
 				d.Task = task
 				again, _, err := sender.taskText(ctx, worker, d)
