@@ -123,11 +123,14 @@ if [[ -n "$control" ]]; then
       control_case=handover; assertion="handover fresh architect: the taken issue's next architect start resumed the old session"
       sources=(packages/daemon/internal/workflow/take_over.go) ;;
     identity-proxy-start)
-      control_case=identity; assertion='the reference started parent executions of the child'
-      sources=(packages/daemon/internal/daemon/sub_workflow_test.go) ;;
+      control_case=identity; assertion='the reference started parent executions of the child: duplicate runtime launch'
+      sources=(packages/daemon/internal/workflow/tasks.go) ;;
     identity-ready-is-close)
       control_case=identity; assertion='workflow closed before its production check passed'
       sources=(packages/daemon/internal/daemon/sub_workflow_test.go) ;;
+    identity-stale-parent-read)
+      control_case=identity; assertion="parent composition still reports verification pending after the child's pass"
+      sources=(packages/envoy/internal/dispatch/api/sub_workflow_steps.go) ;;
     mixed-wrong-identity)
       control_case=mixed; assertion='the independent inline task ran under the wrong issue identity'; patch_names=() ;;
     mixed-unneeded-wait)
@@ -145,17 +148,17 @@ if [[ -n "$control" ]]; then
       control_case=scoped-view; assertion='selecting an inline workflow made no child view'
       sources=(packages/envoy/internal/dispatch/api/sub_workflow.go) ;;
     upgrade-independent-view)
-      control_case=upgrade; assertion='parent steps omit f'\''s child link'
-      sources=(packages/envoy/internal/dispatch/workflowstore/plans.go) ;;
+      control_case=upgrade; assertion='upgraded parent and child view disagree on the canonical run'
+      sources=(packages/envoy/internal/dispatch/api/issue_create.go) ;;
     upgrade-regenerate-step)
       control_case=upgrade; assertion='migration lost the retained step identity or completion'
       sources=(packages/daemon/internal/daemon/composed_workflows_upgrade_test.go) ;;
     upgrade-unsupported-write)
       control_case=upgrade; assertion='unsupported write changed ownership or selected plan'
-      sources=(packages/daemon/internal/daemon/composed_workflows_upgrade_test.go) ;;
+      sources=(packages/daemon/internal/api/plan.go) ;;
     views-independent-progress)
-      control_case=views; assertion='child page disagrees with canonical workflow at retry'
-      sources=(packages/dispatch/e2e/canonical-workflow.e2e.ts) ;;
+      control_case=views; assertion='child page disagrees with canonical workflow at pending'
+      sources=(packages/dispatch/e2e/canonical-workflow.e2e.ts packages/envoy/internal/dispatch/api/steps.go) ;;
     *) refuse_input "unknown control $control" ;;
   esac
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||

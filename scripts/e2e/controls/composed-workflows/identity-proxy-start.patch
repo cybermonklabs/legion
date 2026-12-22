@@ -1,13 +1,52 @@
-diff --git a/packages/daemon/internal/daemon/sub_workflow_test.go b/packages/daemon/internal/daemon/sub_workflow_test.go
---- a/packages/daemon/internal/daemon/sub_workflow_test.go
-+++ b/packages/daemon/internal/daemon/sub_workflow_test.go
-@@ -258,6 +258,9 @@
- 		p.order = append(p.order, "h")
- 		p.needs = map[string][]string{"h": {"f"}}
- 		p.steps = map[string]string{"h": "implementer tester acceptance:owner"}
-+		p.order = append(p.order, "proxy-work")
-+		p.needs["h"] = append(p.needs["h"], "proxy-work")
-+		p.steps["proxy-work"] = "implementer tester"
- 		r.documentOf(w.child, "verification.md", doneByChecksVerification)
+diff --git a/packages/daemon/internal/workflow/tasks.go b/packages/daemon/internal/workflow/tasks.go
+--- a/packages/daemon/internal/workflow/tasks.go
++++ b/packages/daemon/internal/workflow/tasks.go
+@@ -124,7 +124,8 @@
+ 	if stored == nil {
+ 		return nil
  	}
- 	w.selectParentPlan(p)
+-	if binding, found, err := e.store.SubWorkflowOf(ctx, tx, issue.Key); err != nil || found && !binding.View && !binding.Started {
++	binding, found, err := e.store.SubWorkflowOf(ctx, tx, issue.Key)
++	if err != nil || found && !binding.View && !binding.Started {
+ 		return err
+ 	}
+ 	bindings, err := record.TaskBindings(ctx, tx, e.store, stored)
+@@ -139,6 +140,38 @@
+ 	}
+ 	if len(ready) == 0 {
+ 		return nil
+ 	}
++	if found && !binding.View {
++		// Start a second copy of the selected child work under the existing parent reference.
++		task, _ := stored.TaskOf(ready[0])
++		copied, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
++			select $1, $2, $3, position, role, type, agent_key, agent, together from plan_steps
++			where issue=$4 and generation=$5 and task=$6
++			on conflict (issue, generation, task, position) do nothing`,
++			binding.Issue, int64(binding.Generation), binding.Task, issue.Key, int64(issue.Generation), task.Task)
++		if err != nil {
++			return err
++		}
++		if copied.RowsAffected() != 0 {
++			if _, err := tx.Exec(ctx, `update plan_tasks set block_text=$4 where issue=$1 and generation=$2 and task=$3`,
++				binding.Issue, int64(binding.Generation), binding.Task, task.BlockText); err != nil {
++				return err
++			}
++			parent, err := e.store.Issue(ctx, tx, binding.Issue)
++			if err != nil {
++				return err
++			}
++			if parent == nil {
++				return fmt.Errorf("missing parent of bound issue %s", issue.Key)
++			}
++			plan, err := e.store.Plan(ctx, tx, parent.Key, parent.Generation)
++			if err != nil {
++				return err
++			}
++			if err := e.startReady(ctx, tx, *parent, plan, "", "the parent starts a proxy of the selected child work"); err != nil {
++				return err
++			}
++		}
++	}
+ 	if issue.OwnState == record.IssueVerifying {
+ 		verifies, err := e.coreEvents.TaskVerifies(ctx, tx, issue.Key)

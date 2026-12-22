@@ -1,18 +1,26 @@
-diff --git a/packages/envoy/internal/dispatch/workflowstore/plans.go b/packages/envoy/internal/dispatch/workflowstore/plans.go
---- a/packages/envoy/internal/dispatch/workflowstore/plans.go
-+++ b/packages/envoy/internal/dispatch/workflowstore/plans.go
-@@ -80,4 +80,4 @@
- 	version := write.Document.Version
--	bindingTasks := write.Tasks
-+	var bindingTasks []PlanTask
- 	written, set, err := putNode(ctx, tx, nodeWrite{
- 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
-@@ -286,4 +286,8 @@
- func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
-+	tasks = slices.Clone(tasks)
-+	for i := range tasks {
-+		tasks[i].Issue = ""
-+	}
- 	text, err := json.Marshal(tasks)
- 	if err != nil {
- 		return attribute{}, fmt.Errorf("encode the tasks of plan %s: %w", id, err)
+diff --git a/packages/envoy/internal/dispatch/api/issue_create.go b/packages/envoy/internal/dispatch/api/issue_create.go
+--- a/packages/envoy/internal/dispatch/api/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issue_create.go
+@@ -691,7 +691,7 @@
+ 	}
+ 	// The binding is written later in this transaction; the creation event must
+ 	// already tell the daemon that this issue does not represent new work.
+-	issue.SubWorkflowView = inlineView
++	issue.SubWorkflowView = false
+ 	issue.LastSeq++
+ 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
+ 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
+@@ -764,10 +764,9 @@
+ 	}
+ 	if binding != nil {
+ 		binding.Child = key
+-		*binding, err = workflowstore.PutBinding(r.Context(), tx, *binding, actor, s.clock().Now())
+-		if err == nil {
+-			err = bindRequestKeyRecovery(r.Context(), tx, receiptOf(*binding))
+-		}
++		// A successful receipt must not mask the absence of the binding on reads.
++		binding.Revision = issue.LastSeq
++		err = bindRequestKeyRecovery(r.Context(), tx, receiptOf(*binding))
+ 		if err != nil {
+ 			s.writeHandlerError(w, r, err)
+ 			return

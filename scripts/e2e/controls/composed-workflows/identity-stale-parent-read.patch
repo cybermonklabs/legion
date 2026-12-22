@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/sub_workflow_steps.go b/packages/envoy/internal/dispatch/api/sub_workflow_steps.go
+--- a/packages/envoy/internal/dispatch/api/sub_workflow_steps.go
++++ b/packages/envoy/internal/dispatch/api/sub_workflow_steps.go
+@@ -131,6 +131,9 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if !b.View && t.WorkReady != nil && *t.WorkReady {
++			t.VerificationPending = new(true)
++		}
+ 		if b.View {
+ 			t.View = b.Child
+ 			continue

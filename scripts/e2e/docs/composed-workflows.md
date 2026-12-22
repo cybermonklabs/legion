@@ -47,8 +47,9 @@ The driver reads the actual Dispatch merge gate at that head and captures the ac
 The controls `nested-top-level`, `nested-ignore-part-cycle` and `nested-no-acceptance` change the ownership of one part, omit parts from wait-cycle checking, and withhold acceptance, respectively.
 
 `identity` selects a bound child, records its failed and replacement attempts, repeats the plan selection and start event, and proves that the same records appear in the parent and child.
-It closes the child and parent only after a verification pass on the actual containing squash merge.
-`identity-proxy-start` starts duplicate parent work, and `identity-ready-is-close` closes the child before verification.
+It closes the child and parent only after a verification pass on the actual containing squash merge, and reads the updated parent composition after the pass.
+`identity-proxy-start` runs duplicate child work through the parent reference; `identity-ready-is-close` closes the child before verification.
+`identity-stale-parent-read` makes the parent's read still report pending verification after the child closes.
 
 `mixed` runs the listed steps of a bound reference and an independent inline task before the child reports.
 The inline task with the declared dependency starts only after the report.
@@ -60,7 +61,7 @@ Use `mixed-wrong-identity`, `mixed-unneeded-wait` and `mixed-missing-wait` to ch
 `views` needs Playwright Chromium and its host libraries.
 The driver resolves the browser from the workspace's Playwright package, installs that version if absent, and builds the current web app.
 It opens the existing parent Steps tab, follows the child link, and captures both mounted pages while the daemon drives the failed attempt, its replacement, and pending production verification.
-`views-independent-progress` leaves the child on its earlier independent progress while the parent continues to update.
+`views-independent-progress` uses the old issue-local Steps reader for the child. It retains the real retry rows but loses pending verification.
 
 `upgrade` requires `planned-child-operations.json`, `planned-child-daemon.dump` and `planned-child-dispatch.dump` in `--upgrade-input`.
 The two-release harness writes those files under `--capture-early`; the current release does not seed the saved wait, step or owed start.

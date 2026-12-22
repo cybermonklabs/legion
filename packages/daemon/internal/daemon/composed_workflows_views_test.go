@@ -55,6 +55,14 @@ func composedViews(t *testing.T) {
 	}
 	observe := func(stage string) {
 		t.Helper()
+		if stage == "pending" {
+			for _, place := range []int{1, 2} {
+				if n := w.r.workflowCount(`select count(*) from step_starts
+					where issue=$1 and task='work' and kind='step' and place=$2`, w.child, place); n != 2 {
+					t.Fatalf("canonical child %s/work step %d had %d starts; want the first and one replacement", w.child, place, n)
+				}
+			}
+		}
 		if err := os.WriteFile(filepath.Join(evidence, "daemon-"+stage), []byte(stage+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}

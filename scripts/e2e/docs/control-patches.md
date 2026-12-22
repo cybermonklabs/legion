@@ -46,14 +46,16 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `silent-holder`, `live-manager`, `skip-acknowledgement` | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
 | | `fresh-adoption` | `//packages/daemon/internal/admit:control_composed_workflows_fresh_adoption` |
 | | `forget-skipped`, `management-fence` (claim end) | `//packages/daemon/internal/workflow:control_composed_workflows_*` |
+| | `identity-proxy-start` | `//packages/daemon/internal/workflow:control_composed_workflows_identity_proxy_start` |
 | | `nested-ignore-part-cycle` | `//packages/daemon/internal/plan:control_composed_workflows_nested_ignore_part_cycle` |
-| | `upgrade-independent-view` | `//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_upgrade_independent_view` |
+| | `identity-stale-parent-read`, `upgrade-independent-view` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_*` |
+| | `upgrade-unsupported-write` | `//packages/daemon/internal/api:control_composed_workflows_upgrade_unsupported_write` |
 | | `apply-caller-create-scope` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_apply_caller_create_scope` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
 The other patches are listed under `excluded` in the inventory.
-The composed-workflows fixture mutations `identity-proxy-start`, `identity-ready-is-close`, `upgrade-regenerate-step` and `upgrade-unsupported-write` are applied, built and run by their off-box Go driver cases.
-`views-independent-progress` is applied and executed by the standalone Chromium driver, outside the dashboard typecheck.
+The composed-workflows fixture mutations `identity-ready-is-close` and `upgrade-regenerate-step` are applied, built and run by their off-box Go driver cases.
+The standalone Chromium driver applies `views-independent-progress` to the Dispatch API and browser test, builds both, and runs against the live processes.
 The inventory also excludes `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base, and `daemon-go-job-planted.patch`, which adds two test files.
 
 ## Take-in assertions

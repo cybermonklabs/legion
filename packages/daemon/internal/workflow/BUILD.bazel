@@ -786,3 +786,11 @@ filegroup(
     srcs = ["workspace-after-release.txt"],
     visibility = ["//packages/pi-shared:__pkg__"],
 )
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_identity_proxy_start",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/identity-proxy-start.patch",
+)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,23 +30,38 @@ func composedIdentityOn(t *testing.T, board *scratchDispatch, dsn string) {
 	w.selectParent(true, true)
 	w.startChild()
 	w.runChild(nonMergingChildPlan(), true, nil)
+	w.assertNoIdentityProxy()
+	runs := w.assertRetryRead()
 	w.assertReplay()
-	w.assertRetryRead()
 	merge := w.beforeContainingMerge(nil)
+	w.captureIdentityProgress("pending", true, runs)
 	w.passVerification()
+	w.captureIdentityProgress("verified", false, runs)
+	w.assertReferenceHasNoRun()
+	w.assertIdentityStartCount()
 	composedCapture(t, "identity-complete.json", map[string]any{
 		"case": "identity", "complete": true, "parent": w.parent, "child": w.child,
 		"parent_merge": merge, "child_start_event": w.startEvent.factID(),
 	})
 }
 
-func (w *boundWorkflow) assertRetryRead() {
+func (w *boundWorkflow) assertRetryRead() []string {
 	r := w.r
 	r.t.Helper()
-	original, err := r.readStepsOf(w.child)
-	if err != nil {
-		r.t.Fatal(err)
+	want := []stepWant{
+		{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
+		{kind: "step", step: 1, attempt: 2, role: "implementer", typ: "implementation", result: "passed"},
+		{kind: "step", step: 2, attempt: 1, role: "tester", typ: "testing", result: "failed", returnedTo: new(1)},
+		{kind: "step", step: 2, attempt: 2, role: "tester", typ: "testing", result: "passed"},
 	}
+	var original stepRecordsRead
+	r.waitStepsOf(w.child, "one execution per actual attempt of the original child", func(read stepRecordsRead) error {
+		if err := taskStepsHold(read, "work", want); err != nil {
+			return err
+		}
+		original = read
+		return nil
+	})
 	var attempts []int
 	for _, run := range original.records() {
 		if run.Task != "work" || run.Role != "tester" {
@@ -60,6 +76,14 @@ func (w *boundWorkflow) assertRetryRead() {
 	if len(attempts) != 2 || attempts[0] != 1 || attempts[1] != 2 {
 		r.t.Fatalf("the original task has tester attempts %v, want failure 1 followed by pass 2", attempts)
 	}
+	ids := make(map[string]bool, len(want))
+	for _, run := range original.records() {
+		if run.Issue != w.child || run.Generation != w.generation || ids[run.ID] {
+			r.t.Fatalf("the original child lost a distinct identity for an actual attempt: %+v", run)
+		}
+		ids[run.ID] = true
+	}
+	w.assertIdentityStartCount()
 	parent, err := r.readStepsOf(w.parent)
 	if err != nil {
 		r.t.Fatal(err)
@@ -73,6 +97,103 @@ func (w *boundWorkflow) assertRetryRead() {
 		}
 		composedCapture(r.t, fmt.Sprintf("identity-%s-steps-cli.json", issue), text)
 	}
+	return workflowRunIDs(original)
+}
+
+func (w *boundWorkflow) assertIdentityStartCount() {
+	r := w.r
+	r.t.Helper()
+	if count := r.workflowCount(`select count(*) from step_starts where issue=$1 and kind='step'`, w.child); count != 4 {
+		r.t.Fatalf("the child executed %d steps, want one implementation and one test on each of two attempts", count)
+	}
+}
+
+func (w *boundWorkflow) assertNoIdentityProxy() {
+	r := w.r
+	r.t.Helper()
+	starts := r.workflowCount(`select count(*) from step_starts where issue=$1 and task='f' and kind='step'`, w.parent)
+	if starts == 0 {
+		return
+	}
+	var launches []string
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the recorded parent-proxy step to reach the runtime", func() bool {
+		launches = r.issueLaunches(w.parent)
+		return slices.Contains(launches, "Spawn implementer") || slices.Contains(launches, "Resume implementer")
+	})
+	r.t.Fatalf("the reference started parent executions of the child: duplicate runtime launch for %s/f (%d starts, %v) alongside %s/work", w.parent, starts, launches, w.child)
+}
+
+func (w *boundWorkflow) captureIdentityProgress(stage string, pending bool, runs []string) {
+	r := w.r
+	r.t.Helper()
+	var child struct {
+		stepRecordsRead
+		WorkflowParent      string `json:"workflow_parent"`
+		WorkReady           *bool  `json:"work_ready"`
+		VerificationPending *bool  `json:"verification_pending"`
+	}
+	captureIdentitySteps(r, w.child, "identity-"+stage+"-child-steps.json", &child, func() error {
+		if child.Issue != w.child || child.WorkflowParent != w.parent || !slices.Equal(workflowRunIDs(child.stepRecordsRead), runs) {
+			return fmt.Errorf("child workflow lost its canonical link or run records: %+v", child.stepRecordsRead)
+		}
+		if child.WorkReady == nil || !*child.WorkReady || child.VerificationPending == nil || *child.VerificationPending != pending {
+			return fmt.Errorf("child workflow does not report ready work with verification_pending=%t", pending)
+		}
+		return nil
+	})
+
+	var parent struct {
+		Issue string `json:"issue"`
+		Tasks []struct {
+			stepTaskRead
+			WorkReady           *bool `json:"work_ready"`
+			VerificationPending *bool `json:"verification_pending"`
+		} `json:"tasks"`
+	}
+	captureIdentitySteps(r, w.parent, "identity-"+stage+"-parent-steps.json", &parent, func() error {
+		for _, f := range parent.Tasks {
+			if parent.Issue != w.parent || f.Task != "f" || f.Issue != w.child {
+				continue
+			}
+			if got := workflowRunIDs(stepRecordsRead{Tasks: f.Children}); len(f.Steps) != 0 || !slices.Equal(got, runs) {
+				return fmt.Errorf("parent composition changed the child's canonical runs: %v, want %v; reference steps: %d", got, runs, len(f.Steps))
+			}
+			if f.WorkReady == nil || !*f.WorkReady || f.VerificationPending == nil {
+				return fmt.Errorf("parent composition does not report ready work with an explicit verification state")
+			}
+			if !pending && *f.VerificationPending {
+				return fmt.Errorf("parent composition still reports verification pending after the child's pass")
+			}
+			if pending && !*f.VerificationPending {
+				return fmt.Errorf("parent composition reports verification complete before the child's pass")
+			}
+			return nil
+		}
+		return fmt.Errorf("parent steps omit f's child link to %s", w.child)
+	})
+}
+
+func captureIdentitySteps[T any](r *tasksRig, issue, file string, decoded *T, hold func() error) {
+	r.t.Helper()
+	var observed json.RawMessage
+	waitRead(r.stepRecordsRig, file, "Dispatch", time.Second, func() (json.RawMessage, error) {
+		var body json.RawMessage
+		err := r.personRead("/api/v1/issues/"+issue+"/steps", &body)
+		return body, err
+	}, func(body json.RawMessage) error {
+		// Optional fields must come from this response, not from a previously decoded response.
+		var empty T
+		*decoded = empty
+		if err := json.Unmarshal(body, decoded); err != nil {
+			return err
+		}
+		if err := hold(); err != nil {
+			return err
+		}
+		observed = body
+		return nil
+	})
+	composedCapture(r.t, file, observed)
 }
 
 func cliWorkflowAttempt(text, task, role, attempt, result string) bool {

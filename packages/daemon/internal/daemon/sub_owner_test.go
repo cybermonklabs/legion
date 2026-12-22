@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -383,16 +385,21 @@ func (r *tasksRig) checkSubOwnerPrompt(token claim.Token) {
 			launch = call.Spec
 		}
 	}
-	var text strings.Builder
-	for _, path := range launch.Prompt.RolePromptPaths {
-		body, err := os.ReadFile(path)
-		if err != nil {
-			r.t.Fatalf("read the launched role prompt %s: %v", path, err)
-		}
-		text.Write(body)
+	dir := r.t.TempDir()
+	composer, err := prompts.New(dir)
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	if got := strings.ToLower(text.String()); !strings.Contains(got, "# architect") || !strings.Contains(got, "sub-owner") {
-		r.t.Fatalf("%s did not launch with the architect and sub-owner prompts", token)
+	want, err := composer.ComposeSubOwner(claim.RoleArchitect)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if !slices.EqualFunc(launch.Prompt.RolePromptPaths, want.RolePromptPaths, func(got, want string) bool {
+		actualPart, gotErr := filepath.Rel(r.cfg.StateDir, got)
+		expectedPart, wantErr := filepath.Rel(dir, want)
+		return gotErr == nil && wantErr == nil && actualPart == expectedPart
+	}) {
+		r.t.Fatalf("%s launched prompt parts %q, want the architect sub-owner composition %q", token, launch.Prompt.RolePromptPaths, want.RolePromptPaths)
 	}
 }
 
