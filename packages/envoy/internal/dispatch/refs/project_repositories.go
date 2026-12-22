@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -112,20 +113,29 @@ var (
 // (1.7 s); the statement that probes touched 24,006 for the largest (16.5 s). The bound ends a read
 // that runs past it, the walk on a database whose fill of issue_resolved has not finished among
 // them, and the route answers 500; the broker reads the list again on its next call, and finds in
-// memory the pages the ended read read.
+// memory the pages the ended read read. projectRepositoriesTransactionBound is the
+// transaction_timeout of the route's whole transaction, which ends it whatever holds it, a
+// statement or its client stalled between two, within the 5 s.
 const (
-	ProjectRepositoriesBound    = 3500 * time.Millisecond
-	projectRepositoriesDeadline = 4500 * time.Millisecond
+	ProjectRepositoriesBound            = 3500 * time.Millisecond
+	projectRepositoriesDeadline         = 4500 * time.Millisecond
+	projectRepositoriesTransactionBound = 4500 * time.Millisecond
 )
 
 // ProjectRepositoriesBegin is the BEGIN of the read's route transaction (pgx.TxOptions.BeginQuery):
-// REPEATABLE READ and READ ONLY, with ProjectRepositoriesBound the statement_timeout of each of its
-// statements, in the one message pgx sends for a statement with no argument. So the bound is in
-// force before the transaction reads the project's row, which, and the read after it, PostgreSQL
-// parses waiting for the lock of each table it names: on a connection that has not prepared a
-// statement, pgx sends its parse in a round trip before the one that runs it.
+// REPEATABLE READ and READ ONLY, with projectRepositoriesTransactionBound its transaction_timeout
+// and ProjectRepositoriesBound the statement_timeout of each of its statements, in the one message
+// pgx sends for a statement with no argument. So the bounds are in force before the transaction
+// reads the project's row, which, and the read after it, PostgreSQL parses waiting for the lock of
+// each table it names: on a connection that has not prepared a statement, pgx sends its parse in a
+// round trip before the one that runs it, and under REPEATABLE READ that parse fixes the
+// transaction's snapshot, held from then on across each client round trip. transaction_timeout is
+// set to 0 first: PostgreSQL leaves running the timer a session default armed at the begin when a
+// positive value replaces it, and arms one anew only from 0.
 var ProjectRepositoriesBegin = strings.Join([]string{
 	"begin isolation level repeatable read read only",
+	"set local transaction_timeout = 0",
+	"set local transaction_timeout = " + strconv.FormatInt(projectRepositoriesTransactionBound.Milliseconds(), 10),
 	store.StatementTimeoutSetting(ProjectRepositoriesBound),
 }, "; ")
 

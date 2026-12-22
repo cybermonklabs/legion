@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -29,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // projectRepositoryReader is the subject of the service-account token the tests' servers list as
@@ -384,4 +388,89 @@ func TestTheReadOfTheProjectsRowEndsAtTheRepositoriesReadsBound(t *testing.T) {
 			elapsed, err, refs.ProjectRepositoriesBound)
 	}
 	t.Logf("the read ended after %s with %v", elapsed, err)
+}
+
+// The repositories read's transaction ends at its transaction_timeout, which its BEGIN carries
+// (refs.ProjectRepositoriesBegin), whatever holds it: here its client, stalled between the round
+// trip in which pgx prepares the read of the project's row and the one that runs it. Under
+// REPEATABLE READ that prepare fixes the transaction's snapshot, which a concurrent index build
+// waits for; a transaction with no bound armed by then holds it for as long as its client stalls.
+// So while the client stays stalled, PostgreSQL ends the transaction's backend, and the read
+// answers an error once its client resumes.
+func TestTheRepositoriesReadEndsAtItsTransactionBoundWhileItsClientStallsAfterAPrepare(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedExec(t, database, "the project", `insert into projects (key, name, default_assignee) values ('WID', 'WID project', 'alice')`)
+	stall := &prepareStall{statement: "from projects where key", stalled: make(chan uint32, 1), release: make(chan struct{})}
+	reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = stall
+	})
+	read := make(chan error, 1)
+	go func() {
+		_, err := readProjectRepositories(ctx, reader.Pool, "WID", false)
+		read <- err
+	}()
+	released := false
+	defer func() {
+		if !released {
+			close(stall.release)
+		}
+	}()
+	backend := testwait.Receive(t, "the read of the project's row to be prepared", stall.stalled)
+	described := func(value *string) string {
+		if value == nil {
+			return "none"
+		}
+		return *value
+	}
+	testwait.Until(t, "PostgreSQL to end the stalled read's transaction", func() (string, bool) {
+		var state, xmin *string
+		err := database.Pool.QueryRow(ctx, `select state, backend_xmin::text from pg_stat_activity
+			where pid = $1 and datname = current_database()`, int64(backend)).Scan(&state, &xmin)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "ended", true
+		}
+		if err != nil {
+			return "unread: " + err.Error(), false
+		}
+		return fmt.Sprintf("backend %d %s, holding a snapshot of xmin %s", backend, described(state), described(xmin)), false
+	})
+	released = true
+	close(stall.release)
+	err := testwait.Receive(t, "the read to answer once its client resumes", read)
+	if err == nil {
+		t.Fatal("the read answered no error once its client resumed past its transaction's end")
+	}
+	t.Logf("the read answered %v once its client resumed", err)
+}
+
+// prepareStall is a tracer that stalls its connection's client right after pgx has prepared a
+// statement whose text holds statement, before the round trip that runs it, until release closes,
+// and sends the connection's backend on stalled as it stalls.
+type prepareStall struct {
+	statement string
+	stalled   chan uint32
+	release   chan struct{}
+}
+
+type prepareStallKey struct{}
+
+func (*prepareStall) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*prepareStall) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *prepareStall) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, prepareStallKey{}, strings.Contains(data.SQL, s.statement))
+}
+
+func (s *prepareStall) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if stall, _ := ctx.Value(prepareStallKey{}).(bool); !stall || data.Err != nil {
+		return
+	}
+	s.stalled <- conn.PgConn().PID()
+	<-s.release
 }
