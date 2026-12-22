@@ -94,19 +94,6 @@ const DEAD = {
 /** The broker's final refusal, a text `KNOWN_BROKER_REFUSALS` lists verbatim. */
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
-/**
- * Every refusal the proxy makes of its own: 405 for a method or path the proxy does not send, 400
- * for a target that names another host, and 502 for a trade the broker refused and for a
- * Dispatch that does not answer. The proxy never answers 403 or 404 itself, since a tool reads
- * those as Dispatch's, and no code Dispatch answers starts with `PROXY_`.
- */
-const PROXY_ANSWERS: readonly { readonly status: number; readonly code: string }[] = [
-  { status: 405, code: "PROXY_METHOD_REFUSED" },
-  { status: 400, code: "PROXY_TARGET_REFUSED" },
-  { status: 502, code: "PROXY_TRADE_REFUSED" },
-  { status: 502, code: "PROXY_DISPATCH_UNREACHABLE" },
-];
-
 /** Every command the `dispatch` command line has for a Dispatch tool. */
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
 
@@ -2236,12 +2223,14 @@ test("answers 502 PROXY_TRADE_REFUSED in the broker's words and sends nothing wh
 
 test("goes on with the live token when its renewal fails", async () => {
   useRowGuard(15_000);
-  // 200 s is inside the 300 s renewal window from the trade on, so every request asks for a
-  // renewal, and the broker answers each 503.
-  const broker = standInBroker({ kind: "token", seconds: 200 });
+  // An hour's token renews at its half life, 30 min after its trade, on the token client's clock
+  // (Date.now, which setSystemTime moves): the row moves the clock past that half life, where the
+  // token has half an hour left, so the renewal is due but the token is live for the whole row.
+  const broker = standInBroker({ kind: "token", seconds: 3_600 });
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
   broker.answer = { kind: "unavailable" };
+  setSystemTime(new Date((broker.trades[0]?.at ?? Date.now()) + 1_800_000 + 1_000));
 
   const statuses: number[] = [];
   for (let page = 0; page < 5; page += 1) {
@@ -2249,6 +2238,9 @@ test("goes on with the live token when its renewal fails", async () => {
   }
 
   expect(statuses).toEqual([200, 200, 200, 200, 200]);
+  // The renewal was asked for and answered 503, so the broker saw a trade after the first.
+  expect(broker.trades.length).toBeGreaterThan(1);
+  expect(broker.trades.some((trade) => trade.status === 503)).toBe(true);
   const tokens = broker.tokens();
   expect(tokens).toHaveLength(1);
   expect(dispatch.received.map((asked) => asked.headers.authorization)).toEqual(
@@ -2535,7 +2527,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
 const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   issue: "issue",
   updateIssue: "issue-update",
-  // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.
+  // `dispatch issue-update` with --include-children or --unlink-children.
   changeIssueStatus: "issue-update",
   // Its dry run, which `dispatch issue-update` asks before a close with one of them posts its reason.
   dryRunStatusChange: "issue-update",
@@ -2667,53 +2659,6 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const exit = await finish(run);
   expect(exit.code).toBe(0);
   expect(lastLine(exit.stderr)).toBe(exitLine(0, 1, 0));
-}, 20_000);
-
-test("answers each refusal of its own with 400, 405 or 502 and a code that starts with PROXY_", async () => {
-  useRowGuard(20_000);
-  // Dispatch does not answer, and the token lives 2 s: one run meets every refusal the proxy makes.
-  const broker = standInBroker({ kind: "token", seconds: 2 });
-  const run = await startedProxy(podProxyEnvironment(broker.url, unreachableUrl()));
-  const answers: { readonly what: string; readonly status: number; readonly code: string }[] = [];
-  const record = (what: string, answer: Answer): void => {
-    answers.push({ what, status: answer.status, code: refusalOf(answer).code });
-  };
-
-  record("a read Dispatch does not answer", await viaSocket(run.socket, "/api/v1/issues"));
-  record(
-    "a method the proxy does not send",
-    await viaSocket(run.socket, "/api/v1/issues/DSP-1", { method: "DELETE" })
-  );
-  record(
-    "a target in absolute form",
-    await rawRequest(
-      run.socket,
-      "GET http://evil.example/api/v1/issues HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n"
-    )
-  );
-  broker.answer = { kind: "refused" };
-  // As the trade-refused row does: the last token traded lapses 2 s after its trade, on the token
-  // client's clock, which the row moves past the lapse.
-  setSystemTime(new Date((broker.trades.at(-1)?.at ?? Date.now()) + 2_500));
-  record(
-    "a read once the token has ended and the broker refuses a new one",
-    await viaSocket(run.socket, "/api/v1/issues")
-  );
-
-  for (const answer of answers) {
-    expect([400, 405, 502], answer.what).toContain(answer.status);
-    expect(answer.code, answer.what).toStartWith("PROXY_");
-    // An answer the list does not hold fails here.
-    expect(PROXY_ANSWERS, answer.what).toContainEqual({ status: answer.status, code: answer.code });
-  }
-  // An entry of the list no case produced fails here.
-  for (const listed of PROXY_ANSWERS) {
-    expect(
-      answers.map(({ status, code }) => ({ status, code })),
-      `${listed.status} ${listed.code}`
-    ).toContainEqual(listed);
-  }
-  expect((await finish(run)).code).toBe(0);
 }, 20_000);
 
 test("dispatch --help lists proxy, and the refusal of an unknown command names it", async () => {

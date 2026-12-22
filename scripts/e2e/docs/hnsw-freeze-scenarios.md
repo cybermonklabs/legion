@@ -20,7 +20,7 @@ Start that scratch server with `autovacuum_freeze_max_age=50010000` and `autovac
 The resulting production threshold is 10000, so the proof exercises the real subtraction of 50000000 without consuming 150 million transaction IDs or changing a production flag.
 No threshold override is set in cases a–e and g.
 Case f sets an absolute threshold above every table's age.
-Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1055 also supports the named Go tests.
+Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1255, CI's ceiling, also supports the named Go tests.
 Use disk-backed PostgreSQL storage; the two slowed-autovacuum cases each build about 4000 heap pages and their HNSW index.
 
 The driver runs `Migrate` followed by `BuildSearchIndexes` on each empty scenario database before the harness creates controlled fixtures, locks or snapshots.
@@ -50,7 +50,7 @@ The cases check:
 Each case also checks a completed startup inventory, including below-threshold tables, against the population its first pass could read: every HNSW heap present before the process started, and nothing the catalog lacks at the check.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
-In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive` target that Bazel runs alone in its test leg with the Postgres its services start, in every merge group, train and daily run.
+In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive-if-local` target that Bazel runs alone in its test leg with the Postgres its services start, in every merge group, train and daily run.
 `dispatch_test` itself leaves them out.
 This placement keeps other tests from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
 Case f remains in the regular `dispatch_test` target.

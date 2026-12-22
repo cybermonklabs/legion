@@ -125,7 +125,7 @@ const RESULT_PRINCIPAL = `workflow-results:${REPOSITORY}/${WORKFLOW}`;
 
 /** The check of the probe spec that names the job go-checks, and the one that names lint. */
 export const PROBE_CHECK = "probe-passes";
-export const OTHER_JOBS_CHECK = "second-probe-passes";
+const OTHER_JOBS_CHECK = "second-probe-passes";
 
 /** The line each broker logs once at start, naming the thumbprint of its pod's DPoP key. */
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";

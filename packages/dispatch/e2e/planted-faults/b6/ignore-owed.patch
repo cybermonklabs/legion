@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/e2e/traffic.ts b/packages/dispatch/e2e/traffic.ts
+--- a/packages/dispatch/e2e/traffic.ts
++++ b/packages/dispatch/e2e/traffic.ts
+@@ -316,7 +316,8 @@ export async function expectQueriesSettled(
+     .poll(
+       async (): Promise<LoadActivity | null> => {
+         const activity = await activityAfterFrames(page);
+-        return activity === null ? null : { ...activity, inFlight: traffic.inFlight() };
++        // Planted fault (e2e/planted-faults/b6): the refreshes owed and not started are not read.
++        return activity === null ? null : { ...activity, inFlight: traffic.inFlight(), owed: 0 };
+       },
+       {
+         message:

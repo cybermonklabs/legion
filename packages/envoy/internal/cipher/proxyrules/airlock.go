@@ -41,7 +41,16 @@ type Allow struct {
 	Method     string `json:"method"`
 	PathPrefix string `json:"pathPrefix"`
 	Host       string `json:"host,omitempty"`
+	// Operation is the GraphQL operation a row of POST admits alone: OperationQuery, or "" for a
+	// row of any body. The decision reads a row's method, path and host and not its operation
+	// (allowOK), so the Lean model holds no operation: the proxy, which reads the body, holds a
+	// request its rows admit only by rows of an operation to that operation (Operation).
+	Operation string `json:"operation,omitempty"`
 }
+
+// OperationQuery is the one operation an allow row names (Allow.Operation): a GraphQL document of
+// one operation, a query, which reads and writes nothing.
+const OperationQuery = "query"
 
 type Kind struct {
 	Name      string   `json:"name"`
@@ -134,12 +143,8 @@ type Request struct {
 	Body    string      `json:"body"`
 }
 
-// CipherRepositoryHeader is the request header a command names a repository in, for the
-// broker to mint a GitHub token for that one repository. The broker reads it nowhere yet, and
-// a command may send it all the same, so the proxy removes it from every request it reads
-// (Rewrite, and the sign path of internal/cipher/proxy, which does not go through Rewrite)
-// before it forwards it: no service ever sees it. It is held ASCII-lower-cased, which is how
-// every header name in this package is compared.
+// CipherRepositoryHeader carries an OWNER/REPO hint for installation binding when the path
+// does not name a repository. The proxy removes it before forwarding.
 const CipherRepositoryHeader = "cipher-repository"
 
 // kindNameOK reports whether a kind's name is one lowercase word: a-z alone, never empty.
@@ -234,6 +239,9 @@ func CheckKind(k Kind) error {
 		if a.Host != "" {
 			return fmt.Errorf("allow row %s %s names the host %q: a kind's row binds every host of its kind, and only a profile's row names one", a.Method, a.PathPrefix, a.Host)
 		}
+		if err := CheckRow(a); err != nil {
+			return err
+		}
 	}
 	if k.MaxGrant != "" {
 		d, err := time.ParseDuration(k.MaxGrant)
@@ -245,6 +253,21 @@ func CheckKind(k Kind) error {
 		if !ShellName(v) {
 			return fmt.Errorf("variables names %q, which is no shell variable name", v)
 		}
+	}
+	return nil
+}
+
+// CheckRow holds an allow row's operation, which the decision does not read (Allow.Operation):
+// none, or OperationQuery on a row of POST, the method a GraphQL request is sent with. The policy
+// load holds a kind's rows to it (CheckKind) and a profile's.
+func CheckRow(a Allow) error {
+	switch {
+	case a.Operation == "":
+		return nil
+	case a.Operation != OperationQuery:
+		return fmt.Errorf("allow row %s %s names the operation %q: a row names the operation %q, or none", a.Method, a.PathPrefix, a.Operation, OperationQuery)
+	case a.Method != "POST":
+		return fmt.Errorf("allow row %s %s names the operation %s, which a GraphQL request carries on a POST alone", a.Method, a.PathPrefix, a.Operation)
 	}
 	return nil
 }
@@ -383,6 +406,38 @@ func allowOK(allow []Allow, r *Request) bool {
 	return false
 }
 
+// Operation is the GraphQL operation a request Decide admitted is held to: the operation of the
+// rows of its kind's allow, or of its binding's, that admit it, where that list admits it by rows
+// of an operation alone; "" where each list admits it by a row of no operation, or has no allow.
+// The decision does not read it (allowOK): the proxy reads the request's body and holds it to the
+// operation. It reads a row as allowOK does, its method, host and path.
+func Operation(rules Rules, g Grant, r *Request) string {
+	b := rules.Lookup(g.Secret)
+	if b == nil {
+		return ""
+	}
+	var lists [][]Allow
+	if k := rules.KindOf(b); k != nil {
+		lists = append(lists, k.Allow)
+	}
+	for _, allow := range append(lists, b.Allow) {
+		operation := ""
+		for _, a := range allow {
+			if a.Method == r.Method && (a.Host == "" || fold.ASCII(a.Host) == r.ConnectHost) && prefixOK(a.PathPrefix, r.Path) {
+				if a.Operation == "" {
+					operation = ""
+					break
+				}
+				operation = a.Operation
+			}
+		}
+		if operation != "" {
+			return operation
+		}
+	}
+	return ""
+}
+
 // AllowHosts is the hosts an allow narrows its kind's to, and whether it narrows them, by
 // allowOK's host rule: a row that names a host allows a request to that host alone, and a row
 // that names none allows one to every host of the kind. So an allow that is missing (nil), or
@@ -436,16 +491,18 @@ func PathUnder(prefix string, r *Request) bool {
 // Covers reports whether old covers row by the conservative cover rule, which may refuse a row
 // old does cover and never accepts one it does not: an old list that is missing (nil) covers
 // every row; otherwise a row of old of the same method covers it when the row's prefix equals the
-// old prefix or continues it at a "/" boundary (prefixOK), and the old row names no host or the
-// row's host. The policy load holds a profile's rows to its kind's allow by it, and `envoy-broker
-// profiles check --against` holds each served name's rows under the new file to its rows under the
-// old one.
+// old prefix or continues it at a "/" boundary (prefixOK), the old row names no host or the
+// row's host, and the old row names no operation or the row's: a row of the operation query
+// admits fewer bodies than one of none, never more. The policy load holds a profile's rows to its
+// kind's allow by it, and `envoy-broker profiles check --against` holds each served name's rows
+// under the new file to its rows under the old one.
 func Covers(old []Allow, row Allow) bool {
 	if old == nil {
 		return true
 	}
 	for _, o := range old {
-		if o.Method == row.Method && (o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) && prefixOK(o.PathPrefix, row.PathPrefix) {
+		if o.Method == row.Method && (o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) && prefixOK(o.PathPrefix, row.PathPrefix) &&
+			(o.Operation == "" || o.Operation == row.Operation) {
 			return true
 		}
 	}

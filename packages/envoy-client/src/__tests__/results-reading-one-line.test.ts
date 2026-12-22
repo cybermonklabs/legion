@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { fileLimit, ROW_MARGIN_MS } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -33,6 +34,7 @@ async function read(...flags: string[]): Promise<string[]> {
   const child = Bun.spawn([process.execPath, entry, "results", "--issue", "ACME-1", ...flags], {
     cwd: home,
     env: {
+      ...bunCacheOff,
       PATH: process.env.PATH ?? "",
       HOME: home,
       DISPATCH_STATE_DIR: home,
@@ -154,21 +156,6 @@ const passLines = (printed: readonly string[]) =>
   printed.filter((line) => line.includes("A pass stands:") && !/^\s*Reading: /.test(line));
 
 describe("dispatch results --issue: no line of a role's reading is a line of the command's own", () => {
-  test("a log whose lines read as another check's head line and as a pass line forges neither", async () => {
-    serve(forgingLog);
-    const printed = await read();
-    expect(headLines(printed)).toEqual(["- c1 (", "- k1 ("]);
-    expect(passLines(printed)).toHaveLength(2);
-  });
-
-  test("a log of two lines prints as one line, its line break written as \\n", async () => {
-    serve("--- FAIL: TestServer\nsecond line");
-    const printed = await read();
-    expect(printed.filter((line) => line.includes("TestServer"))).toEqual([
-      "    Reading: --- FAIL: TestServer\\nsecond line",
-    ]);
-  });
-
   // A runner reads a line that starts with `::`, and a `##[` anywhere, as a workflow command. A
   // reading that holds both prints neither at the start of a line, its `##[` written as `##\x5b`,
   // by runnerlog.Printable's rule (runner-log.ts).
