@@ -6916,6 +6916,16 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 	stacked.Tasks[0].DepartingPull.MergedIntoIssueBase = true
 	handed := atMerge(6)
 	handed.Tasks[0].DepartingPull = workflow.MergeEntryPull{}
+	final := atMerge(6)
+	final.Tasks[0].State, final.Tasks[0].TakenMerge = workflow.TaskDone, key
+	witnessOnly := workflow.Task{ID: "b", At: 1, State: workflow.TaskDone, TakenMerge: key,
+		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}}
+	final.Tasks = append(final.Tasks, witnessOnly)
+	noTake := final
+	noTake.Tasks = []workflow.Task{witnessOnly}
+	finalHeld := final
+	finalHeld.CloseHeld = true
+	finalEvent := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeRecheck})
 	for _, c := range []struct {
 		name   string
 		start  workflow.State
@@ -6958,6 +6968,9 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 			}},
 		{"a_handed_entry_reads_its_row", handed, []workflow.Event{event(workflow.CauseMergeEntry, merged)}, workflow.EffectTakeMerge, nil},
 		{"a_handed_absence_stays_absent", handed, []workflow.Event{event(workflow.CauseMergeEntry, workflow.PullRequest{})}, "", nil},
+		{"issue_final_uses_a_completed_take", final, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying, nil},
+		{"issue_final_does_not_use_a_witness_alone", noTake, []workflow.Event{finalEvent}, "", nil},
+		{"issue_final_waits_for_the_close_hold", finalHeld, []workflow.Event{finalEvent}, workflow.EffectMergeWaiting, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

@@ -387,8 +387,8 @@ def spend (st : Stepping) (r : Report) : Stepping :=
 def refuseSpent (st : Stepping) (r : Report) (code words : String) : State × List Effect :=
   refuse (spend st r) 409 code words
 
-def owe (st : Stepping) (kind : EffectKind) (o : Owe) (merge : PullRequestKey := default) : Stepping :=
-  let (id, st) := emit st { (default : Effect) with kind, owe := o, merge }
+def owe (st : Stepping) (kind : EffectKind) (o : Owe) : Stepping :=
+  let (id, st) := emit st { (default : Effect) with kind, owe := o }
   let (_, st) := emit st { (default : Effect) with
     kind := EffectOpen
     «open» := { kind := ObligationStep, subject := subjectOf st.s.issue o.task o.place o.role o.entry,

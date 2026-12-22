@@ -244,6 +244,7 @@ def observedOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State Ã
 including a known absence, before applying the standing rule. Both require a standing task. -/
 def standingEventOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) (handed : Bool) :
     State Ã— List Effect :=
+  if !handed && p.task == "" then issueFinal s t else
   let (ti, found) := taskIndex s.tasks p.task
   let task := s.tasks.getD ti default
   let (step, standsAt) := mergePlaceOf task

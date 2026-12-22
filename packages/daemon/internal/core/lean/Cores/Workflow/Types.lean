@@ -760,6 +760,8 @@ def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
+def EffectEnterVerifying : EffectKind := "enter_verifying"
+def EffectMergeWaiting : EffectKind := "merge_waiting"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start
 of the place it reaches names: the carrier records them before it carries that start. -/

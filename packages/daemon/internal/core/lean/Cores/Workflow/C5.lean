@@ -3570,6 +3570,15 @@ private theorem good_earlyOwnMerge {t : Core.Time} (he : e.kind = EventPullReque
     simp only [helig', Bool.not_false, ↓reduceIte]
     exact good_nil
 
+private theorem good_issueFinal (s : State) (e : Event) (t : Core.Time) : Good s e (issueFinal s t).2 := by
+  unfold issueFinal
+  split
+  · exact good_nil
+  · dsimp only
+    split
+    · exact good_emit_quiet good_nil (quiet_of (by decide))
+    · exact good_emit_quiet good_nil (quiet_of (by decide))
+
 theorem good_pullRequestStep {t : Core.Time} (he : e.kind = EventPullRequest) :
     Good s e (pullRequestStep s t e.pullRequest).2 := by
   unfold pullRequestStep
@@ -3579,8 +3588,10 @@ theorem good_pullRequestStep {t : Core.Time} (he : e.kind = EventPullRequest) :
     · unfold mergeRecheck
       simp only [↓zetaData, ↓pairMatch, Id.run_pure, id_run]
       split
-      · exact good_standAtMerge he rfl rfl
-      · exact good_nil
+      · exact good_issueFinal s e t
+      · split
+        · exact good_standAtMerge he rfl rfl
+        · exact good_nil
     · rename_i hcheck
       split
       · unfold mergeEntry

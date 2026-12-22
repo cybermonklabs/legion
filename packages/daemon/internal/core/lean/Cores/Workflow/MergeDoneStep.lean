@@ -23,16 +23,16 @@ open DoneOnly DoneKept MergedNeverBack
 
 /-! ## The walk's last functions -/
 
-theorem joinedOf_wait (u : Task) (r : Report) :
+theorem joinedOf_mainFields (u : Task) (r : Report) :
     (MergedNeverBack.joinedOf u r).wait = u.wait ∧
-      (MergedNeverBack.joinedOf u r).passedHeadOnMain = u.passedHeadOnMain := by
+      (MergedNeverBack.joinedOf u r).passedHeadOnMain = u.passedHeadOnMain ∧
+      (MergedNeverBack.joinedOf u r).takenMerge = u.takenMerge := by
   unfold MergedNeverBack.joinedOf
-  refine forIn_inv (fun t : Task => t.wait = u.wait ∧ t.passedHeadOnMain = u.passedHeadOnMain) ⟨rfl, rfl⟩ ?_
+  refine forIn_inv (fun t : Task => t.wait = u.wait ∧ t.passedHeadOnMain = u.passedHeadOnMain ∧
+    t.takenMerge = u.takenMerge) ⟨rfl, rfl, rfl⟩ ?_
   intro a _ b hb
   dsimp only
-  split
-  · exact hb
-  · exact hb
+  split <;> exact hb
 
 theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kept : List Attestation}
     (h : KeepsMain a x) : KeepsMain a (keepAttestations x ti r kept) := by
@@ -53,8 +53,9 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
       have h1' := h1
       simp only [MergedNeverBack.shape, Prod.mk.injEq] at h1'
       exact h1'.2.2.2.2
+    obtain ⟨hw, hph, htaken⟩ := joinedOf_mainFields ((MergedNeverBack.keepEvidence x kept).s.tasks.getD ti default) r
     exact KeepsMain.put hK rfl (TaskMain.congr (hK.task ti) hsh
-      (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
+      (onMainFacts_of_fields h2 h3 hph hhd htaken) h3 h6 hw h5)
 
 /-- One pass of the settle's loop: it leaves the stepping, rejoins a task, or moves on a task that waits for its
 attestation at a step of its line, the sign-off's move marking the effects from the pass's own on (`acceptedMove`,
@@ -189,7 +190,9 @@ theorem mergingDoneOnMainAt_of {s : State} {out : State × List Effect} (h : Mai
   · have hU' := hU (s.tasks.getD i default) (Rows.getD_mem hlen) (DoneOnly.shape_eq hT'.1).1.symm
     rw [hU'] at h1
     exact absurd h1 (by decide)
-  · exact onMain_of_own h1
+  · rcases Bool.or_eq_true.mp h1 with hown | htaken
+    · exact onMain_of_own hown
+    · exact onMain_of_taken htaken
 
 /-- The output's state meets the loader's contract on tasks that merge. -/
 theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s out) : MergeContract out.1 := by
@@ -512,6 +515,95 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact (impl_facts ‹_›).2
     | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
+theorem KeepsMain.standAtMerge {a x : Stepping} {ti : Nat} {step : LineStep}
+    (h : KeepsMain a x) (hi : ti < x.s.tasks.length) :
+    KeepsMain a (standAtMerge x ti step) := by
+  unfold standAtMerge
+  dsimp only
+  split
+  · rename_i ht
+    unfold takeStanding
+    dsimp only
+    apply KeepsMain.takeSelectedMerge (KeepsMain.mootOwed h) (KeepsMain.fresh_at h hi)
+    simp only [takesMergeAtMove, MergeEntryPull.mergedToMain, Bool.and_eq_true] at ht
+    exact ht.1.1.1
+  · split
+    · exact KeepsMain.keepWitness (KeepsMain.emit h)
+    · exact h
+
+private theorem MainOut.withTasks {s : State} {out next : State × List Effect} (h : MainOut s out)
+    (ht : next.1.tasks = out.1.tasks) : MainOut s next := by
+  obtain ⟨x, hx, hk⟩ := h
+  exact ⟨{ x with s := next.1 }, rfl, KeepsMain.mk hk (ht.trans (congrArg State.tasks hx))⟩
+
+private theorem MainOut.keepWitness {s : State} {out : State × List Effect} (h : MainOut s out)
+    (ti : Nat) (key : PullRequestKey) : MainOut s (keepWitness out.1 ti key, out.2) := by
+  obtain ⟨x, hx, hk⟩ := h
+  exact ⟨{ x with s := keepWitness x.s ti key }, congrArg (fun v => keepWitness v ti key) hx,
+    KeepsMain.keepWitness hk⟩
+
+theorem mainOut_earlyOwnMerge (s : State) (t : Core.Time) (p : PullRequestEvent)
+    (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (earlyOwnMerge s t p) := by
+  have hg := mainOut_pullRequestEvent s t p hc hm
+  have hs := mainOut_same hc hm []
+  unfold earlyOwnMerge
+  simp only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind, id_bind, id_pure, id_run, emit_eq]
+  repeat' split
+  all_goals first
+    | exact hg
+    | exact hs
+    | exact MainOut.withTasks hg rfl
+    | exact MainOut.withTasks hs rfl
+    | exact MainOut.withTasks (MainOut.keepWitness hg _ _) rfl
+    | exact MainOut.withTasks (MainOut.keepWitness hs _ _) rfl
+
+theorem mainOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent)
+    (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (pullRequestStep s t p) := by
+  let a : Stepping := { s, effects := [], «at» := t }
+  have ha : KeepsMain a a := KeepsMain.refl_of hc hm
+  have hbound (h : (taskIndex s.tasks p.task).2 = true) := (C5Frames.taskIndex_found h).1
+  unfold pullRequestStep
+  split
+  · unfold mergeObserved
+    simp only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind, id_bind, id_pure, id_run]
+    split
+    · rename_i hf
+      have hi := hbound (Bool.and_eq_true.mp hf).1
+      split
+      · split
+        · exact mainOut_of (KeepsMain.standAtMerge ha hi)
+        · exact mainOut_same hc hm []
+      · exact mainOut_earlyOwnMerge s t p hc hm
+    · exact mainOut_earlyOwnMerge s t p hc hm
+  · split
+    · unfold mergeRecheck
+      simp only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind, id_bind, id_pure, id_run]
+      split
+      · unfold issueFinal
+        split
+        · exact mainOut_same hc hm []
+        · exact MainOut.withTasks (mainOut_same hc hm []) rfl
+      · split
+        · rename_i hf
+          exact mainOut_of (KeepsMain.standAtMerge ha (hbound (Bool.and_eq_true.mp hf).1))
+        · exact mainOut_same hc hm []
+    · split
+      · unfold mergeEntry
+        simp only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind, id_bind, id_pure, id_run]
+        split
+        · rename_i hf
+          let ti := (taskIndex s.tasks p.task).1
+          have hi := hbound (Bool.and_eq_true.mp hf).1
+          let old := s.tasks.getD ti default
+          let pr := p.pullRequest
+          let new := { old with departingPull := ⟨true, ⟨pr.repo, pr.number⟩, pr.state, pr.mergedIntoIssueBase⟩ }
+          have hk : KeepsMain a { a with s.tasks := putTask s.tasks ti new } :=
+            KeepsMain.put ha rfl (TaskMain.congr (ha.task ti) rfl rfl rfl rfl rfl rfl)
+          have hi' : ti < (putTask s.tasks ti new).length := by simpa [putTask] using hi
+          exact mainOut_of (KeepsMain.standAtMerge hk hi')
+        · exact mainOut_same hc hm []
+      · exact mainOut_pullRequestEvent s t p hc hm
+
 theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -641,7 +733,7 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
     exact mainOut_of (KeepsMain.closeOwed (hk 0))
   by_cases h3 : (e.kind == EventPullRequest) = true
   · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_pullRequestEvent _ _ _ hc hm
+    exact mainOut_pullRequestStep _ _ _ hc hm
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm

@@ -76,4 +76,33 @@ info: 'Workflow.PullRequestMergeWitness.merged_into_issue_base_enters_merge' dep
 -/
 #guard_msgs in #print axioms merged_into_issue_base_enters_merge
 
+/-- `workflowcore.Save`: only a transition into verifying or done at a merge is a take.
+A witness can be written independently of that transition. -/
+def saveTookMerge (before after : Task) : Bool :=
+  isDone after && !isDone before &&
+    (let (line, found) := stepAt after after.«at»
+     found && line.phase == Merging)
+
+def saveHasNewWitness (before after : Task) : Bool :=
+  before.takenMerge != after.takenMerge && after.takenMerge != default
+
+def heldAtMerge : State :=
+  { before with
+    closeHeld := true
+    tasks := before.tasks.map fun t => { t with «at» := 2 } }
+
+def recheck : Event := NewPullRequest 200 { merged.pullRequest with cause := "merge_recheck" }
+
+theorem save_distinguishes_witness_from_take :
+    let first := step heldAtMerge recheck
+    let released := step { first.1 with closeHeld := false } recheck
+    let t0 := heldAtMerge.tasks.getD 0 default
+    let t1 := first.1.tasks.getD 0 default
+    let t2 := released.1.tasks.getD 0 default
+    saveHasNewWitness t0 t1 = true ∧ saveTookMerge t0 t1 = false ∧
+      first.2.map (·.kind) = [EffectTellCloseHolds] ∧
+      saveHasNewWitness t1 t2 = false ∧ saveTookMerge t1 t2 = true ∧
+      released.2.any (fun f => f.kind == EffectTakeMerge) = true := by
+  decide +kernel
+
 end Workflow.PullRequestMergeWitness

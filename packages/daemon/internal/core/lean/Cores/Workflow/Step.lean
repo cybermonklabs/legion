@@ -92,10 +92,10 @@ def lastToFinish (tasks : List Task) (task : String) : Bool :=
 def takesMergeAtMove (s : State) (t : Task) : Bool :=
   (selectedPull t).mergedToMain && (!s.closeHeld || !lastToFinish s.tasks t.id)
 
-/-- A merge starts no merger if its entry takes the merge GitHub already made, or if that merge
-was into another issue's branch (`step.go:559–561` at `3e34672a`). -/
+/-- A merge starts no merger if it takes its selected merge or the selection merged into another issue's branch. -/
 def startsNoMerger (s : State) (t : Task) : Bool :=
-  takesMergeAtMove s t || (t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+  let merge := selectedPull t
+  takesMergeAtMove s t || (merge.state == PullRequestMerged && merge.mergedIntoIssueBase)
 
 def mergerHolds (s : State) (except : String) (identity : AgentIdentity) (u : Task) : Bool :=
   let step := stepAt u u.«at»
@@ -367,7 +367,7 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   st := owe st EffectOweTask { (default : Owe) with
     claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack, report := carried,
-    reason, failed, fromAgentWait := fromAgent, fresh } (if step.phase == Merging then merge.key else default)
+    reason, failed, fromAgentWait := fromAgent, fresh }
   st := rememberRunningAgent st t step claim
   st := tellEnded st ended
   if step.phase == Merging && merge.mergedToMain then
@@ -1175,7 +1175,23 @@ def mergeObserved (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
       return (s, [])
   return earlyOwnMerge s «at» p
 
+/-- A witness gained outside the merge place is not a completed take. -/
+def tookMergeAtMergePlace (t : Task) : Bool :=
+  let (step, found) := stepAt t t.«at»
+  isDone t && found && step.phase == Merging && takenOwnMerge t
+
+/-- Where no merge candidate remains, a finished issue can enter verifying without a new take.
+The runner, not this decision, writes the issue's own state. -/
+def issueFinal (s : State) («at» : Core.Time) : State × List Effect :=
+  let over := s.tasks.foldl (fun last t => if tookMergeAtMergePlace t then t.id else last) ""
+  if s.ownState != "" || over == "" || !lastToFinish s.tasks "" then (s, []) else
+  let effect : Effect := if s.closeHeld then { (default : Effect) with kind := EffectMergeWaiting } else
+    { (default : Effect) with kind := EffectEnterVerifying, step := { (default : StepRecord) with task := over } }
+  let st := (emit { s, effects := [], «at» } effect).2
+  (st.s, st.effects)
+
 def mergeRecheck (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  if p.task == "" then return issueFinal s «at»
   let (ti, found) := taskIndex s.tasks p.task
   let (step, standsAt) := mergePlaceOf (s.tasks.getD ti default)
   if found && standsAt then
