@@ -124,7 +124,7 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 	if !ClampsStartToReplicaLast() || s.Topology.Replicas < 2 {
 		return
 	}
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func (s *Servers) HoldTheMetaLeaderBeforeTheRemoval(t *testing.T, conn *natsgo.C
 	onLeader := testnats.OnServer(s.Servers[leader])
 	decoy := consumer + "-decoy"
 	meta := s.Hooks.Hold(testnats.MetaApply, onLeader, testnats.Stream(stream), testnats.Consumer(decoy))
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,13 +452,8 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	return conn
 }
 
-// awaitStreamInterest waits for every running member to hold the interest stream's leader
-// subscribes with, one subscription for each subject filter of the stream's configuration. A member
-// leads the stream's group before it subscribes to the stream's subjects (processStreamLeaderChange,
-// then setLeader and subscribeToStream, nats-server's server/stream.go), and the interest then
-// reaches the other members over the routes. A publish through a member that has not heard it yet
-// is answered no responders, which nats.go gives as `nats: no response from stream` after its two
-// resends.
+// awaitStreamInterest waits for every running member to hold the interest of each of stream's
+// subject filters; testnats.Cluster.AwaitStream's doc says why a publish needs that interest.
 func (s *Servers) awaitStreamInterest(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
