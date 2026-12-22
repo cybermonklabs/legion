@@ -51,3 +51,7 @@ import Engine.IssueRun
 #print axioms Engine.Charged.askWitness
 #print axioms Engine.Charged.quietAskWitness
 #print axioms Engine.Charged.quietForeverControl
+#print axioms Engine.Charged.p1ForAdmission
+#print axioms Engine.Charged.stopWritesAuthorizedReceipt
+#print axioms Engine.Charged.namedPersonAskWitness
+#print axioms Engine.Charged.earlierEpochOutcomesDoNotCount
