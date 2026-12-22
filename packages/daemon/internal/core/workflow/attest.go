@@ -1140,13 +1140,12 @@ func (st *stepping) settlePass() {
 	settled := st.s
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
-		ready := true
-		if t.PullRequestWork {
-			if t.State == TaskPassed {
-				st.retryPullRequestAttester(ti)
-				continue
-			}
-		} else {
+		if t.PullRequestWork && t.State == TaskPassed {
+			st.retryPullRequestAttester(ti)
+			continue
+		}
+		ready := t.PullRequestWork
+		if !ready {
 			_, ready = joinInputs(settled.Tasks, t)
 		}
 		if !ownsWork(t) && ready && t.At != 0 &&

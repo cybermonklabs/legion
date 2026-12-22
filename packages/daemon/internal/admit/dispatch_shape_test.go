@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/pullrequestissue"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -88,14 +89,11 @@ func decodedShapeEvent(t *testing.T, key string, raw []byte) intake.DispatchIssu
 }
 
 func TestTheRecordedIssueTakesItsOpenedPullRequestOnlyFromKnownLinks(t *testing.T) {
-	const marker = `"created_by":{"kind":"system","id":"pull-request-issues"}`
+	const marker = `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"` + pullrequestissue.ActorID + `"}`
 	const importLink = marker + `,"external_links":[{"url":"https://github.com/ACME/Widgets/issues/41"}],`
 	const noLinks = marker + `,"external_links":[],`
 	const unknownLinks = marker + `,`
-	want, err := plan.ParsePullRequest("acme/widgets#41")
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := plan.MustParsePullRequest("acme/widgets#41")
 	for _, child := range []bool{false, true} {
 		name := "root detail"
 		if child {

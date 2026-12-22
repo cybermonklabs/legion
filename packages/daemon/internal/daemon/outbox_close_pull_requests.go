@@ -4,11 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // closeTaskPullRequests closes each pull request the row names, of tasks of the row's issue (the
@@ -28,12 +25,9 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 			"generation", payload.Generation, "current", issue.Generation)
 		return nil
 	}
-	var plan *record.StoredPlan
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		plan, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation)
-		return err
-	}); err != nil {
+	// A later plan version can bind a pull request after the close was queued.
+	plan, err := r.storedPlan(ctx, issue)
+	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)

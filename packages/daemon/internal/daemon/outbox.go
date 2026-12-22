@@ -8409,12 +8409,8 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 		return nil
 	}
 	if !issue.OpenedFor.IsZero() {
-		var plan *record.StoredPlan
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			plan, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation)
-			return err
-		}); err != nil {
+		plan, err := r.storedPlan(ctx, issue)
+		if err != nil {
 			return err
 		}
 		if plan == nil || !plan.NeedsIssueBranch() {
@@ -8447,6 +8443,14 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 		return fmt.Errorf("create the branch of %s, which its roles' starts wait for: %w", issue.Key, err)
 	}
 	return r.branchWritten(ctx, issue.Key)
+}
+
+func (r *outbox) storedPlan(ctx context.Context, issue record.Issue) (plan *record.StoredPlan, err error) {
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		plan, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		return err
+	})
+	return plan, err
 }
 
 // recordedOwnMerge is the row of the issue key's own pull request on the issue's own branch

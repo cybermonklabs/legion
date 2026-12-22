@@ -36,10 +36,7 @@ func engineRunningByDefault(t *testing.T, words ...string) *Engine {
 
 func TestDefaultRowsRunTheOpenedPullRequestWithoutImplementation(t *testing.T) {
 	t.Parallel()
-	pr, err := plan.ParsePullRequest("acme/widgets#41")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pr := plan.MustParsePullRequest("acme/widgets#41")
 	engine := engineRunningByDefault(t, "planner", "implementer", "reviewer", "acceptance:owner")
 	for _, tc := range []struct {
 		name   string
@@ -67,11 +64,7 @@ func TestAnOwnerCanRunOrdinaryWorkOnAnOpenedForIssue(t *testing.T) {
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
-	var err error
-	root.OpenedFor, err = plan.ParsePullRequest(root.GitHubRepo + "#41")
-	if err != nil {
-		t.Fatal(err)
-	}
+	root.OpenedFor = plan.MustParsePullRequest(root.GitHubRepo + "#41")
 	seedIssue(t, pool, root)
 	task := givenTask(t, "Implement another change.", "implementer", "reviewer", "acceptance:owner")
 	mustTake(t, "the owner's plan", applyFactsRaw(t, pool, engine)("ordinary-plan", ownersPlan(t, root.Key, root.Generation, 1, task)))
@@ -95,10 +88,7 @@ func TestAnExistingPullRequestIsReadBeforeItsFirstStep(t *testing.T) {
 			engine := returnEngine()
 			engine.cfg.WorkspaceDir = func(name string, _ ghrepo.Repository) string { return "/copies/" + name }
 			root := stepRoot(t, pool, phase.Admitted)
-			opened, err := plan.ParsePullRequest(root.GitHubRepo + "#41")
-			if err != nil {
-				t.Fatal(err)
-			}
+			opened := plan.MustParsePullRequest(root.GitHubRepo + "#41")
 			task := givenTask(t, "Review the dependency bump.", "reviewer", "acceptance:owner")
 			task.PullRequest = opened
 			planGiven := ownersPlan(t, root.Key, root.Generation, 1, task)
@@ -210,10 +200,7 @@ func TestAnExistingPullRequestCanRunOnlyOwnerAcceptanceAndMerge(t *testing.T) {
 	pool := attestationPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
-	pr, err := plan.ParsePullRequest(root.GitHubRepo + "#41")
-	if err != nil {
-		t.Fatal(err)
-	}
+	pr := plan.MustParsePullRequest(root.GitHubRepo + "#41")
 	task := givenTask(t, "Accept the existing pull request.", "acceptance:owner")
 	task.PullRequest = pr
 	apply := applyFactsRaw(t, pool, engine)

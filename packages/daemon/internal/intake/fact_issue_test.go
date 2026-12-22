@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/pullrequestissue"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 func TestDispatchIssueEventReadsTheCreatorAndImportLink(t *testing.T) {
-	const creator = `"created_by":{"kind":"system","id":"pull-request-issues"},`
+	const creator = `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"` + pullrequestissue.ActorID + `"},`
 	const link = `"external_links":[{"url":"https://github.com/acme/widgets/issues/41"}],`
 	for _, tc := range []struct {
 		name, fields string

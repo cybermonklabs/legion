@@ -334,12 +334,10 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
-	if t.PullRequestWork {
-		if step, ok := stepAt(t, t.At); ok && step.Attests {
-			worked.Result = ResultFailed
-			st.moveOn(ti, carried, ended, worked)
-			return
-		}
+	if step, ok := stepAt(t, t.At); t.PullRequestWork && ok && step.Attests {
+		worked.Result = ResultFailed
+		st.moveOn(ti, carried, ended, worked)
+		return
 	}
 	waited := t.Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {

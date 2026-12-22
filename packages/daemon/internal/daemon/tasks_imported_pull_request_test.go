@@ -14,8 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/pullrequestissue"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -53,7 +51,7 @@ func newImportedRig(t *testing.T, project config.Project) *importedRig {
 	r.hub("bot", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": "Bump lodash to 4.17.21",
 		"head": importedBranch, "base": "main", "body": "Bumps lodash."}, http.StatusCreated, &opened)
 	r.number = opened.Number
-	r.dispatchSQL(`update issues set created_by = $2::jsonb where key = $1`, r.key,
+	r.dispatch.dispatchSQL(`update issues set created_by = $2::jsonb where key = $1`, r.key,
 		fmt.Sprintf(`{"kind":%q,"id":%q}`, pullrequestissue.ActorKind, pullrequestissue.ActorID))
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"external_links": []map[string]string{
 		{"url": pullrequestissue.ImportURL(liveRepo, int64(r.number))}}}, http.StatusOK, nil)
@@ -71,26 +69,12 @@ func newImportedRig(t *testing.T, project config.Project) *importedRig {
 	return r
 }
 
-// dispatchSQL runs statement with args on the scratch Dispatch's database, as a migration of the
-// release that writes it would leave the rows.
-func (r *importedRig) dispatchSQL(statement string, args ...any) {
-	r.t.Helper()
-	conn, err := pgx.Connect(context.Background(), r.dispatch.database)
-	if err != nil {
-		r.t.Fatalf("connect to the scratch Dispatch's database: %v", err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := conn.Exec(context.Background(), statement, args...); err != nil {
-		r.t.Fatalf("%s: %v", statement, err)
-	}
-}
-
 // raiseDispatchSchema raises every block type of the scratch Dispatch's store to version and starts
 // the server again, which installs the schema its store holds at its boot.
 func (r *importedRig) raiseDispatchSchema(version int) {
 	r.t.Helper()
 	r.dispatch.stop()
-	r.dispatchSQL(`update graph_nodes set attributes = jsonb_set(attributes, '{version}', to_jsonb($1::int))
+	r.dispatch.dispatchSQL(`update graph_nodes set attributes = jsonb_set(attributes, '{version}', to_jsonb($1::int))
 		where kind = 'supertag' and coalesce((attributes->>'block_type')::boolean, false)`, version)
 	r.dispatch.start()
 }

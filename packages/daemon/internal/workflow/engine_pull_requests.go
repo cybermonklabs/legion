@@ -68,10 +68,7 @@ func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo string, num
 	if err != nil {
 		return nil, err
 	}
-	held := stored.HoldsBranch(*issue, issue.GitHubRepo, branch)
-	if stored != nil {
-		_, held = stored.TaskOfPullRequest(*issue, issue.GitHubRepo, number, branch)
-	}
+	_, held := stored.TaskOfPullRequest(*issue, issue.GitHubRepo, number, branch)
 	if !held {
 		e.logOnCommit(ctx, "workflow: a pull request on a branch no task of its issue holds is no task's",
 			"issue", issue.Key, "generation", issue.Generation, "branch", branch)

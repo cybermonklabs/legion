@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/pullrequestissue"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -506,17 +508,18 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 }
 
 func TestIssueRowReadsThePullRequestDispatchOpenedItFor(t *testing.T) {
+	const creator = `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"` + pullrequestissue.ActorID + `"},`
 	captured := issueRowFixture(t, http.StatusOK, "row.json")
 	for _, tc := range []struct {
 		name, creator, links string
 		want                 OpenedFor
 	}{
-		{"import", `"created_by":{"kind":"system","id":"pull-request-issues"},`, `[{"url":"HTTPS://GITHUB.COM/Acme/Widgets/ISSUES/41"},{"url":"https://example.com/notes"},{"url":"https://github.com/acme/other/issues/9"}]`, OpenedFor{Repo: "acme/widgets", Number: 41}},
+		{"import", creator, `[{"url":"HTTPS://GITHUB.COM/Acme/Widgets/ISSUES/41"},{"url":"https://example.com/notes"},{"url":"https://github.com/acme/other/issues/9"}]`, OpenedFor{Repo: "acme/widgets", Number: 41}},
 		{"creator absent", "", `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
-		{"user with the system actor ID", `"created_by":{"kind":"user","id":"pull-request-issues"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
-		{"different system actor", `"created_by":{"kind":"system","id":"something-else"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
-		{"different repository", `"created_by":{"kind":"system","id":"pull-request-issues"},`, `[{"url":"https://github.com/acme/other/issues/41"}]`, OpenedFor{}},
-		{"two matching links", `"created_by":{"kind":"system","id":"pull-request-issues"},`, `[{"url":"https://github.com/acme/widgets/issues/41"},{"url":"https://github.com/ACME/widgets/issues/41"}]`, OpenedFor{}},
+		{"user with the system actor ID", `"created_by":{"kind":"user","id":"` + pullrequestissue.ActorID + `"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"different system actor", `"created_by":{"kind":"` + pullrequestissue.ActorKind + `","id":"something-else"},`, `[{"url":"https://github.com/acme/widgets/issues/41"}]`, OpenedFor{}},
+		{"different repository", creator, `[{"url":"https://github.com/acme/other/issues/41"}]`, OpenedFor{}},
+		{"two matching links", creator, `[{"url":"https://github.com/acme/widgets/issues/41"},{"url":"https://github.com/ACME/widgets/issues/41"}]`, OpenedFor{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := strings.NewReplacer(

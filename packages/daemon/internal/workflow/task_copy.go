@@ -103,9 +103,7 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 	if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt, nil); err != nil {
 		return err
 	}
-	if bound := e.cfg.BoundPullRequest; bound != nil {
-		bound(ctx, pr.Repo, pr.Number, pr.Branch)
-	}
+	e.bindPullRequest(ctx, pr.Repo, pr.Number, pr.Branch)
 	if pr.State != record.PullRequestOpen {
 		kind := record.NoticeKind("pr-closed-unmerged")
 		if pr.State == record.PullRequestMerged {
@@ -275,6 +273,12 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		start.Branch = branch
 	}
 	return nil
+}
+
+func (e *Engine) bindPullRequest(ctx context.Context, repo string, number int, branch string) {
+	if e.cfg.BoundPullRequest != nil {
+		e.cfg.BoundPullRequest(ctx, repo, number, branch)
+	}
 }
 
 // startRun is the run a start of start.Role in start.Phase that names no task works, and true: the

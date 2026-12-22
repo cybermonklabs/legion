@@ -11,14 +11,8 @@ import (
 func TestATasksExistingPullRequestSurvivesPlanWritesAndCarries(t *testing.T) {
 	st := migratedStore(t)
 	ctx := t.Context()
-	first, err := plan.ParsePullRequest("Acme/Widgets#41")
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := plan.ParsePullRequest("acme/widgets#42")
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := plan.MustParsePullRequest("Acme/Widgets#41")
+	second := plan.MustParsePullRequest("acme/widgets#42")
 	inTx(t, st, func(tx pgx.Tx) {
 		check := func(generation uint64, want plan.PullRequest) {
 			t.Helper()

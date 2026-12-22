@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -1488,21 +1487,10 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	if task.Readmission, err = readmissionFrom(s.startReadmission); err != nil {
 		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
 	}
-	if task.PullRequest, err = readStoredPullRequest(s.workRepo, task.PullRequest.Number); err != nil {
+	if task.PullRequest, err = plan.PullRequestOf("pull request repository", s.workRepo, task.PullRequest.Number); err != nil {
 		return PlanTask{}, fmt.Errorf("read the work of task %s of %s: %w", task.Task, task.Issue, err)
 	}
 	return task, nil
-}
-
-func readStoredPullRequest(repo string, number int64) (plan.PullRequest, error) {
-	if number == 0 {
-		return plan.PullRequest{}, nil
-	}
-	repository, err := ghrepo.Parse("pull request repository", repo)
-	if err != nil {
-		return plan.PullRequest{}, err
-	}
-	return plan.PullRequest{Repo: repository, Number: number}, nil
 }
 
 // planAgentRoles declares agent_roles over role_steps (pods.AgentRolesCTE): the own role of each

@@ -209,15 +209,32 @@ func ParsePullRequest(word string) (PullRequest, error) {
 	if !found || !pullRequestNumber.MatchString(number) {
 		return PullRequest{}, fmt.Errorf("pull_request %s must be <owner>/<name>#<number>, the number from 1 to %d", quoted(word), mostPullRequestNumber)
 	}
-	repo, err := ghrepo.Parse("pull_request", repository)
+	n, _ := strconv.ParseInt(number, 10, 64)
+	p, err := PullRequestOf("pull_request", repository, n)
 	if err != nil {
 		return PullRequest{}, fmt.Errorf("pull_request %s must be <owner>/<name>#<number>: %w", quoted(word), err)
 	}
-	n, err := strconv.ParseInt(number, 10, 64)
-	if err != nil {
-		return PullRequest{}, fmt.Errorf("pull_request %s: %w", quoted(word), err)
+	return p, nil
+}
+
+// PullRequestOf treats a stored number of zero as no pull request, regardless of the repository field.
+func PullRequestOf(what, repo string, number int64) (PullRequest, error) {
+	if number == 0 {
+		return PullRequest{}, nil
 	}
-	return PullRequest{Repo: repo, Number: n}, nil
+	repository, err := ghrepo.Parse(what, repo)
+	if err != nil {
+		return PullRequest{}, err
+	}
+	return PullRequest{Repo: repository, Number: number}, nil
+}
+
+func MustParsePullRequest(word string) PullRequest {
+	p, err := ParsePullRequest(word)
+	if err != nil {
+		panic(err)
+	}
+	return p
 }
 
 // IsZero says whether p names no pull request.

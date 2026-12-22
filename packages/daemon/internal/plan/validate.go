@@ -46,24 +46,19 @@ func PullRequestRefusals(p Plan, repo, rename string) []Refusal {
 	return found.refusals()
 }
 
-// pullRequestReasons adds to found each task that names a pull request of a repository that is
-// neither repo nor rename, compared without case, and each pull request that two or more tasks
-// name, with its tasks in plan order.
 func pullRequestReasons(tasks []Task, repo, rename string, found *reasons) {
 	type identity struct {
 		repo   string
 		number int64
 	}
 	type assignment struct {
-		first   int
-		names   []string
-		omitted int
+		first int
+		names []string
+		count int
 	}
 	repoKey, renameKey := strings.ToLower(repo), strings.ToLower(rename)
-	var byPull map[identity]assignment
+	byPull := map[identity]assignment{}
 	var shared []identity
-	firstAt := -1
-	var firstKey identity
 	for at := range tasks {
 		task := &tasks[at]
 		if task.PullRequest.IsZero() {
@@ -80,27 +75,19 @@ func pullRequestReasons(tasks []Task, repo, rename string, found *reasons) {
 			named = repoKey
 		}
 		key := identity{repo: named, number: task.PullRequest.Number}
-		if firstAt == -1 {
-			firstAt, firstKey = at, key
-			continue
-		}
-		if byPull == nil {
-			byPull = map[identity]assignment{firstKey: {first: firstAt}}
-		}
 		a, seen := byPull[key]
 		if !seen {
-			byPull[key] = assignment{first: at}
+			byPull[key] = assignment{first: at, count: 1}
 			continue
 		}
 		switch {
-		case len(a.names) == 0:
+		case a.count == 1:
 			shared = append(shared, key)
 			a.names = []string{tasks[a.first].ID, task.ID}
-		case len(a.names) < MostReasons:
+		case a.count < MostReasons:
 			a.names = append(a.names, task.ID)
-		default:
-			a.omitted++
 		}
+		a.count++
 		byPull[key] = a
 	}
 	for _, key := range shared {
@@ -108,10 +95,10 @@ func pullRequestReasons(tasks []Task, repo, rename string, found *reasons) {
 		first := &tasks[a.first]
 		found.yet(workSharedPullRequest, first.ID, func() string {
 			var names string
-			if a.omitted == 0 {
+			if a.count <= MostReasons {
 				names = wordList(a.names)
 			} else {
-				names = fmt.Sprintf("%s and %d more", strings.Join(a.names, ", "), a.omitted)
+				names = listedCount(a.names, a.count)
 			}
 			return fmt.Sprintf("tasks %s name the pull request %s: one pull request binds to one task, until a release in which several tasks share one branch.",
 				names, quoted(first.PullRequest.String()))
@@ -166,10 +153,14 @@ func Quoted(word string) string { return quoted(word) }
 // listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a
 // count of the rest.
 func listed(ids []string) string {
-	if len(ids) <= MostReasons {
-		return strings.Join(ids, ", ")
+	return listedCount(ids[:min(len(ids), MostReasons)], len(ids))
+}
+
+func listedCount(kept []string, total int) string {
+	if total == len(kept) {
+		return strings.Join(kept, ", ")
 	}
-	return fmt.Sprintf("%s and %d more", strings.Join(ids[:MostReasons], ", "), len(ids)-MostReasons)
+	return fmt.Sprintf("%s and %d more", strings.Join(kept, ", "), total-len(kept))
 }
 
 // noTask is the reason a plan with no task block gets. No later release takes such a plan, so it

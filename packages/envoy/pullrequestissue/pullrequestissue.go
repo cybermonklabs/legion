@@ -31,15 +31,12 @@ func ParseImportURL(url string) (repo string, number int64, ok bool) {
 		return "", 0, false
 	}
 	digits := url[last:]
-	if len(digits) == 0 || len(digits) > 9 || digits[0] == '0' {
+	if len(digits) == 0 || len(digits) > 9 || digits[0] < '1' || digits[0] > '9' {
 		return "", 0, false
 	}
-	for i := range len(digits) {
-		digit := digits[i]
-		if digit < '0' || digit > '9' {
-			return "", 0, false
-		}
-		number = 10*number + int64(digit-'0')
+	number, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return "", 0, false
 	}
 	repo = url[len(host):start]
 	if !repository.MatchString(repo) {
