@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodReplacement is the record of a replacement of an issue's pod that may take a disk (R7 of
@@ -126,6 +127,9 @@ func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodReplacement, error) {
 	var standing []PodReplacement
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select `+replacementColumns+`
 			from pod_replacements where project = $1 order by written_at, operation`, project)
 		if err != nil {

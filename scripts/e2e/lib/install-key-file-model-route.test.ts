@@ -25,7 +25,7 @@ const plainDirectory = plainPathDirectories("install-key-file-test");
 // path holds one — the caller's own cleanup must remove it unconditionally, on every outcome,
 // which is exactly what this suite's own scrub asserts the installer makes possible.
 let installs = 0;
-function install(keyContents = "sk-ant-test-key-00000000000000000000000") {
+function install(keyContents = "sk-ant-test-key-00000000000000000000000", extra: string[] = []) {
   const run = join(dir, `install-${++installs}`);
   const home = join(run, "omp-home");
   mkdirSync(join(home, ".omp"), { recursive: true });
@@ -48,6 +48,7 @@ function install(keyContents = "sk-ant-test-key-00000000000000000000000") {
       keyDir,
       "--key-file",
       keyFile,
+      ...extra,
     ],
     { env: { PATH: process.env.PATH ?? "", HOME: operatorHome } }
   );
@@ -227,5 +228,26 @@ describe("the key-file model route installer", () => {
       readFileSync(join(home, ".omp/profiles/legion-e2e-test/agent/config.yml"), "utf8")
     ) as { startup?: unknown };
     expect(config.startup).toEqual({ setupWizard: false });
+  });
+
+  test("--model pins every model role and the enabled list to that anthropic model", () => {
+    const { home, result } = install(undefined, ["--model", "anthropic/claude-stand-in-5"]);
+    expect(result.exitCode).toBe(0);
+    const config = Bun.YAML.parse(
+      readFileSync(join(home, ".omp/profiles/legion-e2e-test/agent/config.yml"), "utf8")
+    ) as { enabledModels?: unknown; modelRoles?: Record<string, unknown> };
+    expect(config.enabledModels).toEqual(["anthropic/claude-stand-in-5"]);
+    const roles = Object.values(config.modelRoles ?? {});
+    expect(roles.length).toBeGreaterThan(0);
+    for (const model of roles) expect(model).toBe("anthropic/claude-stand-in-5");
+  });
+
+  test("refuses --model of another provider, and writes no profile", () => {
+    const { home, result } = install(undefined, ["--model", "openai/gpt-stand-in"]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr.toString()).toContain(
+      "--model openai/gpt-stand-in is no model of the anthropic provider"
+    );
+    expect(existsSync(join(home, ".omp/profiles/legion-e2e-test/agent/config.yml"))).toBe(false);
   });
 });

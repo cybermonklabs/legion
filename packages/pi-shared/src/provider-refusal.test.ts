@@ -180,7 +180,7 @@ function cooldownHold(cause: string): string {
 }
 
 /** A turn a model-call guard of the host held: the host sent no request, so no provider ended it
- * (`AssistantMessage.heldByModelCallGuard`, `packages/ai/src/types.ts:1605-1613` at the pinned
+ * (`AssistantMessage.heldByModelCallGuard`, `packages/ai/src/types.ts:1621-1629` at the pinned
  * tag). */
 function heldTurn(errorMessage: string): unknown {
   return { role: "assistant", stopReason: "error", errorMessage, heldByModelCallGuard: true };

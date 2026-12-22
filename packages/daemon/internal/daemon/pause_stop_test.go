@@ -572,8 +572,7 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 // context of its own, and answers op's result on a channel the case reads once. The case's end
 // cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
 // under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
-// rollback, releases the lock Resume waits on. A wait that ends at the teardown's bound is a
-// named failure, not a proof that no operation is left: the pool's close can still wait on one.
+// rollback, releases the lock Resume waits on.
 func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
@@ -585,13 +584,7 @@ func underWay[T any](t *testing.T, ctx context.Context, what string, op func(con
 	}()
 	t.Cleanup(func() {
 		cancel()
-		bound, stop := testwait.TeardownContext(t)
-		defer stop()
-		select {
-		case <-ended:
-		case <-bound.Done():
-			t.Errorf("%s had not returned by the teardown's bound after the case's end cancelled it", what)
-		}
+		testwait.Receive(t, what+" to return once the case's end cancelled it", ended)
 	})
 	return done
 }

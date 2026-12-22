@@ -209,10 +209,9 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Verifying, "the merge of #42")
-		if told := noticesOf(t, pool, root.Key, "close-waits"); !slices.ContainsFunc(told, func(n record.Notice) bool {
-			return strings.Contains(n.Reason, "beneath it:\n- "+child.Key)
-		}) {
-			t.Fatalf("after the merge of #42 the close-waits notices are %+v, want one that says the close waits for %s", told, child.Key)
+		wait, err := storedWaitOf(storedIssue(t, pool, root.Key))
+		if err != nil || !slices.ContainsFunc(wait.Beneath, func(held record.WaitIssue) bool { return held.Key == child.Key }) {
+			t.Fatalf("after the merge of #42 the stored wait is %+v, %v; want it to hold on %s", wait, err, child.Key)
 		}
 		mustSpend(t, child.Key+" leaves", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion",
 			Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))

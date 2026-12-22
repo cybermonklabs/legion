@@ -61,6 +61,16 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			name: "every condition holds", view: unownedIssue(), sandbox: true, want: IdleHoldNone,
 		},
 		{
+			name: "the merged issue still verifies",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.Phase, v.Status = phase.Verifying, "testing"
+				v.Root.Phase, v.Root.Status = phase.Verifying, "testing"
+				return v
+			}(),
+			sandbox: true, want: IdleHoldVerifying,
+		},
+		{
 			name: "a claim of the issue is live",
 			view: func() pods.IdleView {
 				v := unownedIssue()

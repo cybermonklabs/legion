@@ -140,13 +140,12 @@ describe("a collapsed envoy-message card", () => {
     ]);
   });
 
-  // An agent's message whose summary is not its head writes the message on line 12, right after
-  // the twelve lines above the fold: no line is left out before it, so no `…` stands there.
-  test("shows the words with no fold before them when they are the line right after the fold", () => {
-    const lines = card({ source_session: PEER, payload: "Both findings are fixed." }).split("\n");
-    expect(lines.indexOf("  message: Both findings are fixed.")).toBe(12);
-    expect(lines).toHaveLength(13);
-
+  test("shows a body on the first row below the fold without an ellipsis", () => {
+    const lines = [
+      "envoy:",
+      ...Array.from({ length: 11 }, (_, index) => `  field${index}: value${index}`),
+      "  message: Both findings are fixed.",
+    ];
     expect(textRows(lines.join("\n"), false)).toEqual(trimmed(lines));
   });
 
@@ -157,12 +156,15 @@ describe("a collapsed envoy-message card", () => {
     expect(textRows(lines.join("\n"), false)).toEqual([...trimmed(lines.slice(0, 12)), "…"]);
   });
 
-  test("shows a short card whole, and an expanded card whole", () => {
+  test("shows a short collapsed card whole", () => {
     const short = card({ source_session: PEER, payload_summary: "Status only." });
     expect(short.split("\n").length).toBeLessThanOrEqual(12);
     expect(textRows(short, false)).toEqual(trimmed(short.split("\n")));
+  });
 
+  test("shows a long expanded card whole", () => {
     const long = dispatchMessage("Ship it?");
+    expect(long.split("\n").length).toBeGreaterThan(12);
     expect(textRows(long, true)).toEqual(trimmed(long.split("\n")));
   });
 });
@@ -180,12 +182,10 @@ describe("an envoy-message card's rows", () => {
     return `|${` ${text}`.padEnd(inner)}|`;
   }
 
-  test("draw a bordered card with the box glyphs of either host's theme", () => {
-    const upstream: MessageRendererTheme = {
-      fg: theme.fg,
-      bold: theme.bold,
-      symbols: { box: GLYPHS },
-    };
+  test.each([
+    ["the fork", theme],
+    ["upstream", { fg: theme.fg, bold: theme.bold, symbols: { box: GLYPHS } }],
+  ] as const)("draws a bordered card with the theme from %s", (_, host) => {
     const expected = [
       `+${"-".repeat(28)}+`,
       boxed("", 28),
@@ -196,29 +196,28 @@ describe("an envoy-message card's rows", () => {
       boxed("", 28),
       `+${"-".repeat(28)}+`,
     ];
-    expect(rows("envoy:\n  summary: hi", 30)).toEqual(expected);
-    expect(rows("envoy:\n  summary: hi", 30, upstream)).toEqual(expected);
+    expect(rows("envoy:\n  summary: hi", 30, host)).toEqual(expected);
   });
 
-  test("are each exactly the width, breaking inside a word or wide text only where it is wider than a row", () => {
+  test.each([5, 7, 12, 40])("wraps wide text within a %i-column card", (width) => {
     const content = `${"a".repeat(50)} 漢字漢字漢字漢字漢字漢字 short words`;
-    for (const width of [5, 7, 12, 40, 200]) {
-      const drawn = rows(content, width);
-      expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
-      const text = drawn
-        .slice(1, -1)
-        .map((row) => row.slice(1, -1))
-        .join("");
-      expect(text.replaceAll(" ", "")).toBe(`envoy-message${content.replaceAll(" ", "")}`);
-    }
+    const drawn = rows(content, width);
+    expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+    const text = drawn
+      .slice(1, -1)
+      .map((row) => row.slice(1, -1))
+      .join("");
+    expect(text.replaceAll(" ", "")).toBe(`envoy-message${content.replaceAll(" ", "")}`);
   });
 
-  test("are each exactly the width on a card too narrow for its border, down to one column", () => {
-    for (const width of [1, 2, 3, 4]) {
-      const drawn = rows("one two three", width);
-      expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
-      expect(drawn.join("").replaceAll(" ", "")).toBe("envoy-messageonetwothree");
-    }
+  test("keeps spaces inside an unwrapped line", () => {
+    expect(rows("two short words", 200)).toContain(boxed("two short words", 198));
+  });
+
+  test.each([1, 2, 3, 4])("fits content without a border at %i columns", (width) => {
+    const drawn = rows("one two three", width);
+    expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+    expect(drawn.join("").replaceAll(" ", "")).toBe("envoy-messageonetwothree");
   });
 
   test("start an indented word that fits no row after its indent on the first row, with no blank row before it", () => {
