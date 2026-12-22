@@ -256,6 +256,7 @@ start_standin() {
   cp "$svc/ghshim" "$work/bin/ghshim"
   jq -n --arg gh "$realbin/gh" --arg socket "$(jq -r .socket "$work/github/ready.json")" '{gh: $gh, socket: $socket}' >"$work/bin/ghshim.json"
   note "GitHub stand-in: $github_api and $(jq -r .socket "$work/github/ready.json"), repository $repo at $github_bare"
+  note "GitHub credentials: each daemon's App tokens are the stand-in's (stagefault.StandInTokens, LEGION_STAGE_GITHUB_API); legion.yaml's github_apps hold placeholder keys no daemon reads, and no token command, app client or agent-secrets call runs anywhere in the run"
 }
 # capture_github LABEL: the stand-in's request log and the bare repository's branches.
 capture_github() {
