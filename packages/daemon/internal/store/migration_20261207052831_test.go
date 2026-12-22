@@ -37,9 +37,11 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; and 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; and the tree fence, which protects step_sign_offs. A test of main's order migrates
-// every other embedded migration first, and the upgrade then applies these.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, treeFenceVersion}
+// either; the tree fence, which protects step_sign_offs; and the fence of the issues' obligation
+// tables, which calls the tree fence's function. A test of main's order migrates every other
+// embedded migration first, and the upgrade then applies these.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, treeFenceVersion,
+	issueTablesFenceVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

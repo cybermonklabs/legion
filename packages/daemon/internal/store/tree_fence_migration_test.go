@@ -14,16 +14,20 @@ import (
 )
 
 // treeFenceVersion is the tree fence migration, and treeFenceLockBudget the time its header gives
-// its tries to take every fenced table's lock before it gives up.
+// its tries to take every fenced table's lock before it gives up. issueTablesFenceVersion is the
+// migration that gives the issues' obligation tables the fence trigger, which calls the tree
+// fence's function, so a test that withholds the tree fence withholds it too.
 const (
-	treeFenceVersion    = 20261222035058
-	treeFenceLockBudget = 15 * time.Second
-	treeFenceTriggers   = 83
+	treeFenceVersion        = 20261222035058
+	issueTablesFenceVersion = 20261222072656
+	treeFenceLockBudget     = 15 * time.Second
+	treeFenceTriggers       = 83
 )
 
 // fenceWriterStore is a store of a database of its own, migrated through every migration but the
-// tree fence, which it answers, and another session's transaction that holds a row lock on
-// listener_reports, the last table the fence locks: another project's writer on a shared database.
+// tree fence and the fence of the issues' obligation tables, answering the tree fence, and another
+// session's transaction that holds a row lock on listener_reports, the last table the fence locks:
+// another project's writer on a shared database.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -42,6 +46,9 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	for _, migration := range all {
 		if migration.Version == treeFenceVersion {
 			fence = migration
+			continue
+		}
+		if migration.Version == issueTablesFenceVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
