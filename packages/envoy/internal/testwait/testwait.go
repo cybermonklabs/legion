@@ -625,9 +625,13 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline.Add(-margin), true
 }
 
-// flagDeadline is the -timeout flag's span from the process's start, and false when the flag is
-// absent or 0.
+// flagDeadline is when go test's alarm rings as Run recorded it (shared.AlarmDeadline), once the
+// TestMain has run its tests through Run; before that, or in a binary whose TestMain does not, the
+// -timeout flag's span from the process's start. It is false when the flag is absent or 0.
 func flagDeadline() (time.Time, bool) {
+	if at, set := shared.AlarmDeadline(); set {
+		return at, true
+	}
 	timeout := flag.Lookup("test.timeout")
 	if timeout == nil {
 		return time.Time{}, false

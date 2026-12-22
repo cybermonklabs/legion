@@ -83,8 +83,11 @@ func recordProcessesReads(h *guestHarness) func() []int {
 // names the largest first, each of 16 MiB or more with its role, JSON null for the test database's
 // server, which has none, and its executable; it counts the role-init, the shell command and the
 // exec's shell, each below 16 MiB, in the rest; it sums the tester's eight processes, named or not,
-// and the two of no role apart; and it counts none unread and none left out. The next hour's line
-// reads the pod again: the agent grew, and the cgroup now sets no limit, which the line writes `-`.
+// and the two of no role apart; and it counts none unread and none left out. Each named process
+// carries its CPU time from its stat as the guard's line does: gopls's 700 and 300 ticks, 10,000
+// ms, the test database's null for a utime that does not parse, and every other the fixture's 80
+// ms. The next hour's line reads the pod again: the agent grew, and the cgroup now sets no limit,
+// which the line writes `-`.
 func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 	pod := newFakePod(t)
 	pod.setSelfScore(0)
@@ -107,6 +110,8 @@ func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 	} {
 		sizeByStatus(pod, p.pid, p.name, p.anon, p.shmem)
 	}
+	pod.setCPU(guestGopls, "700", "300")
+	pod.setCPU(guestTestDB, "-", "3")
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes).run()
 
@@ -134,6 +139,17 @@ func TestGuestWritesAProcessesLineBesideItsHourLine(t *testing.T) {
 	}
 	if got := l.entries(); !slices.Equal(got, want) {
 		t.Fatalf("the hour's processes line names\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	var cpu []string
+	for _, p := range l.processes {
+		cpu = append(cpu, cpuOf(p))
+	}
+	wantCPU := []string{
+		fmt.Sprintf("%d:80", guestAgent), fmt.Sprintf("%d:10000", guestGopls), fmt.Sprintf("%d:null", guestTestDB),
+		fmt.Sprintf("%d:80", guestBroker), fmt.Sprintf("%d:80", guestEval), fmt.Sprintf("%d:80", guestMux), fmt.Sprintf("%d:80", guestShim),
+	}
+	if !slices.Equal(cpu, wantCPU) {
+		t.Fatalf("the hour's processes line gives the CPU times %q, want %q", cpu, wantCPU)
 	}
 	if want := (roleSum{Count: 2, Bytes: 300 * mib}); l.noRole != want {
 		t.Fatalf("the hour's processes line gives no_role %+v, want %+v: the exec's shell and the test database's server", l.noRole, want)
