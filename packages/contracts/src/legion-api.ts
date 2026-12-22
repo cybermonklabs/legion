@@ -4216,6 +4216,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "consumers[].name",
   ],
   LegionIssueRecordResponse: ISSUE_RECORD_READS,
+  LegionPlanRegisterResponse: ["plan.version", "plan.tasks[].id"],
   LegionHealthResponse: ["project"],
   LegionRegisterResponse: [
     "claimToken",
