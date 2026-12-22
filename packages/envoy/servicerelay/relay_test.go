@@ -224,7 +224,8 @@ func TestARelayWithRootsTrustsNoSystemRoot(t *testing.T) {
 	})
 	client := fakeBrokerClient(t)
 	empty := x509.NewCertPool()
-	if roots := ClientTLS(empty, "127.0.0.1").RootCAs; roots == nil || !roots.Equal(empty) {
+	want := empty.Clone()
+	if roots := ClientTLS(empty, "127.0.0.1").RootCAs; !roots.Equal(want) || !empty.Equal(want) {
 		t.Fatal("ClientTLS added roots outside the supplied pool")
 	}
 	if resp := request(t, startTestRelay(t, upstream, client, empty), nil); resp.StatusCode != http.StatusBadGateway {
