@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `agent-secrets result-grant` refuses a placeholder the broker answers that is not of the form the broker mints a result grant's in, `agent-secrets-placeholder-result-` and 32 letters and digits: it prints one line on stderr that does not quote the placeholder, exits 1, prints nothing on standard output and runs nothing, in a GitHub job and outside one. Before, a placeholder that held a line break went whole into the `::add-mask::` line it prints in a GitHub job, so an answer could write workflow commands of its own into the job's log.
+time: 2026-12-19T13:34:42Z
+custom:
+    Issue: INFRA-8091

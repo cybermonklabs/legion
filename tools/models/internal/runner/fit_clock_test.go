@@ -217,6 +217,20 @@ func timedFitRun(t *testing.T, s *session, model selection.Model) time.Duration 
 	return end
 }
 
+func TestHeavyTLCStopsTranspilerBeforeChecking(t *testing.T) {
+	m := fitModels(t)[1]
+	heavy := *m.Depths["deep"].Exhaustive
+	heavy.Heap = "12G"
+	d := m.Depths["deep"]
+	d.Exhaustive = &heavy
+	m.Depths["deep"] = d
+	fit := manifest.FitAt(m, "deep", "", manifest.HostedRunner, 2)
+	_, meter := fitRun(t, m, 2)
+	if fit.HeapGiB != 12.25 || meter.peakHeap != 12.25 || meter.heapGiB != 0 {
+		t.Fatalf("isolated TLC: fit peak %.2f GiB, runner peak %.2f GiB, remaining %.2f GiB", fit.HeapGiB, meter.peakHeap, meter.heapGiB)
+	}
+}
+
 // The fit rule's schedule (manifest.Fit) is a model of this runner. Run on a fake clock with every
 // checker taking its full bound and every search missing, the runner holds the slots and the heaps
 // at once that the model says. Checkers that ask for slots at the same instant are served in

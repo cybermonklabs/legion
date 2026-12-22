@@ -9,6 +9,9 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
+// FinishToolCalls is Step.Finish of a call whose reply asked for tools.
+const FinishToolCalls = string(provider.FinishReasonToolCalls)
+
 // AnthropicSDK is the part of a run on anthropic-messages and azure-anthropic that reaches
 // Anthropic's SDK. agentloop/anthropicsdk's SDK is one, which agentloop/protocols registers.
 type AnthropicSDK interface {

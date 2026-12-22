@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -29,9 +31,9 @@ func init() {
 }
 
 // ownBound is a guard's bound for one read: own where a test of this package set one for its
-// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound), else the package's
-// registered bound through programbound, the registered variable itself, so that cmd/legion's
-// tests can still give it their deadline.
+// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound, Guard.pushReadStallBound),
+// else the package's registered bound through programbound, the registered variable itself, so
+// that cmd/legion's tests can still give it their deadline.
 func ownBound(own time.Duration, registered *time.Duration) time.Duration {
 	if own != 0 {
 		return own
@@ -45,17 +47,17 @@ var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 // readsNoConfigFile disables the system and user config files, including the XDG config file.
 var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
-// advertised returns the destination's advertised branch and tag tips that the clone has as
-// rev-list exclusions, including the commit an annotated tag peels to, and objects, the
+// advertised returns the destination's advertised branch and tag tips (tips), those the clone has
+// as rev-list exclusions, including the commit an annotated tag peels to (not), and objects, the
 // destination's tag objects, blobs and trees the clone has, which the push need not read again
 // (Guard.pushRecords).
-func (g *Guard) advertised(ctx context.Context, dir, url string) (not string, objects []string, err error) {
-	ids, err := g.destinationTips(ctx, dir, url)
+func (g *Guard) advertised(ctx context.Context, dir, url string) (tips []string, not string, objects []string, err error) {
+	tips, err = g.destinationTips(ctx, dir, url)
 	if err != nil {
-		return "", nil, err
+		return nil, "", nil, err
 	}
-	not, objects, _, err = g.commitTips(ctx, dir, ids, fetchesNothing)
-	return not, objects, err
+	not, objects, _, err = g.commitTips(ctx, dir, tips, fetchesNothing)
+	return tips, not, objects, err
 }
 
 // destinationTips reads url with `git ls-remote --heads --tags`, run in / with no git
@@ -110,13 +112,13 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 }
 
 // advertisedIDs takes distinct full object ids from ls-remote, in the order Git printed them.
-// A line whose first field is no object id (isObjectID) holds nothing. byBranch marks whether
-// at least one branch (a ref under refs/heads/) names each id, even if a tag also names it.
+// A line whose first field is no whole object id (commitid.Valid) holds nothing. byBranch marks
+// whether at least one branch (a ref under refs/heads/) names each id, even if a tag also names it.
 func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	byBranch = map[string]bool{}
 	for line := range strings.Lines(out) {
 		sha, ref, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
-		if !isObjectID(sha) {
+		if !commitid.Valid(sha) {
 			continue
 		}
 		branch, seen := byBranch[sha]
@@ -164,7 +166,7 @@ func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (
 			exclusions.WriteByte('\n')
 		case (kind == "tag" || kind == "blob" || kind == "tree") && asked == sha:
 			objects = append(objects, sha)
-		case kind == "missing" && isObjectID(sha):
+		case kind == "missing" && commitid.Valid(sha):
 			missing = append(missing, sha)
 		}
 	}
@@ -215,14 +217,4 @@ func againstDir(dir, url string) string {
 		}
 	}
 	return dir + string(filepath.Separator) + url
-}
-
-// isObjectID accepts 40 or 64 lower-case hex digits, a full SHA-1 or SHA-256 as Git prints it, so
-// a revision name, a revision expression, a sha in capitals and a sha shorter than 40 digits hold
-// nothing. It cannot tell the two hashes apart, and cat-file reads a full-length id of the other
-// hash as something else: 64 digits in a SHA-1 repository as a ref name, and 40 digits in a
-// SHA-256 repository as a ref name or an abbreviated id. commitTips's echo comparison keeps
-// both out of the exclusions. record.IsCommitID is the same check, kept twice (it says why).
-func isObjectID(id string) bool {
-	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }

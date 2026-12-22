@@ -3,7 +3,7 @@ name: E2E proofs
 # (docs/deployment.md); a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
-# One live proof of scripts/e2e/ per job, on a GitHub-hosted runner.
+# One live proof of scripts/e2e/ or one package's named Go tests per job, on a GitHub-hosted runner.
 #
 # Most of those scripts need a devbox, a throwaway kind cluster or the production cluster, and
 # each says so in its own header. .github/e2e-scripts.json holds both lists: the scripts a hosted
@@ -12,21 +12,23 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # refusal is a failed job, never a silent pass. Both lists together must name every
 # scripts/e2e/*.sh, so a new script joins one of them or the select job fails.
 #
-# Two starts:
+# Starts:
 #
 #   * `workflow_dispatch` with a script name: `gh workflow run e2e.yaml -f script=<name>`, with
 #     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
-#   * a nightly schedule, which runs every hosted proof. GitHub starts a scheduled run from the
-#     default branch alone, so the nightly is main's copy of this file, of the list beside it and
-#     of the scripts, never a pull request's.
+#   * `workflow_dispatch` with go_test and expected_sha: run only those named tests at the exact
+#     requested commit, with PostgreSQL and NATS JetStream only by request.
+#   * a nightly schedule, which runs every hosted proof but the `dispatch_only` rows. GitHub starts
+#     a scheduled run from the default branch alone, so the nightly is main's copy of this file, of
+#     the list beside it and of the scripts, never a pull request's.
 #
-# A hosted row marked `dispatch_only` runs on the first start alone, `gh workflow run e2e.yaml
+# A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
 # --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
-# main's head, whose image release.yaml builds only for a push whose paths call it, and maybe not
-# yet when the nightly starts; such a proof runs the image of its checkout's own commit
-# (shared-clone-kind.sh). A proof that holds the head's whole answer to a frozen baseline
-# commit's (results-many-heads.sh) is dispatch_only too: main's head after an intended change of
-# that answer would fail it for a change that is no defect.
+# main's head. release.yaml builds the worker image on every main push, but pushes its `sha-` tag
+# only for a tested tree. The tag may not exist when the nightly starts. A proof that uses its
+# checkout's own image (shared-clone-kind.sh) therefore needs a dispatch. A proof that holds
+# the head's whole answer to a frozen baseline commit's (results-many-heads.sh) also needs a
+# dispatch. An intended change of that answer on main is not a defect.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # No hosted proof here needs a secret, and none may: no API key goes into
@@ -45,14 +47,30 @@ on:
       script:
         description: The scripts/e2e proof to run, with or without its .sh (child-adoption, say)
         type: string
-        required: true
+        required: false
+        default: ""
+      go_test:
+        description: One module:./package:TestName[,OtherName]; do not set script
+        type: string
+        required: false
+        default: ""
+      expected_sha:
+        description: Full commit SHA that the pushed ref must resolve to for go_test
+        type: string
+        required: false
+        default: ""
+      services:
+        description: Give named Go tests PostgreSQL 18 and NATS JetStream
+        type: boolean
+        required: false
+        default: false
       race:
-        description: Build the proof's daemon test driver with the Go race detector
+        description: Build named Go tests or a proof's daemon test driver with the Go race detector
         type: boolean
         required: false
         default: false
       request_id:
-        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        description: Optional unique request ID carried in the run title, also used by legion gh
         type: string
         required: false
         default: ""
@@ -86,6 +104,7 @@ jobs:
   # the file, the row and the remedy. Its harness, select-e2e-proofs.test.sh, is the Bazel test
   # //.github/scripts:select_e2e_proofs_test, which a test leg of ci.yaml runs.
   select:
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.go_test == '' && inputs.expected_sha == '' && !inputs.services) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
@@ -158,7 +177,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -266,25 +285,137 @@ jobs:
           name: e2e-${{ matrix.proof }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: e2e-evidence
 
-  harness-audit:
-    if: github.event_name == 'schedule'
+  named-go-test:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.go_test != '' || inputs.expected_sha != '' || inputs.services) }}
     runs-on: ubuntu-24.04
-    # Each mutation can rebuild Legion. The runner clears the output base between mutations.
-    timeout-minutes: 180
+    timeout-minutes: 90
+    # A dispatch can write Actions caches by default, even with a read-only repository token.
+    cache-mode: none
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      # The image pin checker reads an optional service's literal image through a matrix flag.
+      matrix:
+        fixtures: ${{ fromJSON(inputs.services && '[{"enabled":true}]' || '[{"enabled":false}]') }}
+    services:
+      postgres:
+        image: ${{ matrix.fixtures.enabled && 'ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6' || '' }}
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      nats:
+        image: ${{ matrix.fixtures.enabled && 'ghcr.io:443/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d' || '' }}
+        ports: ["4222:4222", "8222:8222"]
+        command: -js -m 8222
     env:
-      EVIDENCE_DIR: ${{ github.workspace }}/harness-audit-evidence
+      GOTOOLCHAIN: local
+      GOWORK: "off"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-bazel
+
+      - name: Verify the requested commit before running checkout code
+        id: verify
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          evidence="$RUNNER_TEMP/named-go-test"
+          mkdir -p "$evidence"
+          actual=$(git rev-parse HEAD)
+          expected=''
+          if [[ $EXPECTED_SHA =~ ^[0-9a-f]{40}$ ]]; then expected=$EXPECTED_SHA; fi
+          jq -n --arg expected "$expected" --arg event "$GITHUB_SHA" --arg checkout "$actual" \
+            '{expected_sha: (if $expected == "" then null else $expected end), event_sha: $event, checkout_sha: $checkout}' \
+            > "$evidence/checkout.json"
+          if [[ -z $expected ]]; then
+            echo "::error::Set expected_sha to the full 40-character lowercase commit SHA."
+            exit 1
+          fi
+          if ! [[ $expected == "$GITHUB_SHA" && $expected == "$actual" ]]; then
+            echo "::error::expected_sha does not match both the dispatch event and the checked-out HEAD."
+            exit 1
+          fi
+
+      - name: Validate the requested package and tests
+        id: selection
+        env:
+          GO_TEST: ${{ inputs.go_test }}
+          SCRIPT: ${{ inputs.script }}
+          RACE: ${{ inputs.race }}
+          SERVICES: ${{ inputs.services }}
+        run: .github/scripts/named-go-test.sh prepare
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          restore-cache: false
-      - name: Run end-to-end mutation controls
-        run: bash .github/scripts/harness-audit-nightly.sh
-      - name: Upload harness audit evidence
+          go-version-file: ${{ steps.selection.outputs.module }}/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - uses: ./.github/actions/install-jj
+
+      - name: Record toolchain versions
+        run: |
+          {
+            go version
+            jj --version
+          } | tee "$RUNNER_TEMP/named-go-test/toolchain.log"
+
+      - name: Read the service's settings back
+        if: inputs.services
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres | tee "$RUNNER_TEMP/named-go-test/postgres-settings.log"
+
+      - name: Record PostgreSQL extensions and JetStream readiness
+        if: inputs.services
+        timeout-minutes: 2
+        env:
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_ID" psql -U postgres -XAt -v ON_ERROR_STOP=1 \
+            -c 'SHOW server_version' \
+            -c "SELECT name, default_version FROM pg_available_extensions WHERE name IN ('vector', 'pg_textsearch') ORDER BY name" \
+            | tee "$RUNNER_TEMP/named-go-test/postgres-version.log"
+          curl --fail --silent --show-error --max-time 2 --retry 20 --retry-all-errors --retry-max-time 50 \
+            'http://127.0.0.1:8222/healthz?js-enabled-only=true' > "$RUNNER_TEMP/named-go-test/nats-health.json"
+          curl --fail --silent --show-error --max-time 2 http://127.0.0.1:8222/varz \
+            | jq -e '{version}' > "$RUNNER_TEMP/named-go-test/nats-version.json"
+          pg_dsn='postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable'
+          cat >> "$GITHUB_ENV" <<EOF
+          DISPATCH_TEST_DATABASE_URL=$pg_dsn
+          BROKER_TEST_DATABASE_URL=$pg_dsn
+          LEGION_TEST_PG_DSN=$pg_dsn
+          LEGION_E2E_PG_DSN=$pg_dsn
+          LEGION_TEST_NATS_URL=nats://127.0.0.1:4222
+          LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:8222
+          EOF
+
+      - name: Run the named Go tests
+        env:
+          GO_MODULE_DIR: ${{ steps.selection.outputs.module }}
+          GO_PACKAGE_ARG: ${{ steps.selection.outputs.package }}
+          GO_TEST_NAMES: ${{ steps.selection.outputs.tests }}
+          RACE: ${{ inputs.race }}
+        run: .github/scripts/named-go-test.sh run
+
+      - name: Upload named Go test evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: harness-audit-${{ github.run_id }}-${{ github.run_attempt }}
-          path: harness-audit-evidence
+          name: named-go-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/named-go-test/

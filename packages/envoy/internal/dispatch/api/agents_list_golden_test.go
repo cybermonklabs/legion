@@ -105,7 +105,9 @@ func indentedJSONBody(body string) string {
 }
 
 // agentsListGoldenPath is the golden of the agents list: the exact bodies GET /api/v1/agents and GET
-// /api/v2/agents answered at the base commit over agentsListSessions.
+// /api/v2/agents answered at the base commit over agentsListSessions. A key the wire type gained
+// later is added to the recorded rows by hand, with the value its row of agentsListSessions names
+// and at the place the encoder writes it: ses-full's machine_label, after its host.
 const agentsListGoldenPath = "testdata/agents_list.json"
 
 // agentsListGolden is agentsListGoldenPath: the base commit the bodies were recorded at, the
@@ -127,10 +129,11 @@ var agentsListSeen = time.Date(2026, time.October, 26, 12, 0, 0, 0, time.UTC)
 // pane whose layout the client dropped.
 var agentsListSessions = []listenerwire.SessionInfo{
 	{
-		SessionID: "ses-full",
-		State:     envoy.StateLive,
-		MachineID: "listener-a",
-		Host:      "host-a",
+		SessionID:    "ses-full",
+		State:        envoy.StateLive,
+		MachineID:    "listener-a",
+		Host:         "host-a",
+		MachineLabel: "example-devpods",
 		TmuxPlace: &listenerwire.TmuxPlace{
 			Socket: "/tmp/tmux-1000/default", ServerPID: "4242", SessionName: "legion", WindowID: "@7", WindowIndex: 3,
 			WindowName: "test-1", PaneID: "%12", PaneIndex: 1, Layout: "a1b2,180x44,0,0,7", Zoomed: true,

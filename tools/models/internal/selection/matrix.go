@@ -70,7 +70,10 @@ func matrixLegs(ctx context.Context, root string, catalog []manifest.Model, o Op
 			}
 			leg := m
 			leg.Stages = split.Stages
-			leg.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool { return !decidedIn(p, split.Stages) })
+			leg.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool { return !split.ChecksProperty(p) })
+			if split.Properties != nil && len(o.Properties) != 0 && len(leg.Properties) == 0 {
+				continue
+			}
 			legs = append(legs, selectedLeg{matrixLeg(leg, o.Depth, m.ID+"/"+split.Name, split.Name), leg})
 		}
 	}
@@ -99,7 +102,7 @@ func FuzzApplies(test manifest.GoTest, duration string) bool {
 	return test.Fuzz != "" && duration != ""
 }
 
-const FamilyCIRoute = "ci.yaml's formal-models-deep job (daily on main, and gh workflow run ci.yaml -f job=formal-models-deep), at the depth deep"
+const FamilyCIRoute = "a direct invocation: MODELS_JAVA=1 models run <model> --depth deep --run-number N"
 
 // The routes of a leg of the deep run (select --lists).
 const (
@@ -133,10 +136,9 @@ type DeepCheck struct {
 	Check string `json:"check"`
 }
 
-// Lists is the matrix of ci.yaml's formal-models-deep job. Each selected deep leg gets the --jobs
-// the fit rule gives it on manifest.HostedRunner, the figure models validate checked, and runs
-// where runner, the machine it landed on, fits it at that --jobs; runner nil is HostedRunner's
-// reading alone. A selection with no leg gives one RouteNone leg for every check at deep.
+// Lists gives each deep leg its hosted --jobs value and checks whether the actual runner fits
+// at that value. With runner nil, only the hosted fit applies. An empty selection gives one
+// RouteNone leg for every check at deep.
 func Lists(ctx context.Context, root string, catalog []manifest.Model, o Options, runner *manifest.Runner, lister *Packages, stderr io.Writer) ([]ListLeg, error) {
 	selected, err := matrixLegs(ctx, root, catalog, o, lister, stderr)
 	if err != nil {
@@ -198,7 +200,7 @@ func jobReason(s selectedLeg) string {
 	if s.leg.Bun {
 		needs = append(needs, "Bun")
 	}
-	reason := "needs " + strings.Join(needs, " and ") + ", which this job does not install, and no workflow holds a build-namespace credential; "
+	reason := "needs " + strings.Join(needs, " and ") + ", which the hosted runner profile does not supply; "
 	m := s.model
 	if m.Kind == "quint" && m.Depths["deep"].Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") && !m.RunsFamilies("deep") {
 		return reason + "run its exhaustive stage in a build namespace: models job " + m.ID + " --depth deep --stage exhaustive --image '" + buildjob.Image + "'"

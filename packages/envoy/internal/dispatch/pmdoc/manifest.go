@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -298,12 +299,46 @@ func WaitingTypes() []string {
 	return active.Load().waitingOrder
 }
 
+// waitingOpenerMark is the part of a typed block's opening line that names its type: the last
+// colon of the fence, the type's name and the opening brace of its attributes. The colon keeps a
+// name from matching the end of another name.
+func waitingOpenerMark(typeName string) string { return ":" + typeName + "{" }
+
+// HoldsWaitingOpener reports whether markdown might hold the opening line of a block of a type
+// that waits on a person (WaitingTypes). A match elsewhere, such as in a code block or a sentence,
+// counts too: a caller that must know reads the markdown through the parser.
+func HoldsWaitingOpener(markdown string) bool {
+	return slices.ContainsFunc(WaitingTypes(), func(name string) bool {
+		return strings.Contains(markdown, waitingOpenerMark(name))
+	})
+}
+
+// WaitingOpeners is how the opening line of a block that holds id, of each type that waits on a
+// person (WaitingTypes, in manifest order), starts from the fence's last colon: the type's mark
+// (waitingOpenerMark), the id as the markdown writes it (TypedBlockIDAttribute), then a space
+// before another attribute or the closing brace. The last character keeps a longer id from
+// matching. As in HoldsWaitingOpener, a match outside an opening line counts too.
+func WaitingOpeners(id string) []string {
+	written := TypedBlockIDAttribute(id)
+	waiting := WaitingTypes()
+	openers := make([]string, 0, 2*len(waiting))
+	for _, typeName := range waiting {
+		opener := waitingOpenerMark(typeName) + written
+		openers = append(openers, opener+" ", opener+"}")
+	}
+	return openers
+}
+
 // EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
 // a store that has not yet recorded which types wait on a person's answer.
 // Callers must not modify the returned slice.
 func EmbeddedWaitingTypes() []string {
 	return embedded.waitingOrder
 }
+
+// readingType is the typed block that holds a reading of a decision, which stands in a decision
+// block and in a block that waits on a person.
+const readingType = "reading"
 
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
@@ -439,6 +474,15 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			compiled.markdownServerAttributes[typ.Name] = markdownServer
 		}
 	}
+	// Checked once every type is read, since reading and a waiting type come in either order. A
+	// manifest that declares no reading has no place to write one, and so nothing to refuse.
+	if _, declared := compiled.types[readingType]; declared {
+		for _, name := range compiled.waitingOrder {
+			if !compiled.admitted[name][readingType] {
+				return nil, fmt.Errorf("invalid: waiting type %q must be a parent of %q, since a reading stands in a block that waits on a person", name, readingType)
+			}
+		}
+	}
 	compiled.linkKinds = slices.Sorted(maps.Keys(linkKinds))
 	if len(compiled.nodes) == 0 {
 		return nil, fmt.Errorf("invalid: must declare its nodes")
@@ -551,6 +595,20 @@ func validateElementVersions(element Element, versions BlockElementVersions, ver
 // creates every element whose creatable_since is V or less.
 func SchemaVersion() int {
 	return active.Load().schema.Version
+}
+
+// AdmitDeclared admits a stored document version by the schema version it declares, before any
+// parse of its text: nil for a declaration of 0, which a version written before the record makes
+// and which leaves the version to its parse, and for one this build reads, at most SchemaVersion.
+// A declaration above it is a version a newer build wrote while two builds serve one database, and
+// its error is a schema refusal of an element this build does not know (ErrSchema and
+// ErrUnknownElement), naming both versions, so a reader answers it as it answers such an element.
+func AdmitDeclared(declared int) error {
+	if reads := SchemaVersion(); declared > reads {
+		return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",
+			ErrSchema, ErrUnknownElement, declared, reads)
+	}
+	return nil
 }
 
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build

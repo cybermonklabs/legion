@@ -147,7 +147,7 @@ No other process of the role passes the check:
 
 - An orphan that runs `legion worker-shim` is younger than the real shim, and the check takes the oldest.
 
-- The shim's other direct children (the secrets renewer, the working copy's adoption, the CodeGraph warm-up) run other executables.
+- The shim's other direct children (the secrets renewer and the CodeGraph warm-up) run other executables.
   Oh My Pi's own helpers are its children, not the shim's.
 
 The start command names the agent's executable as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
@@ -197,6 +197,6 @@ The connector then signs in as that identity.
 The GKE federated principal that [Selecting the store](selecting-the-store.md#selecting-the-store) describes cannot be that login.
 With `impersonate_service_account`, the connector signs in as the service account, and the operator also supplies that fourth value and the four things [Selecting the store](selecting-the-store.md#selecting-the-store) lists.
 With `writer_audience`, the operator also supplies that fifth value and the four things that [Selecting the store](selecting-the-store.md#selecting-the-store) lists for it.
-The login's rights are the ones `postgres` needs too: Oh My Pi creates and migrates `omp_session_files`, `omp_session_files_parts` and, from the pinned build on, `omp_session_leases`, `omp_session_files_blobs` and `omp_session_files_refs` in the `public` schema when it starts, so the login needs `USAGE, CREATE ON SCHEMA public` beside the database, or it must own the schema.
+The login's rights are the ones `postgres` needs too: Oh My Pi creates and migrates `omp_session_files`, `omp_session_files_parts`, `omp_session_leases`, `omp_session_files_blobs` and `omp_session_files_refs` in the `public` schema when it starts, so the login needs `USAGE, CREATE ON SCHEMA public` beside the database, or it must own the schema.
 `legion sessions import` is unchanged and keeps `--dsn-file`: it is the operator's own command, run with no launcher and no proxy, so the operator supplies a connection URL the machine it runs on can reach.
 A tree volume is a PersistentVolumeClaim, so the copy itself runs where that claim can be mounted: in a pod of the worker image, under gVisor, with the volume mounted read-only at `/legion`, as the recipe under [Copying file sessions before turning it on](copying-file-sessions-before-turning-it-on.md#copying-file-sessions-before-turning-it-on) says.

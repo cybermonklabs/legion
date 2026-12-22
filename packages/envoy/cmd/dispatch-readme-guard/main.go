@@ -23,13 +23,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -46,30 +47,44 @@ const (
 
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
 
-// A binaryBuilder builds envoy-dispatch at revision, or from the working tree at
-// root where revision is "", to the path out.
-type binaryBuilder func(root, revision, out string, command commandRunner) error
+// A binaryResolver names the envoy-dispatch built at revision, or from the working tree where
+// revision is "".
+type binaryResolver func(revision string) (string, error)
+
+// A resolverOpener opens the builds the command was handed: head, the working tree's, and
+// manifest, the declared builds of the revisions below it (declaredBuilds).
+type resolverOpener func(head, manifest string) (binaryResolver, error)
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, buildDispatchBinaries))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, execute, declaredBuilds))
 }
 
-func run(args []string, stdout, stderr io.Writer, command commandRunner, build binaryBuilder) int {
+func run(args []string, stdout, stderr io.Writer, command commandRunner, open resolverOpener) int {
 	flags := flag.NewFlagSet("dispatch-readme-guard", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	base := flags.String("base", "", "the commit the change is merged onto")
+	head := flags.String("head", "", "envoy-dispatch built from the working tree")
+	builds := flags.String("builds", "", "the manifest of the declared builds below the working tree (revisions.bzl)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit>")
+	if strings.TrimSpace(*base) == "" || *head == "" || *builds == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: dispatch-readme-guard --base <commit> --head <envoy-dispatch> --builds <manifest.json>")
 		return 2
 	}
-	refused, err := check(*base, stdout, command, build)
-	if err != nil {
-		fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
-		return 2
+	resolve, err := open(*head, *builds)
+	if err == nil {
+		var refused []refusal
+		if refused, err = check(*base, stdout, command, resolve); err == nil {
+			return report(stdout, refused)
+		}
 	}
+	fmt.Fprintf(stderr, "dispatch-readme-guard: %v\n", err)
+	return 2
+}
+
+// report prints the run's verdict and returns its exit code.
+func report(stdout io.Writer, refused []refusal) int {
 	if len(refused) == 0 {
 		fmt.Fprintln(stdout, "dispatch-readme-guard: ok")
 		return 0
@@ -85,6 +100,41 @@ func run(args []string, stdout, stderr io.Writer, command commandRunner, build b
 		}
 	}
 	return 1
+}
+
+// A manifest is what revisions.bzl writes of the declared builds: the repository's state (base,
+// none or unset), the change base it was fetched for, and each commit's build, as the file name
+// beside the manifest, which is the build's key: commits of the same files name one build.
+type manifest struct {
+	State  string            `json:"state"`
+	Base   string            `json:"base"`
+	Builds map[string]string `json:"builds"`
+}
+
+// declaredBuilds opens the builds Bazel made: head, the working tree's go_binary, and those the
+// manifest at path names. A revision it does not name fails, naming what the repository was
+// fetched for: revisions.sh picks the revisions as check does, so a missing one means the two
+// disagree or the repository was fetched for another base or checkout.
+func declaredBuilds(head, path string) (binaryResolver, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read the declared builds: %w", err)
+	}
+	var declared manifest
+	if err := json.Unmarshal(raw, &declared); err != nil {
+		return nil, fmt.Errorf("read the declared builds %s: %w", path, err)
+	}
+	dir := filepath.Dir(path)
+	return func(revision string) (string, error) {
+		if revision == "" {
+			return head, nil
+		}
+		if name, ok := declared.Builds[revision]; ok {
+			return filepath.Join(dir, name), nil
+		}
+		return "", fmt.Errorf("no declared build of %s: the repository of builds (revisions.bzl) was fetched in state %q for the change base %q and holds builds of %v; Bazel fetches it again when LEGION_BASE_SHA, CI_COMPARISON_KIND, REGISTRY_MODE or REGISTRY_HEAD_SHA in its client environment changes, so name the base there (LEGION_BASE_SHA=<commit> bazel test ...)",
+			revision, declared.State, declared.Base, slices.Sorted(maps.Keys(declared.Builds)))
+	}, nil
 }
 
 // A refusal names the entry that edits the README, by its commit and subject,
@@ -103,7 +153,7 @@ type step struct {
 	onlyREADME           bool
 }
 
-func check(base string, stdout io.Writer, command commandRunner, build binaryBuilder) (_ []refusal, err error) {
+func check(base string, stdout io.Writer, command commandRunner, binary binaryResolver) ([]refusal, error) {
 	out, detail, code := command("", "git", "rev-parse", "--show-toplevel")
 	if code != 0 {
 		return nil, commandError("find the repository root", detail, code)
@@ -126,18 +176,7 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 	if err != nil {
 		return nil, err
 	}
-
-	tmp, err := os.MkdirTemp("", "dispatch-readme-guard-")
-	if err != nil {
-		return nil, fmt.Errorf("create the build directory: %w", err)
-	}
-	defer func() {
-		if removeErr := os.RemoveAll(tmp); removeErr != nil {
-			err = errors.Join(err, fmt.Errorf("remove the build directory: %w", removeErr))
-		}
-	}()
-	// Each revision is built once, as "base", "head" or its commit: an entry's
-	// own build is the build below the entry after it.
+	// A build is named in messages as "base", "head" or its commit.
 	label := func(revision string) string {
 		switch revision {
 		case commit:
@@ -146,18 +185,6 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 			return "head"
 		}
 		return revision
-	}
-	built := make(map[string]string)
-	binary := func(revision string) (string, error) {
-		if bin, ok := built[revision]; ok {
-			return bin, nil
-		}
-		bin := filepath.Join(tmp, label(revision))
-		if err := build(root, revision, bin, command); err != nil {
-			return "", err
-		}
-		built[revision] = bin
-		return bin, nil
 	}
 
 	var refused []refusal
@@ -300,29 +327,6 @@ func changeSteps(root, commit string, command commandRunner, split bool) ([]step
 	return steps, nil
 }
 
-func buildDispatchBinaries(root, revision, out string, command commandRunner) (err error) {
-	tree := root
-	if revision != "" {
-		tree = out + ".worktree"
-		_, detail, code := command("", "git", "-C", root, "worktree", "add", "--detach", tree, revision)
-		defer func() {
-			_, removeDetail, removeCode := command("", "git", "-C", root, "worktree", "remove", "--force", tree)
-			// A failed add may never have registered the worktree. Keep its error.
-			if code == 0 && removeCode != 0 {
-				err = errors.Join(err, commandError("remove the worktree of "+revision, removeDetail, removeCode))
-			}
-		}()
-		if code != 0 {
-			return commandError("check out commit "+revision, detail, code)
-		}
-	}
-	_, detail, code := command(filepath.Join(tree, "packages/envoy"), "go", "build", "-o", out, "./cmd/dispatch")
-	if code != 0 {
-		return commandError("build "+filepath.Base(out)+" envoy-dispatch", detail, code)
-	}
-	return nil
-}
-
 // An identity holds only the columns used to compare a row, not its description
 // or the package that declares it. Scope is the API version or the mount's mux.
 type identity struct{ kind, scope, method, path string }
@@ -422,10 +426,28 @@ func decodeTable(dst any, label string, out []byte, detail string, code int) err
 	return nil
 }
 
+// repositoryVariables are the variables git rev-parse --local-env-vars lists as local to a
+// repository, less GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which carry settings that git itself
+// passes on to a command it runs in another repository. A git hook's commands can inherit GIT_DIR,
+// GIT_WORK_TREE and GIT_INDEX_FILE, which would point the guard's git at the hook's repository.
+var repositoryVariables = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE",
+	"GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_PREFIX", "GIT_CONFIG",
+}
+
+func withoutRepositoryVariables(environ []string) []string {
+	return slices.DeleteFunc(environ, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(repositoryVariables, name)
+	})
+}
+
 func execute(dir, name string, args ...string) ([]byte, string, int) {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
+	cmd.Env = withoutRepositoryVariables(cmd.Environ())
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	code := cmd.ProcessState.ExitCode()

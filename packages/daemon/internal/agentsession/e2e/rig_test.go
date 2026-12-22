@@ -24,15 +24,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const legionPackage = "github.com/sjawhar/legion/daemon/cmd/legion"
+
 // The binaries a run starts. A Bazel test names each by its runfile path in the variable;
 // a run outside Bazel builds each once with go build. A control run names a mutant legion here.
 var binaries = map[string]struct{ env, pkg string }{
-	"legion":          {"LEGION_HARNESS_E2E_LEGION", "github.com/sjawhar/legion/daemon/cmd/legion"},
+	"legion":          {"LEGION_HARNESS_E2E_LEGION", legionPackage},
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
 	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
@@ -78,7 +81,11 @@ func binary(t *testing.T, name string) string {
 		builds.dir, builds.paths = dir, map[string]string{}
 	}
 	path := filepath.Join(builds.dir, name)
-	if out, err := exec.Command("go", "build", "-o", path, b.pkg).CombinedOutput(); err != nil {
+	args := []string{"build", "-o", path}
+	if b.pkg == legionPackage {
+		args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)
+	}
+	if out, err := exec.Command("go", append(args, b.pkg)...).CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", b.pkg, err, out)
 	}
 	builds.paths[name] = path

@@ -35,10 +35,9 @@ import (
 // reports shows a gate about to open. Every call is made under the shared wait's context
 // (testwait.Context), and one that sent nothing because the session consumers' client read its
 // connection down is made again once the connection is back (madeAgainOnceBack).
+//
+//nolint:paralleltest // it holds a 4 s window after the reconnect hook's read in which the rows that create nothing must have every registration refused, and the load of the parallel tests could hold a create that would have landed past that window.
 func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.T) {
-	// Not parallel: it holds a 4 s window after the reconnect hook's read in which the rows that
-	// create nothing must have every registration refused, and the load of the parallel tests
-	// could hold a create that would have landed past that window.
 	for _, tc := range []struct {
 		name string
 		// gate installs the marker gate; false runs today's reconnect check instead.
@@ -210,16 +209,100 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 	}
 }
 
+// A registration's open of the marker gate (OpenMarker) answers at the end of its own budget while
+// nats.go holds the connection's lock, rather than waiting for the lock: each read it makes of the
+// connection's state, the gate's and the wait for the connection alike, goes through readWithin, so
+// a read the lock holds counts as the gate shut, and the call answers ErrMarkerUnread with its
+// context's error. The budget is a deadline on the real clock, which nothing the row holds stops.
+//   - A reconnect's handshake: the hold keeps it until the row releases it
+//     (HoldReconnectUntilEnded), and the call must answer within that attempt
+//     (HandshakeHold.AnswersWithinAttempt). The disconnect has shut the gate, so the call's wait for
+//     the connection is what the lock holds.
+//   - A write on a connection that stays connected, whose gate is open (HoldWriteLockUnfrozen): the
+//     gate's own read of the connection is what the lock holds, and the call answers while the lock
+//     is still taken (RequireLockHeld).
+//
+// The control in each: once the lock is let go, the same call under a budget of the test's opens
+// the gate, or finds it open.
+func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.T) {
+	t.Parallel()
+	const budget = 200 * time.Millisecond
+	openWithin := func(consumers *SessionConsumers) error {
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		defer cancel()
+		return consumers.OpenMarker(ctx)
+	}
+	// gated is a session consumers' connection through a handshake hold of its own, with its marker
+	// gate open after the start's read.
+	gated := func(t *testing.T) (*SessionConsumers, *testnats.HandshakeHold) {
+		t.Helper()
+		url := testnats.URL(t)
+		admin := testnats.Connect(t, url)
+		t.Cleanup(admin.Close)
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			t.Fatal(err)
+		}
+		hold := testnats.StartHandshakeHold(t, url)
+		consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(consumers.Close)
+		// nats.go's Close waits for the connection lock a held handshake holds, so the hold ends
+		// before it (cleanups run last registered, first run).
+		t.Cleanup(hold.Restore)
+		t.Cleanup(hold.Release)
+		consumers.GateOnMarker(nil)
+		if err := consumers.ReadMarker(testwait.Context(t)); err != nil {
+			t.Fatalf("the start's read of a store the cutover has not converted = %v", err)
+		}
+		return consumers, hold
+	}
+	atBudget := func(t *testing.T, err error, during string) {
+		t.Helper()
+		if !errors.Is(err, ErrMarkerUnread) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the open of the gate during %s = %v; want ErrMarkerUnread at its budget's end", during, err)
+		}
+	}
+
+	t.Run("a reconnect's held handshake", func(t *testing.T) {
+		t.Parallel()
+		consumers, hold := gated(t)
+		conn := consumers.client.Connection()
+		hold.HoldReconnectUntilEnded(t, conn)
+		answers := hold.AnswersWithinAttempt(t, conn, "the registration's open of the marker gate", func() error { return openWithin(consumers) })
+		atBudget(t, answers[0], "the held handshake")
+		hold.Release()
+		if err := consumers.OpenMarker(testwait.Context(t)); err != nil {
+			t.Fatalf("control: the open of the gate once the hold is released = %v; want it open", err)
+		}
+	})
+
+	t.Run("a write that holds the lock on a connected connection", func(t *testing.T) {
+		t.Parallel()
+		consumers, hold := gated(t)
+		conn := consumers.client.Connection()
+		release := hold.HoldWriteLockUnfrozen(t, conn)
+		answered := make(chan error, 1)
+		go func() { answered <- openWithin(consumers) }()
+		atBudget(t, testwait.Receive(t, "the registration's open of the marker gate while a write holds the lock", answered), "the held write")
+		testnats.RequireLockHeld(t, conn)
+		release()
+		if err := consumers.OpenMarker(testwait.Context(t)); err != nil {
+			t.Fatalf("control: the open of the gate once the write let the lock go = %v; want it open", err)
+		}
+	})
+}
+
 // A consumer create published while the session consumers' connection is cut never reaches the
 // server after the reconnect: the bus's connections hold no reconnect buffer (connect.go,
 // options), so the publish fails at once, and nothing made under the old connection's marker read
 // is sent on the new one, which no read has admitted. The gate is open before the cut. The control
 // is a connection with nats.go's default reconnect buffer, which holds the same publish and sends
 // it once the server is back, creating the consumer.
+//
+//nolint:paralleltest // it holds a 3 s quiet window in which the create the rows other than the control published while cut off must not reach the server, and the load of the parallel tests could hold such a create past that window.
 func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *testing.T) {
-	// Not parallel: it holds a 3 s quiet window in which the create the rows other than the
-	// control published while cut off must not reach the server, and the load of the parallel
-	// tests could hold such a create past that window.
 	for _, tc := range []struct {
 		name     string
 		buffered bool

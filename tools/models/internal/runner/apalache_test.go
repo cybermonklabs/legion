@@ -297,12 +297,12 @@ func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			return transpiledFrom(t, c)
 		}
-		if err := s.slots.acquire(t.Context(), 1); err != nil {
+		if err := s.slots.acquire(t.Context(), 1, false); err != nil {
 			t.Fatal(err)
 		}
 		go func() {
 			time.Sleep(5 * time.Second)
-			s.slots.release(1)
+			s.slots.release(1, false)
 		}()
 		dir := filepath.Join(s.work, "tree")
 		_, out, err := q.transpile(t.Context(), dir, filepath.Join(dir, "model.qnt"), "main", time.Second)

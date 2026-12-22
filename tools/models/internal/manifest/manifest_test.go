@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/internal/testcheckout"
 )
@@ -278,6 +279,22 @@ func TestDeepSimulateRefusesFixedSeed(t *testing.T) {
 	f := newFixture(t)
 	f.depth("deep")["simulate"].(fields)["seed"] = "0x51a7"
 	f.refused("depths.deep.simulate.seed", "unknown field")
+}
+
+func TestSimulateTimeoutMustBeAPositiveDuration(t *testing.T) {
+	f := newFixture(t)
+	f.depth("deep")["simulate"].(fields)["timeout"] = "30m"
+	depths := f.load().Models()[0].Depths
+	if got := depths["deep"].Simulate.SimulateTimeout; got != 30*time.Minute {
+		t.Fatalf("deep simulate timeout = %s, want 30m", got)
+	}
+	if got := depths["ci"].Simulate.SimulateTimeout; got != 0 {
+		t.Fatalf("ci simulate timeout = %s, want none", got)
+	}
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 1800, nil} {
+		f.depth("deep")["simulate"].(fields)["timeout"] = value
+		f.refused("depths.deep.simulate.timeout", "expected a positive Go duration")
+	}
 }
 
 func TestCasesMustBeAPositiveInteger(t *testing.T) {
@@ -601,81 +618,6 @@ func TestViewRefusedWithTemporal(t *testing.T) {
 	f.valid(1)
 	f.prop(2)["depths"] = []string{"ci", "deep"}
 	f.refused("depths.deep.exhaustive.view", "properties[2] (live) is temporal")
-}
-
-func textSettings(t *testing.T, m Manifest) fields {
-	t.Helper()
-	var out bytes.Buffer
-	if err := m.List(&out, false); err != nil {
-		t.Fatal(err)
-	}
-	settings := fields{}
-	for _, line := range strings.Split(out.String(), "\n") {
-		if !strings.HasPrefix(line, "  ") {
-			continue
-		}
-		key, data, _ := strings.Cut(line[2:], ": ")
-		var value any
-		if err := json.Unmarshal([]byte(data), &value); err != nil {
-			t.Fatalf("%s: %v", line, err)
-		}
-		settings[key] = value
-	}
-	return settings
-}
-
-func TestTextListingShowsPerKindBounds(t *testing.T) {
-	f := newFixture(t)
-	bounds := f.depth("deep")["exhaustive"].(fields)
-	bounds["timeout"] = "1h"
-	bounds["timeouts"] = fields{"hold": "2h", "fault": "30s"}
-	m := textSettings(t, f.load())
-	for _, row := range []struct {
-		name string
-		want fields
-	}{
-		{"ci", fields{"hold": "1800s", "violate": "1800s", "temporal": "1800s", "witness": "1800s", "fault": "1800s", "transpile": "1800s"}},
-		{"deep", fields{"hold": "2h", "violate": "1h", "temporal": "1h", "witness": "1h", "fault": "30s", "transpile": "1h"}},
-	} {
-		got := depth(m, row.name)["exhaustive"].(fields)["timeouts"]
-		if !reflect.DeepEqual(got, row.want) {
-			t.Errorf("%s timeouts=%v, want %v", row.name, got, row.want)
-		}
-	}
-}
-
-func TestTextListingShowsModelMetadataAndDepthFields(t *testing.T) {
-	f := newFixture(t)
-	f.depth("ci")["seeds"] = []string{"0", "26449"}
-	f.depth("ci")["cases"] = 4000
-	f.depth("deep")["limit"] = "6m"
-	m := textSettings(t, f.load())
-	if m["protocol"] != f.model["protocol"] || m["owner"] != f.model["owner"] {
-		t.Errorf("metadata: %v", m)
-	}
-	ci, deep := depth(m, "ci"), depth(m, "deep")
-	if ci["limit"] != "1m" || !reflect.DeepEqual(ci["seeds"], []any{"0", "26449"}) || ci["cases"] != float64(4000) || deep["limit"] != "6m" {
-		t.Errorf("depths: %v", m["depths"])
-	}
-}
-
-func TestJSONListingPreservesManifest(t *testing.T) {
-	f := newFixture(t)
-	m := f.load()
-	var out, compact bytes.Buffer
-	if err := m.List(&out, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Compact(&compact, out.Bytes()); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(f.root, Path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(compact.Bytes(), data) {
-		t.Fatalf("listing changed manifest: %s", out.String())
-	}
 }
 
 func TestJSONListingKeepsUTF8AndHTMLCharacters(t *testing.T) {

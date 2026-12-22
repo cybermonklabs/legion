@@ -23,7 +23,7 @@ func legsFixture(t *testing.T) *fixture {
 func TestDepthLegsSplitTheDepthsStages(t *testing.T) {
 	f := legsFixture(t)
 	got := f.load().Models()[0].Depths
-	want := []Leg{{"quint", []string{"typecheck", "simulate", "exhaustive"}}, {"go", []string{"go-tests"}}}
+	want := []Leg{{Name: "quint", Stages: []string{"typecheck", "simulate", "exhaustive"}}, {Name: "go", Stages: []string{"go-tests"}}}
 	if !reflect.DeepEqual(got["ci"].Legs, want) || got["deep"].Legs != nil {
 		t.Fatalf("legs ci %v deep %v, want ci %v and deep none", got["ci"].Legs, got["deep"].Legs, want)
 	}
@@ -148,4 +148,22 @@ func TestFitJudgesEachDeepLeg(t *testing.T) {
 	}
 	f.depth("deep")["exhaustive"].(fields)["timeouts"].(fields)["hold"] = "400m"
 	f.refused("depths.deep.legs[0]", "at --jobs 4, the time term")
+}
+
+func TestDeepLegsPartitionPropertiesOfSharedSearchStages(t *testing.T) {
+	f := newFixture(t)
+	legs := []fields{
+		{"name": "safety", "stages": []string{"typecheck", "simulate", "exhaustive"}, "properties": []string{"mutex"}},
+		{"name": "witness", "stages": []string{"simulate", "exhaustive"}, "properties": []string{"bothEntered"}},
+	}
+	f.depth("deep")["legs"] = legs
+	f.valid(1)
+	legs[1]["properties"] = []string{"mutex"}
+	f.refused("depths.deep.legs[1].properties", "already assigned")
+	legs[1]["properties"] = []string{"bothEntered"}
+	legs[1]["stages"] = []string{"exhaustive"}
+	f.refused("depths.deep.legs[1].stages", "simulate decides bothEntered")
+	legs[1]["stages"] = []string{"simulate", "exhaustive"}
+	legs[1]["properties"] = []string{"absent"}
+	f.refused("depths.deep.legs[1].properties", "not checked at deep")
 }

@@ -71,6 +71,7 @@ go_test(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
@@ -317,6 +318,7 @@ go_control_run_test(
     library = "//packages/daemon/internal/agentsession/gateway",
     message = "the peer must not read the owner's session",
     patch = "controls/authenticate-first-caller.patch",
+    size = "enormous",
     services = ["postgres"],
     tags = [
         "nightly-harness-control",
@@ -358,6 +360,7 @@ _A18_CONTROLS = [
         library = "//packages/daemon/internal/agentsession/" + library,
         message = message,
         patch = "controls/" + patch + ".patch",
+        size = "enormous",
         services = ["postgres"],
         tags = [
             "nightly-harness-control",

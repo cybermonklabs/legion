@@ -30,6 +30,16 @@ const (
 	SetupMinutes     = 15
 )
 
+// NeedsIsolatedTLC reports whether the hosted runner can hold a TLC process and the shared
+// transpiler at once. Where it cannot, only one JVM runs at a time during the model.
+func (s *Search) NeedsIsolatedTLC() bool {
+	return s != nil && gib(cmp.Or(s.Heap, "1G"))+TLCOverheadGiB+TranspileHeapGiB > checkerHeapLimit(HostedRunner)
+}
+
+func checkerHeapLimit(r Runner) float64 {
+	return float64(r.MemoryGiB - 2) // Reserve one GiB each for the OS and for simulators and Go.
+}
+
 // FitResult is the fit rule's reading of one leg on one runner.
 type FitResult struct {
 	Jobs         int
@@ -111,7 +121,7 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 		terms = append(terms, fmt.Sprintf("the time term: %s of %s minutes (a worst case of %s and %d of setup)",
 			figure(worst+SetupMinutes), figure(limit), figure(worst), SetupMinutes))
 	}
-	if peak+1 > float64(r.MemoryGiB-1) {
+	if peak > checkerHeapLimit(r) {
 		terms = append(terms, fmt.Sprintf("the memory term: %s of %d GiB (a peak heap of %s and 1 for the simulators and Go)",
 			figure(peak+1), r.MemoryGiB-1, figure(peak)))
 	}
@@ -162,21 +172,21 @@ func selected(m Model, depth, leg string) ([]string, []Property, error) {
 	if !ok {
 		return nil, nil, fmt.Errorf("%s has no depth %s", m.ID, depth)
 	}
-	var stages []string
+	var split Leg
 	if leg != "" {
 		l, ok := d.Leg(leg)
 		if !ok {
 			return nil, nil, fmt.Errorf("%s has no leg %s at %s", m.ID, leg, depth)
 		}
-		stages = l.Stages
+		split = l
 	}
 	var props []Property
 	for _, p := range m.Properties {
-		if p.ChecksAt(depth) && (stages == nil || slices.ContainsFunc(p.DecidingStages(), func(s string) bool { return slices.Contains(stages, s) })) {
+		if p.ChecksAt(depth) && (leg == "" || split.ChecksProperty(p)) {
 			props = append(props, p)
 		}
 	}
-	return stages, props, nil
+	return split.Stages, props, nil
 }
 
 // legSpan runs the leg's schedule at --jobs jobs in every start order (spanOf), with the run's
@@ -206,6 +216,10 @@ type span struct {
 }
 
 func spanOf(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64) span {
+	return spanWithTranspiler(m, depth, stages, props, jobs, transpileHeap, m.Depths[depth].Exhaustive.NeedsIsolatedTLC() && (stages == nil || slices.Contains(stages, "exhaustive")))
+}
+
+func spanWithTranspiler(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64, isolateJava bool) span {
 	orders := [][]int{nil}
 	if m.Kind != "lean" {
 		orders = permutations(quintLanes)
@@ -213,6 +227,7 @@ func spanOf(m Model, depth string, stages []string, props []Property, jobs int, 
 	var sp span
 	for _, order := range orders {
 		s := newSchedule(jobs, transpileHeap)
+		s.isolateJava = isolateJava
 		s.order = order
 		s.run(m, depth, stages, props)
 		sp.high, sp.peakHeap, sp.peakSlots = max(sp.high, s.end), max(sp.peakHeap, s.peakHeap), max(sp.peakSlots, s.peakSlots)
@@ -234,11 +249,9 @@ func permutations(n int) [][]int {
 	return out
 }
 
-// A schedule is one discrete-event run of the runner's scheduling rules: one --jobs pool whose
-// waiters are granted in arrival order, so the first waiter blocks those behind it (runner/slots.go);
-// pools of workers that take tasks in the order they become ready (runner/pool.go); one transpile
-// for each tree's TLC entry (runner/tlc.go, transpiled), whose run's server starts at the first
-// transpile and serves to the run's end. It counts the heap of every JVM running at once.
+// A schedule is one discrete-event run of the runner's scheduling rules. Eligible requests use
+// one FIFO CPU queue (runner/slots.go), and each stage has its own worker pool (runner/pool.go).
+// The schedule counts every live JVM, including the transpiler for each entry (runner/tlc.go).
 type schedule struct {
 	jobs          int
 	order         []int // The order of the quintLanes' first requests.
@@ -251,6 +264,8 @@ type schedule struct {
 	heapGiB       float64
 	peakHeap      float64
 	transpileHeap float64
+	isolateJava   bool
+	java          bool
 	serverUp      bool
 	transpiles    map[string]*latch
 	latches       map[string]*latch
@@ -258,6 +273,7 @@ type schedule struct {
 
 type slotWaiter struct {
 	n     int
+	java  bool
 	start func()
 }
 
@@ -298,27 +314,43 @@ func (s *schedule) after(d time.Duration, do func()) {
 	heap.Push(&s.events, event{s.now + d, s.seq, do})
 }
 
-func (s *schedule) acquire(n int, start func()) {
+func (s *schedule) acquire(n int, java bool, start func()) {
 	n = min(max(1, n), s.jobs)
-	if s.jobs-s.used >= n && len(s.waiters) == 0 {
-		s.take(n, start)
+	if s.jobs-s.used >= n && (!java || !s.java) && len(s.waiters) == 0 {
+		s.take(n, java, start)
 		return
 	}
-	s.waiters = append(s.waiters, slotWaiter{n, start})
+	s.waiters = append(s.waiters, slotWaiter{n, java, start})
+	s.grant()
 }
 
-func (s *schedule) take(n int, start func()) {
+func (s *schedule) take(n int, java bool, start func()) {
 	s.used += n
+	s.java = s.java || java
 	s.peakSlots = max(s.peakSlots, s.used)
 	s.after(0, start)
 }
 
-func (s *schedule) release(n int) {
+func (s *schedule) release(n int, java bool) {
 	s.used -= min(max(1, n), s.jobs)
-	for len(s.waiters) != 0 && s.jobs-s.used >= s.waiters[0].n {
-		w := s.waiters[0]
-		s.waiters = s.waiters[1:]
-		s.take(w.n, w.start)
+	if java {
+		s.java = false
+	}
+	s.grant()
+}
+
+func (s *schedule) grant() {
+	for i := 0; i < len(s.waiters); {
+		w := s.waiters[i]
+		if w.java && s.java {
+			i++
+			continue
+		}
+		if s.jobs-s.used < w.n {
+			break
+		}
+		s.waiters = slices.Delete(s.waiters, i, i+1)
+		s.take(w.n, w.java, w.start)
 	}
 }
 
@@ -329,12 +361,13 @@ func (s *schedule) addHeap(gib float64) {
 
 // check runs a checker on n slots for its whole bound, with a JVM of gib GiB while it runs.
 func (s *schedule) check(n int, bound time.Duration, gib float64, done func()) {
-	s.acquire(n, func() {
+	java := gib != 0 && s.isolateJava
+	s.acquire(n, java, func() {
 		s.addHeap(gib)
 		s.after(bound, func() {
 			s.end = max(s.end, s.now)
 			s.addHeap(-gib)
-			s.release(n)
+			s.release(n, java)
 			done()
 		})
 	})
@@ -358,14 +391,18 @@ func (s *schedule) transpile(key string, bound time.Duration, done func()) {
 	}
 	l := &latch{waiters: []func(){done}}
 	s.transpiles[key] = l
-	s.acquire(1, func() {
+	s.acquire(1, s.isolateJava, func() {
 		if !s.serverUp {
 			s.serverUp = true
 			s.addHeap(s.transpileHeap)
 		}
 		s.after(bound, func() {
 			s.end = max(s.end, s.now)
-			s.release(1)
+			if s.isolateJava {
+				s.addHeap(-s.transpileHeap)
+				s.serverUp = false
+			}
+			s.release(1, s.isolateJava)
 			s.open(l)
 		})
 	})
@@ -549,8 +586,8 @@ func (s *schedule) quint(m Model, depth string, d Depth, runs func(string) bool,
 	goOn := runs("go-tests") && slices.ContainsFunc(props, func(p Property) bool { return p.GoTest != "" })
 
 	simBound := checker.Timeout
-	if d.Simulate != nil && d.Simulate.Timeout != "" {
-		simBound = parseBound(d.Simulate.Timeout)
+	if d.Simulate != nil && d.Simulate.SimulateTimeout != 0 {
+		simBound = d.Simulate.SimulateTimeout
 	}
 	workers, tlcHeap := 1, 1.0
 	var tlcBound func(kind, own string) time.Duration

@@ -209,15 +209,6 @@ func splitAtAnswer(thread []commentStep, answer *replayAskAnswer) (before, after
 
 // --- anchors -------------------------------------------------------------------------------------
 
-// loggedQuote is the logged quote an anchor is recreated on, when it can hold it: it is not
-// orphaned and occurs exactly once in the document's text.
-func loggedQuote(text string, a *replayAnchor) (string, bool) {
-	if a == nil || a.Orphaned || a.Quote == "" || strings.Count(text, a.Quote) != 1 {
-		return "", false
-	}
-	return a.Quote, true
-}
-
 // fallbackSyntax are the characters a fallback sentence never holds: markdown syntax, HTML and
 // escapes, so the sentence reads the same in the markdown and in the document's text.
 const fallbackSyntax = "`*_~[](){}<>#|\\!:=&\"$^@"
@@ -465,7 +456,7 @@ func claimWanted(cur liveIssue, want *replayIssue) bool {
 // maskAnsweredAt blanks every typed ask block's answered_at attribute, which the seed cannot set
 // through the API (the answer's time is the seed's own).
 func maskAnsweredAt(markdown string) string {
-	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
+	return rewriteAskDirectives(markdown, func(_, _ string, attrs *pmdoc.BlockValues) bool {
 		view := pmdoc.AskOfValues(attrs)
 		if at, held := view.AnsweredAt(); !held || at == "" {
 			return false

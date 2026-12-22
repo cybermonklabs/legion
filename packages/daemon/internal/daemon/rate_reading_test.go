@@ -438,23 +438,9 @@ func newRateRig(t *testing.T, github *rateGitHub, apps config.GitHubApps) *rateR
 	tokens, counter := rateTokens(t, github, apps)
 	logs := &testlog.Buffer{}
 	clock := &rateClock{at: github.start}
-	reader := newRateReader(tokens, counter, apps, "ACME", github.url, github.repositories, nil, slog.New(slog.NewJSONHandler(logs, nil)))
+	reader := newRateReader(tokens, counter, apps, "ACME", github.url, slog.New(slog.NewJSONHandler(logs, nil)))
 	reader.now = clock.now
 	return &rateRig{github: github, tokens: tokens, counter: counter, reader: reader, logs: logs, clock: clock}
-}
-
-// repositories is the first repository each installation the stand-in holds lists, as the
-// project's repositories the reading names one of in each read lease.
-func (g *rateGitHub) repositories() []ghrepo.Repository {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	repos := make([]ghrepo.Repository, 0, len(g.byID))
-	for _, installation := range g.byID {
-		if repo, err := ghrepo.Parse("an installation's repository", installation.repository); err == nil {
-			repos = append(repos, repo)
-		}
-	}
-	return repos
 }
 
 // passes runs the reader for n passes and stops it: each wait it asks for passes at once, moving
@@ -640,8 +626,9 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 // suspended installation is read no further. And where the installations of one pass reset at
 // different times, before_reset is each line's own: only the line of the installation read in the
 // last minute before one of its own resets carries it.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingIsOneJSONLine(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	installations := []rateInstallation{
 		{id: "77", owner: "acme", repository: "acme/widgets", permissions: map[string]string{"contents": "write", "metadata": "read"}},
 		{id: "78", owner: "initech", repository: "initech/gadgets", permissions: map[string]string{"metadata": "read"}},
@@ -655,7 +642,7 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	rig := newRateRig(t, github, apps)
 
 	outbox := githubrate.WithCaller(context.Background(), "outbox")
-	lease, err := rig.tokens.Token(outbox, appauth.Implement, "acme", []string{"legion"})
+	lease, err := rig.tokens.Token(outbox, appauth.Implement, "acme")
 	if err != nil {
 		t.Fatalf("mint acme's write token: %v", err)
 	}
@@ -791,8 +778,9 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 // the reading before a reset. Both roles name the one App here, which is read once: each pass
 // writes two lines, not four. acme's read token is the first the App mints, so its mint also reads
 // the App's bot user under it, a third REST call of the reading's on acme in the first pass.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingWritesALineForARefusedInstallation(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets", refused: true}
 	github := rateStandIn(t, acme, initech)
@@ -828,8 +816,9 @@ func TestRateReadingWritesALineForARefusedInstallation(t *testing.T) {
 // An App whose list GitHub answers with no installation still has one line in every pass, naming
 // no installation and carrying the empty list as its error, so no pass is silent for an App the
 // daemon holds a key for. The list names no slug, so the App's own, from GET /app, names it.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingWritesALineForAnAppThatListsNoInstallation(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	github := rateStandIn(t)
 	rig := newRateRig(t, github, config.GitHubApps{
 		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
@@ -855,8 +844,9 @@ func TestRateReadingWritesALineForAnAppThatListsNoInstallation(t *testing.T) {
 // counter's reset, and the third an Interval after the second. The second pass reads acme in that
 // reset's last minute, which marks the reset read, so only the GraphQL reset, half an hour on, is
 // left to schedule by, and the core reset gets no second reading at once.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingSchedulesEachPassByNextOfTheResetsItHolds(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	github := rateStandIn(t, acme)
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
@@ -880,8 +870,9 @@ func TestRateReadingSchedulesEachPassByNextOfTheResetsItHolds(t *testing.T) {
 // the installation is no longer listed. acme's core counter resets fifteen minutes after the first
 // pass, so the second pass is an Interval after it and fails, and the third is due BeforeReset
 // before that reset only while the reading still holds it.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingKeepsAnInstallationsKnownResetsWhileItsReadingFails(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
 	for _, tc := range []struct {
 		name   string
@@ -925,8 +916,9 @@ func TestRateReadingKeepsAnInstallationsKnownResetsWhileItsReadingFails(t *testi
 // A pass reads the installations whose counters are in their last minute first, so the reading the
 // pass was scheduled for is not held behind every other installation's, and still reads every
 // installation listed. Each line says whether it was read in its own counter's last minute.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingReadsTheInstallationsInTheirLastMinuteFirst(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 30 * time.Minute}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
 	github := rateStandIn(t, acme, initech)
@@ -954,8 +946,9 @@ func TestRateReadingReadsTheInstallationsInTheirLastMinuteFirst(t *testing.T) {
 // it reads any installation. App 1's 77 resets 90 s after the first pass and its 78 five minutes
 // after; App 2's 87 resets 80 s after. The second pass, due 45 s before 87's reset, reads 87, then
 // 77, both in their last minute, then 78.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingReadsTheLastMinuteOfEveryAppFirstBySoonestReset(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 90 * time.Second}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
 	globex := rateInstallation{id: "87", owner: "globex", repository: "globex/gizmos", coreAhead: 80 * time.Second}
@@ -988,8 +981,9 @@ func TestRateReadingReadsTheLastMinuteOfEveryAppFirstBySoonestReset(t *testing.T
 // the resets it knows of that installation, so an owner whose list fails in a last minute still
 // has a line for the hour. An App the reading holds no installation of, its first list refused,
 // has the one line naming no installation.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingWritesALineForEachHeldInstallationOfARefusedList(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	t.Run("installations held", func(t *testing.T) {
 		acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 70 * time.Second,
 			permissions: map[string]string{"contents": "write", "metadata": "read"}}
@@ -1030,8 +1024,9 @@ func TestRateReadingWritesALineForEachHeldInstallationOfARefusedList(t *testing.
 
 // A GitHub refusal whose body is long reaches the line's error bounded, as every line's error is
 // (githubrate.Write): here a token request answered 403 with 64 KiB of body.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingBoundsTheErrorOfALongRefusal(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	long := `{"message":"` + strings.Repeat("x", 64<<10) + `"}`
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", refused: true, refusalBody: long}
 	github := rateStandIn(t, acme)
@@ -1056,8 +1051,9 @@ func TestRateReadingBoundsTheErrorOfALongRefusal(t *testing.T) {
 // refusal and its GraphQL read is not sent, its second pass sends nothing and its line says the
 // limit holds, and a pass after the hour sends the workflows read again. initech, which met no
 // limit, is read at every pass.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingSendsNothingForAnInstallationASecondaryLimitHolds(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", secondaryWorkflows: true}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
 	github := rateStandIn(t, acme, initech)
@@ -1107,8 +1103,9 @@ func TestRateReadingSendsNothingForAnInstallationASecondaryLimitHolds(t *testing
 // A pass follows the list GitHub answers now: an installation the list no longer holds has no line
 // and is forgotten with its repository, one newly listed is read, and one still listed keeps the
 // repository it listed, so it is not listed again.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingFollowsAListThatChangesBetweenPasses(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
 	globex := rateInstallation{id: "79", owner: "globex", repository: "globex/gizmos"}
@@ -1143,8 +1140,9 @@ func TestRateReadingFollowsAListThatChangesBetweenPasses(t *testing.T) {
 // answered it, has its core counter read from the listing's own answer, which is a core call's
 // too: an empty list, a name that is no repository's, and a body that is no JSON. The line carries
 // both counters and no error, and no workflows read is made.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingReadsTheCoreCounterFromAListingThatNamesNoRepository(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	for _, tc := range []struct {
 		name, body string
 	}{
@@ -1176,8 +1174,9 @@ func TestRateReadingReadsTheCoreCounterFromAListingThatNamesNoRepository(t *test
 // refusal, with no workflows read, and where the workflows read is refused, 403 or 429, from that
 // one. The line carries both counters and no error, and the refused calls are among the reading's
 // own: the App's bot user, which acme's mint read, and each call GitHub answered.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingReadsTheCoreCounterFromARefusalInASpentHour(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	for _, tc := range []struct {
 		name      string
 		spend     func(*rateInstallation)
@@ -1221,8 +1220,9 @@ func TestRateReadingReadsTheCoreCounterFromARefusalInASpentHour(t *testing.T) {
 // A repository whose workflows read GitHub answers 404 is the installation's no longer: the line
 // still carries the core counter that answer names, and the next pass lists the installation's
 // repositories again rather than read the gone repository for ever.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingListsTheRepositoriesAgainAfterTheRepositoryAnswers404(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", workflows: http.StatusNotFound}
 	github := rateStandIn(t, acme)
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
@@ -1243,8 +1243,9 @@ func TestRateReadingListsTheRepositoriesAgainAfterTheRepositoryAnswers404(t *tes
 // A counter whose reset passes between the counter read and the snapshot of the daemon's own calls
 // makes the line an error: the counter GitHub answered is the old hour's, and the own counts the new
 // one's.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingRefusesAReadingThatSpansTwoRateWindows(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	github := rateStandIn(t, acme)
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
@@ -1261,8 +1262,9 @@ func TestRateReadingRefusesAReadingThatSpansTwoRateWindows(t *testing.T) {
 
 // A reading that spans two rate windows in the last minute before its other counter's reset is a
 // before_reset error line, as Dispatch's is: that minute was tried and read nothing.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingMarksASpanningReadingInALastMinuteAsBeforeReset(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 29*time.Minute + 50*time.Second}
 	github := rateStandIn(t, acme)
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
@@ -1280,8 +1282,9 @@ func TestRateReadingMarksASpanningReadingInALastMinuteAsBeforeReset(t *testing.T
 
 // Each way an installation's reading fails gives that installation its error line, and the
 // installations listed before and after it are read as ever.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingWritesAnErrorLineForEachFailureBetweenTwoGoodReadings(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	for _, tc := range []struct {
 		name  string
 		fail  func(*rateInstallation)
@@ -1323,7 +1326,7 @@ func TestRateReadingLogsNoStartLineWithoutAKey(t *testing.T) {
 		Review:    config.GitHubApp{AppID: "2", TokenCommand: "exit 1"},
 	}
 	var logs testlog.Buffer
-	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", nil, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
 	reader.run(context.Background())
 	if started := strings.Count(logs.String(), rateReadingStarts); started != 0 {
 		t.Errorf("a daemon holding no key says %d times that the reading starts, want never:\n%s", started, logs.String())
@@ -1341,104 +1344,69 @@ func TestRateReadingUsesAKeyHeldByEitherRoleOfASharedApp(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "1", TokenCommand: "exit 1"},
 		Review:    config.GitHubApp{AppID: "1", PrivateKey: "a key held by the review role"},
 	}
-	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", nil, nil, quietLogger())
+	reader := newRateReader(nil, githubrate.NewCounter(), apps, "ACME", "", quietLogger())
 	if len(reader.keyed) != 1 || reader.keyed[0].role != appauth.Review || len(reader.keyless) != 0 {
 		t.Fatalf("the App's reading roles = keyed %v, keyless %v, want the review role's key once", reader.keyed, reader.keyless)
 	}
 }
 
 // rateReadCalls supplies the two token-source calls whose cancellation and deadlines the reader
-// owns, without a second HTTP server standing between those contexts and the test. named, when
-// set, is told the repositories each read lease names.
+// owns, without a second HTTP server standing between those contexts and the test.
 type rateReadCalls struct {
-	list  func(context.Context, appauth.AppRole) (appauth.AppInstallations, error)
-	mint  func(context.Context, appauth.AppRole, string) (appauth.Lease, error)
-	named func(owner string, repositories []string)
+	list func(context.Context, appauth.AppRole) (appauth.AppInstallations, error)
+	mint func(context.Context, appauth.AppRole, string) (appauth.Lease, error)
 }
 
 func (a rateReadCalls) ListInstallations(ctx context.Context, role appauth.AppRole) (appauth.AppInstallations, error) {
 	return a.list(ctx, role)
 }
 
-func (a rateReadCalls) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	if a.named != nil {
-		a.named(owner, repositories)
-	}
+func (a rateReadCalls) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return a.mint(ctx, role, owner)
 }
 
-// Each installation's read lease names one repository the project works on that installation's
-// owner, the first by name, and no other: a lease naming none would reach every repository the
-// installation holds. An installation of an owner no repository of the project is of is not this
-// daemon's to read: nothing is minted for it, and each pass says so on an informational line, not
-// an error line, since a daemon of a project with repositories there reads it.
-func TestTheRateReadingNamesOneRepositoryOfTheProjectOnEachOwner(t *testing.T) {
-	t.Parallel()
-	named := map[string][]string{}
-	source := rateReadCalls{
-		list: func(context.Context, appauth.AppRole) (appauth.AppInstallations, error) {
-			return appauth.AppInstallations{Slug: "example-app", Installations: []appauth.ListedInstallation{{ID: "77", Owner: "acme"}, {ID: "79", Owner: "globex"}}}, nil
-		},
-		mint: func(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
-			return appauth.Lease{}, errors.New("GitHub refused the token")
-		},
-		named: func(owner string, repositories []string) { named[owner] = repositories },
-	}
-	project := func() []ghrepo.Repository {
-		return []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("Acme/gadgets"), ghrepo.MustParse("other/thing")}
-	}
-	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
-	var logs testlog.Buffer
-	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", project, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+// Every listed installation is read even if no project repository or live issue names it.
+//
+//nolint:paralleltest // newRateRig installs the process-wide REST transport.
+func TestRateReadingReadsEveryListedInstallationWithoutProjectRepositories(t *testing.T) {
+	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
+	globex := rateInstallation{id: "79", owner: "globex", repository: "globex/gadgets"}
+	github := rateStandIn(t, acme, globex)
+	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
 
 	for range 2 {
-		reader.pass(context.Background())
+		rig.reader.pass(context.Background())
 	}
 
-	if want := map[string][]string{"acme": {"gadgets"}}; !maps.EqualFunc(named, want, slices.Equal) {
-		t.Errorf("the read leases named %v, want %v: acme's first repository of the project, and no lease for globex", named, want)
+	lines := rateLines(t, rig.logs.String())
+	if !slices.Equal(lineIDs(lines), []string{"77", "79", "77", "79"}) {
+		t.Fatalf("the passes wrote lines for %v, want both installations on each pass", lineIDs(lines))
 	}
-	lines := rateLines(t, logs.String())
-	if !slices.Equal(lineIDs(lines), []string{"77", "77"}) {
-		t.Fatalf("the passes wrote reading lines for %v, want acme's alone on each", lineIDs(lines))
+	for i, installation := range []rateInstallation{acme, globex, acme, globex} {
+		checkReadLine(t, github, lines[i], installation)
 	}
-	checkErrorLine(t, lines[0], "GitHub refused the token")
-	var unread []string
-	for _, text := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
-		var line struct {
-			Msg            string `json:"msg"`
-			Level          string `json:"level"`
-			Owner          string `json:"owner"`
-			InstallationID string `json:"installation_id"`
+	for _, installation := range []rateInstallation{acme, globex} {
+		if calls := github.callsTo(installation.id, "/rate_limit"); calls != 2 {
+			t.Errorf("installation %s had %d rate-limit reads, want one per pass", installation.id, calls)
 		}
-		if err := json.Unmarshal([]byte(text), &line); err == nil && line.Msg == rateReadingNoRepository {
-			if line.Level != "INFO" {
-				t.Errorf("the line for %s is at %s, want INFO", line.Owner, line.Level)
-			}
-			unread = append(unread, line.Owner+"/"+line.InstallationID)
-		}
-	}
-	if want := []string{"globex/79", "globex/79"}; !slices.Equal(unread, want) {
-		t.Errorf("the passes said %q of the installations no repository of the project is on, want %q: one line each pass", unread, want)
 	}
 }
 
-// The first pass waits for the daemon's first read of the live records (ready), so a boot's
-// reading names the project's repositories in each read lease rather than finding none.
-func TestTheFirstRateReadingWaitsForTheLiveRepositories(t *testing.T) {
+// The first pass starts without waiting for the project's live records.
+func TestTheFirstRateReadingStartsWithoutLiveRepositories(t *testing.T) {
 	t.Parallel()
-	listed := make(chan struct{}, 1)
-	source := rateReadCalls{list: func(context.Context, appauth.AppRole) (appauth.AppInstallations, error) {
+	listed := make(chan appauth.AppRole, 1)
+	source := rateReadCalls{list: func(_ context.Context, role appauth.AppRole) (appauth.AppInstallations, error) {
 		select {
-		case listed <- struct{}{}:
+		case listed <- role:
 		default:
 		}
 		return appauth.AppInstallations{Slug: "example-app"}, nil
 	}}
 	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
-	ready := make(chan struct{})
 	var logs testlog.Buffer
-	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", nil, ready, slog.New(slog.NewJSONHandler(&logs, nil)))
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -1451,15 +1419,12 @@ func TestTheFirstRateReadingWaitsForTheLiveRepositories(t *testing.T) {
 	}()
 
 	select {
-	case <-listed:
-		t.Fatal("the reader listed the installations before the live records were read")
-	case <-time.After(200 * time.Millisecond):
-	}
-	close(ready)
-	select {
-	case <-listed:
+	case role := <-listed:
+		if role != appauth.Implement {
+			t.Errorf("the first installation list used %s, want the implement App", role)
+		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("the reader listed no installation once the live records were read")
+		t.Fatal("the reader did not list installations without a live-records read")
 	}
 }
 
@@ -1472,7 +1437,7 @@ func TestRateReadingDoesNotStartAListAfterItStops(t *testing.T) {
 		return appauth.AppInstallations{}, nil
 	}}
 	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
-	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", nil, nil, quietLogger())
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", quietLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	reader.run(ctx)
@@ -1510,10 +1475,7 @@ func TestRateReadingBoundsEachListAndEachInstallationOnItsOwn(t *testing.T) {
 	}
 	app := config.GitHubApp{AppID: "1", PrivateKey: "a key"}
 	var logs testlog.Buffer
-	project := func() []ghrepo.Repository {
-		return []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("globex/gadgets")}
-	}
-	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", project, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+	reader := newRateReader(source, githubrate.NewCounter(), config.GitHubApps{Implement: app, Review: app}, "ACME", "", slog.New(slog.NewJSONHandler(&logs, nil)))
 	reader.readBound = 100 * time.Millisecond
 
 	reader.pass(context.Background())
@@ -1535,8 +1497,9 @@ func TestRateReadingBoundsEachListAndEachInstallationOnItsOwn(t *testing.T) {
 // reset, initech's read takes the clock 30 s on, and the pass after is due as that one ends; acme
 // is read first in it and its line says before_reset. Without the reading at once, the pass would
 // be due after acme's reset and acme's hour would have no line from its last minute.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingReadsAtOnceAnInstallationWhoseLastMinuteBeganDuringThePass(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 70 * time.Second}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets", coreAhead: time.Hour}
 	github := rateStandIn(t, acme, initech)
@@ -1568,8 +1531,9 @@ func TestRateReadingReadsAtOnceAnInstallationWhoseLastMinuteBeganDuringThePass(t
 // in its last minute with the reset GitHub now names a second later. Each line read in its last
 // minute marks that reset read, so no reset is left for the next pass but the GraphQL counters',
 // half an hour on, and the third pass is due an Interval after the second.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingSchedulesNoSecondPassForASampledResetThatDrifts(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 50 * time.Second}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets", coreAhead: 80 * time.Second}
 	github := rateStandIn(t, acme, initech)
@@ -1603,8 +1567,9 @@ func TestRateReadingSchedulesNoSecondPassForASampledResetThatDrifts(t *testing.T
 // failed line, its own or the one a refused list writes for each installation held, says
 // before_reset, since it was taken in the last minute of a reset the reading knows of it, so the
 // hour shows a last-minute try that read nothing.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingSchedulesNoPassAtOnceAfterAFailedTryInALastMinute(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 70 * time.Second}
 	for _, tc := range []struct {
 		name        string
@@ -1643,8 +1608,9 @@ func TestRateReadingSchedulesNoPassAtOnceAfterAFailedTryInALastMinute(t *testing
 // A reading that reads the core counter and then fails keeps what it read: the core reset 70 s
 // ahead schedules the next pass BeforeReset before it, though GET /rate_limit answered 503 and the
 // line carries the error.
+//
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 70 * time.Second, rateLimit: http.StatusServiceUnavailable}
 	github := rateStandIn(t, acme)
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
@@ -1659,8 +1625,8 @@ func TestRateReadingKeepsTheCoreResetOfAReadingWhoseGraphQLReadFails(t *testing.
 	checkDueAt(t, "the second pass", dues[0], github.coreReset(acme).Add(-githubrate.BeforeReset))
 }
 
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingRejectsConflictingWindows(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
 		t.Run(resource, func(t *testing.T) {
 			installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}

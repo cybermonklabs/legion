@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,13 +237,6 @@ func (c *fakeClock) waitingPosts() int {
 	return c.posted
 }
 
-// settlingMoves is how many moves wait for the functions whenStill posted (settlePosts).
-func (c *fakeClock) settlingMoves() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.settling
-}
-
 // dropAll is every armed timer dying with the process that armed it.
 func (c *fakeClock) dropAll() {
 	c.mu.Lock()
@@ -265,28 +257,6 @@ func (c *fakeClock) Live() int {
 		}
 	}
 	return live
-}
-
-// movingClock is the harness's clock moved by step right after each read while moving is set, as
-// another goroutine moves a test's clock between a decision's read of it and its arm. A move fires
-// nothing, so the decision that read the clock still runs; a timer that falls due within a move
-// fires at the next Advance at its own moment, which sets the clock back to that moment.
-type movingClock struct {
-	*fakeClock
-	step   time.Duration
-	moving atomic.Bool
-	moves  atomic.Int32
-}
-
-func (c *movingClock) Now() time.Time {
-	c.fakeClock.mu.Lock()
-	defer c.fakeClock.mu.Unlock()
-	now := c.fakeClock.now
-	if c.moving.Load() {
-		c.moves.Add(1)
-		c.fakeClock.now = now.Add(c.step)
-	}
-	return now
 }
 
 // memStore is the store as a double: what was written, in order, and a way to fail a write.
@@ -480,13 +450,15 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	c.WorkAdvance = WorkAdvance{}
 	c.CompletionWrite = PhaseCompletion{}
 	c.Step = held.Step
-	// So are the four activity columns PutClaimActivity's (reportActivity), with the store's one
+	// So are the five activity columns PutClaimActivity's (reportActivity), with the store's one
 	// exception: a write that moves the generation is a launch, and it clears them, as an insert
 	// leaves them at their defaults.
 	c.ActivityAt, c.ActivityBackground, c.ActivityKinds, c.ActivityNextReminderAt = time.Time{}, false, nil, time.Time{}
+	c.ActivityBackgroundSince = time.Time{}
 	if stored && held.Generation == c.Generation {
 		c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
+		c.ActivityBackgroundSince = held.ActivityBackgroundSince
 	}
 	// So is the message mark the store's own (markMessage), which a write never sets and a move
 	// into retired clears, as the store's putClaim keeps it.
@@ -717,7 +689,10 @@ func (s *memStore) PutClaimStep(_ context.Context, token claim.Token, step StepR
 // reportActivity is a session's activity report reaching the store, with the rules the real one
 // holds to (store.Store.PutClaimActivity): it is written onto the launch it names alone, so a
 // report of a launch the claim has moved past is refused, and one older than the report recorded
-// is dropped. It answers whether the store holds the claim at that launch.
+// is dropped. A report of running work keeps the start of the stretch the recorded report is in,
+// or starts one where the recorded report said nothing runs. A dropped report that says nothing
+// runs, from inside the recorded stretch, moves the stretch's start to the recorded report's
+// moment and nothing else. It answers whether the store holds the claim at that launch.
 func (s *memStore) reportActivity(token claim.Token, generation uint64, report ActivityReport) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -726,9 +701,24 @@ func (s *memStore) reportActivity(token claim.Token, generation uint64, report A
 		return false
 	}
 	if !c.ActivityAt.IsZero() && report.At.Before(c.ActivityAt) {
+		if !report.Background && c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() &&
+			!c.ActivityBackgroundSince.After(report.At) {
+			c.ActivityBackgroundSince = c.ActivityAt
+			s.claims[token] = c
+		}
 		return true
 	}
+	since := time.Time{}
+	if report.Background {
+		since = report.At
+		if c.ActivityBackground && !c.ActivityBackgroundSince.IsZero() {
+			since = c.ActivityBackgroundSince
+		} else if c.ActivityBackground {
+			since = c.ActivityAt
+		}
+	}
 	c.ActivityAt, c.ActivityBackground, c.ActivityKinds = report.At, report.Background, slices.Clone(report.Kinds)
+	c.ActivityBackgroundSince = since
 	s.claims[token] = c
 	return true
 }
@@ -746,7 +736,8 @@ func (s *memStore) ClaimActivity(_ context.Context, token claim.Token, generatio
 	if !known || c.Generation != generation || c.ActivityAt.IsZero() {
 		return ActivityReport{}, false, nil
 	}
-	return ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: slices.Clone(c.ActivityKinds)}, true, nil
+	return ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, BackgroundSince: c.ActivityBackgroundSince,
+		Kinds: slices.Clone(c.ActivityKinds)}, true, nil
 }
 
 // step is the record the store holds for token, as a claim read carries it back.
@@ -1044,6 +1035,26 @@ func queuedClaim() Claim {
 		Role:    claim.RoleImplementer,
 		State:   StateQueued,
 	}
+}
+
+// testerToken and testerClaim name the tester of the implementer's issue (queuedClaim).
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
+	return Claim{
+		Token:   testerToken,
+		Project: "legion",
+		Tree:    "LEGION-208",
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
+		State:   StateQueued,
+	}
+}
+
+// controllerClaim is the project controller's claim, queued: the controller role, its token, and no
+// issue and no tree.
+func controllerClaim() Claim {
+	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
 }
 
 // rootClaim is the tree's root claim: the architect of the issue the tree is named for.
@@ -1554,13 +1565,13 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 
 var errBoom = errors.New("boom")
 
-// adoptRefusal is the shim answering an adoption `ok: false`, as that answer reaches the machine
-// from the stream: an error that is runtime.ErrAdoptRefused (stream.RefusedError.Is) and carries
-// the shim's own words, which the refusal's log line names. The sentinel is passed in from here
-// rather than scripted on the runtime double, so what a test drives is the error the connection
-// really returns.
-func adoptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
+// promptRefusal is the agent answering a prompt `success: false`, as that answer reaches the
+// machine from the stream: an error that is runtime.ErrPromptRefused (stream.RefusedError.Is) and
+// carries the agent's own words, which the refusal's log line names. The sentinel is passed in
+// from here rather than scripted on the connection double, so what a test drives is the error the
+// connection really returns.
+func promptRefusal(reason string) error {
+	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
 }
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,

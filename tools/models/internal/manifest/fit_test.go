@@ -152,6 +152,21 @@ func TestFitExistingModels(t *testing.T) {
 	}
 }
 
+func TestFitChargesResidentTranspilerOnlyWhereItCanStay(t *testing.T) {
+	f := newFixture(t)
+	f.depth("deep")["exhaustive"].(fields)["heap"] = "12G"
+	f.depth("deep")["exhaustive"].(fields)["workers"] = 2
+	m := fixtureModel(t, f)
+	fit := FitAt(m, "deep", "", HostedRunner, 2)
+	if !fit.Fits || fit.HeapGiB != 12.25 {
+		t.Fatalf("isolated: %+v, want fit with 12.25 GiB peak", fit)
+	}
+	resident := spanWithTranspiler(m, "deep", nil, m.Properties, 2, TranspileHeapGiB, false)
+	if resident.peakHeap != 14.25 || resident.peakHeap <= checkerHeapLimit(HostedRunner) {
+		t.Fatalf("resident control: %.2f GiB, want 14.25 GiB and no fit", resident.peakHeap)
+	}
+}
+
 // A Lean model fuzzes only the targets of the Go tests whose properties deep checks.
 func TestFitCountsFuzzOnlyForTargetsDeepChecks(t *testing.T) {
 	f := newFixture(t)

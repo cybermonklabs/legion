@@ -14,6 +14,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -37,6 +38,11 @@ func (c noCI) Record(context.Context, contracts.CIObservation) error {
 func (c noCI) RecordSuite(context.Context, contracts.CIObservation) error {
 	c.t.Error("a pull request, review, push or workflow run recorded a CI suite")
 	return nil
+}
+
+func (c noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	c.t.Error("a pull request, review, push or workflow run recorded a CI observation onto a held record")
+	return nil, nil
 }
 
 // The listener publishes each envelope to NATS whole, and the server refuses a message past its max
@@ -123,7 +129,7 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				req.Header.Set("X-GitHub-Event", tc.event)
 				req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 				rr := httptest.NewRecorder()
-				webhook.GitHubHandler(secret, "@legion", "", client, noCI{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
+				webhook.GitHubHandler(secret, "@legion", "", client, noCI{t}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
 				if rr.Code != http.StatusOK {
 					t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
 				}

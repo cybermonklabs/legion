@@ -158,7 +158,7 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
-import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
+import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
   mayHaveReachedServer,
@@ -171,7 +171,7 @@ import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { LoggableError, reachedNothing } from "./errors";
+import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
@@ -235,7 +235,7 @@ export class DispatchServiceError extends Error {
   readonly candidates: DispatchServiceErrorShape["candidates"] | undefined;
   readonly current: DispatchServiceErrorShape["current"] | undefined;
   readonly mismatches: DispatchServiceErrorShape["mismatches"] | undefined;
-  /** A `409 PARENT_STATUS_CONFLICT`'s issues: each one the write would leave out of line. */
+  /** Visible issues blocking the write: a closed parent, an open child, or an open descendant. */
   readonly issues: DispatchServiceErrorShape["issues"] | undefined;
   /** A status change's refusal: the entry of each step that wrote before it. */
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
@@ -869,7 +869,7 @@ function resultDryRunNoRouteRefusal(baseUrl: string, route: string): DispatchSer
     404,
     `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
       "time the dry run was sent: this build is older than a result's dry run, so it cannot show " +
-      "the pull-request body line before the record. Nothing was recorded."
+      "the result line before the record. Nothing was recorded."
   );
 }
 
@@ -885,8 +885,8 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
     404,
     `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
       "time the status change was sent. This build is older than that route, so it takes no " +
-      "include_children, unlink_children or include_parent, and nothing changed. No PATCH was " +
-      "sent in its place, since a PATCH would write the status without the option."
+      "include_children or unlink_children, and nothing changed. No PATCH was sent in its " +
+      "place, since a PATCH would write the status without the option."
   );
 }
 
@@ -1219,14 +1219,13 @@ interface WriteCall {
 /** How a write goes through Cipher's proxy (`#throughProxy`): the credential every attempt
  *  presents in the client's own credential's place, which answers `Authorization: DPoP
  *  <placeholder>` and has no identity and no `stale`, and the transport members of each request —
- *  the proxy, its user info the placeholder, and the one authority this request trusts. */
+ *  the proxy with its password in the URL's user info, and the one authority this request trusts. */
 interface ProxyTransport {
   readonly credential: RequestCredential;
   readonly init: { readonly proxy: string; readonly tls: { readonly ca: string } };
 }
 
-/** `url`'s scheme and host alone, for a text that names it: never its user info, which for the
- *  proxy is the placeholder. */
+/** `url`'s scheme and host alone, for a text that names it: never its user info. */
 function originOf(url: string): string {
   const parsed = new URL(url);
   return `${parsed.protocol}//${parsed.host}`;
@@ -2104,13 +2103,17 @@ export class DispatchClient {
           // (`redirect`, write-outcome.ts).
           return await fetchImpl(input, { ...init, redirect: "manual" });
         } catch (error) {
-          // Bun's and undici's fetch reject a request that reached no server with a TypeError; a
-          // deadline or a caller's stop is a DOMException, which passes on unchanged. The error
-          // keeps whether the failure reached nothing at all (`reachedNothing`), which the write
-          // loop reads before the runtime's error is dropped.
+          // A request that got no answer is rejected with the runtime's own error (`fetchFailed`:
+          // a TypeError from Bun 1.4 and undici, a plain Error with a code from Bun 1.3); a deadline
+          // or a caller's stop is a DOMException, which passes on unchanged. The error keeps
+          // whether the failure reached nothing at all (`reachedNothing`), which the write loop
+          // reads before the runtime's error is dropped.
           const tunnel = tunnelRefusal(error);
           if (tunnel !== undefined) throw tunnel;
-          if (error instanceof TypeError) {
+          // A request its own signal stopped rejects with the signal's reason, whatever that is
+          // (a code a caller chose among them), and passes on unchanged: it is no fetch failure.
+          if (init?.signal?.aborted === true) throw error;
+          if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
               reachedNothing(error),
@@ -2450,8 +2453,8 @@ export class DispatchClient {
    * `POST /api/v1/issues/{key}/status-change` with `dry_run`: the status change `input` asks,
    * checked under the owner locks of every issue it would write as the call itself is, with
    * nothing written. It answers what the call would change, or the refusal the call would get,
-   * except that it answers `409 PARENT_STATUS_CONFLICT` as the parent-status rule is on, whatever
-   * Dispatch's setting. A build without the route is told as `changeIssueStatus` tells it.
+   * with the parent-status rule applied in all projects for the check. A build without the route
+   * is told as `changeIssueStatus` tells it.
    */
   async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
@@ -3018,16 +3021,18 @@ export class DispatchClient {
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
-      throw this.#refusalOfNoRoute(error, path, (route) =>
-        reviewNoRouteRefusal(this.#baseUrl, route, version)
+      throw scrubError(
+        this.#refusalOfNoRoute(error, path, (route) =>
+          reviewNoRouteRefusal(this.#baseUrl, route, version)
+        )
       );
     }
   }
 
   /**
    * How a write to `url` goes through Cipher's proxy on `route`, the approve route of a person's
-   * sign-in (`RequestCredential.approveRoute`): the proxy's URL with the placeholder as its
-   * password, the route's authority as the one certificate the proxy is trusted by, and a
+   * sign-in (`RequestCredential.approveRoute`): the proxy's URL with its password in the user info,
+   * the route's authority as the one certificate the proxy is trusted by, and a
    * credential that presents `Authorization: DPoP <placeholder>` in place of the client's own,
    * which the proxy swaps for the approve token it holds and signs a proof for with its own key.
    * No proof of any key of this process goes with it: the token is bound to the broker pod's key,
@@ -3052,7 +3057,12 @@ export class DispatchClient {
     }
     const proxy = new URL(route.proxyUrl);
     proxy.username = "agent";
-    proxy.password = route.placeholder;
+    proxy.password = route.proxyPassword;
+    const proxyBasic = Buffer.from(`${proxy.username}:${route.proxyPassword}`).toString("base64");
+    holdSecret(proxyBasic, Date.now());
+    // Fetch sends Basic proxy auth from the URL. Redact both forms before excerpts cut the text.
+    this.#sent.note({ Authorization: route.proxyPassword });
+    this.#sent.note({ Authorization: `Basic ${proxyBasic}` });
     const credential: RequestCredential = {
       scheme: "DPoP",
       headers: () => ({ Authorization: `DPoP ${route.placeholder}` }),
@@ -3065,7 +3075,7 @@ export class DispatchClient {
 
   /**
    * Records one result of one check of an issue's Verification document, and answers it beside
-   * the pull-request body line it implies. `issue` is the issue the result is recorded on; the
+   * the result line it implies. `issue` is the issue the result is recorded on; the
    * check may be one of an issue above it, and the result is recorded against that issue.
    */
   async recordResult(
@@ -3082,7 +3092,7 @@ export class DispatchClient {
 
   /**
    * The dry run of `recordResult`: Dispatch refuses the body as the record refuses it before it
-   * writes, and answers the pull-request body line the record would answer, recording nothing.
+   * writes, and answers the result line the record would answer, recording nothing.
    * An answer Dispatch kept no copy of is asked for again (`#writingNothing`).
    */
   async dryRunResult(issue: string, input: RecordCheckResultInput): Promise<CheckResultDryRun> {
@@ -3101,7 +3111,7 @@ export class DispatchClient {
    *  it names one: a pass must stand at every such open head, or with none open at the final head
    *  of the pull request that merged last. A branch result must hold its work's merge. The newest
    *  such result decides, unless a pass and a fail both count at that commit. A live check reads
-   *  its program's current deploy. `at` names one 40-hex commit and leaves today's deploy out. At
+   *  its program's current deploy. `at` names one whole commit and leaves today's deploy out. At
    *  a cut (`read`) the checks and results recorded by then, and whether a pass stands left out. */
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(
@@ -5398,7 +5408,7 @@ export class DispatchClient {
   /**
    * The refusal Cipher's proxy wrote itself to a write sent through it on `via`, inside the tunnel
    * or to its CONNECT: its `status` and `code` (its `Cipher-Proxy-Code`), the proxy by its origin
-   * (never the placeholder in its user info), and its `text` redacted as every excerpt is. Its
+   * (never its user info), and its `text` redacted as every excerpt is. Its
    * words follow `state` and `event` (`proxyEvent`'s reading of this answer): while no attempt may
    * have reached Dispatch (`nothing-sent`), the proxy refused (`proxy-refused`) or failed
    * (`proxy-failed`) before any byte left it, so nothing reached Dispatch, with the proxy's advice
