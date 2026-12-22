@@ -901,7 +901,7 @@ export function AskBody({
         form,
         name: quote?.answer,
         root,
-        takesAnswer: answerTakesQuote(form, frame),
+        takesAnswer: documentPanel === undefined && answerTakesQuote(form, frame),
       }}
     >
       {(answerText) => (

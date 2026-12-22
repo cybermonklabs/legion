@@ -1376,7 +1376,12 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await expect(frame).toBeVisible();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
   await expectNoQuoteReply(page);
-  await selectWords(frame.locator(`[data-ask-card="${block.askId}"] fieldset`), "Run it first");
+  // The opened card reuses the document block's question but owns its interactive options.
+  const option = inboxPane(page)
+    .locator(`[data-ask-card="${block.askId}"] label:has([data-ask-option])`)
+    .filter({ hasText: "Run it first" });
+  await expect(option).toHaveCount(1);
+  await selectWords(option, "Run it first");
   await expectNoQuoteReply(page);
 });
 

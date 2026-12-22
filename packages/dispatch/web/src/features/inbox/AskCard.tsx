@@ -292,10 +292,12 @@ export function AskCard({
   );
   const { sending: replySending } = useSending(["ask-reply", displayedAsk.id]);
   const openThreadQuoteRef = useQuoteTargetRef(
-    answerTakesQuote(form, frame) ? { quote: (blocks) => quoteInto(answerQuoteKey, blocks) } : null
+    documentPanel === undefined && answerTakesQuote(form, frame)
+      ? { quote: (blocks) => quoteInto(answerQuoteKey, blocks) }
+      : null
   );
   const answeredQuoteRef = useQuoteTargetRef(
-    completed !== null && !inBlock && !replySending
+    completed !== null && !inBlock && documentPanel === undefined && !replySending
       ? { quote: (blocks) => quoteInto(replyQuoteKey, blocks) }
       : null
   );
