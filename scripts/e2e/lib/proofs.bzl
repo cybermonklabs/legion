@@ -138,6 +138,7 @@ DAEMON_PROOFS = {
 # sources, and whether it runs the operator's `legion`.
 CLI_PROOFS = {
     "experiment.sh": struct(legion = True),
+    "forward-count-control.sh": struct(data = ["//packages/pi-legion:reads_live_proofs"]),
     "handoff-records.sh": struct(data = [
         "e2e/completion-head.ts",
         "//packages/pi-legion:package.json",
@@ -155,6 +156,12 @@ CLI_PROOFS = {
         "//scripts/e2e/lib:dispatch-read.sh",
     ]),
     "plan-roles.sh": struct(),
+    "register-gate-basis.sh": struct(data = ["//packages/pi-legion:reads_live_proofs"]),
+    # register-gate-basis.sh's run across two projects, which runs that script.
+    "register-gate-basis-across-projects.sh": struct(data = [
+        "e2e/register-gate-basis.sh",
+        "//packages/pi-legion:reads_live_proofs",
+    ]),
     "review-head-relaunch.sh": struct(),
     "review-range.sh": struct(),
     "roles.sh": struct(),
