@@ -23,7 +23,7 @@ func TestARepeatReportOfOneFailedAttemptTellsNoOneAgain(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	fail := func(id string, startRow int64) {
 		t.Helper()
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id,
+		if _, err := intake.ApplyFact(context.Background(), corePool(pool), "supervise", id,
 			intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, StartRow: startRow},
 			engine, admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the implementer's failed claim %s: %v", id, err)

@@ -190,7 +190,7 @@ func TestOnlyTheSubOwnerCanSignOffItsTask(t *testing.T) {
 	}
 	apply := func() intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "sub-owner-signoff", fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), corePool(pool), "api", "sub-owner-signoff", fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatal(err)
 		}

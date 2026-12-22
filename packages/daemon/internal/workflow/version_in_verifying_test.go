@@ -163,7 +163,7 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 			t.Parallel()
 			rig := readyChild(t, at)
 			issue := rig.issue(waitChild)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
+			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), corePool(rig.pool),
 				func(ctx context.Context, tx pgx.Tx) error {
 					if err := rig.engine.StartReady(ctx, tx, issue, "a", claim.RoleReviewer); err != nil {
 						return err
@@ -450,7 +450,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 				t.Fatalf("UNKNOWN: the todo was refused: %+v", result.Refusal)
 			}
 			released := rig.issue(waitRoot)
-			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(rig.pool),
+			if err := store.Transact(rig.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), corePool(rig.pool),
 				func(ctx context.Context, tx pgx.Tx) error {
 					if err := rig.engine.StartReady(ctx, tx, released, "a", claim.RoleImplementer); err != nil {
 						return err

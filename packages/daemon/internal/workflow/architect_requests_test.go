@@ -242,7 +242,7 @@ func TestAnArchitectRequestCannotInheritAReplacementSessionsAuthority(t *testing
 	inFlight := intake.WithArchitectSession(t.Context(), architect, old)
 	seedClaimSessionAs(t, pool, architect, claim.RoleArchitect, replacement)
 	before := standingOf(t, pool, engine, issue.Key, true)
-	result, err := intake.ApplyFact(inFlight, countedFixturePool(pool), "api", "sign-off", fact, engine)
+	result, err := intake.ApplyFact(inFlight, corePool(pool), "api", "sign-off", fact, engine)
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "GRANT_REVOKED" || !result.Unspent {
 		t.Fatalf("sign-off from replaced session = %+v, %v; want unspent GRANT_REVOKED", result, err)
 	}
@@ -250,7 +250,7 @@ func TestAnArchitectRequestCannotInheritAReplacementSessionsAuthority(t *testing
 		t.Fatalf("stale sign-off changed standing: before %+v, after %+v", before, after)
 	}
 	fresh := intake.WithArchitectSession(t.Context(), architect, replacement)
-	result, err = intake.ApplyFact(fresh, countedFixturePool(pool), "api", "sign-off", fact, engine)
+	result, err = intake.ApplyFact(fresh, corePool(pool), "api", "sign-off", fact, engine)
 	after := issueOf(t, pool, engine, issue.Key)
 	if err != nil || result.Refusal != nil || after.Phase == phase.Accepting {
 		t.Fatalf("sign-off from current session = %+v, %v, phase %s; want taken", result, err, after.Phase)

@@ -322,7 +322,7 @@ func twoMergingTasks(t *testing.T, role claim.Role, bPlace record.TaskPlace) (*w
 	// Only the test seeds these running tasks; the release's boot path predates several merge runs.
 	rig.apply = func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), corePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}

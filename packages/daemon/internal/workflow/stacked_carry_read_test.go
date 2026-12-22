@@ -889,7 +889,7 @@ func TestAKeptChildIsCarriedByTheMergeOfItsBaseUnderItsTodo(t *testing.T) {
 					Base: "main", HeadSHA: "head-47", UpdatedAt: childAt.Add(90 * time.Second)})
 				assertWaitOfNumber(t, pool, child, 43, base, childAt)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					own, err := record.NewStore().MergePullRequestRow(t.Context(), tx, child)
+					own, err := record.NewStore().MergePullRequestRow(t.Context(), tx, child, "")
 					if err != nil {
 						return err
 					}
@@ -959,7 +959,7 @@ func TestAKeptChildIsCarriedThroughAHopUnderItsTodo(t *testing.T) {
 				apply("child-second-open", intake.PullRequestOpened{Repo: repo, Number: 47, Branch: "legion/ACME-1",
 					Base: "main", HeadSHA: "head-47", UpdatedAt: childAt.Add(90 * time.Second)})
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					own, err := record.NewStore().MergePullRequestRow(t.Context(), tx, child)
+					own, err := record.NewStore().MergePullRequestRow(t.Context(), tx, child, "")
 					if err != nil {
 						return err
 					}

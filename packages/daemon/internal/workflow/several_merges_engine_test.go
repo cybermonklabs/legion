@@ -36,7 +36,7 @@ func applyLiveMerge(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(strin
 	t.Helper()
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), corePool(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("apply merge %s: %v", id, err)
 		}

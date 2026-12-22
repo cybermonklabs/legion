@@ -344,7 +344,7 @@ func TestContainingMergeUsesOnlyTheCurrentBoundChildReport(t *testing.T) {
 	seedRunClaim(t, rig.pool, waitChild, claim.RoleArchitect, waitGeneration, "working", "", "current-manager")
 	for _, session := range []string{"replaced-manager", "current-manager"} {
 		actor := intake.WithArchitectSession(ctx, owner, session)
-		read, err := intake.ApplyFact(actor, countedFixturePool(rig.pool), "api", "report-"+session, first, rig.engine, admissionStub{})
+		read, err := intake.ApplyFact(actor, corePool(rig.pool), "api", "report-"+session, first, rig.engine, admissionStub{})
 		if err != nil {
 			t.Fatal(err)
 		}
