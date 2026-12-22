@@ -237,7 +237,7 @@ rule makes it done. -/
 theorem identity_does_not_settle :
     ¬ AttestationsSettled SettleAttest.completeCase SettleAttest.completeCase := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have hA := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hA := ((hr rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have h1 := congrArg Task.state hA
   exact absurd h1 (by decide)
 

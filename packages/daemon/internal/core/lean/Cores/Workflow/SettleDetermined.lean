@@ -975,7 +975,7 @@ theorem solo_rejects :
     simp only [List.length_append] at this
     exact List.eq_nil_of_length_eq_zero (by omega)
   subst hm'
-  obtain ⟨f, hf, -⟩ := (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  obtain ⟨f, hf, -⟩ := (((hr rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd hf (by simp)
 
 /-- `SoloShape` rejects the copy's output with other runs. -/

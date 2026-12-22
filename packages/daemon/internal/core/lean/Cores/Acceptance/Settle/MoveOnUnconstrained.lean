@@ -61,7 +61,7 @@ def stopOut : Stepping :=
 
 /-- Along any chain from `enterCase`, `x` moves on to place 2: the chain is the copy's settle. -/
 theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.getD 0 default).«at» = 2 := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl h]
   exact enter_facts.2.2.1
 
 theorem not_entered (A : Stepping) (hA : (A.s.tasks.getD 0 default).«at» ≠ 2) :
@@ -109,7 +109,7 @@ theorem firstOnly_facts :
 /-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing: the chain is the copy's
 settle. -/
 theorem chain_moves_second (A : Stepping) (h : SettleChain twoCase A) : (A.s.tasks.getD 1 default).wait = "" := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl h]
   decide +kernel
 
 /-- `firstOnlyOut`, which leaves `y` waiting, is no settle. -/

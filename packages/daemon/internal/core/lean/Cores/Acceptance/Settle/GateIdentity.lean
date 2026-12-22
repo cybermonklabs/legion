@@ -44,7 +44,7 @@ theorem gate_facts :
 copy's settle. -/
 theorem chain_moves_through_gate (A : Stepping) (h : SettleChain openGateCase A) :
     (A.s.tasks.getD 0 default).«at» = 2 := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl h]
   exact gate_facts.2.2.1
 
 /-- The identity leaves `m` at place 1, so it is no settle. -/

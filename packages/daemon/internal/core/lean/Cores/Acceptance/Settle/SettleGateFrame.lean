@@ -78,7 +78,7 @@ theorem base_still : settlePass gateBase = gateBase := by
 chain is the copy's settle, which is the identity there (`base_facts`). -/
 theorem gate_chain {A : Stepping} (h : SettleChain gateBase A) :
     RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks := by
-  rw [chain_is_the_copy (by decide +kernel) rfl rfl h]
+  rw [chain_is_the_copy (by decide +kernel) rfl h]
   have hs := base_facts.1
   refine ⟨⟨by unfold Keeps4; decide +kernel, by decide +kernel, fun T hT => by rw [hs]; exact hT, [],
     by decide +kernel, by decide +kernel, by simp⟩, congrArg State.tasks hs⟩
