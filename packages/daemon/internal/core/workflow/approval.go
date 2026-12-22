@@ -556,8 +556,13 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	// An App review of the reviewer's rerun at the merge names the rerun's entry: one that names
 	// none, as a claim serving no task of the rerun or a replay of its submission does, cannot
 	// decide it, nor can one of the run before the rerun while the rerun's start waits for its agent
-	// or a later entry is owed and not raised (rerunEntryRaised).
-	if rv.ByApp && reviewRerun(t) && (rv.Entry == 0 || !ran || !rerunEntryRaised(st.s, t, place, entry)) {
+	// or a later entry is owed and not raised (rerunEntryRaised). A task held at its merge is read as
+	// running there, since the review of its held round reaches here too (roundEvent, roundHeld).
+	rerunning := t
+	if t.State == TaskHeld {
+		rerunning.State = TaskRunning
+	}
+	if rv.ByApp && reviewRerun(rerunning) && (rv.Entry == 0 || !ran || !rerunEntryRaised(st.s, t, place, entry)) {
 		return
 	}
 	if !rv.ByApp && rv.Submitted != 0 && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {

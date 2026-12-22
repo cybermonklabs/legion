@@ -335,6 +335,57 @@ func TestAnAppReviewOfAHeldOrLaterOwedRerunNamesTheRerunsOwnEntry(t *testing.T) 
 	}
 }
 
+// The same entry fence holds for a task held at its merge (final review of #11469 at 08819779, M3):
+// roundEvent still hands the review of its held round to reviewOn (roundHeld), so an App review of
+// the reviewer's rerun that names no entry, or the run before the rerun's while the rerun's start
+// waits for its agent or a later entry is owed and not raised, decides nothing there either: the
+// approval stays no and the rerun [4] stays owed, so the release cannot pass it. The control is the
+// held task's review naming the rerun's own entry 2, raised and delivered, which decides; the running
+// task's cases above (and TestStepApprovalBool's i3 and i4) are the controls of the fence itself.
+func TestAnAppReviewOfARerunHeldAtItsMergeNamesTheRerunsOwnEntry(t *testing.T) {
+	t.Parallel()
+	heldTask := func(s *State) { s.Tasks[0].State = TaskHeld }
+	withoutRunTwo := func(s *State) {
+		s.Runs = slices.DeleteFunc(slices.Clone(s.Runs), func(r Run) bool { return r.Place == 4 && r.Role == Reviewer && r.Entry == 2 })
+	}
+	heldStart := func(s *State) {
+		s.AgentWaiters = []AgentWaiter{{Generation: s.Generation, Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, Since: 280, Episode: 9,
+			Start: Owe{Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Phase: Reviewing}}}
+	}
+	owesEntryTwo := func(s *State) {
+		s.Owed = append(slices.Clone(s.Owed), Owed{Effect: 9, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 2})
+	}
+	for _, c := range []struct {
+		name    string
+		changes []func(*State)
+		entry   int64
+		decides bool
+	}{
+		{name: "held at its merge, the review names no entry", changes: []func(*State){heldTask}},
+		{name: "held at its merge, the rerun's start held for its agent, the review names entry 1",
+			changes: []func(*State){heldTask, withoutRunTwo, heldStart}, entry: 1},
+		{name: "held at its merge, entry 2 owed and not raised, the review names entry 1",
+			changes: []func(*State){heldTask, withoutRunTwo, owesEntryTwo}, entry: 1},
+		{name: "control: held at its merge, entry 2 raised and delivered, the review names it", changes: []func(*State){heldTask},
+			entry: 2, decides: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := abRerunOwed()
+			for _, change := range c.changes {
+				start = with(start, change)
+			}
+			review := abAppApproves(23, "h2", c.entry)
+			review.Submitted = 400
+			got, _ := Step(start, abReview(start, review))
+			if approved := got.PullRequest.Approval.Yes; approved != c.decides || !slices.Equal(got.Tasks[0].Reruns, []int64{4}) {
+				t.Errorf("after the App review naming entry %d of the held task the approval reads %+v and the reruns are %v; want the approval set %v and the rerun [4] still owed",
+					c.entry, got.PullRequest.Approval, got.Tasks[0].Reruns, c.decides)
+			}
+		})
+	}
+}
+
 // abCheck also checks the merger is never newly told to merge while its work is stale.
 func abCheck(t *testing.T, c abCase, got State, effects []Effect) {
 	t.Helper()
