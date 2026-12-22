@@ -1,6 +1,7 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261124162631_messages_deleted.up.sql sha256:7fa1a62eded79dcbd2bd70ce751cc8fd39bb2429093f15ee4fa0e61538d7ba74
 -- replaces: 20261124162631_messages_deleted.up.sql sha256:b8cf9068de60f04f48c4c6541ed11dd234d694b5b46f569c65b827e0d4bb4250
+-- replaces: 20261124162631_messages_deleted.up.sql sha256:0001aa3ec07acd7b5621f83c55f12ef804e421dcea31875f61bf2b98b967b711
 --
 -- 20261124162631_messages_deleted.up.sql: the index of the deleted messages, through which a
 -- keyword search at a cut leaves out a deleted issue message without reading the message's row,
@@ -33,8 +34,9 @@
 -- is `-- pgmigrate:non-transactional` and that holds exactly one non-unique
 -- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction
 -- (pgmigrate/nontransactional.go, concurrentIndex). The build takes SHARE UPDATE EXCLUSIVE on
--- messages, which no ordinary read or write of messages waits on. It waits for each older snapshot
--- between its two reads of the table.
+-- messages, which no ordinary read or write of messages waits on. Before each of its two reads
+-- of the table it waits for every open transaction that has written messages, and after the
+-- second read it waits for every transaction whose snapshot is older than that read.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL

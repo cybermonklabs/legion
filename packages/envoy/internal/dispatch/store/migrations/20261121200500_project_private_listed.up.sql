@@ -20,10 +20,12 @@
 -- holds differs from that text. It names every table by its schema and sets no search_path.
 --
 -- replaces: 20261121200500_project_private_listed.up.sql sha256:e610a346cd2578cfac81562be48005446943574f7bea36679bd68ecda7f8967f
+-- replaces: 20261121200500_project_private_listed.up.sql sha256:8a3b8690d3541dac3b7c53fd126ec5eff0bb56621c9f64bafeea8e6bb61db1f3
 -- This replaces a function. It neither reads, rewrites nor refuses any row.
--- Pairs the previous function wrote stay. The release before this one records the
--- tied sessions' pairs too; rollback is an image rollback, which leaves this function in place,
--- recording fewer pairs than that release would.
+-- Pairs the previous function wrote stay. The release before this one makes no pair at a switch:
+-- migration 20261121173500, which creates the trigger, came in the same release as this one.
+-- Rollback is an image rollback, which leaves this function in place: a switch then records the
+-- listed sessions' pairs, which that release does not read.
 create or replace function public.record_project_made_private() returns trigger language plpgsql as $$
 begin
 	insert into public.session_reached_projects (session_id, project_key)

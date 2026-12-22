@@ -2,6 +2,7 @@
 -- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:4e32b759bbe38e842c42b27c39682a58688d9c9d5362069bd3a388a018fad21c
 -- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:6e5975d596939f60606fc313a8e8d522d8e01d42cfba890f72c204af9e940ff6
 -- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:712ed011c1c081d3f490bb5c62a4dfc5ae8f1586bd9067d9d6d75a57fb2a5574
+-- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:13443f6800206535813c88b8e0d2265a0ed59ba47c78a11df2e3882a674759eb
 --
 -- The block schema moves to version 7. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fourth attribute, `parent`, a `block[]` declared after `steps` that a build reads from version 7
@@ -20,12 +21,17 @@
 -- It is written after the store's backfill, as 20261123080000 is, and writes the node and its
 -- tuples as literal rows, with no `on conflict`, and each block type's supertag node by an update
 -- of its primary key to a literal. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
--- runs this file after a backfill and holds the resulting schema to the file.
+-- runs this file, and every migration after it, over a backfilled store and holds the resulting
+-- schema to the file as it stands now.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
--- (the file applied by hand) stops at its first insert, on graph_nodes' primary key (kind, id),
--- and the runner's one transaction takes back everything it wrote.
+-- (the file applied by hand) has no runner transaction around it. It fails at its first
+-- statement, the insert into graph_nodes, on that table's primary key (kind, id). With psql's
+-- ON_ERROR_STOP, or under its --single-transaction, it has written nothing. With neither, psql
+-- runs every statement after the failure: the tuples, which fall under no unique key at
+-- `source_event` 0, are added again, and each update below sets its type node back to this file's
+-- value, at version 7.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),
@@ -39,9 +45,15 @@
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 7: TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the attribute
--- nodes to the file field by field, and every block type's node to the file's version
--- (requireEveryBlockTypeCarriesTheFilesVersion).
+-- stands at version 7. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
+-- every migration leaves to the file as it stands now: the attribute nodes field by field, and
+-- every block type's node to the file's version (requireEveryBlockTypeCarriesTheFilesVersion).
+-- That check still covers the `plan_task/parent` node as this file writes it, since no later
+-- migration changes that node and the file still declares `parent` so. It does not cover the type
+-- nodes this file moves to version 7: each later type migration writes them again, and no test
+-- holds them to the version-7 file. So the body's comment above the updates of graph_nodes, that
+-- requireEveryBlockTypeCarriesTheFilesVersion "fails naming a type that does not", no longer holds
+-- for a type this file would leave out: 20261128205540 moves every block type again.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
@@ -53,6 +65,13 @@
 -- migrations'.
 --
 -- Apply `20261125125701` first.
+--
+-- The body's comment "(the census says why)" above the updates of graph_nodes names the
+-- pre-deploy migration census, which held a migration to bounded writes when this file was
+-- written. Dispatch has no such census now, and no check holds this file to bounded writes. The
+-- runner's lock timeouts bound this migration's lock waits (internal/pgmigrate/doc.go, "Lock waits
+-- and retries"), and before merge pgmigrate.CheckEdits, which CI's edited_migrations test runs,
+-- refuses a change of its statements.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "block[]", "since":

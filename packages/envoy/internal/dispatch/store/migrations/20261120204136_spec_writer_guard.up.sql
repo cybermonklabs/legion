@@ -24,9 +24,11 @@
 -- a write of a projects row from the role-holder route would
 -- take that row's lock under the issue's owner lock, while an issue create takes the project's
 -- owner lock and then waits for that row to number the issue, the order that deadlocked
--- (api/project_gated_steps.go). The insert here meets no lock an issue create takes: its foreign
--- key takes FOR KEY SHARE on the project's row, which the update of a column that is no key does
--- not conflict with. No project is deleted, so the key does not cascade.
+-- (api/project_gated_steps.go). In those releases the publication's insert of a mark met no lock
+-- an issue create takes: its foreign key took FOR KEY SHARE on the project's row, which the update
+-- of a column that is no key does not conflict with. This migration's fill is not such an insert:
+-- it runs while the ALTER holds projects' ACCESS EXCLUSIVE lock (below), which an issue create
+-- waits for. No project is deleted, so the key does not cascade.
 --
 -- The fill marks each project that already has a role holder, as its next publication in those
 -- releases would.
@@ -41,6 +43,7 @@
 -- replaces: 20261120204136_spec_writer_guard.up.sql sha256:35ca6e6be199f55859515c8bc980872c604c5c4df5ba9d96d7dab14a07f9ae80
 -- replaces: 20261120204136_spec_writer_guard.up.sql sha256:7f95d62ce12d87afa1f473ce2793b836f62d32ae58b924d8aa1b5011ddc4473d
 -- replaces: 20261120204136_spec_writer_guard.up.sql sha256:c716cb07d0cf1d1e5709c7c9ec5513298a00c08974099e13439e73124a7fde71
+-- replaces: 20261120204136_spec_writer_guard.up.sql sha256:5a0956a6c129c78ef15636b591cfd30ee786dfbd11b49467e9454b7c72599952
 --
 -- `projects.proven_sessions` is `boolean not null default false`. In those releases the guard
 -- refused a document write with `403 DOCUMENT_WRITER_NOT_ARCHITECT`; a later release removed that

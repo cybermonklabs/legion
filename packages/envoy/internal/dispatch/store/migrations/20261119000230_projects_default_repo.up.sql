@@ -12,10 +12,10 @@
 -- The fill copies each project's default from the mapping: the repository of the repo_projects row
 -- that carries is_default. repo_projects_default_per_project (0113) admits one such row per
 -- project, so each project takes one value or none. A default the check refuses fails the fill, and
--- the boot with it. The migration only reads repo_projects
--- and writes no row of it, so a build that still reads the mapping sees the same rows, and a
--- rollback finds it as it was. It writes no row of any other table. A default that the release
--- before this one writes to the mapping after this commits stays in the mapping alone.
+-- the boot with it. The migration only reads repo_projects and writes no row of it, so a build
+-- that still reads the mapping sees the same rows, and a rollback finds it as it was. The only
+-- rows it writes are those of projects. A default that the release before this one writes to the
+-- mapping after this commits stays in the mapping alone.
 --
 -- The release before this one names its own columns of projects in every read and write, so it
 -- serves on this schema, and a project it creates has a null default_repo, which reads as no
@@ -38,6 +38,7 @@
 -- replaces: 20261119000230_projects_default_repo.up.sql sha256:ccad4afc07bcb40c3f174fa1b39c82807f07d6bd3ecd85c10a4cd94643dbd9d5
 -- replaces: 20261119000230_projects_default_repo.up.sql sha256:7a4b30f87f2ec03341d5a2ac12cce64463575b60ad3f7b5fdb2192337fa36ba4
 -- replaces: 20261119000230_projects_default_repo.up.sql sha256:29705fa835131168b93caa45d3053fcfd8c82a26d5e3f90c65a05445ce08a786
+-- replaces: 20261119000230_projects_default_repo.up.sql sha256:34abec6f2684932423b4660c7d7b7e72f00dd5e325fc3a17178284bb0be1582e
 --
 -- The same release ended writes of rename pairs in `repo_projects.renamed_to`.
 -- Until a later release removed the rename pass, the server read the pairs once at boot, and a

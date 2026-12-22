@@ -20,8 +20,9 @@
 --                    at a head only where both match its head row.
 --   stack_number, stack_base_ref
 --                    the GitHub stack it is in and that stack's trunk; null, null: in no stack.
---   unread           each of 'state', 'reviews', 'stack' and 'queue' whose last read failed,
---                    until a read or an event carries that fact again.
+--   unread           each fact whose last read failed, until a read or an event carries that
+--                    fact again: 'state', 'reviews', 'stack' and 'queue' at this release, and
+--                    'approval_check' too since 20261207014407.
 --   event_at         GitHub's updated_at of the newest pull_request event or read applied: an
 --                    older one, delivered late or again, writes none of the head, draft, fork and
 --                    stack facts it carries.
@@ -33,6 +34,7 @@
 -- this one neither reads nor writes them, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`).
 -- replaces: 20261129073743_pull_request_window_facts.up.sql sha256:feb4b3348f96981583ff6be153a393bbd495d67b3c2e57e3e77e120db9a26473
+-- replaces: 20261129073743_pull_request_window_facts.up.sql sha256:5376a163b02d2d74eba72eb67a582c79ff05950bcaa49cd30d238300848a167c
 create sequence merge_window_queue_requests;
 
 create table pull_request_window_facts (

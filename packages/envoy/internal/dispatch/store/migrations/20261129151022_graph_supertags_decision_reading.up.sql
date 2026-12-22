@@ -2,12 +2,13 @@
 -- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:430c6e3479ad9e8a9a649187d37b63f230780feb729343642d10bf4bc59cdf3a
 -- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:5175b48b3b05914fa6d5a3e11286ee67cd3dade60c21dafc60b765d61e34a5d2
 -- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:55f1f5ead6f0652b412f822e96973cc0b1ab0c598b3a2fcd9925808c370ecca0
+-- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:6c9104a5eac7b97278d0cc66e36607ea64fc1233dc07bae9819e34cf59061e76
 --
 -- The block schema moves from version 11 to version 12, for the decision and reading block
 -- types. `pmdoc/schema/blocks.json` added two typed blocks and one attribute of `ask`, each read
--- from version 12. `decision` and `reading`, every attribute of `decision`, and `ask`'s `shaped`
--- were created only from version 13 (`creatable_since` 13), so a
--- build of version 12 reads and validates a stored one and refuses to create one:
+-- from version 12. This file declares `decision` and `reading`, every attribute of `decision`, and
+-- `ask`'s `shaped` created only from version 13 (`creatable_since` 13), so a build of version 12
+-- reads and validates a stored one and refuses to create one:
 --
 -- - `decision`, an agent's decision, holding any blocks (`block+`), with the attributes
 --   `uncertainty` (an enum of low, medium and high with no default), `uncertainty_reason`,
@@ -18,6 +19,9 @@
 --   its parents, `decision` and `ask`: it stands only at the end of one of them, after that
 --   block's own content, and in no node group;
 -- - `ask`'s `shaped`, a `block[]` with no targets, after `copied_from_document`.
+--
+-- Later type migrations raised that `creatable_since` on each of them: 20261201075933 to 14, and
+-- 20261201081635 to 15, the value pmdoc/schema/blocks.json holds now.
 --
 -- The file also gives `ask`'s `invalid` the field `markdown: false`, which the server read by the
 -- attribute's name before: markdown never carries it. `ask` keeps its content rule.
@@ -49,16 +53,18 @@
 -- numbered above backfillVersion (cmd/dispatch/supertag_nodes_test.go) and above every earlier
 -- type migration, 20261129030553 the newest of them, so it runs after all of them on every store,
 -- fresh and upgraded alike. Both ways it finds what 20261129030553 left and leaves the same values.
--- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after a backfill
--- and holds the resulting schema to the file.
+-- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it, and every migration
+-- after it, over a backfilled store and holds the resulting schema to the file as it stands now.
 --
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 12, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field. Every value a row carries is also stated as the tuple it is, a `value`
--- tuple whose kind is the attribute's name and whose far end is its value as text, since a node
--- row's attributes column is the projection of its tuples.
+-- stands at version 12. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
+-- every migration leaves to the file as it stands now, field by field. Later type migrations write
+-- the type nodes again and raise the `creatable_since` of the nine attribute nodes this file adds,
+-- so no test holds what this file leaves to the version-12 file. Every value a row carries is also
+-- stated as the tuple it is, a `value` tuple whose kind is the attribute's name and whose far end
+-- is its value as text, since a node row's attributes column is the projection of its tuples.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes, and the triggers of 20261109051232 announce it once, at that commit, so every running
@@ -78,11 +84,22 @@
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
--- (the file applied by hand) stops at its first insert into graph_nodes, on the primary key of a
--- row the first run wrote, and the runner's one transaction takes back everything it wrote. The
+-- (the file applied by hand) has no runner transaction around it. It fails at its first insert
+-- into graph_nodes, on the primary key of a row the first run wrote, after the two updates of the
+-- `decision` and `reading` nodes above that insert have run. Under psql's --single-transaction the
+-- failure takes those updates back. Outside one transaction they stay and set both nodes back to
+-- this file's values, and without ON_ERROR_STOP psql then runs every statement after the failure
+-- too. The
 -- migration records no event, so every tuple it writes carries the `source_event` sentinel 0, and
 -- its rows carry a writer of their own, so a reader of the store can tell them from the seed's
 -- and from the earlier type migrations'.
+--
+-- The body's comment "(the census says why)" above the updates of graph_nodes that move the five
+-- older block types to version 12 names the pre-deploy migration census, which held a migration to
+-- bounded writes when this file was written. Dispatch has no such census now, and no check holds
+-- this file to bounded writes. The runner's lock timeouts bound this migration's lock waits
+-- (internal/pgmigrate/doc.go, "Lock waits and retries"), and before merge pgmigrate.CheckEdits,
+-- which CI's edited_migrations test runs, refuses a change of its statements.
 
 -- The two supertag nodes become block types: what the seed builds for a type of the file, its
 -- content rule, who draws it, the schema's version and its place among the types (callout, ask,

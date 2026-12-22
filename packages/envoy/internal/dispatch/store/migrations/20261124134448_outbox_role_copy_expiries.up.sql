@@ -24,8 +24,9 @@
 -- sequence counts in (bus.StreamIDMetadataKey), so a read of a stream created again since starts
 -- from that stream's first notice rather than from a sequence of the stream before it.
 --
--- outbox_role_undelivered_notes holds one row per event recorded undelivered to a role, in the
--- transaction that appends its role.undelivered record: the issue the message about it is posted
+-- outbox_role_undelivered_notes holds one row per event of an issue, or of an issue's document,
+-- recorded undelivered to a role, in the transaction that appends its role.undelivered record:
+-- the issue the message about it is posted
 -- on (the event's own issue, or the issue of the event's document), the document for a document
 -- event, what the message names of the event (its type, its keeps, why it ended, and the reference
 -- of the post or document it is about), and window_opened_at, the start of the hour its message
@@ -49,6 +50,7 @@
 -- statement names another table, so the plain `create table` and `create index` statements lock
 -- only the new tables.
 -- replaces: 20261124134448_outbox_role_copy_expiries.up.sql sha256:fc64c734efb02a97d41ac49452b89dc32354ceb02d6b42c5a6bdc91d06d5d15c
+-- replaces: 20261124134448_outbox_role_copy_expiries.up.sql sha256:a0dffca70d4cb102bbe43bcdf6643a2cb542a50b55f396c004a8cdc859965250
 --
 -- The previous release reads no notices. Those the listeners store meanwhile remain in the stream;
 -- the first process of the release that shipped this migration reads from its first notice, so a

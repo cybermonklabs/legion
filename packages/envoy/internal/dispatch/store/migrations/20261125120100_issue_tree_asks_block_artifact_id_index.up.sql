@@ -11,10 +11,15 @@
 -- This index holds every ask, keyed by block_artifact_id alone, so the check is one probe of it.
 --
 -- replaces: 20261125120100_issue_tree_asks_block_artifact_id_index.up.sql sha256:8c4a32a284170ed7cb62d3ed408a2d6392991eb158094122b80c8a3bad4582fe
+-- replaces: 20261125120100_issue_tree_asks_block_artifact_id_index.up.sql sha256:3fdd6a72929e4854e398cd784ef0d7530a49391211c12ed97889bbed9be74721
 -- asks grows with every ask. A concurrent build does not hold off its writers while it scans the
 -- table, so this marked single-statement migration runs outside a transaction.
--- It is a performance index: no constraint and no later migration depends on it, and the release before
--- reads and writes asks as it did. A failed concurrent build leaves an INVALID index of this name on
--- asks, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+-- It is a performance index: no constraint depends on it, and no later migration needs it to
+-- apply. 20261215213326 rewrote meaning_vectors_owner_changed's lookup of the asks an artifact
+-- owns, which runs on the artifact's removal or a change of its project, so that PostgreSQL finds
+-- those asks through this index and asks_artifact_id; without this index that lookup reads the
+-- whole table. The release before reads and writes asks as it did. A failed concurrent build
+-- leaves an INVALID index of this name on asks, which the runner drops with DROP INDEX
+-- CONCURRENTLY and builds again on the next attempt.
 create index concurrently if not exists asks_block_artifact_id
     on asks (block_artifact_id);

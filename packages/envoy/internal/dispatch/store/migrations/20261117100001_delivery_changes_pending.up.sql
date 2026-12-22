@@ -37,8 +37,10 @@
 -- short transaction of its own.
 --
 -- delivery_changes_pending holds exactly the columns a delivery_changes row takes: kind, run_kind,
--- repo, ref, t_old, t_new and at, set by clock_timestamp() when the pending row is written, which
--- the move keeps. Its kinds are the five above: the two the Legion tables' triggers write and the
+-- repo, ref, t_old, t_new and at, set by clock_timestamp() when the pending row is written. This
+-- migration's move kept that at; 20261127133240's drain, which replaced it, inserts no at, so each
+-- moved row takes delivery_changes' own clock_timestamp() default after the drain takes 6900. The
+-- pending table's kinds are the five above: the two the Legion tables' triggers write and the
 -- three reserved ones. Every other change
 -- of the delivery intake is written into delivery_changes directly: pull_request, run, run_job and
 -- session_group, and the settings change of a delivery_settings write, which logs it last, in its
@@ -56,10 +58,11 @@
 -- delivery_changes_drain(batch) moves up to batch committed pending rows, the lowest ids, into
 -- delivery_changes and answers how many it moved. It reads first whether any row is pending and,
 -- where none is, returns at once, taking no lock. Otherwise it takes 6900 and, in one statement,
--- deletes those pending rows and inserts them into delivery_changes in id order, keeping each
--- row's at; where it moved any, it notifies 'delivery_changes', as every insert into
--- delivery_changes does at its commit. Its caller runs it as a statement of its own
--- (delivery.DrainPendingBatch, delivery's drainBatch rows a batch, and delivery.DrainPending,
+-- deletes those pending rows and inserts them into delivery_changes in id order. This migration's
+-- function kept each row's at; 20261127133240's, which replaced it, stamps each moved row from the
+-- database clock under the lock instead. Where it moved any, it notifies 'delivery_changes', as
+-- every insert into delivery_changes does at its commit. Its caller runs it as a statement of its
+-- own (delivery.DrainPendingBatch, delivery's drainBatch rows a batch, and delivery.DrainPending,
 -- again while a whole batch moved), so each call holds 6900 for one batch's statement and its
 -- commit alone, whatever the burst: on the pod it was measured on, a batch of 1,000 answered in
 -- up to 94 ms under load,
@@ -85,6 +88,7 @@
 -- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:ebce374f3174ba1e82719cb80626ff8295c52412140bd0b87c54d93b4e13d6dd
 -- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:7c3cb86513450e411a3b0a55baaa8b46bce75e71114d096979e93f6900c75f47
 -- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:fe57b98bf805a2439618cfb47a21b77a8a569920012471a740947408b14be0b7
+-- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:101001eb5a1970a044a82867ba1ec2fd7bee9cb36bf990b3b58d5b0484011d9d
 --
 -- This release added no trigger for the three eval kinds. The two statements dropping and
 -- adding `delivery_changes_kind_check` run in one transaction, so other writers never see a missing

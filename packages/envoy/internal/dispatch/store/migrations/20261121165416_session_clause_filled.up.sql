@@ -21,9 +21,10 @@
 --
 -- This replaces a function. It neither reads, rewrites nor refuses any row.
 -- replaces: 20261121165416_session_clause_filled.up.sql sha256:fd71ab1abb0fabb8a226d69989eee2dfce42d56fb7ba044568d6db82467e1bae
--- The release before this one passes the marker only for an open viewer and true for every other;
--- under it this function answers a restricted viewer as the function it replaces did, so rollback
--- is an image rollback alone.
+-- replaces: 20261121165416_session_clause_filled.up.sql sha256:e84223ee7e090c067026094d2233915063f60c733fd00632cbd66fcf2c11d795
+-- The release before this one does not call session_clause_visible: migration 20261120020130,
+-- which creates it, and access.SessionClause, which calls it, came in the same release as this
+-- migration. So rollback is an image rollback alone.
 create or replace function session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
 language sql stable cost 0.0001
 as $$
